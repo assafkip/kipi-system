@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/scripts/test/test_cap_ladder_reads_at_once.py",
+ "runner": "python3",
+ "timeout_s": 180
+}

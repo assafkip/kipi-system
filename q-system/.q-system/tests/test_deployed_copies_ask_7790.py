@@ -113,6 +113,19 @@ def test_check_is_red_past_the_window_and_green_inside_it(tmp_path):
     assert dc.stale(tree, home, agents, now=1_000_000 + 99_999) == []
 
 
+def test_a_copy_that_no_job_runs_is_answered_for_by_the_carrier(tmp_path):
+    """git_low_memory (ASK-7562) is run by sessions and scripts, so it names no job."""
+    home, writer, _, agents = _world(tmp_path)
+    man = writer / dc.MANIFEST
+    row = json.loads(man.read_text())
+    row["copies"][0]["labels"] = []
+    man.write_text(json.dumps(row))
+    _dst(home).write_text("old\n")
+    assert dc.stale(writer, home, agents, now=time.time()) == []
+    (agents / f"{CARRIER}.plist").write_text("<plist/>")
+    assert [lb for lb, _, _ in dc.stale(writer, home, agents, now=time.time())] == [CARRIER]
+
+
 def test_check_skips_a_copy_whose_job_is_not_installed(tmp_path):
     home, _, tree, agents = _world(tmp_path)
     (agents / f"{LABEL}.plist").unlink()

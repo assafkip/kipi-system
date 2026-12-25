@@ -82,6 +82,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import capability_manifest  # noqa: E402
+
 S_MAX_LINES = 20
 M_MAX_LINES = 150
 CAPABILITY_DIR = "q-system/.q-system/capability/"
@@ -680,6 +683,8 @@ def read_declared(root: Path) -> tuple[dict[str, str], dict[str, str], dict[str,
             pats = entry.get("covers")
             if isinstance(pats, list) and pats and all(isinstance(p, str) and p for p in pats):
                 covers[path] = list(pats)
+    for entry in capability_manifest.undeclared_tests(root, set(out)):
+        out[entry["path"]] = (root / entry["path"]).read_text(errors="ignore")
     return out, fragments, covers
 
 

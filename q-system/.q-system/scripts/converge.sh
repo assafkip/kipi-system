@@ -25,14 +25,8 @@
 #   2 turn cap        -> MAX_ROUNDS (default 4), the ceiling on rounds
 #   5 no progress     -> same verdict AND no new commit on the branch two rounds
 #                        running: the rework is not moving, stop burning rounds
-#   7 error threshold -> no PR, a review that produced no verdict, or a verdict
-#                        only the DEGRADED Opus fallback produced (ASK-2036).
-#                        The third meaning is NAMED here rather than left to the
-#                        branch: sp-bb12f937 is the same file reusing exit 8 for
-#                        a new meaning and leaving this contract describing the
-#                        old one, and a contract that lags its code is how the
-#                        next reader picks the wrong code.
-#                        Fourth meaning (ASK-7765): a hand run (no
+#   7 error threshold -> no PR, or a review that produced no verdict.
+#                        Third meaning (ASK-7765): a hand run (no
 #                        KIPI_TARGET_REPO) whose issue's checkout could not be
 #                        resolved stops before the worker, charging nothing.
 #   4 wall clock      -> inherited: each round is bounded inside the worker
@@ -131,6 +125,8 @@ done
 TS() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 say() { echo "$(TS) converge[$ISSUE] $*" | tee -a "$LOG"; }
 
+# The ordinary lane, set before the tree lookup below reads it. The finish lane,
+# when the ladder named one, replaces it after the repo is known.
 BRANCH="sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
 # SCOPED TO THE REPO THE WORK IS IN, not to cwd (ASK-738). This driver runs
 # from the dispatcher's cwd (the home checkout), so an unqualified `gh pr list`
@@ -189,6 +185,21 @@ fi
 TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
 KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"
 export KIPI_GH_REPO_ARGS
+# THE FINISH LANE (ASK-3829): rung 4 works the PR's own branch, not a fresh
+# sana/<id> lane. cap_states.py is the one reader, and a failed read is not a
+# missing finish: exit 7 before any attempt is charged.
+# The folder comes first: with no log to append to, bash does not start the reader.
+mkdir -p "$(dirname "$LOG")"
+FINISH_RC=0
+FINISH_BRANCH="$(python3 "$SCRIPT_DIR/cap_states.py" finish-branch --issue "$ISSUE" --slug "$TARGET_SLUG" 2>>"$LOG")" \
+  || FINISH_RC=$?
+if [ "$FINISH_RC" != "0" ] && [ "$FINISH_RC" != "4" ]; then
+  say "STOP exit-7: could not read the ladder finish branch for $ISSUE; no attempt charged"
+  exit 7
+fi
+if [ "$FINISH_RC" = "0" ] && [ -n "$FINISH_BRANCH" ]; then
+  BRANCH="$FINISH_BRANCH"
+fi
 # shellcheck disable=SC2086
 pr_for_branch() { gh pr list $KIPI_GH_REPO_ARGS --head "$BRANCH" --json number -q '.[0].number' 2>/dev/null; }
 # THE MERGED HALF OF THE SAME QUESTION, asked only when pr_for_branch finds no
@@ -1230,7 +1241,7 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   # it was cleared just above, before the worker ran.
   ENV_HALT_MARK="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" env_halt "" 2>/dev/null || echo "")"
   if [ -n "$ENV_HALT_MARK" ] && [ "$ENV_HALT_MARK" != "None" ]; then
-    say "$ISSUE was NOT ATTEMPTED: the runner itself was unavailable, which is a condition of the machine and not of this issue. No attempt is charged; it stays retryable and will be picked up once the runner is back."
+    say "$ISSUE was NOT ATTEMPTED: the runner itself was unavailable (none answered, or another review holds the review tree), which is a condition of the machine and not of this issue. No attempt is charged; it stays retryable and will be picked up once the runner is back."
     # NO PAGE FOR A MACHINE OUTAGE (PR #421 round 1, major). The worker already
     # paged once for the outage, under its shared claim; the exit-7 below filed
     # one "Sana could not open a PR" ticket per issue per tick for the same dead
@@ -1346,60 +1357,8 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   #
   # The gate's NOTE goes through `say` so it lands in the run log with everything
   # else. Swallowing it would silently grandfather the blind spot it announces.
-  #
-  # ARGUMENT 5 ARMS ASK-2036, and it is read from the SAME record the verdict and
-  # the reviewed sha come from -- one record, one read per field, no second
-  # reader. Empty for every pre-ASK-445 record, which the gate treats exactly as
-  # it treats an absent head_sha: today's behaviour, unchanged.
-  REVIEW_DEGRADED="$(degraded_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")")"
-  GATE_NOTE="$(rework_gate "$VERDICT" "" "$REVIEWED_SHA" "$SHA" "$REVIEW_DEGRADED")"; GATE=$?
+  GATE_NOTE="$(rework_gate "$VERDICT" "" "$REVIEWED_SHA" "$SHA")"; GATE=$?
   [ -n "$GATE_NOTE" ] && say "$GATE_NOTE"
-  # 50 = THE ONLY REVIEW ON RECORD IS THE DEGRADED FALLBACK (ASK-2036). Codex was
-  # down, Opus filled the required status so the repo would not wedge, and the
-  # record says so. The code may well be fine; nothing independent has read it.
-  #
-  # TERMINAL FOR THIS RUN, NOT ANOTHER ROUND. Falling through to the rework loop
-  # would dispatch Sana against an approved diff with no findings to act on, and
-  # the review at the end of that round hits the SAME outage and writes the same
-  # degraded record -- rounds spent to the cap with nothing learned. The one
-  # thing that clears this is codex answering, which is a condition of the
-  # machine and not something a round can change (`self-healing-retry.md` rule 5:
-  # environmental-trigger stops on attempt 1).
-  #
-  # NO RECEIPT AND NO ARM, both deliberate: the receipt writer below is reached
-  # only from gate 10, and arming here would hand the PR to GitHub to land on a
-  # green status that a degraded review posted. Exit 7 rather than a new code --
-  # it is the existing "the review did not produce something we can act on" stop,
-  # and the redrives already re-enter a PR parked there, which is exactly the
-  # behaviour wanted once codex is back.
-  #
-  # "NOT ARMED" WAS A CLAIM THIS BRANCH COULD NOT MAKE (PR #446 review, finding
-  # 1 -- major, filed against the worker's copy of the same hole). The worker runs
-  # FIRST inside every round of this loop and its step 5 arms unconditionally 42
-  # lines before its own review, so by the time this branch reads the record the
-  # PR can already be queued to land -- on a `kipi/reviewer-approved` the degraded
-  # fallback posted itself. Declining to arm does not unqueue it. So the arm comes
-  # off here, through the one shared disarm, and the record is rewritten so the
-  # next reader is not told GitHub still owns this merge.
-  if [ "$GATE" = "50" ]; then
-    DEG_AMREC="$REVIEWS_DIR/$(artifact_key "$TARGET_SLUG" "$PR").automerge"
-    automerge_disarm "$PR" "$TARGET_REPO" "$LOG"
-    case "$AUTOMERGE_DISARM_STATE" in
-      disarmed)
-        record_automerge "$DEG_AMREC" "unarmed"
-        [ "$AUTOMERGE_DISARM_WAS" = "1" ] && say "auto-merge DISARMED on PR #$PR by converge -- it was queued to land on a review only the degraded fallback ran"
-        DEG_ARM="not armed" ;;
-      armed)
-        record_automerge "$DEG_AMREC" "armed"
-        DEG_ARM="STILL ARMED and gh refused to turn it off (${AUTOMERGE_DISARM_ERR:-gh printed no reason}) -- it can land unreviewed, run: gh pr merge --disable-auto $PR" ;;
-      *)
-        record_automerge "$DEG_AMREC" "unknown"
-        DEG_ARM="of UNKNOWN arm state -- gh answered neither the disarm nor the state (${AUTOMERGE_DISARM_ERR:-gh printed no reason}), run: gh pr merge --disable-auto $PR" ;;
-    esac
-    say "STOP exit-7: PR #$PR reads '$VERDICT', but that verdict came from the DEGRADED Opus fallback -- codex never read this code, so it is not an independent review. Not merged, $DEG_ARM. Re-review once codex answers: kipi review $PR --issue $ISSUE --post"
-    bash "$NOTIFY" "converge $ISSUE: PR #$PR is '$VERDICT' but only the degraded Opus fallback reviewed it (codex was down) - held, $DEG_ARM. Needs a real review: kipi review $PR --issue $ISSUE --post" 2>/dev/null || true
-    exit 7
-  fi
   if [ "$GATE" = "10" ]; then
     # NOBODY IS WAITING (ASK-222; PR #33 review, finding 2, one layer out from
     # where it was filed). This line and the page under it are the SECOND reporter
@@ -1529,7 +1488,11 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # error line for the PR's owner, not "no verdict", which sent ASK-7314 to the
     # review lane while one CI line said what to fix.
     # One exit site either way: the terminal-states registry counts exits per row.
-    if CI_RED="$(python3 "$SCRIPT_DIR/ci_red.py" read --records "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr "$PR" --head "$SHA" --repo "$TARGET_SLUG" 2>/dev/null)"; then
+    if REFUSAL_LINE="$(python3 "$SCRIPT_DIR/review-rounds.py" refused --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr "$PR" --head "$SHA" 2>>"$LOG")"; then
+      printf '%s\n' "$REFUSAL_LINE"
+      say "STOP exit-7: PR #$PR has no verdict after round $ROUND -- $REFUSAL_LINE"
+      bash "$NOTIFY" "converge $ISSUE: $REFUSAL_LINE" 2>/dev/null || true
+    elif CI_RED="$(python3 "$SCRIPT_DIR/ci_red.py" read --records "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr "$PR" --head "$SHA" --repo "$TARGET_SLUG" 2>/dev/null)"; then
       say "STOP exit-7: PR #$PR was not reviewed because CI is red on ${SHA:0:12}: $CI_RED. Fix CI; the next push gets a review."
       bash "$NOTIFY" "converge $ISSUE: CI red: $CI_RED. The head was never reviewed; fix CI, then re-run." 2>/dev/null || true
     else
@@ -1569,7 +1532,7 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     STALL_PAGE="converge $ISSUE: stalled at '$VERDICT', no code change in round $ROUND"
     if [ "$GATE" = "40" ]; then
       STALL_LOG="STOP exit-5: round $ROUND changed no code, and PR #$PR is STILL approved at $REVIEWED_SHA with an unreviewed head of $SHA. Re-reviewing it is not working; not burning another round."
-      STALL_PAGE="converge $ISSUE: PR #$PR is '$VERDICT' at $REVIEWED_SHA but its head $SHA was never reviewed, and round $ROUND changed nothing - unreviewed code is sitting at the head. wip_release (linear-worker.sh) closes this PR and requeues the ticket at the WIP ceiling; ASK-3962 builds the exit below it"
+      STALL_PAGE="converge $ISSUE: PR #$PR is '$VERDICT' at $REVIEWED_SHA but its head $SHA was never reviewed, and round $ROUND changed nothing - unreviewed code is sitting at the head. The PR stays open: cap-ladder.py (com.kipi.cap-ladder, every 2h) takes the next step at the cap, and pr-owner.py takes it by age"
     fi
     say "$STALL_LOG"
     bash "$NOTIFY" "$STALL_PAGE" 2>/dev/null || true

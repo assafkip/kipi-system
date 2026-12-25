@@ -15,8 +15,10 @@ WHAT IS PROVED, all of it from git:
   2. The paths that differ are one modified order file, its added receipts, added or changed notes
      of the same order under .prd-os/reviews/ (a second review writes over the first one's notes:
      the close of PR 1595), and the standing gate that close registers. A gate holds a command
-     that runs later, so its command must be the order's own `bypass_check`, word for word. Any other
-     path is something no reviewer read.
+     that runs later, so its command must be the order's own `bypass_check`, word for word. The
+     findings file of the same order may also differ, with rows only added at the end; chief tracks
+     it, so on 2026-12-24 its PRs 918 and 942 each paid a second read for a close. Any other path is
+     something no reviewer read.
   3. The order file differs only where the runner writes: `status: in-progress` became
      `status: closed`, boxes got their tick, and amendment records were added at the end. The scope,
      the checks and the run step are the ones the reviewer read.
@@ -32,6 +34,7 @@ import json
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 ORDER_RE = re.compile(r"^\.prd-os/issues/([^/]+)\.md$")
 # The name ledger_fragments gives a receipt. receipt-carry-approval.sh holds the same pattern, and
@@ -100,6 +103,40 @@ def row_at(repo: str, head: str, path: str) -> dict:
     return row
 
 
+def is_finding(row: dict) -> bool:
+    """The writer's own rule, asked where the writer lives. No writer, no carry (PR 1742 review)."""
+    where = str(Path(__file__).resolve().parents[3] / "plugins/kipi-dsse/scripts")
+    sys.path.insert(0, where)
+    try:
+        import issue_findings
+        issue_findings._validate(row, "close")
+    except (ImportError, AttributeError, TypeError, ValueError):
+        return False
+    finally:
+        sys.path.remove(where)
+    return True
+
+
+def findings_added(repo: str, approved: str, head: str, status: str, path: str, order: str) -> bool:
+    """Whether `path` is this order's findings file and the close only adds its rows."""
+    if path != f".prd-os/findings/issue/{order}-findings.jsonl" or status not in ("A", "M"):
+        return False
+    old = "" if status == "A" else git(repo, "show", f"{approved}:{path}")
+    new = git(repo, "show", f"{head}:{path}")
+    if (old and not old.endswith("\n")) or not new.startswith(old):
+        raise No(f"{path} changed a finding that was there")
+    for line in new[len(old):].splitlines():
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = None
+        if not isinstance(row, dict) or row.get("issue_id") != order or not is_finding(row):
+            raise No(f"{path} got a line that is no finding of {order}")
+    return True
+
+
 def close_of(repo: str, approved: str, head: str) -> str:
     git(repo, "merge-base", "--is-ancestor", approved, head)
     approved = git(repo, "rev-parse", f"{approved}^{{commit}}").strip()
@@ -118,6 +155,8 @@ def close_of(repo: str, approved: str, head: str) -> str:
     if not order:
         raise No("no order file changed")
     for status, path in others:
+        if findings_added(repo, approved, head, status, path, order):
+            continue
         if status not in ("A", "M") or not re.match(rf"^\.prd-os/reviews/{re.escape(order)}-[^/]+\.md$", path):
             raise No(f"{path} is not part of a close")
     rows = [row_at(repo, head, p) for p in receipts]

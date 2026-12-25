@@ -39,6 +39,28 @@ _risk_paths() {
   gh pr diff "$PR" $KIPI_GH_REPO_ARGS --name-only 2>/dev/null
 }
 
+# risk_carry_ok <sha>  -> 0 when an approval may move to <sha> without a read. A HIGH change needs
+#                     the approval of both readers for that: a reader who still owes an answer
+#                     would give it on a head whose record names another one, and promote, demote
+#                     and the sweep would all drop it (PR 1686, 2026-12-24). A live check receipt
+#                     lifts the hold but does not count here: the second reader may still run.
+risk_carry_ok() {
+  [ "${STATUS_CONTEXT:-}" != "kipi/reviewer-approved" ] || KIPI_LIVE_RECEIPTS=/dev/null risk_hold "$1"
+}
+
+# risk_seat_carried_from <sha>
+# Prints the head of the second seat's own record when its approval carries to <sha>, by the rules
+# the first seat's approval carries by, else nothing. Without it the hold came back on every close:
+# PR 1595 and PR 1667 each paid a second full read for a merge of main and one closed order.
+risk_seat_carried_from() {
+  local sha="$1" head
+  command -v approval_carry_paths >/dev/null || return 0
+  head="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("head_sha") or "")' \
+            "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" 2>/dev/null)" || return 0
+  [ -n "$head" ] && [ "$head" != "$sha" ] || return 0
+  [ "$(approval_carry_paths "${REVIEW_REPO:-}" "${_cr_base_ref:-}" "$head" "$sha")" != "carry" ] || printf '%s\n' "$head"
+}
+
 # THE CARRY LANE (ASK-7575). A kipi-sync/ PR copies files kipi-update.sh took from
 # kipi-system's main, where each one was already reviewed. A second review in the instance
 # cannot end well: consulting #1086 was 673 files, all identical to one kipi-system commit,
@@ -46,7 +68,7 @@ _risk_paths() {
 # So the question for a carry is whether the bytes are the skeleton's, and skeleton_bytes.py
 # answers it from git: every changed file equal to ONE commit of kipi-system's origin/main,
 # and none of them put over an instance's own edit. Anything else gets the model review.
-# Same repo only, CI green, and an open REQUEST CHANGES still needs a review.
+# Same repo only, CI green. .claude/settings.json is the updater's merge, and it is redone.
 # HERE, AND WITH ITS OWN FETCH: risk_hold also runs for --gate-only, a carried approval and
 # the cap, before the reviewer has a review tree or the PR's head. The proof was missing
 # there, so cap-ladder.py's sweep went on holding every exact carry (PR #1634 round 2).
@@ -91,6 +113,7 @@ risk_hold() {
   out="$(python3 "$tier" --risk --paths-file "$paths" --sha "$sha" \
            --primary-record "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" \
            --second-record "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" \
+           --carried-from "$(risk_seat_carried_from "$sha")" \
            --receipts "${KIPI_LIVE_RECEIPTS:-$HOME/.config/kipi/chief-live-checks/receipts.jsonl}" \
            --issue "${ISSUE:-}" 2>&1)" || rc=$?
   rm -f "$paths"
@@ -133,7 +156,7 @@ risk_kick_second_seat() {
     # Test seam: a stub replaces the start and runs in the foreground, once per sha.
     [ -f "$stamp" ] && { echo "  second seat already started for ${sha:0:12}"; return 0; }
     mkdir -p "$(dirname "$stamp")" && : > "$stamp"
-    KIPI_ROUTE_SEAT="$seat" $KIPI_RISK_SECOND_SEAT_KICK "$PR" "$sha" >/dev/null 2>&1 || true
+    KIPI_ROUTE_SEAT="$seat" KIPI_REVIEW_SEAT="$seat" $KIPI_RISK_SECOND_SEAT_KICK "$PR" "$sha" >/dev/null 2>&1 || true
     return 0
   fi
   # Never from a fixture world: a run whose HOME is not the account's home would
@@ -147,7 +170,7 @@ risk_kick_second_seat() {
   local args=("$PR" --engine codex --post) out
   [ -n "${ISSUE:-}" ] && args+=(--issue "$ISSUE")
   [ -n "${TARGET_REPO_ARG:-}" ] && args+=(--repo "$TARGET_REPO_ARG")
-  out="$(KIPI_ROUTE_SEAT="$seat" python3 - "$stamp" "$sha" \
+  out="$(KIPI_ROUTE_SEAT="$seat" KIPI_REVIEW_SEAT="$seat" python3 - "$stamp" "$sha" \
            "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" \
            bash "$SCRIPT_DIR/pr-review-agent.sh" "${args[@]}" <<'PY'
 import fcntl, json, os, subprocess, sys, time
@@ -296,13 +319,14 @@ def load(p):
 p, s = load(prim), load(sec)
 if not (s.get("head_sha") == sha and s.get("usable") is True and str(s.get("verdict", "")).startswith("APPROVE")):
     sys.exit(1)
-same = lambda a, b: str(a or "").strip() == str(b or "").strip()
 try:
     spec = importlib.util.spec_from_file_location("review_tier_seat", tier)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-    same = getattr(m, "same_model", same)
+    same = m.same_model
 except Exception:
-    pass
+    # No classifier: treat the seat as the same model. A second opinion is the
+    # thing that must be proven, and a failed read proves nothing.
+    sys.exit(0)
 sys.exit(0 if same(s.get("reviewed_by"), p.get("reviewed_by")) else 1)
 PY
 }

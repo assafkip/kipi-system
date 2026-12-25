@@ -1306,7 +1306,7 @@ def _case_files(paths: Paths, command: str) -> list[str]:
 
 def _defined_vs_ran(paths: Paths, command: str, stdout: str, stderr: str,
                     shell_cases: bool = False) -> dict:
-    """`shell_cases` is contract 3. ci_reverify.py calls without it, so CI counts what it did."""
+    """`shell_cases` is contract 3. ci_reverify.py always counts this way."""
     toks = _check_tokens(command)
     files = _test_files(paths, toks)
     own_runner = _case_files(paths, command) if shell_cases else []
@@ -1485,11 +1485,13 @@ def _mutant_rows(paths: Paths, issue_id: str, clean: dict, shell_cases: bool = F
                                  f"output: {', '.join(r['name'] for r in rows)}. A run is shown only "
                                  "when a current check printed a count this can read; a break that "
                                  "stops the runner first (an import crash) shows no failing test. "
-                                 "Break a line the tests call, record it, put the code back, verify")
+                                 "Break a line the tests call with `mutant <name> --file F --anchor "
+                                 "TEXT --replacement TEXT`, then verify again")
     else:
         status, reason = "gap", ("no mutant run recorded, so the tests were never shown able to "
-                                 "fail. Record one: apply a one-line break, run `issue_runner.py "
-                                 "mutant <name>`, put the code back, verify again")
+                                 "fail. Record one with `issue_runner.py mutant <name> --file F "
+                                 "--anchor TEXT --replacement TEXT` or `--revert-change`, then "
+                                 "verify again")
     return {"dir": _rel(paths, d), "status": status, "reason": reason, "rows": rows}
 
 

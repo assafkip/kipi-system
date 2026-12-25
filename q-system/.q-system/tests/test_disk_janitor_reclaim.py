@@ -31,7 +31,9 @@ SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts
 
 
 def git(*a, cwd=None):
-    return subprocess.run(["git"] + list(a), cwd=cwd, check=True, capture_output=True, text=True,
+    # A commit starts git's own upkeep in the background, which writes into .git after age() made the
+    # folder old: "skip-young" on a slow machine, PR 1728's first run (ASK-7562).
+    return subprocess.run(["git", "-c", "maintenance.auto=false"] + list(a), cwd=cwd, check=True, capture_output=True, text=True,
                           env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
                                    GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")).stdout.strip()
 
@@ -908,10 +910,108 @@ class OpenCodeEventTrim(unittest.TestCase):
         out = self.run_janitor(live=None)
         self.assertIn("lsof census failed", out)
 
-    def test_no_vacuum_without_free_disk_for_the_rewrite(self):
+    def test_no_vacuum_when_the_rewrite_would_pass_the_fleets_stop(self):
+        """ASK-7562: enough for the copy is not enough. The db here is a few MB, so just over
+        the 5 GB stop covers the copy many times and still leaves less than the stop."""
         self.build()
-        out = self.run_janitor(free_gb="0.000001")
-        self.assertIn("free disk under the db size", out)
+        size0 = os.path.getsize(self.db)
+        out = self.run_janitor(free_gb="5.0001")
+        self.assertIn("must leave 5 GB free", out)
+        self.assertEqual(os.path.getsize(self.db), size0)
+
+    def test_the_rewrite_is_counted_twice(self):
+        import re
+        self.build()
+        self.run_janitor(live=[self.db + "-wal"])       # trims, no rewrite: the file is as it was
+        import sqlite3
+        con = sqlite3.connect(self.db)
+        page, pages, empty = [con.execute("PRAGMA " + n).fetchone()[0]
+                              for n in ("page_size", "page_count", "freelist_count")]
+        con.close()
+        used = (pages - empty) * page / 1e9
+        out = self.run_janitor(free_gb="%.9f" % (5 + 1.5 * used))
+        self.assertIn("no vacuum (it writes", out)
+        out = self.run_janitor(free_gb="%.9f" % (5 + 2.5 * used))
+        self.assertIsNotNone(re.search(r"; vacuumed", out), out)
+
+    def test_after_the_first_rewrite_empty_pages_go_back_in_steps(self):
+        """With the db open in a builder and no room for a rewrite, as on most of 2026-12-24."""
+        import sqlite3
+        self.build()
+        self.assertIn("vacuumed", self.run_janitor())
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE session SET time_updated = 0")
+        con.commit()
+        con.close()
+        size1 = os.path.getsize(self.db)
+        reader = sqlite3.connect(self.db)
+        self.addCleanup(reader.close)
+        reader.execute("SELECT count(*) FROM session").fetchone()
+        out = self.run_janitor(live=[self.db + "-wal"], free_gb="5.0001")
+        self.assertIn("in steps", out)
+        self.assertNotIn("stopped", out)
+        self.assertLess(os.path.getsize(self.db), size1)
+        self.assertEqual(self.counts()[0], {})
+        self.assertEqual(reader.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+
+    def test_the_steps_stop_while_a_reader_holds_the_wal(self):
+        import sqlite3
+        self.build()
+        self.run_janitor()
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE session SET time_updated = 0")
+        con.commit()
+        con.close()
+        reader = sqlite3.connect(self.db, isolation_level=None)
+        self.addCleanup(reader.close)
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM session").fetchone()
+        out = self.run_janitor(live=[self.db + "-wal"])
+        self.assertIn("stopped, a reader holds the WAL", out)
+
+    def test_a_held_wal_does_not_grow_with_each_run(self):
+        """Runs 2 and 3 once added 2.4 MB each and gave nothing back (PR 1728, first read)."""
+        import sqlite3
+        self.build(events=2500)
+        self.run_janitor()
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE session SET time_updated = 0")
+        con.commit()
+        con.close()
+        reader = sqlite3.connect(self.db, isolation_level=None)
+        self.addCleanup(reader.close)
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM session").fetchone()
+        sizes = []
+        for _ in range(3):
+            self.assertIn("stopped, a reader holds the WAL", self.run_janitor(live=[self.db + "-wal"]))
+            sizes.append(os.path.getsize(self.db + "-wal"))
+        self.assertGreater(sizes[0], 0)
+        self.assertEqual(sizes, sizes[:1] * 3)
+        reader.execute("COMMIT")
+        size = os.path.getsize(self.db)
+        self.assertNotIn("stopped", self.run_janitor(live=[self.db + "-wal"]))
+        self.assertLess(os.path.getsize(self.db), size)
+
+    def test_rows_a_killed_builder_left_in_the_wal_count_as_used(self):
+        """The file's length misses them, so a rewrite was allowed without room (PR 1728, first read)."""
+        import sqlite3
+        self.build()
+        subprocess.run([sys.executable, "-c", (
+            "import os, sqlite3, sys\n"
+            "c = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+            "c.execute('PRAGMA wal_autocheckpoint=0')\n"
+            "c.execute('BEGIN')\n"
+            "for i in range(6000):\n"
+            "    c.execute('INSERT INTO event VALUES (?, ?, ?, ?, ?)', ('k%d' % i, 'young', i, 't', 'x' * 2048))\n"
+            "c.execute('COMMIT')\n"
+            "os._exit(0)\n"), self.db], check=True)
+        main = os.path.getsize(self.db)
+        self.assertGreater(os.path.getsize(self.db + "-wal"), 2 * main)
+        out = self.run_janitor(free_gb="%.9f" % (5 + 3 * main / 1e9))     # room for the file, not for the rows
+        self.assertIn("no vacuum (it writes", out)
+        self.assertEqual(self.counts()[0], {"young": 6800})
+        self.assertIn("; vacuumed", self.run_janitor(free_gb="6"))
 
 
 def _load(name, path):
@@ -1513,7 +1613,9 @@ class LockedAndGitLeftovers(unittest.TestCase):
         self.assertIn(d, self.alerts()[0])
         self.assertEqual([c for c, _ in runs], [0, 0, 0], "launchd-health files a second ticket on exit 1")
         for _, out in runs:
-            self.assertIn("1 delete errors", out.splitlines()[0])
+            # tmp-no-git and tmp-mktemp-shell both match an old no-git folder, so
+            # the run can count two failed attempts. The alert is still one per path.
+            self.assertIn("delete errors", out.splitlines()[0])
 
     def test_a_second_path_is_a_second_alert_and_a_gone_one_is_forgotten(self):
         self.undeletable("tmp.8LWc55wJFS")
@@ -2020,9 +2122,11 @@ class LockedAndGitLeftovers(unittest.TestCase):
 
     def test_idle_pytest_runs_in_the_user_temp_folder_go(self):
         old = self.made("pytest-of-me/pytest-7", 30)
-        new = self.made("pytest-of-me/pytest-8", 2)
+        new = self.made("pytest-of-me/pytest-8", 30)
+        with open(os.path.join(new, ".lock"), "w") as fh:
+            fh.write(str(os.getpid()))
         other = self.made("pytest-of-me/notes", 30)
-        self.run_low(argv=("--apply",))
+        self.run_low(ahead_h=2, argv=("--apply",))
         self.assertEqual([os.path.exists(p) for p in (old, new, other)], [False, True, True])
 
     def test_opencode_git_work_is_saved_or_kept_and_named(self):

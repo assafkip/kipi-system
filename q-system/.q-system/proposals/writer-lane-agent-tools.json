@@ -14,7 +14,7 @@
    "file": ".claude/agents/cole.md",
    "op": "insert_after",
    "anchor": "model: opus\nmemory: user\n",
-   "insert": "tools: Read, Grep, Glob, Write, Edit, Bash, Skill, WebSearch, WebFetch, TodoWrite, mcp__linear, mcp__ask-crm, mcp__reddit, mcp__claude_ai_Gmail, mcp__claude-in-chrome, mcp__plugin_posthog_posthog\n",
+   "insert": "tools: Read, Grep, Glob, Write, Edit, Bash, Skill, WebSearch, WebFetch, TodoWrite, mcp__linear, mcp__ask-crm, mcp__claude_ai_Gmail, mcp__claude-in-chrome, mcp__plugin_posthog_posthog\n",
    "reason": "Cole's documented tools (Chrome for DMs, PostHog, Gmail, the CRM, Linear) plus the lane's Bash. Publer, Resend, Slack and computer use are out. Gmail drafts and Chrome stay inside the user-level outbound matcher."
   },
   {

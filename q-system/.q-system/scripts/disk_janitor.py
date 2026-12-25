@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """disk_janitor.py: delete regenerable junk on the Mac mini, on a schedule.
 
-Pairs with the launchd job com.kipi.disk-janitor (daily 04:30, --apply). Runs
-under /usr/bin/python3 (3.9), so no 3.10+ syntax here.
+Pairs with the launchd job com.kipi.disk-janitor (every 2 hours at minute 30,
+--apply). Runs under /usr/bin/python3 (3.9), so no 3.10+ syntax here.
 
 Founder-directed 2026-09-11, after the internal disk hit 1.3 GB free of 228 GB.
 Measured that day: 8,776 leaked python mkdtemp dirs in the per-user temp folder
@@ -72,7 +72,7 @@ of an age gate:
 ASK-4229 (2026-11-09): a killed proof script left a 5.4 GB tmp-mkdtemp dir that the
 1-day gate protected while the disk sat at 190 MiB free. Rule tmp-mkdtemp now
 carries floor_min_age_days = 2h, used only when trigger == "floor" (the same idle
-rule as ~/.local/bin/disk-clean-tmp). The 04:30 --apply keeps 1 day; the live,
+rule as ~/.local/bin/disk-clean-tmp). The scheduled --apply keeps 1 day; the live,
 symlink and newest-mtime gates are unchanged.
 
 ASK-7790 (2026-12-22): /private/tmp held 5.8 GB of idle folders named after
@@ -105,6 +105,18 @@ group only when origin provably holds every byte, or when it is an old temp save
 with no bundle and no git data. The daily run (--apply) does it. It waited for a first run
 by hand until 2026-12-24, and nobody made one, so the exit never ran.
 
+ASK-7562 (2026-12-24): 1,248 folders named tmp.XXXXXX held 3.9 GB. tmp-no-git takes
+one with no git at any depth and no secret file, after 6 h in the daily run and 3 h
+under low disk, only when it is empty or its top-level names fit a measured shape in
+NO_GIT_SHAPES. No commit names the maker of a no-git folder, so a document, mail,
+media, export or unknown name stays. tmp-mktemp-shell also keeps a no-git folder
+that holds one of those file types at any depth (skip-documents), listed as
+kept_documents; a folder with git is unchanged. .png and .jpg are not protected:
+test pages make them by the hundred. tmp-test-repos no longer needs a name in
+TEST_REPO_SHAPES: an unknown
+name passes when every commit of every repo in it, author and committer, has a test
+address. A file with a secret name keeps the folder, also one of an installed package.
+
 Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
 (epoch seconds), JANITOR_LOG, JANITOR_LIVE (JSON list of paths; replaces the
 lsof census), JANITOR_NO_OPENFILES=1 (skip the per-rule lsof +D check),
@@ -116,6 +128,7 @@ or null for an unreadable process table), JANITOR_APPS (where installed apps liv
 """
 import argparse
 import base64
+import calendar
 import copy
 import ctypes
 import csv
@@ -187,6 +200,17 @@ AUDIT_KEEP_DAYS = 90
 TOOL_OUTPUT_HUGE = 100 * 1024 * 1024
 SECRET_NAMES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*",
                 "id_ed25519*", "credentials*")
+# ASK-7562 (2026-12-24): documents, mail, media and exports a no-git temp folder
+# may hold for a person. .png and .jpg are left out on purpose: test pages make
+# them by the hundred.
+DOCUMENT_ENDINGS = (
+    ".pdf", ".doc", ".docx", ".odt", ".rtf", ".pages", ".ppt", ".pptx", ".key",
+    ".xls", ".xlsx", ".numbers",
+    ".eml", ".emlx", ".msg", ".mbox", ".pst",
+    ".mp4", ".mov", ".m4v", ".mkv", ".webm", ".mp3", ".m4a", ".wav", ".aiff",
+    ".heic",
+    ".csv", ".tsv", ".zip", ".ics", ".vcf",
+)
 SECRET_SAMPLES = (".example", ".sample", ".template")
 LISTING = ".kipi-names.tsv"
 # ASK-7562 (2026-12-23): a pack under 1 MB is saved like any file. A bigger one
@@ -480,7 +504,7 @@ UNLOCK_FOR_PROOF = "for-proof"
 PROVEN_IF_GIT = "if-git"
 
 
-def unlock_unless_git(ctx, path, min_age_days):
+def unlock_unless_git(ctx, path, min_age_days, after_open=None):
     """Open the folders in `path` that rmtree could not enter. None: go ahead. A
     (count-tag, reason) pair: keep it, with every mode put back as it was.
 
@@ -488,7 +512,8 @@ def unlock_unless_git(ctx, path, min_age_days):
     at mode 000, and each low-disk run failed on it and paged. PR 841 rounds 3 and 4 are
     why this is not _unlock_tree: a gate cannot see into a locked folder, so "no .git"
     was only true of what it could read. So nothing is opened beside a .git, and what an
-    opened folder shows is held to the same two gates, git and age, before it goes."""
+    opened folder shows is held to the same two gates, git and age, before it goes.
+    after_open, when given, sees the opened tree before the age decision."""
     opened = []
 
     def shut(d, unlock):
@@ -526,13 +551,38 @@ def unlock_unless_git(ctx, path, min_age_days):
     _, git = scan(True)
     if git is not None:
         verdict = ("skip-git", "an unreadable folder in it holds a .git at %s" % git)
-    elif (ctx.now - newest_mtime(path)) / DAY < min_age_days:
-        verdict = ("skip-young", "an unreadable folder in it holds a newer file")
     else:
-        return None
+        verdict = after_open(path) if after_open is not None else None
+        if verdict is None:
+            if (ctx.now - newest_mtime(path)) / DAY < min_age_days:
+                verdict = ("skip-young", "an unreadable folder in it holds a newer file")
+            else:
+                return None     # rmtree needs what was opened left open
     for d, mode in reversed(opened):
         os.chmod(d, mode)
     return verdict
+
+
+def no_git_documents_gate(path):
+    """Why a no-git folder holds a person's document, mail, media or export, or None.
+
+    The file may be at any depth. A .git anywhere leaves the decision to the
+    existing git path. A folder that cannot be read keeps it, as elsewhere.
+    """
+    found = None
+    unreadable = []
+    for root, dirs, files in os.walk(path, followlinks=False, onerror=unreadable.append):
+        dirs.sort()
+        if is_git_here(dirs, files):
+            return None
+        for name in sorted(files):
+            if found is None and name.lower().endswith(DOCUMENT_ENDINGS):
+                found = os.path.join(root, name)
+    if found is not None:
+        return ("skip-documents", "holds %s" % found)
+    if unreadable:
+        return ("skip-unreadable", "cannot read all of it: %s" % unreadable[0])
+    return None
 
 
 def mktemp_shell_gate(ctx, path):
@@ -540,7 +590,9 @@ def mktemp_shell_gate(ctx, path):
     cannot vouch for. ASK-5443: this rule had no git gate, so the parked worktrees
     tmp-verify-staged keeps (skip-not-snapshot) fell through to it at day 7 and were
     rmtree'd with their uncommitted work. Checked: the target itself and each
-    top-level child (wt/ is the shape agents use) whose .git lexists."""
+    top-level child (wt/ is the shape agents use) whose .git lexists. ASK-7562
+    (2026-12-24): without git, a document, mail, media or export at any depth keeps
+    the folder as skip-documents; for a folder with git nothing changes."""
     candidates = [path]
     try:
         names = sorted(os.listdir(path))
@@ -548,9 +600,11 @@ def mktemp_shell_gate(ctx, path):
         return ("skip-unreadable", "target is not readable; cannot look for a checkout")
     candidates += [os.path.join(path, n) for n in names
                    if not os.path.islink(os.path.join(path, n)) and os.path.isdir(os.path.join(path, n))]
+    saw_git = False
     for c in candidates:
         if not os.path.lexists(os.path.join(c, ".git")):
             continue
+        saw_git = True
         # ignored=True: an agent's .env or build output is work too; only byte-code
         # caches are exempt (git_state's IGNORED_REGENERABLE).
         state = git_state(c, ignored=True)
@@ -584,6 +638,237 @@ def mktemp_shell_gate(ctx, path):
                        "refs/heads", "refs/tags", "refs/remotes")
         if out[1] != 0 or not out[0].strip():
             return ("skip-unreachable", "%s HEAD is detached on no ref" % c)
+    if saw_git:
+        return None
+    verdict = no_git_documents_gate(path)
+    if verdict is not None and verdict[0] == "skip-unreadable" and ctx.mode == "apply":
+        return None
+    return verdict
+
+
+# tmp-test-repos: what the shell tests leave in a `mktemp -d` folder, by the names at its top:
+# those that must be there, and the others it may hold. One more name means it is not a test's.
+TEST_REPO_SHAPES = (
+    # test-kipi-update-*.sh, test-apply-claude-changes.sh
+    (("inst", "skel"), r"out[0-9]*|outside|hook-ran|bin|gh\.(?:log|pr)|origin\.git|fork\.git|other|orphan"),
+    (("inst-a", "inst-b", "skel"), r"out[0-9]*"),
+    (("instance", "skeleton"), r"bin"),
+    (("host", "skel", "wt"), r"out[0-9]*"),
+    (("a", "b", "skel"), r"out[0-9]*"),
+    # test-dispatch-pinned.sh
+    (("log", "main", "pinned"), r"upstream|t|paged\.txt|pinned-paged-create-failed|dispatch-[a-z.-]+"
+                                r"|notify(?:-broken)?\.sh|(?:cap5|silent|no-readvance|(?:one-pass-|forcing-)?wrapper"
+                                r"(?:-nopage|-r2)?)\.sh"),
+    (("origin.git", "repo"), r"$^"),
+)
+
+
+def is_test_repo_shape(names):
+    names = set(names)
+    return any(names >= set(must) and all(re.fullmatch(may, n) for n in names - set(must))
+               for must, may in TEST_REPO_SHAPES)
+
+
+# ASK-7562 (2026-12-24): no commit speaks for a folder without git, so tmp-no-git
+# takes only the layouts measured that day, or an empty folder. The list is on
+# purpose: a document, mail, media, export or an unknown name stays.
+NO_GIT_SHAPES = (
+    # Made-up slide decks: 10 folders, 66 to 69 MB each, copies of a repo's decks folder.
+    (("base", "mine", "check.py", "make.py", "made-up.pdf", "base.txt", "mine.txt"),
+     r"build\.py|chrome|lesson\.pptx|none|note\.md|office|page\.html|p2\.html|words"),
+    # The video checker's 137 MB fixture. Each optional output may have .main/.mine.
+    (("main", "mine", "frames", "good", "poster", "poster.main", "poster.mine",
+      "no-sound", "no-sound.main", "no-sound.mine"),
+     r"(?:dash|no-label|no-source|nothing|scene-gap|too-loud|too-quiet)(?:\.main|\.mine)?"
+     r"|home|page|rest"),
+)
+
+
+def is_no_git_shape(names):
+    names = set(names)
+    return any(names >= set(must) and all(re.fullmatch(may, n) for n in names - set(must))
+               for must, may in NO_GIT_SHAPES)
+
+
+# ASK-7562: every made-up address our test scripts commit with, exactly, and no rule for a
+# domain. The first version took all of .invalid and .test, and this Mac's GLOBAL git
+# identity is ci@kipi.invalid: any scratch repo with real, unpushed work read as a test
+# (second reader of PR 1745; 117 of 929 folders held such commits). t@t.co and *.local
+# are real identities here too. A test address missing here only keeps a folder.
+TEST_ADDRESSES = frozenset((
+    "a@b", "containment@example.invalid", "dev@acme-corp.com", "fixture@example.test",
+    "guard@test", "sweep@test.local", "t@e", "t@e.com", "t@example.com",
+    "t@example.invalid", "t@example.test", "t@t", "t@t.invalid", "t@t.local",
+    "t@t.t", "t@t.test", "test@example.com", "test@example.invalid",
+))
+
+def is_test_address(address):
+    """ASK-7562 (2026-12-24): the made-up addresses the shell tests commit with.
+
+    A list of folder names never catches up; the commits themselves do.
+    """
+    return address.strip().lower() in TEST_ADDRESSES
+
+
+def _real_first_commits(ctx):
+    """The first commits of our real repos, read once per run. None: one could not be read,
+    so nothing can be shown to be no copy of a real repo."""
+    if not hasattr(ctx, "real_first_commits"):
+        import glob
+        repos = set(_fleet_repos(ctx))
+        # _worktrees/, _archive/ and repos beside a project's own (consulting/x).
+        repos.update(r for r in glob.glob(os.path.join(ctx.home, "projects", "*", "*"))
+                     if os.path.isdir(os.path.join(r, ".git")))
+        found = set()
+        for repo in sorted(repos):
+            out = _git_out(repo, "rev-list", "--max-parents=0", "--all")
+            if out[1] != 0:
+                found = None
+                break
+            found.update(out[0].split())
+        ctx.real_first_commits = found
+    return ctx.real_first_commits
+
+
+def _outside(top, repo, url):
+    """Is this remote anything but a path inside `top`? repo: what a relative path starts from."""
+    if url.startswith("file://"):
+        url = url[len("file://"):]
+    elif "://" in url or ":" in url.split("/", 1)[0]:
+        return True         # a URL, or host:path
+    return not _is_inside(top, os.path.join(repo, url))
+
+
+def _is_inside(top, path):
+    return os.path.realpath(path).startswith(os.path.realpath(top) + os.sep)
+
+
+def newest_written(ctx, path):
+    """newest_mtime without the two dates that a plain `git status` changes: the index and
+    the git folder that holds it. On 2026-12-24 this janitor's own looks had made 1,692
+    finished test folders (1.6 GB) young again. A commit, a fetch or an add writes more
+    than those two, so it still counts."""
+    newest = 0.0
+    for root, dirs, files in os.walk(path, followlinks=False):
+        looked_at = {"index"} if "HEAD" in files and "index" in files else set()
+        for full in [os.path.join(root, f) for f in files if f not in looked_at] + ([] if looked_at else [root]):
+            try:
+                newest = max(newest, os.lstat(full).st_mtime)
+            except OSError:
+                return ctx.now      # cannot tell its age: young
+    return newest
+
+
+def newest_written_or_ctime(ctx, path):
+    """The later of the last write inside and the folder's own ctime.
+
+    A rename keeps the files' mtimes but moves the folder's ctime; a copy made
+    with old times has a new one. ctime cannot be set, so it is the honest
+    "put here" clock. An unreadable one reads as now: young, and kept.
+    """
+    newest = newest_written(ctx, path)
+    try:
+        return max(newest, os.lstat(path).st_ctime)
+    except OSError:
+        return ctx.now
+
+
+def codex_marketplace_work_gate(ctx, path):
+    """An update work folder belongs to the one parent its name was measured in.
+
+    ASK-7562 (2026-12-24): upgrades live in marketplaces/.staging and backups
+    beside the live marketplaces. A matching name in the other parent is not one
+    of the measured work folders, so it stays.
+    """
+    name = os.path.basename(path)
+    parent = os.path.basename(os.path.dirname(path))
+    pairs = (("marketplace-upgrade-", ".staging"),
+             ("marketplace-backup-", "marketplaces"))
+    if any(name.startswith(prefix) and parent == folder for prefix, folder in pairs):
+        return None
+    return ("skip-other-parent", "%s is not an update work folder in %s" % (name, parent))
+
+
+def test_repos_gate(ctx, path):
+    """tmp-test-repos: pass a folder whose repos are all made up.
+
+    WHY (ASK-7444, ASK-7562). On 2026-12-24 1,989 idle folders of shell tests held git, and the rules
+    beside this one keep each repo they cannot prove to be pushed. These never will be. The
+    coordinator's proof, both halves: every remote is a path inside the same folder, or there is
+    none, and no first commit in it is the first commit of a real repo of ours, so it is no clone
+    with work in it. What cannot be read keeps the folder. The age and the live census ran before.
+
+    ASK-7562 (2026-12-24): the names alone kept 596 folders (1.64 GB) whose names
+    were not in TEST_REPO_SHAPES. A known shape still passes on its names. Any
+    other name passes on the facts: every commit of every repo, author and
+    committer, has a test address. A repo with no commit passes this check only
+    when it has no remote. All the other checks still run for every folder.
+    """
+    def shut(err):
+        raise err
+
+    places = []
+    try:
+        known_shape = is_test_repo_shape(os.listdir(path))
+        for root, dirs, files in os.walk(path, followlinks=False, onerror=shut):
+            for name in files:
+                full = os.path.join(root, name)
+                if is_secret(full):
+                    return ("skip-secret", "holds %s" % full)
+            for name in (n for n in dirs + files if n.lower() == ".git"):
+                places.append((root, os.path.join(root, name)))
+            if "HEAD" in files and "objects" in dirs and "refs" in dirs:
+                if os.path.basename(root).lower() != ".git":
+                    places.append((root, root))
+        if not places:
+            if known_shape:
+                return ("skip-no-git", "holds no git; tmp-no-git decides it")
+            return ("skip-other-shape", "its names are not those of a known shell test")
+        real = _real_first_commits(ctx)
+        if real is None:
+            return ("skip-git-error", "the first commits of our own repos could not be read")
+        for repo, gitdir in places:
+            if os.path.isfile(gitdir):      # a linked worktree or a submodule
+                with open(gitdir, encoding="utf-8") as fh:
+                    gitdir = os.path.join(repo, fh.read().split("gitdir:", 1)[1].strip())
+            if os.path.islink(gitdir) or not _is_inside(path, gitdir):
+                return ("skip-git-outside", "%s belongs to a repo outside this folder" % repo)
+            linked = os.path.join(gitdir, "worktrees")
+            for name in os.listdir(linked) if os.path.isdir(linked) else []:
+                with open(os.path.join(linked, name, "gitdir"), encoding="utf-8") as fh:
+                    tree = fh.read().strip()
+                if os.path.lexists(tree) and not _is_inside(path, tree):
+                    return ("skip-git-outside", "%s has a worktree outside this folder: %s" % (repo, tree))
+            # The folder is named, so git never answers from a repo further up.
+            git = "--git-dir=" + gitdir
+            urls = _git_out(repo, git, "config", "--get-regexp", r"^remote\..*\.(push)?url$")
+            if urls[1] not in (0, 1):       # 1: there is none
+                return ("skip-git-error", "%s: git could not read the remotes" % repo)
+            for line in urls[0].splitlines():
+                if _outside(path, repo, line.split(" ", 1)[-1]):
+                    return ("skip-remote", "%s has a remote outside this folder" % repo)
+            first = _git_out(repo, git, "rev-list", "--max-parents=0", "--all", "--reflog")
+            if first[1] != 0:
+                return ("skip-git-error", "%s: git could not read the first commits" % repo)
+            if real & set(first[0].split()):
+                return ("skip-real-repo", "%s starts from the first commit of a real repo of ours" % repo)
+            if not known_shape:
+                has_remote = bool(urls[0].strip())
+                commits = _git_out(repo, git, "log", "--all", "--reflog", "--format=%ae%x09%ce")
+                if commits[1] != 0:
+                    return ("skip-git-error", "%s: git could not read the commits" % repo)
+                rows = commits[0].splitlines()
+                if not rows:
+                    if has_remote:
+                        return ("skip-other-shape", "%s has no commit but a remote" % repo)
+                    continue
+                for row in rows:
+                    addresses = row.split("\t")
+                    if len(addresses) != 2 or not all(is_test_address(a) for a in addresses):
+                        return ("skip-other-shape", "%s has a commit by %s"
+                                % (repo, row.replace("\t", " / ")))
+    except (OSError, ValueError, IndexError) as err:
+        return ("skip-unreadable", "cannot read all of it: %s" % err)
     return None
 
 
@@ -1045,6 +1330,38 @@ def holds_git_gate(ctx, path):
     """Keep a target that holds git at any depth."""
     at = git_place(path)
     return None if at is None else ("skip-git", "holds a .git or a bare repo at %s" % at)
+
+
+def no_git_gate(ctx, path):
+    """tmp-no-git: pass an empty or known-shape folder with no git and no secret.
+
+    ASK-7562 (2026-12-24): 71 of the tmp.XXXXXX folders had no git, 1.09 GB, and
+    waited 6 h under low disk and 7 days in the daily run. Nothing in them can be a
+    repo's only copy. But no commit speaks for a folder without git, so only an
+    empty folder or a measured NO_GIT_SHAPES layout passes; a document, mail, media,
+    export or unknown name stays for tmp-mktemp-shell, unchanged. What cannot be
+    read keeps the folder: a .git out of reach is not proof of no git.
+    """
+    verdict = holds_git_gate(ctx, path)
+    if verdict is not None:
+        return verdict
+    secret, shut = None, []
+    for root, dirs, files in os.walk(path, followlinks=False, onerror=shut.append):
+        for name in files:
+            full = os.path.join(root, name)
+            if is_secret(full):
+                secret = secret or full
+    if shut:
+        return ("skip-unreadable", "cannot read all of it: %s" % shut[0])
+    if secret is not None:
+        return ("skip-secret", "holds %s" % secret)
+    try:
+        names = os.listdir(path)
+    except OSError as err:
+        return ("skip-unreadable", "cannot read all of it: %s" % err)
+    if names and not is_no_git_shape(names):
+        return ("skip-other-shape", "its names are not an empty folder or a NO_GIT_SHAPES shape")
+    return None
 
 
 OPENCODE_TMP_DAYS = 1.0     # the daily run's age for an entry of T/opencode
@@ -3321,9 +3638,9 @@ def released_scratch_gate(ctx, path):
     return None
 
 
-def last_change(ctx, path):
+def last_change(ctx, path, idle_hours=SCRATCH_IDLE_HOURS):
     """The newest change under path, links not followed, or the first one found that is
-    under SCRATCH_IDLE_HOURS old: more says nothing new. The full walk of every busy
+    under idle_hours old: more says nothing new. The full walk of every busy
     folder took 31 of the first 64 minutes of a low-disk run (2026-12-23).
 
     A file counts by ctime: an mtime can be set to the year 2255. A folder counts by the
@@ -3331,7 +3648,7 @@ def last_change(ctx, path):
     def stamp(full, st):
         return (min(st.st_mtime_ns, st.st_ctime_ns) if stat.S_ISDIR(st.st_mode)
                 else _ctime_ns(ctx, full, st)) / 1e9
-    recent = ctx.now - SCRATCH_IDLE_HOURS * 3600
+    recent = ctx.now - idle_hours * 3600
     try:
         newest = stamp(path, os.lstat(path))
     except OSError:
@@ -3353,6 +3670,36 @@ def last_change(ctx, path):
     return max([newest] + _all_names_here(linked))
 
 
+
+# A run's folder is read right after the run or not at all: in three days of agents' commands
+# one read a folder for its content, 7 seconds after its run (2026-12-24).
+PYTEST_IDLE_HOURS = 1.0
+
+
+def pytest_last_change(ctx, path):
+    """last_change with this rule's own bound: with the 3 hours it stops at the first file
+    under 3 hours old, and one of 2 hours would hide one of 5 minutes."""
+    return last_change(ctx, path, PYTEST_IDLE_HOURS)
+
+
+def pytest_run_gate(ctx, path):
+    """Keep a run whose process lives, however long it has written nothing.
+
+    pytest writes its process number into the run's .lock and removes the lock at its end.
+    A killed run leaves it, and pytest then waits 3 days: 50 of 57 folders, 987 MB, had the
+    number of a dead process (2026-12-24). No lock means the run ended by itself."""
+    try:
+        with open(os.path.join(path, ".lock")) as fh:
+            pid, written = int(fh.read()), os.fstat(fh.fileno()).st_mtime
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        return ("skip-unreadable", "its lock names no process: %s" % e)
+    if _wrote_the_lock(pid, written):
+        return ("skip-live", "process %d still runs these tests" % pid)
+    return None
+
+
 RULES = [
     # 1 day, not 2: the 2026-09-10 burst was still "young" at the first live dry
     # run and the disk had 6 GB left. A mkdtemp dir a process still uses shows
@@ -3361,6 +3708,13 @@ RULES = [
     Rule("tmp-mkdtemp", ["{TMP}/T"], match=r"^tmp[a-z0-9_]{6,}$", min_age_days=1,
          floor_min_age_days=2.0 / 24, unlock=UNLOCK_NO_GIT, proven=PROVEN_IF_GIT,
          note="python tempfile.mkdtemp leak; 2026-09-10 burst: 8,776 dirs, 16.7 GB"),
+    # Before tmp-mktemp-shell, which sees the same folders and keeps every repo in them.
+    # ASK-7562 (2026-12-24): 596 folders (1.64 GB) had git but no name in
+    # TEST_REPO_SHAPES. The gate now asks the commits, not only the names.
+    Rule("tmp-test-repos", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$",
+         min_age_days=LOW_DISK_IDLE_DAYS, floor_min_age_days=SCRATCH_IDLE_HOURS / 24,
+         gate=test_repos_gate, unlock=True, clock=newest_written_or_ctime,
+         note="ASK-7444/ASK-7562: made-up repos of shell tests; known shape or test-address commits"),
     Rule("tmp-pymp", ["{TMP}/T"], match=r"^pymp-", min_age_days=1,
          note="multiprocessing temp dirs left by killed workers"),
     # ASK-7790: a day in the daily run. It was a day under low disk too, because a
@@ -3396,10 +3750,11 @@ RULES = [
     Rule("systmp-opencode", ["{SYSTMP}/opencode"], kind="dir", min_age_days=OPENCODE_TMP_DAYS,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=new_copy_gate, proven=True,
          note="ASK-7562: idle folders of builds; proof saves what no remote holds"),
+    # clock: three run folders, 480 MB, held test files dated years ahead and stayed "young".
     Rule("systmp-pytest", ["{SYSTMP}/pytest-of-*", "{TMP}/T/pytest-of-*",
                            "{TMP}/T/pytest-of-gate-*/pytest-of-*"], kind="dir",
-         match=r"^pytest-[0-9]+$", min_age_days=1,
-         floor_min_age_days=LOW_DISK_IDLE_DAYS, proven=True,
+         match=r"^pytest-[0-9]+$", min_age_days=PYTEST_IDLE_HOURS / 24,
+         clock=pytest_last_change, gate=pytest_run_gate, proven=True,
          note="ASK-7790: idle pytest runs under /private/tmp and the user temp folder"),
     # clock: with newest_mtime one file dated in the future made a folder "young" for good.
     Rule("scratch-released", ["{CLAUDETMP}/*/*/scratchpad"], min_age_days=0,
@@ -3414,6 +3769,14 @@ RULES = [
     # script's review_scratch_cleanup). Hand-made dirs (sana*, pr334*) do not match.
     Rule("review-scratch-runs", ["{HOME}/.config/kipi/review-scratch"], match=r"^(run|ctx)\.[A-Za-z0-9]+$",
          min_age_days=1, unlock=True, note="ASK-4234: orphaned review run and PR-context dirs"),
+    # ASK-7562 (2026-12-24): no git at any depth means no commit to lose, and a
+    # secret file still keeps it. 6 h daily, 3 h under low disk. Only an empty
+    # folder or a measured NO_GIT_SHAPES layout passes; no commit speaks for the
+    # rest, so they stay for tmp-mktemp-shell, unchanged.
+    Rule("tmp-no-git", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$",
+         min_age_days=LOW_DISK_IDLE_DAYS, floor_min_age_days=SCRATCH_IDLE_HOURS / 24,
+         gate=no_git_gate, clock=newest_written_or_ctime,
+         note="ASK-7562: empty or a NO_GIT_SHAPES tmp.X with no git or secret; 6 h daily, 3 h under low disk"),
     # ASK-5443: gate + wt_child. The gate keeps a parked checkout git cannot vouch for;
     # wt_child prunes the .git/worktrees entry of a clean wt/ it does delete.
     Rule("tmp-mktemp-shell", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$", min_age_days=7,
@@ -3449,6 +3812,17 @@ RULES = [
     Rule("projects-wt", ["{HOME}/projects/_wt"], min_age_days=21, git_gate=True, ignored_dirty=True),
     Rule("sana-work", ["{HOME}/.cache/sana-work"], min_age_days=14, git_gate=True, ignored_dirty=True),
     Rule("codex-sessions", ["{HOME}/.codex/sessions"], kind="file", recursive=True, min_age_days=30),
+    # ASK-7562 (measured 2026-12-24 4:42 PM): Codex marketplace updates left 66
+    # .staging/marketplace-upgrade-XXXXXX folders (1.86 GB, up to 206 h old) and 10
+    # marketplace-backup-XXXXXX folders (0.85 GB); 70 folders, 2.16 GB, were over 6 h.
+    # Only these names directly in these two parents. The live marketplaces, locks,
+    # plugins and auth/config files keep their names and their place.
+    Rule("codex-marketplace-work",
+         ["{HOME}/.codex/.tmp/marketplaces/.staging", "{HOME}/.codex/.tmp/marketplaces"],
+         kind="dir", match=r"^(?:marketplace-upgrade|marketplace-backup)-[A-Za-z0-9]{6}$",
+         min_age_days=6.0 / 24, floor_min_age_days=3.0 / 24,
+         clock=newest_written_or_ctime, open_files_gate=True, gate=codex_marketplace_work_gate,
+         note="ASK-7562: Codex update work folders; 6 h daily, 3 h under low disk"),
     # Age 0 (ASK-4228): the 7-day gate kept 1.5 GB of downloads the founder then
     # deleted by hand at 100% disk. An app re-downloads its update; a cache an
     # updater has open is still caught by the live gate.
@@ -3560,6 +3934,7 @@ class Proof(object):
         self.held_ids = None
         self.salvage_store = salvage_store
         self.kept_git = []
+        self.kept_documents = []
         self.unsaved = []
         self.store_down = None      # why no save can be written in this run
         self.store_waiting = 0
@@ -3835,6 +4210,29 @@ def _pid_alive(pid):
     return True
 
 
+def _wrote_the_lock(pid, written):
+    """True when pid lives and can be the process that wrote a lock at `written`.
+
+    A number alone kept a killed run for good (PR 1713 review): a dead child that nobody
+    collected still has one, and a later process can get it again. What ps cannot tell
+    counts as living."""
+    if not _pid_alive(pid):
+        return False
+    try:
+        # In UTC: local time has one hour a year twice, and an hour of slack for it let a
+        # number that was reused within that hour keep the run (PR 1713 review).
+        r = subprocess.run(["ps", "-p", str(pid), "-o", "stat=", "-o", "lstart="],
+                           capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, LC_ALL="C", LANG="C", TZ="UTC"))
+        state, _, born = r.stdout.strip().partition(" ")
+        if state.startswith("Z"):
+            return False
+        # ps counts whole seconds, and Linux derives them from the boot time.
+        return calendar.timegm(time.strptime(born.strip(), "%a %b %d %H:%M:%S %Y")) <= written + 2
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return True
+
+
 def load_config(home):
     """disk-janitor.json. Missing or broken means every switch is off."""
     path = os.path.join(_kipi_dir(home), "disk-janitor.json")
@@ -3929,7 +4327,9 @@ def git_state(path, ignored=False):
     # lexists, finding 2: a dangling .git symlink is not "no repo"; git then errors.
     if not os.path.lexists(os.path.join(path, ".git")):
         return "not-a-repo"
-    cmd = ["git", "-C", path, "status", "--porcelain", "--untracked-files=normal"]
+    # Without the option git writes the index back, and .git gets a new date. Each run then made
+    # every folder it had only looked at young again: 2,532 of 2,937 on 2026-12-24 (ASK-7444).
+    cmd = ["git", "--no-optional-locks", "-C", path, "status", "--porcelain", "--untracked-files=normal"]
     if ignored:
         cmd.append("--ignored=matching")
     try:
@@ -3971,14 +4371,30 @@ def parent_repo_of_worktree(path):
     return gitdir[:idx]
 
 
-def has_open_files(path):
+def open_files_problem(path):
+    """Why this folder must stay, or None when lsof clearly finds it free.
+
+    lsof +D exits 0 when it finds a holder and 1 when it finds none. Either is
+    an answer only with empty stderr. Any other exit, a warning, or a timeout
+    cannot prove the folder free, so it stays. No -w: it hides "can't opendir", and a
+    folder lsof could not look into read as free (PR 1745 review). On this Mac lsof said
+    nothing on stderr for eight real folders, so plain warnings hold nothing for good.
+    """
     if os.environ.get("JANITOR_NO_OPENFILES") == "1":
-        return False
+        return None
     try:
         r = subprocess.run(["lsof", "+D", path], capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired):
-        return True   # cannot tell -> treat as live
-    return bool(r.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return "lsof +D could not answer: %s" % err
+    if r.returncode not in (0, 1) or r.stderr.strip():
+        return "lsof +D could not answer (exit %d): %s" % (
+            r.returncode, r.stderr.strip() or "no error text")
+    return "open files" if r.stdout.strip() else None
+
+
+def has_open_files(path):
+    """True when the folder is open, or lsof cannot clearly say it is free."""
+    return open_files_problem(path) is not None
 
 
 # ----------------------------------------------------------------------------
@@ -4070,21 +4486,28 @@ def consider(ctx, rule, parent, path):
             ctx.bump(rule.name, "skip-unreadable")
             ctx.log(rule.name, path, "skip", reason="target is not readable; the git gate cannot see inside")
             return "skip"
-    if rule.open_files_gate and has_open_files(path):
-        ctx.bump(rule.name, "skip-open-files")
-        ctx.log(rule.name, path, "skip", reason="open files")
-        return "skip"
+    if rule.open_files_gate:
+        problem = open_files_problem(path)
+        if problem is not None:
+            ctx.bump(rule.name, "skip-open-files")
+            ctx.log(rule.name, path, "skip", reason=problem)
+            return "skip"
     for gate in (rule.gate, rule.floor_gate if ctx.trigger == "floor" else None):
         verdict = gate(ctx, path) if gate is not None else None
         if verdict is not None:
+            if verdict[0] == "skip-documents":
+                ctx.kept_documents.append("%s: %s" % (path, verdict[1]))
             ctx.bump(rule.name, verdict[0])
             ctx.log(rule.name, path, "skip", reason=verdict[1])
             return "skip"
     if is_dir and rule.unlock == UNLOCK_NO_GIT:
-        verdict = unlock_unless_git(ctx, path, min_age)
+        after_open = no_git_documents_gate if rule.gate is mktemp_shell_gate else None
+        verdict = unlock_unless_git(ctx, path, min_age, after_open=after_open)
         if verdict is not None:
             if verdict[0] == "skip-git":
                 ctx.kept_git.append("%s: %s" % (path, verdict[1]))
+            if verdict[0] == "skip-documents":
+                ctx.kept_documents.append("%s: %s" % (path, verdict[1]))
             ctx.bump(rule.name, verdict[0])
             ctx.log(rule.name, path, "skip", reason=verdict[1])
             return "skip"
@@ -4517,11 +4940,11 @@ def compress_audit(ctx):
 # event rows went, because the chat is read from `message` and `part`. That proof
 # only covers a store with no sync, so each guard below refuses the cases it does
 # not cover. A refusal is a logged skip, never a janitor error: a busy or odd db
-# must not turn the 04:30 run red. Only `event` rows are ever deleted.
+# must not turn a scheduled run red. Only `event` rows are ever deleted.
 
 OPENCODE_EVENTS = "opencode-events"
 OPENCODE_IDLE_HOURS = 6.0
-# VACUUM rewrites the whole file (it needs the db's size again in free disk), and
+# VACUUM rewrites the whole file (it writes the used size twice), and
 # SQLite reuses free pages for new events anyway. Under 1 GB of freelist the
 # rewrite costs more than it returns; the first trim freed ~2.9 GB, a day of
 # fleet runs frees far less, so the rewrite happens when a backlog is real.
@@ -4542,6 +4965,37 @@ def _opencode_db_open(ctx, db):
         return None
     real = os.path.realpath(db)
     return any(_path_key(p) in ctx.live_set for p in (real, real + "-wal", real + "-shm"))
+
+
+def _give_back_in_steps(con, page, pages=1000):
+    """Return the db's empty pages to the disk, 1000 at a time, with a checkpoint after each.
+
+    Works while a builder has the db open. It stops when a checkpoint is refused (a reader holds
+    the WAL, which would then grow by each step) or when another writer is busy. The checkpoint is
+    asked BEFORE the first step too: without that each run, one every 5 minutes on a full disk,
+    added a step to a held WAL and gave nothing back (PR 1728, first read)."""
+    start = left = con.execute("PRAGMA freelist_count").fetchone()[0]
+    why = ""
+
+    def held():
+        return con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+
+    while left:
+        try:
+            if left == start and held():
+                why = "; stopped, a reader holds the WAL"
+                break
+            con.execute("PRAGMA incremental_vacuum(%d)" % pages).fetchall()
+            busy = held()
+        except sqlite3.OperationalError as e:
+            why = "; stopped, %s" % e
+            break
+        now = con.execute("PRAGMA freelist_count").fetchone()[0]
+        if busy or now >= left:
+            left, why = now, "; stopped, %s" % ("a reader holds the WAL" if busy else "no page came back")
+            break
+        left = now
+    return "gave back %.2f GB in steps%s" % ((start - left) * page / GB, why)
 
 
 def opencode_event_trim(ctx):
@@ -4603,17 +5057,29 @@ def opencode_event_trim(ctx):
         # A dry run deletes nothing, so it reports the freelist as it is now.
         freelist = con.execute("PRAGMA freelist_count").fetchone()[0] * page
         held = _opencode_db_open(ctx, db)
-        if freelist < vac_min:
+        # Not the file's length: rows a killed builder left in the WAL are not in it yet.
+        used = con.execute("PRAGMA page_count").fetchone()[0] * page - freelist
+        stop = floor_gb()
+        steps = con.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
+        if steps and freelist >= vac_min / 10:
+            vac = _give_back_in_steps(con, page) if ctx.mode == "apply" else (
+                "would give back %.2f GB in steps" % (freelist / GB))
+        elif freelist < vac_min:
             vac = "no vacuum (freelist %.2f GB < %.2f GB)" % (freelist / GB, vac_min / GB)
         elif held is None:
             vac = "no vacuum (lsof census failed; cannot tell if opencode has the db open)"
         elif held:
             vac = "no vacuum (an opencode process has the db open)"
-        elif free_gb(os.path.dirname(db)) * GB < size0:
-            vac = "no vacuum (free disk under the db size %.2f GB)" % (size0 / GB)
+        elif free_gb(os.path.dirname(db)) - 2 * used / GB < stop:
+            # The rewrite goes to a temp file and then through the WAL (measured, ASK-7562).
+            # The old check asked for the db's size once and left nothing for the fleet's stop:
+            # on 2026-12-24 it would have run at 6 GB free and written 4.6 GB.
+            vac = "no vacuum (it writes %.2f GB and must leave %g GB free)" % (2 * used / GB, stop)
         elif ctx.mode != "apply":
             vac = "would vacuum (freelist %.2f GB)" % (freelist / GB)
         else:
+            # From here on the empty pages go back in steps, and no full rewrite is needed again.
+            con.execute("PRAGMA auto_vacuum=INCREMENTAL")
             con.execute("VACUUM")
             con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             vac = "vacuumed"
@@ -4649,7 +5115,7 @@ def free_gb(path):
 
 
 def take_lock(home):
-    """ONE WRITER. The floor job (every 5 min) and the 04:30 job can start
+    """ONE WRITER. The floor job (every 5 min) and the full cleanup job can start
     together; two rmtree walks over one tree turn every second delete into an
     error and an alert. The kernel drops an flock when its holder dies, so a
     killed run never wedges the next one. Returns the open handle, or None."""
@@ -4960,6 +5426,7 @@ def run_janitor(mode, rules, args, trigger="run"):
     summary = {"run": ctx.run_id, "mode": ctx.mode, "trigger": ctx.trigger,
                "free_gb_before": round(before, 2),
                "free_gb_after": round(after, 2), "targets": n_delete, "kept_git": ctx.kept_git,
+               "kept_documents": ctx.kept_documents,
                "unsaved": ctx.unsaved, "save_store_mb": store_mb, "save_store_down": ctx.store_down,
                "save_store_waiting": ctx.store_waiting, "bytes": total_bytes, "errors": ctx.errors,
                "rules": ctx.counts,
@@ -4980,6 +5447,8 @@ def run_janitor(mode, rules, args, trigger="run"):
         tail += "; %d delete errors" % ctx.errors
     if ctx.kept_git:
         tail += _summary_kept(ctx, "kept for git", ctx.kept_git)
+    if ctx.kept_documents:
+        tail += _summary_kept(ctx, "kept for documents", ctx.kept_documents)
     if ctx.store_down:
         tail += "; the save store cannot be written, so %d folders wait for a run that can: %s" % (
             ctx.store_waiting, ctx.store_down)
