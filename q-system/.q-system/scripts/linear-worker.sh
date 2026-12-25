@@ -669,25 +669,50 @@ for _s in "${RUNNER_DISPATCH_CLEARED[@]}" .codex-blocked-capability .linear-clai
   RUNNER_SENTINEL_EXCLUDES+=(":(exclude)$_s*")
 done
 unset _s
-# stage_runner_edits <tree>: the index holds every edit of the run and no sentinel.
+# A raw transcript line has an owner only inside one of these frames. Do not
+# unconditionally write a leading newline: after a normally terminated line that
+# would add blank raw output. Do add one after an unterminated line so the marker
+# itself always starts at column 0.
+frame_log() {
+  local event="$1" issue="$2"
+  if [ -s "$LOG" ] && [ -n "$(tail -c 1 "$LOG" 2>/dev/null)" ]; then
+    printf '\n' >>"$LOG"
+  fi
+  printf '%s run-output-%s %s\n' "$(TS)" "$event" "$issue" >>"$LOG"
+}
+
+# log_framed_output <issue> <cmd...>: frame both stdout and stderr redirected by
+# the caller, always close the frame, and preserve the command's exit status.
+# Redirections on this function do not capture frame markers: frame_log writes
+# those directly to LOG, so command substitution still captures only stdout.
+log_framed_output() {
+  local issue="$1" rc=0
+  shift
+  frame_log start "$issue"
+  "$@" || rc=$?
+  frame_log end "$issue"
+  return "$rc"
+}
+
+# stage_runner_edits <tree> <issue>: the index holds every edit of the run and no sentinel.
 stage_runner_edits() {
-  local tree="$1"
+  local tree="$1" issue="$2"
   # Stage everything, then unstage the sentinels (ASK-7425). An exclude pathspec
   # that names a gitignored file (.linear-claims.json) makes `git add` exit 1, so
   # on ASK-7417 Ergo's tested edits were left uncommitted. A plain add never
   # stages an ignored file, and the reset takes back any unignored sentinel.
   # --sparse (ASK-7414, PR #1280): a sparse tree holding a file outside the cone
   # also makes a bare add exit 1; the real index keeps its skip-worktree bits.
-  git -C "$tree" add -A --sparse -- . >>"$LOG" 2>&1 || return 1
+  log_framed_output "$issue" git -C "$tree" add -A --sparse -- . >>"$LOG" 2>&1 || return 1
   local staged_sentinels
   staged_sentinels="$(git -C "$tree" diff --cached --name-only -- "${RUNNER_SENTINEL_EXCLUDES[@]/#:(exclude)/}" 2>/dev/null)"
-  [ -z "$staged_sentinels" ] || printf '%s\n' "$staged_sentinels" | while IFS= read -r f; do git -C "$tree" reset -q -- "$f" >>"$LOG" 2>&1; done
+  [ -z "$staged_sentinels" ] || printf '%s\n' "$staged_sentinels" | while IFS= read -r f; do log_framed_output "$issue" git -C "$tree" reset -q -- "$f" >>"$LOG" 2>&1; done
   return 0
 }
 commit_runner_edits() {
   local tree="$1" issue="$2" subject="$3"
   [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 1
-  stage_runner_edits "$tree" || { say "WARN: $issue: git add failed in $tree; edits left uncommitted"; return 1; }
+  stage_runner_edits "$tree" "$issue" || { say "WARN: $issue: git add failed in $tree; edits left uncommitted"; return 1; }
   [ -n "$(git -C "$tree" diff --cached --name-only 2>/dev/null)" ] || return 1
   # Captured, then logged: the refusing check's name is the reason converge
   # reports and routes (ASK-7748). Ten refusals on 2026-12-21 reached the ledger
@@ -698,9 +723,7 @@ commit_runner_edits() {
     # A commit hook's output is this worker's raw text too. Frame it like a
     # runner transcript so a concurrent worker's open frame cannot claim it
     # as its own stderr (ASK-7979).
-    printf '\n%s run-output-start %s\n' "$(TS)" "$issue" >>"$LOG"
-    printf '%s\n' "$commit_out" >>"$LOG"
-    printf '\n%s run-output-end %s\n' "$(TS)" "$issue" >>"$LOG"
+    log_framed_output "$issue" printf '%s\n' "$commit_out" >>"$LOG"
   fi
   if [ "$commit_rc" -eq 0 ]; then
     say "$issue: the worker committed the runner's edits: $subject"
@@ -711,7 +734,7 @@ commit_runner_edits() {
   COMMIT_REFUSED_OUT="$commit_out"
   # Unstage, so the reused tree's index does not carry a half-made commit into
   # the next run (PR #912 review round 2). The edits stay in the working tree.
-  git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
+  log_framed_output "$issue" git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
   say "WARN: $issue: the commit of the runner's edits was refused ($COMMIT_REFUSED_WHY; see $LOG); uncommitted edits await closeout in $tree"
   return 2
 }
@@ -735,18 +758,18 @@ clear_refused_edits() {
   [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 0
   ref="refs/kipi/refused/$issue/$(date -u +%Y%m%dT%H%M%SZ)"
   msg="$issue: edits of a refused commit ($reason), built on $(git -C "$tree" rev-parse HEAD 2>/dev/null)"
-  if stage_runner_edits "$tree" \
-     && snap="$(git -C "$tree" write-tree 2>>"$LOG")" \
-     && snap="$(git -C "$tree" commit-tree "$snap" -m "$msg" 2>>"$LOG")" \
-     && git -C "$tree" update-ref "$ref" "$snap" >>"$LOG" 2>&1; then
+  if stage_runner_edits "$tree" "$issue" \
+     && snap="$(log_framed_output "$issue" git -C "$tree" write-tree 2>>"$LOG")" \
+     && snap="$(log_framed_output "$issue" git -C "$tree" commit-tree "$snap" -m "$msg" 2>>"$LOG")" \
+     && log_framed_output "$issue" git -C "$tree" update-ref "$ref" "$snap" >>"$LOG" 2>&1; then
     REFUSED_EDITS_REF="$ref"
-    if git -C "$tree" read-tree --reset -u HEAD >>"$LOG" 2>&1; then
+    if log_framed_output "$issue" git -C "$tree" read-tree --reset -u HEAD >>"$LOG" 2>&1; then
       say "$issue: $REFUSED_FINAL_MARK: $reason; uncommitted edits kept on $ref, tree is clean"
       emit_private_refusal "$(printf '%s %s: %s: %s; uncommitted edits kept on %s, tree is clean' "$(TS)" "$issue" "$REFUSED_FINAL_MARK" "$reason" "$ref")"
       return 0
     fi
   fi
-  git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
+  log_framed_output "$issue" git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
   say "WARN: $issue: $REFUSED_FINAL_MARK: $reason; could not keep the uncommitted edits on a ref, edits left in $tree"
   emit_edit_left_result "$issue" "$reason" "$tree"
   return 1
@@ -839,10 +862,8 @@ second_seat_run() {
     # The frame names the owner of this transcript in the shared log.
     # A second runner runs after this worker's run-duration marker, so an
     # active-run window cannot attribute its output (ASK-7979).
-    printf '\n%s run-output-start %s\n' "$(TS)" "$ISSUE" >>"$LOG"
-    run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $cmd \"\$1\" \${2:+--settings \"\$2\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$run_prompt" "$settings"
+    log_framed_output "$ISSUE" run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $cmd \"\$1\" \${2:+--settings \"\$2\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$run_prompt" "$settings"
     rc=$?
-    printf '\n%s run-output-end %s\n' "$(TS)" "$ISSUE" >>"$LOG"
     if [ "${link#bedrock:}" != "$link" ]; then
       # fleet-run.sh names the link when the build fell, so a Kimi build is not
       # committed under Ergo's name. This must be set before commit_runner_edits.
@@ -3213,9 +3234,9 @@ review_unreviewed_pr() {
   say "$issue: PR #$pr has no recorded review verdict; the worker starts the review now (the reviewer holds its own round cap)"
   local tree="${TREE:-}"
   if [ -n "$tree" ] && [ -d "$tree" ]; then
-    KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude --repo "$tree" >>"$LOG" 2>&1 || rc=$?
+    log_framed_output "$issue" env KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude --repo "$tree" >>"$LOG" 2>&1 || rc=$?
   else
-    KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude >>"$LOG" 2>&1 || rc=$?
+    log_framed_output "$issue" env KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude >>"$LOG" 2>&1 || rc=$?
   fi
   if [ "$rc" = "14" ]; then
     # A REFUSAL IS NOT A DEAD REVIEW (ASK-3829). It has its own record and its
@@ -4875,10 +4896,8 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
     # The frame names the owner of this transcript in the shared log.
     # A second runner runs after this worker's run-duration marker, so an
     # active-run window cannot attribute its output (ASK-7979).
-    printf '\n%s run-output-start %s\n' "$(TS)" "$ISSUE" >>"$LOG"
-    run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' $FLEET_CLAUDE -p \"\$1\" \${4:+--session-id \"\$4\"} \${3:+--model \"\$3\"} \${2:+--settings \"\$2\"} \${5:+--strict-mcp-config --mcp-config \"\$5\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT" "$(lean_settings_now)" "$WORK_MODEL" "$RUN_SID" "$(lean_mcp_config_now)"
+    log_framed_output "$ISSUE" run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' $FLEET_CLAUDE -p \"\$1\" \${4:+--session-id \"\$4\"} \${3:+--model \"\$3\"} \${2:+--settings \"\$2\"} \${5:+--strict-mcp-config --mcp-config \"\$5\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT" "$(lean_settings_now)" "$WORK_MODEL" "$RUN_SID" "$(lean_mcp_config_now)"
     local prc=$?
-    printf '\n%s run-output-end %s\n' "$(TS)" "$ISSUE" >>"$LOG"
     RUN_TOKENS_SID="$RUN_SID"
     record_startup "$RUN_SID" "$ISSUE"
     return $prc
@@ -4904,10 +4923,8 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
       # The frame names the owner of this transcript in the shared log.
       # A second runner runs after this worker's run-duration marker, so an
       # active-run window cannot attribute its output (ASK-7979).
-      printf '\n%s run-output-start %s\n' "$(TS)" "$ISSUE" >>"$LOG"
-      run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)" "$WORK_MODEL"
+      log_framed_output "$ISSUE" run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)" "$WORK_MODEL"
       local brc=$? commit_rc=0 built="Ergo"
-      printf '\n%s run-output-end %s\n' "$(TS)" "$ISSUE" >>"$LOG"
       # fleet-run.sh names the link when the build fell (its first line), so a Kimi
       # build is not recorded in git as Ergo's.
       grep -m1 '^fleet-run: built on ' "$RUN_OUT_FILE" 2>/dev/null | grep -q kimi && built="Kimi"
@@ -4929,12 +4946,10 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
         # The frame names the owner of this transcript in the shared log.
         # A second runner runs after this worker's run-duration marker, so an
         # active-run window cannot attribute its output (ASK-7979).
-        printf '\n%s run-output-start %s\n' "$(TS)" "$ISSUE" >>"$LOG"
-        run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)
+        log_framed_output "$ISSUE" run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)
 
 $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
         brc=$?
-        printf '\n%s run-output-end %s\n' "$(TS)" "$ISSUE" >>"$LOG"
         built="Ergo"; grep -m1 '^fleet-run: built on ' "$RUN_OUT_FILE" 2>/dev/null | grep -q kimi && built="Kimi"
         COMMIT_REFUSED_WHY=""
         if [ "${RUN_TIMED_OUT:-0}" != "1" ] && [ "$brc" != "75" ]; then
@@ -5680,7 +5695,7 @@ print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
     if [ -n "$DISPUTED" ]; then
       say "$ISSUE: no review started this run: at the cap it would be refused, and the dispute waits on cap-ladder.py"; REVIEW_RC=0
     else
-      KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$PR_NUM" --issue "$ISSUE" --post --engine claude --repo "$TREE" >>"$LOG" 2>&1
+      log_framed_output "$ISSUE" env KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$PR_NUM" --issue "$ISSUE" --post --engine claude --repo "$TREE" >>"$LOG" 2>&1
       REVIEW_RC=$?
     fi
     if [ "$REVIEW_RC" = "14" ]; then

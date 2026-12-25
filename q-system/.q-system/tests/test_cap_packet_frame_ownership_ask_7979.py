@@ -9,6 +9,8 @@ write without a frame.
 import importlib.util
 import json
 import os
+import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -156,8 +158,75 @@ def test_commit_runner_output_is_framed_in_the_worker_log():
         if "printf '%s\\n' \"$commit_out\" >>\"$LOG\"" in line
     ]
     assert writes, "commit_runner_edits no longer logs commit output"
+    assert len(writes) == 1
     for i in writes:
-        before = "\n".join(lines[max(0, i - 5):i])
-        after = "\n".join(lines[i + 1:i + 5])
-        assert "run-output-start %s" in before
-        assert "run-output-end %s" in after
+        assert 'log_framed_output "$issue" printf' in lines[i]
+
+
+def test_reviewer_transcripts_are_framed_in_the_worker_log():
+    """Reviewer output is raw shared-log text and needs an issue frame too."""
+    lines = WORKER.read_text().splitlines()
+    calls = [
+        line for line in lines
+        if "$REVIEWER_CMD" in line and "--post" in line
+    ]
+    assert len(calls) == 3, "expected both reviewer call sites and the tree fallback"
+    for call in calls:
+        assert "log_framed_output" in call
+        assert '>>"$LOG" 2>&1' in call
+
+
+def test_commit_path_git_plumbing_is_not_written_raw():
+    """Git diagnostics between a runner and its run-duration need a frame."""
+    text = WORKER.read_text()
+    commit_path = text.split("stage_runner_edits() {", 1)[1].split(
+        "tree_fingerprint() {", 1)[0]
+    raw_git = [
+        line for line in commit_path.splitlines()
+        if "git " in line and ('>>"$LOG"' in line or '2>>"$LOG"' in line)
+    ]
+    assert raw_git, "the commit path no longer logs git plumbing"
+    for line in raw_git:
+        assert 'log_framed_output "$issue" git ' in line, line
+    assert commit_path.count('stage_runner_edits "$tree" "$issue"') == 2
+    assert 'log_framed_output "$issue" printf' in commit_path
+
+
+def test_frame_markers_do_not_add_a_blank_raw_line(tmp_path):
+    """A marker starts at column 0, with a newline only when the log needs it."""
+    text = WORKER.read_text()
+    helpers = []
+    for name in ("frame_log", "log_framed_output"):
+        match = re.search(rf"^{name}\(\) \{{.*?^\}}", text, re.M | re.S)
+        assert match, f"{name} is not defined"
+        helpers.append(match.group(0))
+    log = tmp_path / "worker.log"
+    log.write_text("already terminated\n")
+    script = """TS() { printf '%s' '2026-12-24T06:25:50Z'; }
+LOG="$1"
+__HELPERS__
+frame_log start ASK-7979
+printf 'unterminated' >>"$LOG"
+frame_log end ASK-7979
+log_framed_output ASK-7979 bash -c 'printf framed; exit 7' >>"$LOG" 2>&1
+rc=$?
+captured="$(log_framed_output ASK-7979 printf 'tree-hash' 2>>"$LOG")"
+printf 'rc=%s captured=%s\n' "$rc" "$captured"
+""".replace("__HELPERS__", "\n\n".join(helpers))
+    run = subprocess.run(
+        ["bash", "-c", script, "_", str(log)],
+        text=True, capture_output=True, check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout == "rc=7 captured=tree-hash\n"
+    assert log.read_text() == (
+        "already terminated\n"
+        "2026-12-24T06:25:50Z run-output-start ASK-7979\n"
+        "unterminated\n"
+        "2026-12-24T06:25:50Z run-output-end ASK-7979\n"
+        "2026-12-24T06:25:50Z run-output-start ASK-7979\n"
+        "framed\n"
+        "2026-12-24T06:25:50Z run-output-end ASK-7979\n"
+        "2026-12-24T06:25:50Z run-output-start ASK-7979\n"
+        "2026-12-24T06:25:50Z run-output-end ASK-7979\n"
+    )
