@@ -118,15 +118,15 @@ STUB="$WORK/stub"; mkdir -p "$STUB"
 STOP_REASON="$(cat "$SCRIPT_DIR/fixtures/no-pr-reason/stop-and-report.txt")"
 cat > "$STUB/claude" <<SH
 #!/usr/bin/env bash
-if printf '%s' "\$*" | grep -q 'ASK-920'; then
+if grep -q 'ASK-920' <<<"\$*"; then
   printf '%s' 'lin_api_PRIVATE_DO_NOT_PUBLISH' > "$WORK/private-linear-token"
   ln -s "$WORK/private-linear-token" .sana-stop-report
 fi
-if printf '%s' "\$*" | grep -q 'ASK-921'; then
+if grep -q 'ASK-921' <<<"\$*"; then
   printf '%s\n' "$STOP_REASON"
   printf '%s' "$STOP_REASON" > .sana-stop-report
 fi
-if printf '%s' "\$*" | grep -q 'ASK-922'; then
+if grep -q 'ASK-922' <<<"\$*"; then
   printf '%s\n' "$STOP_REASON"
   printf '%s' "$STOP_REASON" > .sana-stop-report
 fi
@@ -213,7 +213,7 @@ if grep -q 'ignored, it is a symlink' <<<"$OUT1"; then
 else
   bad "the worker says the symlinked sentinel was ignored" "Output: $(tr '\n' '|' <<<"$OUT1" | cut -c1-700)"
 fi
-TREE1="$STATE1/worktrees/ask-920"
+TREE1="$STATE1/worktrees/$(printf '%s' 'ASK-920' | tr 'A-Z' 'a-z')"
 if [ -d "$TREE1" ] && [ ! -L "$TREE1/.sana-stop-report" ] && [ ! -e "$TREE1/.sana-stop-report" ]; then
   ok "the symlinked sentinel is consumed from the state worktree"
 else

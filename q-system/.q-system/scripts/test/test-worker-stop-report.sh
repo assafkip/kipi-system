@@ -116,15 +116,15 @@ STUB="$WORK/stub"; mkdir -p "$STUB"
 STOP_REASON="$(cat "$SCRIPT_DIR/fixtures/no-pr-reason/stop-and-report.txt")"
 cat > "$STUB/claude" <<SH
 #!/usr/bin/env bash
-if printf '%s' "\$*" | grep -q 'ASK-820'; then
+if grep -q 'ASK-820' <<<"\$*"; then
   printf '%s' "\$*" > "$WORK/prompt-820.txt"
   printf '%s\n' "$STOP_REASON"
   printf '%s' "$STOP_REASON" > .sana-stop-report
 fi
-if printf '%s' "\$*" | grep -q 'ASK-821'; then
+if grep -q 'ASK-821' <<<"\$*"; then
   printf '   ' > .sana-stop-report
 fi
-if printf '%s' "\$*" | grep -q 'ASK-822'; then
+if grep -q 'ASK-822' <<<"\$*"; then
   printf '%s' 'the builder failed after writing a stop file; this exit is a failure, not a stop' > .sana-stop-report
   exit 7
 fi
