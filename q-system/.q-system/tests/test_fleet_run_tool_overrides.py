@@ -58,6 +58,28 @@ class ToolOverrides(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return (self.tmp / "config").read_text()
 
+    def test_a_build_does_not_wait_for_an_open_stdin(self):
+        stub = self.tmp / "opencode-reads"
+        stub.write_text("#!/usr/bin/env bash\ncat > /dev/null\necho built\n")   # as opencode run does
+        stub.chmod(0o755)
+        env = dict(os.environ, HOME=str(self.tmp), KIPI_STATE_DIR=str(self.tmp / "state"),
+                   KIPI_OPENCODE_BIN=str(stub), KIPI_BEDROCK_PROBE="true", TMPDIR=str(self.tmp))
+        env.pop("KIPI_ROUTE_SEAT", None)
+        r, w = os.pipe()   # the write end stays open: a caller that never says "end"
+        p = subprocess.Popen(["bash", str(SCRIPT), "build", "--model", ERGO, "--dir", str(self.tmp), "--", "x"],
+                             env=env, start_new_session=True, stdin=r, stdout=subprocess.PIPE, text=True)
+        try:
+            out, _ = p.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            self.fail("the build waits for input")
+        finally:
+            os.close(r)
+            os.close(w)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("built", out)
+
     def killed_build(self, sig):
         """The worker's kill: a signal to the whole group. Returns the build's temp folder."""
         (self.tmp / "hang").touch()

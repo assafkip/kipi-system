@@ -180,17 +180,6 @@
       "exit": {"kind": "worked", "by": "q-system/.q-system/scripts/linear-worker.sh"}
     },
     {
-      "id": "cap-ladder",
-      "admission": "work",
-      "what": "A capped PR's ticket split into its next part.",
-      "signature": "by cap-ladder|\\(split after cap\\)",
-      "create_paths": ["q-system/.q-system/scripts/cap-ladder.py"],
-      "gate": "static",
-      "consumer": "q-system/.q-system/scripts/linear-worker.sh",
-      "action": "builds the next part of the capped PR and merges it",
-      "exit": {"kind": "worked", "by": "q-system/.q-system/scripts/linear-worker.sh"}
-    },
-    {
       "id": "spillover",
       "admission": "work",
       "what": "Review findings from the spillover ledgers, filed by spillover-linear-check.py through the alert path.",

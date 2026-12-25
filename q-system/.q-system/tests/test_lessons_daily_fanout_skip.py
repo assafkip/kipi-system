@@ -49,7 +49,7 @@ def skel(tmp_path):
 def _row(sha, **over):
     row = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
            "mode": "real", "skeleton_sha": sha, "updated": 14, "failed": 0,
-           "skipped": 0, "only": "", "failed_names": [], "gate_failed": []}
+           "skipped": 0, "only": "", "failed_names": [], "gate_failed": [], "outcome": 0}
     row.update(over)
     return row
 
@@ -102,6 +102,8 @@ BEHIND = {
     "capability gate red": dict(gate_failed=["inst-a"]),
     "row predates the gate_failed field": dict(gate_failed=None),
     "one instance skipped": dict(skipped=1),
+    "the run was partial, with nothing failed or skipped": dict(outcome=3),
+    "row predates the outcome field": dict(outcome=None),
     "last row older than the age bound": dict(ts=None),
 }
 
@@ -173,3 +175,22 @@ def test_helper_cli_exit_codes(tmp_path, skel):
     r = subprocess.run(["python3", str(HELPER), "--repo", str(skel),
                         "--history", str(tmp_path / "bad.jsonl")], capture_output=True, text=True)
     assert r.returncode == 1 and r.stdout.strip(), "an unreadable ledger says why it is not current"
+
+
+@pytest.mark.parametrize("population, current", [
+    (["a", "local-only"], True),
+    (["a"], False),   # a partial sweep: main's registry copy lacks the machine-local row
+    (None, False),    # a row from before the field existed cannot prove who it covered
+])
+def test_a_sweep_that_missed_an_instance_is_not_current(tmp_path, skel, population, current):
+    """ASK-7953. A run that fell back to main's registry left failed=0, skipped=0 in the
+    ledger, so a same-day rerun with the registry repaired read "every instance synced" and
+    skipped the instances the first run never reached."""
+    head = _git("rev-parse", "HEAD", cwd=skel)
+    row = _row(head) if population is None else _row(head, population=population)
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({"instances": [{"name": "local-only"}, {"name": "a"}]}))
+    r = subprocess.run(["python3", str(HELPER), "--repo", str(skel), "--registry", str(registry),
+                        "--history", str(_write_history(tmp_path, [row]))], capture_output=True, text=True)
+    assert r.returncode == (0 if current else 1), r.stdout + r.stderr
+    assert current or "local-only" in r.stdout, r.stdout + r.stderr

@@ -19,19 +19,27 @@ that blob at that path in some commit.
         exit 0 and one line when every file the PR changes is the skeleton's content at ONE
         commit of its origin/main and none of them overwrites an instance's edit.
         exit 1 and the reason otherwise; exit 2 when git could not answer.
+  approved [--records DIR]                            how many review records are an approval by
+        that proof over a remade settings.json; exit 1 when none is. Only the number: the
+        order's live check goes into a public ledger, and a record's file name is a project's.
 """
 from __future__ import annotations
 
 import argparse
 import functools
+import glob
 import importlib.util
+import json
 import os
+import re
 import subprocess
 import sys
 
 SKELETON = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 # How far back carry-ok looks for the one commit a carry copies. A carry is rebuilt daily.
 MAX_COMMITS = 300
+SETTINGS = ".claude/settings.json"
+_CLAUDE_MD = re.compile(r"\.claude/(agents|output-styles|rules)/[^/]+\.md")
 _GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
 
 
@@ -85,6 +93,28 @@ def shipped(skeleton: str) -> dict[str, frozenset]:
     return {p: frozenset(b) for p, b in out.items()}
 
 
+def unlanded(entries: dict[str, str], skeleton: str = SKELETON) -> list[str]:
+    """Which of a project's files the next sync would destroy: work kipi-system's main never held.
+
+    `entries` is path -> "mode blob", as blobs_at gives it. Two ways to lose work: a shared file
+    the project changed is written over, and a file only the project has inside a shipped plugin
+    is deleted, because kipi-update.sh copies those folders with --delete. In q-system/ the sync
+    puts back a project's own file, but not one kipi-system once shipped and retired
+    (kipi-update-preserve-scan.py). From .claude/ it copies the .md files of three folders that
+    kipi-system ships today, and deletes nothing.
+    One rule for the follower that waits for these files and for the carry that lands them."""
+    src = os.path.join(SKELETON, "q-system", ".q-system", "scripts", "change-size.py")
+    spec = importlib.util.spec_from_file_location("change_size_for_skeleton_bytes", src)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    ever, today = shipped(skeleton), blobs_at(skeleton, main_ref(skeleton))
+    return sorted(p for p, e in entries.items()
+                  if e not in ever.get(p, ())
+                  and (mod.is_synced(p) and (p in ever or p.startswith("plugins/"))
+                       or p in today and _CLAUDE_MD.fullmatch(p)))
+
+
 def is_skeletons(skeleton: str, path: str, entry: str) -> bool:
     return entry in shipped(skeleton).get(path, ())
 
@@ -94,12 +124,33 @@ def edited(repo: str, base: str, paths: list[str], skeleton: str = SKELETON) -> 
     return [p for p in paths if p in at and not is_skeletons(skeleton, p, at[p])]
 
 
+def made_again(repo: str, base: str, head: str, skeleton: str, commit: str) -> bool:
+    """Is the PR's settings.json what the updater makes from the base's own file and that commit?
+
+    kipi-settings-merge.py writes this file anew for each project, so its bytes are never
+    kipi-system's. 6 of the 12 open sync PRs were no exact copy for that one file, and each
+    redone merge gave exactly the PR's file (measured 2026-12-24, ASK-7405)."""
+    spec = importlib.util.spec_from_file_location("ksm", os.path.join(SKELETON, "kipi-settings-merge.py"))
+    merge = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(merge)
+        template = json.loads(git(skeleton, "show", f"{commit}:settings-template.json"))
+        old, new = (json.loads(git(repo, "show", f"{ref}:{SETTINGS}")) for ref in (base, head))
+        # As text: in Python True == 1, so a changed type passed as the merge (PR 1717 review).
+        made = merge.merge_settings(template, old)
+        return json.dumps(made, sort_keys=True) == json.dumps(new, sort_keys=True)
+    except (RuntimeError, OSError, ValueError, AttributeError, TypeError, KeyError):
+        return False        # a file that is new, gone or unreadable is no copy, and gets a review
+
+
 def carry_ok(repo: str, base: str, head: str, skeleton: str = SKELETON) -> tuple[bool, str]:
     fork = git(repo, "merge-base", base, head).strip()
     old, new = blobs_at(repo, fork), blobs_at(repo, head)
     changed = sorted(p for p in set(old) | set(new) if old.get(p) != new.get(p))
     if not changed:
         return False, "the PR changes no file"
+    merged = SETTINGS in changed
+    changed = [p for p in changed if p != SETTINGS]
     lost = edited(repo, base, changed, skeleton)
     if lost:
         return False, (f"it overwrites {len(lost)} file(s) edited on the base that the skeleton never held: "
@@ -108,21 +159,43 @@ def carry_ok(repo: str, base: str, head: str, skeleton: str = SKELETON) -> tuple
     for c in git(skeleton, "rev-list", "--first-parent", f"--max-count={MAX_COMMITS}", main_ref(skeleton)).split():
         at = blobs_at(skeleton, c)
         off = [p for p in changed if new.get(p) != at.get(p)]
+        if not off and merged and not made_again(repo, base, head, skeleton, c):
+            best = [SETTINGS + " (it is not the updater's merge of the project's own file)"]
+            continue        # the reason to give: no commit can come closer than this one file
         if not off:
-            return True, f"{len(changed)} file(s) identical to kipi-system main {c[:12]}"
+            return True, (f"{len(changed)} file(s) identical to kipi-system main {c[:12]}"
+                          + (f", and {SETTINGS} is the updater's merge" if merged else ""))
         if best is None or len(off) < len(best):
             best = off
     return False, f"{len(best or changed)} file(s) are not the skeleton's: " + ", ".join((best or changed)[:5])
 
 
+def approved(records: str) -> int:
+    count = 0
+    for p in glob.glob(os.path.join(records, "*.verdict.json")):
+        try:
+            with open(p, encoding="utf-8") as fh:
+                count += "is the updater's merge" in str(json.load(fh).get("light_reason"))
+        except (OSError, ValueError, AttributeError):
+            continue        # one torn record is not a count of zero for the others
+    return count
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=("edited", "carry-ok"))
-    ap.add_argument("--repo", required=True)
-    ap.add_argument("--base", required=True)
+    ap.add_argument("cmd", choices=("edited", "carry-ok", "approved"))
+    ap.add_argument("--repo")
+    ap.add_argument("--base")
+    ap.add_argument("--records", default=os.path.expanduser("~/.config/kipi/pr-reviews"))
     ap.add_argument("--head", default="HEAD")
     ap.add_argument("--skeleton", default=SKELETON)
     a = ap.parse_args(argv)
+    if a.cmd == "approved":
+        n = approved(a.records)
+        print(f"{n} sync PR(s) approved with a remade settings.json")
+        return 0 if n else 1
+    if not a.repo or not a.base:
+        ap.error("--repo and --base are required")
     try:
         if a.cmd == "edited":
             paths = [p for p in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\0") if p]

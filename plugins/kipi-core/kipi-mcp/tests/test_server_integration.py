@@ -10,6 +10,8 @@ from kipi_mcp.loop_tracker import LoopTracker
 
 
 EXPECTED_TOOLS = [
+    "kipi_browser_fetch",
+    "kipi_browser_probe",
     "kipi_suggest_instance_name",
     "kipi_set_instance_name",
     "kipi_validate",
@@ -50,8 +52,6 @@ EXPECTED_TOOLS = [
     "kipi_validate_schedule",
     "kipi_validate_ad_copy",
     "kipi_seo_check",
-    "kipi_validate_cold_email",
-    "kipi_copy_edit_lint",
     # Scorer tools
     "kipi_score_lead",
     "kipi_ab_test_calc",

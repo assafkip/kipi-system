@@ -21,7 +21,7 @@
       "description": "Per-platform error tracking. Only present if a platform failed. Orchestrator reads this to decide which fallback to trigger.",
       "properties": {
         "linkedin": { "type": "string", "description": "Chrome failed for LinkedIn" },
-        "reddit": { "type": "string", "description": "Reddit MCP failed" },
+        "reddit": { "type": "string", "description": "Arctic Shift refused the read" },
         "medium": { "type": "string", "description": "RSS/WebSearch failed for Medium" },
         "x": { "type": "string", "description": "Apify failed for X/Twitter" },
         "instagram": { "type": "string", "description": "Apify failed for Instagram" },

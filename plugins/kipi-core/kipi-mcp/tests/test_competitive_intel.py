@@ -778,7 +778,7 @@ def test_collect_ai_raw_records_x_apify_skips_without_token(tmp_path):
     assert records == []
 
 
-def test_collect_ai_raw_records_reddit_uses_arctic_with_pullpush_fallback(tmp_path):
+def test_collect_ai_raw_records_reddit_uses_arctic_only(tmp_path):
     config_path = _write_json(
         tmp_path / "sources.json",
         {
@@ -798,9 +798,7 @@ def test_collect_ai_raw_records_reddit_uses_arctic_with_pullpush_fallback(tmp_pa
 
     def fake_json(url: str) -> dict:
         requested_urls.append(url)
-        if "arctic-shift.photon-reddit.com/api/posts/search" in url:
-            raise RuntimeError("arctic blocked")
-        assert "api.pullpush.io/reddit/search/submission" in url
+        assert url.startswith("https://arctic-shift.photon-reddit.com/api/posts/search?")
         return {
             "data": [
                 {
@@ -827,8 +825,7 @@ def test_collect_ai_raw_records_reddit_uses_arctic_with_pullpush_fallback(tmp_pa
     assert records[0]["record_key"] == "rd-1"
     assert records[0]["summary"]["subreddit"] == "ClaudeCode"
     assert records[0]["summary"]["score"] == 42
-    assert requested_urls[0].startswith("https://arctic-shift.photon-reddit.com/api/posts/search?")
-    assert requested_urls[1].startswith("https://api.pullpush.io/reddit/search/submission?")
+    assert len(requested_urls) == 1, requested_urls
 
 
 def test_collect_weekly_workflow_collects_then_writes_newsletter(tmp_path):

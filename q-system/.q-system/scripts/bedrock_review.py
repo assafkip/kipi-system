@@ -31,6 +31,7 @@ import argparse
 import ctypes
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -176,8 +177,15 @@ BUILD_NOTE = (
     ".claude/ or .git is thrown away. There is no network and no home folder; $TMPDIR is writable. Read the code first, "
     "make the change, run the ticket's required check, then end with a short summary of what you changed "
     "and the output of that check.")
-LAST_TURNS = ("Few turns are left. Write the complete review now, in the required format.",
-              "Few turns are left. Leave the files in a working state now and write the summary.")
+# 3 of 114 reads ended with no verdict by 2026-12-24 (PR 1508: 70 commands, 8 minutes; PR 1554: 37
+# minutes). They were told to write, but their commands still ran, and nobody told them the time.
+LAST_SECONDS = 420   # a command that starts just before may take 180 of them
+# The one text and, in not_all_read, the one check for each reader at its limit: Kimi here, the Claude
+# reader through the `limit` verb (ASK-7973).
+LIMIT_TEXT = ("Your time is over. Run no more commands: none runs now. Write the complete review in the required format, "
+              "from what you have read and run. Right before the FINDINGS block write one line `NOT READ: ` with each "
+              "changed file you did not read, or `NOT READ: none`.")
+LAST_TURNS = (LIMIT_TEXT, "Few turns are left. Leave the files in a working state now and write the summary.")
 # 1500 s ends before the worker's 1800 s, so the worker still commits what is there.
 BUILD_TURNS, BUILD_SECONDS = 120, 1500
 
@@ -214,8 +222,10 @@ class Box:
 (deny process-exec (literal "/usr/bin/pkill") (literal "/usr/bin/killall") (literal "/usr/bin/crontab")
   (literal "/usr/bin/at") (literal "/usr/bin/batch") (literal "/bin/launchctl") (literal "/usr/bin/open"))
 """
+        # LC_CTYPE: git grep over pictures took gigabytes without it (git-low-memory.sh, ASK-7562). The
+        # wrapper is not in the box, so here it holds for every pattern: [é] matches a byte, not a letter.
         self.env = {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": self.tmp, "TMPDIR": self.tmp,
-                    "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "KIPI_LINEAR_API_URL": "http://127.0.0.1:9/",
+                    "LANG": "en_US.UTF-8", "LC_CTYPE": "C", "PYTHONDONTWRITEBYTECODE": "1", "KIPI_LINEAR_API_URL": "http://127.0.0.1:9/",
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
 
     def carry(self, tree: str) -> None:
@@ -288,11 +298,20 @@ class Box:
         return "" if self.run('echo x > "$TMPDIR/probe" && ls . > /dev/null', 20)[0] == 0 else "its own folder is closed"
 
 
+def not_all_read(text: str) -> str:
+    """Why an approval from a read that was cut short is not taken, else "". A blocker or major stands."""
+    rows = re.findall(r"^FINDINGS:\n(.*?)^END FINDINGS", text, re.S | re.M)
+    if rows and re.search(r"^\s*(blocker|major)\s*\|", rows[-1], re.M | re.I):
+        return ""
+    said = re.findall(r"^\W*NOT READ:\W*(.*?)\W*$", text, re.M | re.I)
+    return "" if said and said[-1].lower() == "none" else f"approved, but not read: {said[-1] if said else 'it does not say'}"
+
+
 def review_with_tools(model: str, prompt: str, box: Box, seconds: int = REVIEW_SECONDS, note: str = TOOLS_NOTE,
                       turns: int = MAX_TURNS) -> tuple[str, int]:
     """-> (the review text, commands run). The model runs commands until it stops asking."""
     msgs = [{"role": "user", "content": [{"text": prompt + note.format(tree=box.tree)}]}]
-    end, ran = time.time() + seconds, 0
+    end, ran, last, build = time.time() + seconds, 0, False, note is BUILD_NOTE
     for turn in range(turns):
         left = int(end - time.time())
         if left <= 0:
@@ -305,18 +324,27 @@ def review_with_tools(model: str, prompt: str, box: Box, seconds: int = REVIEW_S
         if out.get("stopReason") != "tool_use":
             if not ran:   # PR 1569 merged on a reading of the diff alone
                 raise RuntimeError("it ran no command")
-            return _text(out), ran
+            text = _text(out)
+            if last and not build and not_all_read(text):
+                raise RuntimeError(f"cut short after {ran} commands, {not_all_read(text)}")
+            return text, ran
         results = []
         for b in msg.get("content") or []:
             if "toolUse" not in b:
+                continue
+            # Asked again for each command: the model's own turn can take 10 minutes (PR #1699 review).
+            last = last or end - time.time() < LAST_SECONDS
+            if last and not build:
+                results.append({"toolResult": {"toolUseId": b["toolUse"]["toolUseId"], "content": [{"text": "not run"}]}})
                 continue
             ran += 1
             rc, text = box.run(str((b["toolUse"].get("input") or {}).get("command") or ""),
                                max(1, min(COMMAND_SECONDS, int(end - time.time()))))
             results.append({"toolResult": {"toolUseId": b["toolUse"]["toolUseId"],
                                            "content": [{"text": f"exit {rc}\n{text}"}]}})
-        if turn >= turns - 4:
-            results.append({"text": LAST_TURNS[note is BUILD_NOTE]})
+        last = turn >= turns - 4 or end - time.time() < LAST_SECONDS
+        if last:
+            results.append({"text": LAST_TURNS[build]})
         msgs.append({"role": "user", "content": results})
     raise RuntimeError(f"no end after {turns} turns and {ran} commands")
 
@@ -336,10 +364,19 @@ def main(argv=None) -> int:
     b.add_argument("--tree", required=True)
     b.add_argument("--seconds", type=int, default=BUILD_SECONDS, help="what is left of the caller's clock")
     b.set_defaults(context_dir=None)
+    lim = sub.add_parser("limit", help="the text for a reader at its limit; with --review: why its approval is not taken")
+    lim.add_argument("--review")
     p = sub.add_parser("probe")
     p.add_argument("--model", required=True)
     p.add_argument("--timeout", type=int, default=60)
     a = ap.parse_args(argv)
+    if a.verb == "limit":
+        try:
+            print(not_all_read(Path(a.review).read_text(errors="replace")) if a.review else LIMIT_TEXT)
+        except OSError as exc:
+            print(f"the review cannot be read: {exc}")
+            return 2
+        return 0
     try:
         if a.verb == "probe":
             # 512, not 8: Kimi and Ergo answer with a reasoning block first, and a budget
@@ -380,6 +417,11 @@ def main(argv=None) -> int:
                             deaf()
                             box.carry(tree)
                     answer = answer.replace(copy, tree)
+                    # stderr too: there diff names a folder that is gone as a whole.
+                    lost = subprocess.run(["diff", "-rq", ".claude", os.path.join(copy, ".claude")], cwd=tree, text=True,
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.replace(copy, "the build's copy").strip()
+                    if lost and any(os.path.exists(os.path.join(d, ".claude")) for d in (tree, copy)):   # said to the worker's log, or the summary claims a change nobody has
+                        answer += "\n\nNOT KEPT, a build here may not change .claude/:\n" + lost
                 else:
                     answer, ran = review_with_tools(a.model, prompt, box)
                 left = box.left()

@@ -228,7 +228,7 @@ def gate(title, body, roster, verify_mode):
     return scrubbed, None
 
 
-def held_source_link(path):
+def held_source_link(path, fleet_root=None):
     """Provenance for a held lesson, as a fleet-relative markdown link.
 
     Was a bare absolute path (`source: /Users/<name>/projects/cole-gtm/...`),
@@ -242,7 +242,9 @@ def held_source_link(path):
     checkout layout rather than only the author's.
     """
     source = Path(path).resolve()
-    fleet_root = Path(__file__).resolve().parents[4]
+    # The caller's root wins (ASK-7953): run from a pinned job tree, this file sits under
+    # ~/.local/state, so its own fourth parent is not where the instances live.
+    fleet_root = Path(fleet_root) if fleet_root else Path(__file__).resolve().parents[4]
     try:
         relative = source.relative_to(fleet_root)
     except ValueError:
@@ -363,7 +365,7 @@ def main():
             held_dir.mkdir(parents=True, exist_ok=True)
             (held_dir / f"held-{h}.md").write_text(
                 f"# HELD lesson (not published)\n\nreason: {held_reason}\n"
-                f"source: {held_source_link(path)}\n\n"
+                f"source: {held_source_link(path, Path(args.registry).resolve().parent.parent)}\n\n"
                 f"proposed title: {distilled['title']}\n\n{distilled['body']}\n")
             held.append(distilled["title"])
         row = {"instance": public_instance_label(name),
