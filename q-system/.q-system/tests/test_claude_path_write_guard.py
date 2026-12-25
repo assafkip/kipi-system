@@ -61,9 +61,9 @@ ROUND9_PHASE1 = (
 )
 
 
-def run_guard(command):
+def run_guard(command, cwd=CWD):
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command},
-                          "cwd": CWD})
+                          "cwd": cwd})
     p = subprocess.run([sys.executable, str(GUARD)], input=payload,
                        capture_output=True, text=True)
     return p.returncode
@@ -286,6 +286,81 @@ def test_ask6124_script_argv(tmp_path):
     assert run_guard("python3 %s .claude/settings.json" % (tmp_path / "nope.py")) == 2
     assert run_guard("cat .claude/x | python3 %s .claude/y" % writer) == 2
 
+
+# ASK-6124, 2026-12-24: /issue-amend's own command was refused before the
+# runner could record anything. The skill expands CLAUDE_PLUGIN_ROOT when it
+# instantiates the command, so these cases pass the resulting absolute path to
+# the guard's real stdin contract. Only the byte-identical installed runner is
+# sanctioned; every lookalike remains an ordinary script under .claude.
+ISSUE_RUNNER_SOURCE = (
+    Path(CWD) / "plugins" / "kipi-dsse" / "scripts" / "issue_runner.py")
+ISSUE_AMEND_COMMAND = (
+    'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/issue_runner.py" amend \\\n'
+    '  --reason "realized the bug also lives in helpers/*, widening scope"')
+
+
+def _issue_runner_fixture(tmp_path, plugin="kipi-dsse", marketplace=False):
+    if marketplace:
+        root = (tmp_path / ".claude" / "plugins" / "marketplaces" /
+                "ask-consulting" / "plugins" / plugin)
+    else:
+        root = (tmp_path / ".claude" / "plugins" / "cache" /
+                "ask-consulting" / plugin / "1.0.0")
+    runner = root / "scripts" / "issue_runner.py"
+    runner.parent.mkdir(parents=True)
+    runner.write_bytes(ISSUE_RUNNER_SOURCE.read_bytes())
+    return root, runner
+
+
+def _at_plugin_root(command, root):
+    return command.replace("${CLAUDE_PLUGIN_ROOT}", str(root))
+
+
+def test_ask6124_issue_amend_main_runner_passes(tmp_path):
+    for marketplace in (False, True):
+        root, runner = _issue_runner_fixture(tmp_path, marketplace=marketplace)
+        assert runner.read_bytes() == ISSUE_RUNNER_SOURCE.read_bytes()
+        command = _at_plugin_root(ISSUE_AMEND_COMMAND, root)
+        assert run_guard(command, str(tmp_path)) == 0
+        # This is the runner entrypoint, not an amend-only spelling exception.
+        status = _at_plugin_root(
+            'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/issue_runner.py" status', root)
+        assert run_guard(status, str(tmp_path)) == 0
+
+
+def test_ask6124_other_claude_script_still_blocks(tmp_path):
+    root, runner = _issue_runner_fixture(tmp_path)
+    other = runner.with_name("other.py")
+    other.write_bytes(runner.read_bytes())  # isolate path from content
+    command = _at_plugin_root(ISSUE_AMEND_COMMAND, root).replace(
+        "issue_runner.py", "other.py")
+    assert run_guard(command, str(tmp_path)) == 2
+
+
+def test_ask6124_inline_python_still_blocks(tmp_path):
+    root, runner = _issue_runner_fixture(tmp_path)
+    command = ('python3 -c "open(\'.claude/x\', \'w\').write(\'x\')" '
+               '"%s"' % runner)
+    assert run_guard(command, str(tmp_path)) == 2
+
+
+def test_ask6124_issue_runner_redirect_still_blocks(tmp_path):
+    root, _ = _issue_runner_fixture(tmp_path)
+    command = _at_plugin_root(ISSUE_AMEND_COMMAND, root) + " > .claude/amend.out"
+    assert run_guard(command, str(tmp_path)) == 2
+
+
+def test_ask6124_lookalike_plugin_path_still_blocks(tmp_path):
+    root, runner = _issue_runner_fixture(tmp_path, plugin="kipi-dsse-lookalike")
+    assert runner.read_bytes() == ISSUE_RUNNER_SOURCE.read_bytes()
+    assert run_guard(_at_plugin_root(ISSUE_AMEND_COMMAND, root), str(tmp_path)) == 2
+
+
+def test_ask6124_changed_issue_runner_still_blocks(tmp_path):
+    root, runner = _issue_runner_fixture(tmp_path)
+    runner.write_bytes(runner.read_bytes() + b"\n# changed installed copy\n")
+    assert run_guard(_at_plugin_root(ISSUE_AMEND_COMMAND, root), str(tmp_path)) == 2
+
 if __name__ == "__main__":
     test_reader_find_enumerations_pass()
     test_claude_plugin_edit_passes()
@@ -302,7 +377,13 @@ if __name__ == "__main__":
                test_symlink_through_scratch_dir_into_hooks_blocked,
                test_home_carveout_ends_at_nested_claude,
                test_uppercase_claude_blocked,
-               test_ask6124_script_argv):
+               test_ask6124_script_argv,
+               test_ask6124_issue_amend_main_runner_passes,
+               test_ask6124_other_claude_script_still_blocks,
+               test_ask6124_inline_python_still_blocks,
+               test_ask6124_issue_runner_redirect_still_blocks,
+               test_ask6124_lookalike_plugin_path_still_blocks,
+               test_ask6124_changed_issue_runner_still_blocks):
         with tempfile.TemporaryDirectory() as _d:
             _t(Path(_d).resolve())
     print("claude-path-write-guard tests: PASS")

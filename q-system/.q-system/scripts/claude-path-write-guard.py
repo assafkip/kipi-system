@@ -36,6 +36,7 @@ Exit contract: 2 = block (stderr is fed back to Claude), 0 = allow.
 
 import json
 import fnmatch
+import hashlib
 import os
 import re
 import shlex
@@ -370,6 +371,59 @@ def python_is_reader(source):
                     and f.value.id == "os":
                 return False
     return True
+
+
+# ASK-6124: /issue-amend must be able to run its installed state writer. This
+# is NOT a general "python script under .claude is a reader" rule. The path must
+# be kipi-dsse's real cache or marketplace install and the bytes must equal the
+# reviewed main version (SHA-256, plugins/kipi-dsse/scripts/issue_runner.py).
+# Updating the runner therefore requires an explicit, reviewed update here too.
+ISSUE_RUNNER_SHA256 = "00af5f0256303acc00f9213fbf1505c4926a602b3b9f9c5929bccd875e9e95b5"
+
+
+def _installed_issue_runner(path):
+    """Is path exactly an installed kipi-dsse scripts/issue_runner.py?
+
+    The two layouts are .claude/plugins/cache/MKT/kipi-dsse/VERSION/... and
+    .claude/plugins/marketplaces/MKT/plugins/kipi-dsse/.... Matching only the
+    basename would bless every copy; matching only a suffix would bless a
+    lookalike plugin id. Both the complete layout and the content are required.
+    """
+    parts = os.path.normpath(path).split(os.sep)
+    for i in range(len(parts) - 1):
+        if parts[i].lower() != ".claude" or parts[i + 1] != "plugins":
+            continue
+        tail = parts[i + 2:]
+        if len(tail) != 6 or tail[4:] != ["scripts", "issue_runner.py"]:
+            continue
+        if tail[0] == "cache" and tail[2] == "kipi-dsse":
+            return True
+        if tail[0] == "marketplaces" and tail[2] == "plugins" \
+                and tail[3] == "kipi-dsse":
+            return True
+    return False
+
+
+def trusted_issue_runner_invocation(tokens, cwd, assigns):
+    """True only for `python[3] INSTALLED_KIPI_DSSE_RUNNER ...` with main's bytes.
+
+    No interpreter flags are accepted: in particular `-c` and `-m` never turn
+    into this exemption. Redirects are judged before _stage() calls here, so the
+    runner's own writes remain its responsibility and a shell redirect into
+    .claude stays refused.
+    """
+    if len(tokens) < 2 or os.path.basename(tokens[0]) not in ("python", "python3"):
+        return False
+    script = resolve(tokens[1], cwd, assigns)
+    if not script or not _installed_issue_runner(script) or not os.path.isfile(script):
+        return False
+    try:
+        if os.path.getsize(script) > 512 * 1024:
+            return False
+        with open(script, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest() == ISSUE_RUNNER_SHA256
+    except OSError:
+        return False
 
 
 def python_reader_invocation(tokens, cwd, assigns, session_cwd=None):
@@ -1800,6 +1854,11 @@ def _stage(seg, assigns, cwd_box, session_cwd=None, layer2_blind=False):
     # A python program that provably cannot write takes its argv as DATA
     # (ASK-6124). Redirects were judged above, so `> .claude/x` still refuses.
     if python_reader_invocation(tokens, effective_cwd, assigns, session_cwd):
+        return ok
+
+    # The one sanctioned installed state writer. Path identity AND byte identity
+    # are required; this does not classify other .claude scripts as readers.
+    if trusted_issue_runner_invocation(tokens, effective_cwd, assigns):
         return ok
 
     # NO BACKSTOP -> ONLY A PLAIN LITERAL IS READABLE (review finding, round 9).
