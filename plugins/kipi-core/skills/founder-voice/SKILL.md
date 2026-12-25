@@ -31,10 +31,10 @@ If these files are empty/template, the voice skill cannot run. Ask the founder t
 
 ## Writing Rules (ENFORCED)
 
-### 1. Sentence Structure
-- Short sentences. Declarative. Average 8-15 words. Some shorter. Rarely over 20.
-- One idea per sentence.
-- Paragraphs: 1-3 sentences max. White space is a feature.
+### 1. Sentence Structure (a description, not enforced)
+- How he writes, measured on 127 of his posts (2026-12-15). A description, not a limit: nothing checks it and no draft is cut to fit it.
+- A typical post averages 11 words a sentence. Most posts are between 6 and 17.
+- The longest paragraph of a typical post has 3 sentences.
 
 ### 2. The Scar Pattern
 - Strongest writing anchors in real operational experience

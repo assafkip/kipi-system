@@ -25,7 +25,7 @@ This agent runs on Wednesdays only. Read `{{AGENTS_DIR}}/_cadence-config.md` to 
    - Theme: how you use AI tools as an operating system, not just a coding tool - share a real workflow, process improvement, or lesson learned
    - Angle options: executive function scaffolding, cognitive load removal, founder-AI co-creation, a specific workflow improvement, building in public transparency
    - Start with a scar or sharp observation, NOT a question or "I"
-   - Max 150 words. Short paragraphs.
+   - Max 150 words.
    - No pitch for {{YOUR_PRODUCT}}. This is founder brand, not product marketing.
    - The observation should be specific enough that another founder reading it thinks "I've experienced exactly this"
 3. Before writing, read `{{AGENTS_DIR}}/_auto-fail-checklist.md`. Verify zero violations.

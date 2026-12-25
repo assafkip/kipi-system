@@ -13,7 +13,6 @@
 
 - 0 hashtags, or 1 high-intent tag max. 3+ tags = -29% reach.
 - External links in first comment only. Body links = -32% reach.
-- Short sentences, 8-15 words average. One idea per sentence.
 - Scar pattern: anchor claims in real experience. Abstract assertions flatten.
 - Personal-adjacent beats pure professional. Lead with scar, land on insight.
 
@@ -63,9 +62,10 @@
 - Ask for likes/comments ("drop a fire emoji")
 - Comment spam on huge accounts (first-hour target is 2nd-degree, not whales)
 - Use em-dashes (AI-detection signal)
-- Write rule-of-three lists ("faster, smarter, better" — AI-detection signal)
 
 ## Pre-publish checklist
+
+Three things in a row is a note, not a stop.
 
 1. Hashtag count: 0 or 1?
 2. External links: first comment only, not body?

@@ -104,7 +104,7 @@ Three things shape Assaf's voice that are not stylistic choices - they're wiring
 - Do NOT smooth the directness into something more palatable.
 - DO preserve the classification/taxonomy instinct when writing about problems.
 - DO keep the cross-domain connections (they're a feature, not tangents).
-- DO let short paragraphs and short sentences dominate. This is how the brain outputs.
+- Short paragraphs and short sentences dominate his writing. This is how the brain outputs.
 - DO preserve occasional ESL grammar texture. Over-polishing removes authenticity.
 
 ---

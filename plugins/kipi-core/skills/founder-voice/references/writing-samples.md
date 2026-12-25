@@ -252,7 +252,7 @@ These are the earliest and most authentic samples. The voice here is: investigat
 > "fostering a foundation for future communication"
 > "Lets join forces to create a safer digital world"
 
-This post uses every banned word and every empty phrase. Assaf himself would recognize this is NOT his voice - it reads like an AI-written announcement. The analytical posts from the same period (Pig Butchering, Whac-a-Mole) are the real voice.
+This post reads like an AI-written announcement and gives no real event. The analytical posts from the same period (Pig Butchering, Whac-a-Mole) are the real voice.
 
 ### Generic AI voice (never write like this):
 - "In today's rapidly evolving threat landscape, organizations must..."

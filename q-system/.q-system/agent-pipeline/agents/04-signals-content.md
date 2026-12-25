@@ -42,7 +42,7 @@ Pick the single most actionable signal for today's posts. **Cross-platform boost
 
 **LinkedIn post:**
    - Start with a scar or sharp observation, NOT a question or "I"
-   - Max 150 words. Short paragraphs. No walls of text.
+   - Max 150 words.
    - Tie to a real operational problem, not just "here's what happened"
    - Do NOT pitch {{YOUR_PRODUCT}}
 

@@ -36,6 +36,7 @@ Exit codes:
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -351,26 +352,148 @@ _QUOTE_RE = re.compile(r"(?m)^>\s?(.*)$")
 #: A prose fence can hold machine text rather than a draft: a JSON payload, a shell
 #: command, or a crash/log line. Linting that as a post held ordinary engineering
 #: replies, so the machine fence is skipped (ASK-6173).
-_MACHINE_COMMANDS = (
+_MACHINE_COMMANDS = frozenset((
     "sudo", "cd", "git", "gh", "bash", "sh", "python", "python3", "npm", "npx",
     "node", "curl", "cp", "mv", "ls", "cat", "grep", "rg", "find", "sed", "awk",
     "echo", "export", "launchctl", "kipi", "pytest", "brew", "ssh", "docker",
     "make",
+))
+_CONTINUATION_END = ("\\", "|", "&&", "||")
+_CONTINUATION_START = ("|", "&&", "||")
+_PLAIN_WORDS = frozenset(
+    "is are was were be been the a an and or but that this these those it its "
+    "you your we our they their he she his her my i not of with where when what "
+    "why how who because so then than if as at for from to in on by into will "
+    "can does do did has have had every never always about".split()
 )
-_MACHINE_COMMAND_RE = re.compile(
-    r"^(?:\$ |(?:" + "|".join(re.escape(c) for c in _MACHINE_COMMANDS) + r")(?:\s|$))"
+_SUBCOMMANDS = frozenset(
+    "status add commit push pull fetch merge log diff checkout switch branch "
+    "clone install run build test update start stop restart list ps exec up down"
+    .split()
 )
-_MACHINE_ERROR_PREFIXES = ("Traceback", "ABORT:", "FAILED ", "ERROR", "fatal:", "error:")
-_MACHINE_FLAG_RE = re.compile(r"\s-[A-Za-z]")
-_MACHINE_PATH_RE = re.compile(r"(?:^|\s)(?:~/|/|\./)\S+")
+_TRACEBACK_PREFIX = "Traceback (most recent call last)"
+_LOG_PREFIXES = (
+    _TRACEBACK_PREFIX, "ABORT:", "FAILED ", "ERROR:", "ERROR ", "fatal:",
+    "error:",
+)
+_LOG_ERROR_RE = re.compile(r"^[A-Za-z_.]*(Error|Exception)\b")
+_LOG_SENTENCE_RE = re.compile(r"[A-Za-z]+[.!?][ \t]+[A-Z]")
+_COMMAND_SENTENCE_RE = re.compile(r"[A-Za-z]+[.!?,:](?:[ \t]|$)")
+_WHOLE_QUOTE_RE = re.compile(r"(?<![A-Za-z])(?:'[^']*'|\"[^\"]*\")(?![A-Za-z])")
+_DOT_NAME_RE = re.compile(r"[^\s.]\.[^\s.]")
+_LOG_EVIDENCE_RE = re.compile(r"\d|/|[^\s.]\.[^\s.]|[][(){}<>]")
+
+
+def _joined_machine_lines(body):
+    """Physical lines joined at shell continuations."""
+    joined = []
+    current = ""
+    continuing = False
+    for line in body.splitlines():
+        if not current:
+            current = line
+        elif continuing or line.lstrip().startswith(_CONTINUATION_START):
+            current = current.rstrip()
+            if current.endswith("\\"):
+                current = current[:-1]
+            current = current.rstrip() + " " + line.lstrip()
+        else:
+            joined.append(current)
+            current = line
+        continuing = current.rstrip().endswith(_CONTINUATION_END)
+    if current or not joined:
+        joined.append(current)
+    return joined
+
+
+def _unquoted(text):
+    """The text with quoted parts removed, and whether any quote was present."""
+    out = []
+    quote = None
+    escaped = False
+    had_quote = False
+    for char in text:
+        if quote is None:
+            if char in ("'", '"'):
+                quote = char
+                had_quote = True
+                out.append(" ")
+            else:
+                out.append(char)
+            continue
+        if quote == '"' and char == "\\" and not escaped:
+            escaped = True
+            continue
+        if char == quote and not escaped:
+            quote = None
+            out.append(" ")
+        else:
+            escaped = False
+    return "".join(out), had_quote
+
+
+def _is_proven_command(line):
+    text = line.lstrip()
+    if text.startswith("$ "):
+        text = text[2:]
+    try:
+        tokens = shlex.split(text, posix=True)
+    except (TypeError, ValueError):
+        return False
+    if not tokens or tokens[0] not in _MACHINE_COMMANDS:
+        return False
+    # A quote right after a letter is an apostrophe: "find what's next, the team's way" would
+    # hide the words between the two apostrophes as one quoted part.
+    if re.search(r"[A-Za-z]['\"][A-Za-z]", _WHOLE_QUOTE_RE.sub(" ", text)):
+        return False
+    unquoted, had_quote = _unquoted(text)
+    try:
+        bare_tokens = shlex.split(unquoted, posix=True)
+    except (TypeError, ValueError):
+        bare_tokens = unquoted.split()
+    for token in bare_tokens:
+        if token.lower() in _PLAIN_WORDS:
+            return False
+    if _COMMAND_SENTENCE_RE.search(unquoted):
+        return False
+    if any(op in unquoted for op in ("&&", "||", "|", ";", ">", "<", "$(")):
+        return True
+    if any(token.startswith("-") for token in tokens):
+        return True
+    if any("/" in token for token in tokens):
+        return True
+    if any(_DOT_NAME_RE.search(token) for token in tokens):
+        return True
+    if had_quote:
+        return True
+    return len(tokens) > 1 and tokens[1] in _SUBCOMMANDS
+
+
+def _is_proven_log_line(line, traceback_seen):
+    if _LOG_SENTENCE_RE.search(line):
+        return False
+    if line.startswith(("ERROR ", "FAILED ")):
+        rest = line.split(" ", 1)[1]
+        if not _LOG_EVIDENCE_RE.search(rest):
+            return False
+    if line.startswith(_TRACEBACK_PREFIX):
+        return True
+    if line.startswith(_LOG_PREFIXES):
+        # In doubt it is a draft: a checked log line costs nothing, a skipped draft does.
+        return not any(word.strip(".,:;!?").lower() in _PLAIN_WORDS for word in line.split())
+    if traceback_seen and line.startswith(("  ", "\t")):
+        return True
+    return bool(traceback_seen and _LOG_ERROR_RE.match(line))
 
 
 def _is_machine_text(body):
-    """True when a fenced body is a JSON object/list, a command, or a log line.
+    """True only when every non-empty joined line is proven machine text.
 
-    A command counts only at the start of the first non-empty line, and a log
-    marker only at the start of a line. A word in the middle of prose decides
-    nothing.
+    ASK-6173: the old check read the first word and any flag or path anywhere.
+    A draft such as "git is where work disappears. ./bin/rebuild hides it."
+    read as a command, so the voice check skipped it. Now each joined line must
+    prove itself as a command or a log line. One doubtful line makes the whole
+    body a draft.
     """
     stripped = body.strip()
     if not stripped:
@@ -381,19 +504,18 @@ def _is_machine_text(body):
         parsed = None
     if isinstance(parsed, (dict, list)):
         return True
-    lines = body.splitlines()
-    if any(line.startswith(_MACHINE_ERROR_PREFIXES) for line in lines):
-        return True
-    first = next((line.lstrip() for line in lines if line.strip()), "")
-    if not _MACHINE_COMMAND_RE.match(first):
+    traceback_seen = False
+    for line in _joined_machine_lines(body):
+        if not line.strip():
+            continue
+        if _is_proven_log_line(line, traceback_seen):
+            if line.startswith(_TRACEBACK_PREFIX):
+                traceback_seen = True
+            continue
+        if _is_proven_command(line):
+            continue
         return False
-    return (
-        "&&" in body
-        or "$(" in body
-        or " | " in body
-        or _MACHINE_FLAG_RE.search(body) is not None
-        or _MACHINE_PATH_RE.search(body) is not None
-    )
+    return True
 
 
 def extract_publishable(text):

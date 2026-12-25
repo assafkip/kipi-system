@@ -5,7 +5,7 @@
 ## LinkedIn
 - **Register:** Published (proper caps, punctuation, but still direct)
 - **Length:** 150-250 words for posts
-- **Structure:** Hook (1-2 sentences) -> Body (3-5 short paragraphs) -> Close (question or sharp statement)
+- **Structure:** Hook (1-2 sentences) -> Body (3-5 paragraphs) -> Close
 - **Hashtags:** 3-5 at end
 - **Never:** Generic CTAs like "Thoughts?" or "Agree?"
 

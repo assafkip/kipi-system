@@ -53,7 +53,6 @@ If those instance files do not exist, ask the founder to create them before draf
 ### Format
 - Zero hashtags, or one high-intent tag max. 3+ tags costs 29% reach.
 - External links go in the first comment, never the body. Body links cost 32% reach.
-- Short sentences. 8-15 words average. One idea per sentence.
 - Scar-anchored. Lead with real experience, not abstract claims.
 - Personal-adjacent outperforms pure professional.
 
