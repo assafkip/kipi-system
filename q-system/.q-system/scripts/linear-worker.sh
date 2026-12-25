@@ -769,7 +769,7 @@ $brief"
 # Sets SEAT_NAME (who answered), SEAT_DOWN ("" or every link's reason). Returns that
 # link's exit code; its output is in RUN_OUT_FILE.
 second_seat_run() {
-  local prompt="$1" label="$2" wip="${3:-}" link cmd settings run_prompt before head moved why rc=1 commit_rc=0 falls=""
+  local prompt="$1" label="$2" wip="${3:-}" link cmd settings run_prompt tree_was head moved why rc=1 commit_rc=0 falls=""
   SEAT_NAME=""; SEAT_DOWN=""
   for link in $SECOND_RUNNER_CHAIN; do
     # A Bedrock link this pass already asked is not asked again. The door already
@@ -788,7 +788,7 @@ second_seat_run() {
       cmd="$SECOND_RUNNER_FALLBACK"; settings="$(guard_settings_now)"
       SEAT_NAME="Opus, standing in for Codex (unavailable)"; run_prompt="$prompt"
     fi
-    before="$(tree_fingerprint "$TREE")"; head="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"; moved=""
+    tree_was="$(tree_fingerprint "$TREE")"; head="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"; moved=""
     : > "$RUN_OUT_FILE" 2>/dev/null || true
     run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $cmd \"\$1\" \${2:+--settings \"\$2\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$run_prompt" "$settings"
     rc=$?
@@ -809,7 +809,7 @@ second_seat_run() {
     fi
     # The runner edits, the worker commits, before anything is scored on HEAD moving.
     # Only on a tree THIS link changed: leftovers are nobody's continuation (PR #912).
-    if [ "$(tree_fingerprint "$TREE")" != "$before" ]; then
+    if [ "$(tree_fingerprint "$TREE")" != "$tree_was" ]; then
       moved=1
       commit_rc=0
       { [ "${RUN_TIMED_OUT:-0}" = "1" ] && [ -n "$wip" ]; } \
