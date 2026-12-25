@@ -240,28 +240,9 @@ These are the earliest and most authentic samples. The voice here is: investigat
 
 ---
 
-## Anti-Patterns: Things Assaf Would NEVER Write
+## Not a sample
 
-### From his OWN writing (the ASK Integrity launch post, Jun 2023):
-
-> "I am thrilled to share the exciting news of my new venture"
-> "honed my ability to connect cross-functional teams"
-> "implementing cutting-edge mechanisms"
-> "leveraging advanced techniques"
-> "navigating the ever-evolving landscape"
-> "fostering a foundation for future communication"
-> "Lets join forces to create a safer digital world"
-
-This post reads like an AI-written announcement and gives no real event. The analytical posts from the same period (Pig Butchering, Whac-a-Mole) are the real voice.
-
-### Generic AI voice (never write like this):
-- "In today's rapidly evolving threat landscape, organizations must..."
-- "We're proud to announce our innovative new platform..."
-- "As a passionate cybersecurity leader, I believe that..."
-- "Excited to connect with fellow security professionals at..."
-- "Just checking in to see if you had a chance to review..."
-- "Hope this finds you well!"
-- "Thoughts? Let me know in the comments!"
+The ASK Integrity launch post (Jun 2023) reads like an announcement and gives no real event. The analytical posts from the same period (Pig Butchering, Whac-a-Mole) are the real voice.
 
 ---
 

@@ -95,7 +95,9 @@ def check_email_subject(text, fields, body):
     }]
 
 
-# His rule: a name opener is out for DM/email; a warm email may still greet.
+# His rule: a name opener is out for DM/email, and a cold one never greets. An email
+# counts as cold unless its frontmatter says "warm: true" (someone he knows): no
+# writer marks a cold email, so a "cold" field would never fire.
 def check_dm_email_opener(fields, body):
     kind = fields.get("kind", "")
     if kind not in {"email", "dm"}:
@@ -115,11 +117,12 @@ def check_dm_email_opener(fields, body):
     if first == "I":
         return []
     if (first in {"Hi", "Hello", "Hey", "Greetings", "Dear"}
-            and (kind == "dm" or (kind == "email" and fields.get("cold") == "true"))):
+            and (kind == "dm" or (kind == "email" and fields.get("warm") != "true"))):
         return [{
             "rule": "greeting-opener",
             "line": 1,
-            "detail": f"{kind} opens with greeting '{first}'. Start with 'I' as the subject instead.",
+            "detail": f"{kind} opens with greeting '{first}'. Start with 'I' as the subject instead."
+                      + (" To someone he knows: add 'warm: true' to the frontmatter." if kind == "email" else ""),
         }]
     if re.match(r"[A-Z][a-z]+,", opener):
         return [{

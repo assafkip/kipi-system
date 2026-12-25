@@ -325,8 +325,9 @@ def _verify_route_receipt(context, request, assistant_text):
 # so it's treated as conversational-to-founder and skipped (voice-enforcement.md).
 # 'response' left the set in round 7: "here's the response payload" is
 # engineering prose, and the marker now GATES extraction, so a generic noun
-# opens the sweep. Same round, same reason, the bare copy-paste alternative
-# below is gone -- 'copy-paste' is this fleet's own CLAUDE.md vocabulary.
+# opens the sweep. A bare "copy-paste" is no marker either: "copy-paste this repair
+# command" held a git command as a post (PR #1734). It counts only when it names a
+# platform or a kind of draft, or says "copy-paste ready".
 _NOUN = (r"(post|reply|comment|dm|email|draft|thread|tweet|caption|message|outreach|"
          r"response|blurb)")
 _PLAT = r"(linkedin|x|twitter|medium|reddit|instagram|threads)"
@@ -337,7 +338,8 @@ _PUBLISH_MARKER_RE = re.compile(
     r"|\bdraft(ed|ing)?\s+(the|a|your|my|for|below|:)"
     r"|\b" + _NOUN + r"\s+draft\b"
     r"|\bready\s+to\s+(post|send|paste|publish)\b"
-    r"|\bcopy[-\s]?paste\b"
+    r"|\bcopy[-\s]?paste[-\s]+ready\b"
+    r"|\bcopy[-\s]?paste\b[^.\n]{0,40}\b(?:" + _PLAT + r"|" + _NOUN + r")\b"
     r"|\b(for|on|to)\s+" + _PLAT + r"\b"          # "for LinkedIn", "to X"
     r"|\b" + _PLAT + r"\s+" + _NOUN + r"\b"       # "LinkedIn post", "X reply"
     r")"

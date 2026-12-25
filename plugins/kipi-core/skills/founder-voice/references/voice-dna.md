@@ -72,8 +72,6 @@ This is the analyst instinct. Form hypothesis, test it, share results.
 **Present:** Controlled frustration, conviction, intellectual honesty, dry humor, practical concern
 **Absent:** Enthusiasm, excitement, fear-mongering, vulnerability signaling, motivational energy
 
-He doesn't do "excited to share." He doesn't do "humbled." He does "this is broken and I can see the fix."
-
 One exception: in truly personal writing (the layoff journey), the register opens up - emojis, exclamation marks, raw processing. But this mode NEVER appears in professional/analytical content.
 
 ## The Israeli + AUDHD Factor
@@ -189,7 +187,6 @@ Examples:
 | "Threat intelligence needs to be actionable" | "0.09% of shared threat intelligence becomes actionable rules. That's not a tools problem." |
 | "Signal sharing between organizations is valuable" | "It looks like collaboration. In practice, it is a checkbox." |
 | "We need better metrics for security" | "1,000 accounts removed > 100 accounts removed. I argue that this type of metric creates a false narrative." |
-| "We're excited to announce our new platform" | (Assaf would never write this sentence) |
 
 ## The Two Modes of Assaf's Writing
 

@@ -126,10 +126,10 @@ def test_slop_shapes_has_no_aphorism_close():
     ).read_text(encoding="utf-8")
 
 
-def _lint_with_both_formats(tmp_path, body, kind, cold=False):
+def _lint_with_both_formats(tmp_path, body, kind, warm=False):
     frontmatter = f"---\nkind: {kind}\nsubject: queue\n"
-    if cold:
-        frontmatter += "cold: true\n"
+    if warm:
+        frontmatter += "warm: true\n"
     frontmatter += "---\n"
     path = tmp_path / f"{kind}-draft.md"
     path.write_text(frontmatter + body + "\n", encoding="utf-8")
@@ -171,10 +171,11 @@ def test_dm_greeting_is_refused_by_both_lints(tmp_path):
 
 def test_warm_email_may_greet_but_cold_email_may_not(tmp_path):
     text = "Hey Sarah, your queue post matched the pattern."
-    warm = _lint_with_both_formats(tmp_path, text, "email")
+    warm = _lint_with_both_formats(tmp_path, text, "email", warm=True)
     assert [r.returncode for r in warm] == [0, 0], [r.stdout for r in warm]
 
-    cold = _lint_with_both_formats(tmp_path, text, "email", cold=True)
+    # No writer marks a cold email, so an email with no mark is a cold one.
+    cold = _lint_with_both_formats(tmp_path, text, "email")
     assert [r.returncode for r in cold] == [2, 2], [r.stdout for r in cold]
     assert "greeting-opener" in cold[0].stdout
     assert "dm-greeting-opener" in cold[1].stdout
@@ -247,6 +248,20 @@ def test_publishable_lintable_and_setoff_use_the_same_fence_rule():
         assert gate.extract_publishable(message) == ""
         assert gate.extract_lintable(message) == ""
         assert gate.extract_setoff_draft(message) == ""
+
+
+@pytest.mark.parametrize("intro, is_draft", [
+    ("Copy-paste this repair command:", False),
+    ("Copy-paste this into a terminal:", False),
+    ("Copy-paste this into LinkedIn:", True),
+    ("Copy-paste this reply:", True),
+    ("Copy-paste ready:", True),
+])
+def test_copy_paste_alone_is_not_a_publish_word(intro, is_draft):
+    gate = _load(STOP_GATE, "stop_gate_copy_paste")
+    message = f"{intro}\n\n```\n{COMMAND_DRAFT}\n```\n"
+    for read in (gate.extract_publishable, gate.extract_lintable):
+        assert bool(read(message)) is is_draft, (intro, read.__name__)
 
 
 def test_command_text_proof_helpers_are_deleted():
@@ -383,7 +398,7 @@ _QUOTED = (
     rf'\u2018[^\u2019\n]*\u2019)'
 )
 _NEGATION = (
-    r"(?:\bno\b|\bnot\b|\bnever\b|\bavoid\b|don['\u2019]t\b|\bdo\s+not\b|"
+    r"(?:\bno\b|\bnot\b|\bnever\b|\bavoid\b|\bdo(?:es)?n['\u2019]t\b|\bdo(?:es)?\s+not\b|"
     r"\bban(?:ned)?\b|\bwithout\b|\bNOT:)"
 )
 
@@ -615,9 +630,6 @@ ALLOWED.update({
      "Multiple short lines building momentum"):
         "describes a rhythm in real writing; it is not a length rule",
     ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
-     '"We\'re excited to announce our new platform"'):
-        "an anti-example describing his own writing, not an order",
-    ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
      "- More descriptive, more scene-setting"):
         "describes personal storytelling mode; it is not an order",
     ("plugins/kipi-core/skills/founder-voice/references/voice-dna.md",
@@ -694,6 +706,12 @@ ALLOWED.update({
         "a specific-ask example, not a deleted rule",
 })
 
+_BAN_HEADING = re.compile(
+    r"anti-?patterns?|\bnever\b|\bavoid\b|\bban(?:ned)?\b|do(?:es)?n['\u2019]t\b|\bdo not\b", re.I)
+_BANNED_ENTRY = re.compile(
+    r"(?<!\w)(?:" + "|".join(re.escape(w) for w in DELETED_WORDS) + r")(?!\w)", re.I)
+
+
 def _prompt_files():
     return sorted(path for root in PROMPT_ROOTS
                   for path in (REPO / root).rglob("*.md"))
@@ -706,10 +724,20 @@ def _scan_deleted_rules(files):
             name = path.relative_to(REPO).as_posix()
         except ValueError:
             name = str(path)
+        banned_under = []  # levels of the open "never write" headings
         for lineno, line in enumerate(
                 path.read_text(encoding="utf-8").splitlines(), 1):
+            heading = re.match(r"(#+)\s", line)
+            if heading:
+                level = len(heading.group(1))
+                banned_under = [n for n in banned_under if n < level]
+                if _BAN_HEADING.search(line):
+                    banned_under.append(level)
+            # A list under "Never write like this" bans each entry with no "never" of its
+            # own; reading line by line missed one in writing-samples.md (PR #1734).
+            banned_entry = bool(banned_under and not heading and _BANNED_ENTRY.search(line))
             for rule, pattern in DELETED_RULES.items():
-                if pattern.search(line):
+                if pattern.search(line) or (banned_entry and rule == "word bans"):
                     hits.append((name, lineno, rule, line))
     return hits
 
@@ -764,6 +792,16 @@ def test_the_scan_finds_one_planted_sentence_per_deleted_rule(tmp_path):
         path.write_text(sentence + "\n", encoding="utf-8")
         found = {hit[2] for hit in _scan_deleted_rules([path])}
         assert rule in found, (rule, sentence, found)
+
+
+def test_a_list_under_a_never_write_heading_is_a_ban(tmp_path):
+    page = tmp_path / "samples.md"
+    page.write_text(
+        "## Things he would never write\n\n### From an old post\n\n> \"I am thrilled to share\"\n\n"
+        "## His own posts\n\n> \"I leverage what is there\"\n", encoding="utf-8")
+    assert [(hit[1], hit[2]) for hit in _scan_deleted_rules([page])] == [(5, "word bans")]
+    page.write_text('He doesn\'t do "humbled."\n', encoding="utf-8")
+    assert [hit[2] for hit in _scan_deleted_rules([page])] == ["word bans"]
 
 
 def test_the_real_scan_reads_every_prompt_markdown_file():

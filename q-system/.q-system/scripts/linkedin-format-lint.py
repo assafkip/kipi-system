@@ -176,11 +176,13 @@ def check_dm_email_opener(body, fields):
         return []
     if (word in {"Hi", "Hello", "Hey"}
             and (fields.get("kind") == "dm"
-                 or (fields.get("kind") == "email" and fields.get("cold") == "true"))):
+                 or (fields.get("kind") == "email" and fields.get("warm") != "true"))):
         return [{
             "rule": "dm-greeting-opener",
             "line": 1,
-            "detail": f"{fields.get('kind')} opens with greeting '{word}'. Start with 'I' as the subject instead.",
+            "detail": f"{fields.get('kind')} opens with greeting '{word}'. Start with 'I' as the subject instead."
+                      + (" To someone he knows: add 'warm: true' to the frontmatter."
+                         if fields.get("kind") == "email" else ""),
         }]
     if re.match(r"[A-Z][a-z]+,", opener):
         return [{
