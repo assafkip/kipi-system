@@ -19,9 +19,11 @@ lift() {  # lift <fn>: eval the function from the worker
   [ -n "$body" ] || return 1
   eval "$body"
 }
+TS() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 for f in attempts_for approved_head_why approved_conflict_why wip_move_why unreviewed_reason \
          ladder_owner_why conflict_rounds_for drift_rounds_for closed_head_why pr_armed \
-         next_actor dispute_flag dispute_why run_outcome_for_records write_run_records; do
+         next_actor dispute_flag dispute_why run_outcome_for_records write_run_records \
+         frame_log log_framed_output; do
   lift "$f" || { bad "$f() exists in linear-worker.sh"; echo "PASS: $PASS  FAIL: $FAIL"; exit 1; }
 done
 # shellcheck disable=SC1091

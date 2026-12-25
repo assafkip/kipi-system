@@ -150,6 +150,16 @@ def test_an_unframed_line_from_an_active_worker_is_not_attributed_to_the_target(
     assert "withheld" in block
 
 
+def test_post_run_linear_label_output_is_framed_in_the_worker_log():
+    """Round 7 finding 1: the label runs after run-duration, so it needs a frame."""
+    lines = WORKER.read_text().splitlines()
+    calls = [line for line in lines if '"$SYNC" label "$ISSUE"' in line]
+    assert len(calls) == 1, "expected the post-run label call"
+    for call in calls:
+        assert 'log_framed_output "$ISSUE" python3 "$SYNC" label' in call
+        assert '>>"$LOG" 2>&1' in call
+
+
 def test_commit_runner_output_is_framed_in_the_worker_log():
     """Round 6 finding 1, producer half: no raw commit-hook write."""
     lines = WORKER.read_text().splitlines()

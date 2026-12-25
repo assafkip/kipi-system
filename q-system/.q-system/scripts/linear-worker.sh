@@ -5412,7 +5412,7 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
     if [ -z "$REFUSE_LABEL" ]; then
       : # The second runner continued the work, no runner answered, or only the stand-in
         # did and could not. No label in any of them; the say line above names which.
-    elif python3 "$SYNC" label "$ISSUE" "$REFUSE_LABEL" >>"$LOG" 2>&1; then
+    elif log_framed_output "$ISSUE" python3 "$SYNC" label "$ISSUE" "$REFUSE_LABEL" >>"$LOG" 2>&1; then
       say "$ISSUE labelled $REFUSE_LABEL -- the picker will stop offering it"
     else
       # The label is the ONLY thing that makes this stick. If it did not land, the

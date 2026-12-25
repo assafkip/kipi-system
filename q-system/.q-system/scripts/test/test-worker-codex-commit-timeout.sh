@@ -36,7 +36,7 @@ LIB="$WORK/lib.sh"
   sed -n '/^RUNNER_DISPATCH_CLEARED=/,/^unset _s$/p' "$WORKER" | grep -q '^unset _s$' \
     || { echo "FATAL: could not lift the sentinel list block from $WORKER" >&2; exit 1; }
   sed -n '/^RUNNER_DISPATCH_CLEARED=/,/^unset _s$/p' "$WORKER"
-  for f in manual_issue_run_bills_plan run_bounded reap_group stage_runner_edits commit_runner_edits tree_fingerprint second_seat_run edits_in_last_10m codex_runner_note; do
+  for f in manual_issue_run_bills_plan run_bounded reap_group frame_log log_framed_output stage_runner_edits commit_runner_edits tree_fingerprint second_seat_run edits_in_last_10m codex_runner_note; do
     body="$(lift "$f")"
     [ -n "$body" ] || { echo "FATAL: could not lift $f() from $WORKER" >&2; exit 1; }
     printf '%s\n' "$body"

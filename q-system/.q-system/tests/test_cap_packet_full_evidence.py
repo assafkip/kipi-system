@@ -425,7 +425,4 @@ def test_every_runner_transcript_is_framed_in_the_worker_log():
     ]
     assert len(launches) == 4
     for i in launches:
-        before = "\n".join(lines[max(0, i - 5):i])
-        after = "\n".join(lines[i + 1:i + 5])
-        assert 'run-output-start %s' in before
-        assert 'run-output-end %s' in after
+        assert 'log_framed_output "$ISSUE" run_bounded "$TIMEOUT_SECONDS"' in lines[i]
