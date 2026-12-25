@@ -34,7 +34,16 @@ cat > "$WORK/bin/gh" <<'EOF'
 # gh pr list --head <branch> --json number -q .[0].number
 # gh pr view <n> --json headRefOid -q .headRefOid
 case "${1:-} ${2:-}" in
-  "pr list") cat "$FAKE_PR_FILE" 2>/dev/null ;;
+  "pr list")
+    if [ -n "${FAKE_HEAD_BRANCH:-}" ]; then
+      case " $* " in
+        *" --head $FAKE_HEAD_BRANCH "*) cat "$FAKE_PR_FILE" 2>/dev/null ;;
+        *) : ;;
+      esac
+    else
+      cat "$FAKE_PR_FILE" 2>/dev/null
+    fi
+    ;;
   "pr view") cat "$FAKE_SHA_FILE" 2>/dev/null ;;
 esac
 exit 0
@@ -130,6 +139,70 @@ run_case review-died 107 "NONE;sha1" 4
 [ "$RC" = "7" ] || fail "a review that wrote no verdict must exit 7, got rc=$RC"
 [ "$ROUNDS" = "1" ] || fail "must stop immediately on a dead review, ran $ROUNDS"
 ok "review died (no verdict record) -> exit 7, no blind rework"
+
+# A reviewer refusal is its own record, not a dead review (ASK-3829).
+REF_HEAD="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+REF_SLUG="$(bash -c '. "$1/q-system/.q-system/scripts/repo-slug-lib.sh"; slug_for_repo "$1" "$1/instance-registry.json"' _ "$ROOT" 2>/dev/null)"
+REF_KEY="$(bash -c '. "$1/q-system/.q-system/scripts/repo-slug-lib.sh"; artifact_key "$2" "$3"' _ "$ROOT" "$REF_SLUG" 108)"
+mkdir -p "$FAKE_STATE/pr-reviews"
+printf '{"pr":108,"slug":"%s","head_sha":"%s","reason":"reopen of #1051","next_actor":"cap-ladder.py","at":"2026-12-23T00:00:00Z"}\n' \
+  "$REF_SLUG" "$REF_HEAD" > "$FAKE_STATE/pr-reviews/$REF_KEY.refused.json"
+run_case refusal-record 108 "NONE;$REF_HEAD" 4
+[ "$RC" = "7" ] || fail "a refused review must stop converge with exit 7, got rc=$RC: $(cat "$WORK/out")"
+grep -q 'refused: reopen of #1051' "$WORK/out" \
+  || fail "converge did not print the refusal line: $(cat "$WORK/out")"
+grep -q 'the review died or timed out' "$WORK/out" \
+  && fail "a refusal was reported as a dead review: $(cat "$WORK/out")"
+python3 -c 'import os,sys; os.unlink(sys.argv[1])' "$FAKE_STATE/pr-reviews/$REF_KEY.refused.json"
+ok "converge: a refusal record prints its line and stops exit 7, not 'review died'"
+
+# --- ASK-3829: a finish rung runs on the PR's own suffix branch ---------------
+# converge.sh asks cap_states.py for the finish branch before it uses BRANCH.
+# The state row is the one input; dispatch, converge and the worker must agree.
+FINISH_STATE='{"ASK-999":{"finish":{"branch":"sana/ask-999-waits","pr":107}}}'
+printf '%s\n' "$FINISH_STATE" > "$WORK/ladder-state.json"
+printf '107\n' > "$FAKE_PR_FILE"; printf 'sha-finish\n' > "$FAKE_SHA_FILE"
+export FAKE_HEAD_BRANCH="sana/ask-999-waits"
+HOME="$WORK/home" CAP_LADDER_STATE="$WORK/ladder-state.json" \
+  bash "$CONV" --issue ASK-999 --dry > "$WORK/out" 2>&1
+grep -q 'branch=sana/ask-999-waits ' "$WORK/out" \
+  || fail "converge did not use the finish row's branch: $(grep 'branch=' "$WORK/out")"
+ok "converge: a finish row makes BRANCH the PR's own suffix branch"
+
+printf '{}\n' > "$WORK/ladder-state.json"
+HOME="$WORK/home" CAP_LADDER_STATE="$WORK/ladder-state.json" \
+  bash "$CONV" --issue ASK-999 --dry > "$WORK/out" 2>&1
+grep -q 'branch=sana/ask-999 ' "$WORK/out" \
+  || fail "converge did not fall back to the lane without a finish row: $(grep 'branch=' "$WORK/out")"
+ok "converge: no finish row leaves BRANCH as sana/<id>"
+
+# A failed read is its own stop: exit 7, no attempt and no worker.
+printf '{}\n' > "$FAKE_STATE/linear-worker-attempts.json"; : > "$WORK/pages"
+printf '107\n' > "$FAKE_PR_FILE"; printf 'sha-finish\n' > "$FAKE_SHA_FILE"
+echo 0 > "$FAKE_ROUND_FILE"
+printf 'this is not json\n' > "$WORK/ladder-state.json"
+set +e
+HOME="$WORK/home" CAP_LADDER_STATE="$WORK/ladder-state.json" \
+  bash "$CONV" --issue ASK-999 --max-rounds 1 > "$WORK/out" 2>&1
+RC=$?
+set -e
+unset FAKE_HEAD_BRANCH
+[ "$RC" = "7" ] || fail "a failed finish-branch read must stop converge with exit 7, got rc=$RC: $(cat "$WORK/out")"
+[ "$(cat "$FAKE_STATE/linear-worker-attempts.json")" = "{}" ] || fail "a failed finish-branch read charged an attempt: $(cat "$FAKE_STATE/linear-worker-attempts.json")"
+[ "$(cat "$FAKE_ROUND_FILE")" = "0" ] || fail "a failed finish-branch read dispatched a worker"
+grep -q 'finish' "$WORK/out" || fail "the exit-7 message does not name the finish read: $(cat "$WORK/out")"
+ok "converge: a failed finish-branch read exits 7, charges no attempt and starts no worker"
+
+# A crash of the reader exits 1, as every Python crash does. It is not "no finish".
+printf '{"ASK-999":{"finish":{"pr":107,"branch":"sana/ask-999-waits"}}}\n' > "$WORK/ladder-state.json"
+set +e
+HOME="$WORK/home" CAP_LADDER_STATE="$WORK/ladder-state.json" CAP_LADDER_GH='"' \
+  bash "$CONV" --issue ASK-999 --max-rounds 1 > "$WORK/out" 2>&1
+RC=$?
+set -e
+[ "$RC" = "7" ] && [ "$(cat "$FAKE_ROUND_FILE")" = "0" ] \
+  || fail "a crash of the finish-branch reader was read as no finish, rc=$RC: $(cat "$WORK/out")"
+ok "converge: a crash of the finish-branch reader exits 7 and starts no worker"
 
 # --- ASK-310: an approved PR the record calls unarmed gets ARMED, not a page --
 # THE CAPTURED CASE, from the live converge log for ASK-143 (2026-08-15T01:56:44Z):

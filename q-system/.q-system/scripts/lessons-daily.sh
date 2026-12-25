@@ -423,8 +423,12 @@ lessons_half() {
       export PR_NUMBER="${PR_URL##*/}"
       if [ -n "${KIPI_REVIEW_CMD:-}" ]; then REVIEW="bash -c \"\$KIPI_REVIEW_CMD\""; else
         REVIEW="bash \"$LREPO/q-system/.q-system/scripts/pr-review-agent.sh\" \"$PR_NUMBER\" --post"; fi
-      ( cd "$LREPO" && eval "$REVIEW" ) >> "$LOG" 2>&1 \
-        || echo "$(TS) reviewer did not finish cleanly on $PR_URL; the armed PR waits for a verdict" >> "$LOG"
+      ( cd "$LREPO" && eval "$REVIEW" ) >> "$LOG" 2>&1; REVIEW_RC=$?
+      if [ "$REVIEW_RC" = "14" ]; then
+        echo "$(TS) reviewer refused $PR_URL (cap or reopen); cap-ladder.py owns it and no round was spent" >> "$LOG"
+      elif [ "$REVIEW_RC" != "0" ]; then
+        echo "$(TS) reviewer did not finish cleanly on $PR_URL (rc=$REVIEW_RC); the armed PR waits for a verdict" >> "$LOG"
+      fi
       echo "$(TS) lessons published: $PR_URL (branch $BR, auto-merge armed)" >> "$LOG"
       KEEP_WT=0
     fi

@@ -125,6 +125,8 @@ done
 TS() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 say() { echo "$(TS) converge[$ISSUE] $*" | tee -a "$LOG"; }
 
+# The ordinary lane, set before the tree lookup below reads it. The finish lane,
+# when the ladder named one, replaces it after the repo is known.
 BRANCH="sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
 # SCOPED TO THE REPO THE WORK IS IN, not to cwd (ASK-738). This driver runs
 # from the dispatcher's cwd (the home checkout), so an unqualified `gh pr list`
@@ -183,6 +185,21 @@ fi
 TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
 KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"
 export KIPI_GH_REPO_ARGS
+# THE FINISH LANE (ASK-3829): rung 4 works the PR's own branch, not a fresh
+# sana/<id> lane. cap_states.py is the one reader, and a failed read is not a
+# missing finish: exit 7 before any attempt is charged.
+# The folder comes first: with no log to append to, bash does not start the reader.
+mkdir -p "$(dirname "$LOG")"
+FINISH_RC=0
+FINISH_BRANCH="$(python3 "$SCRIPT_DIR/cap_states.py" finish-branch --issue "$ISSUE" --slug "$TARGET_SLUG" 2>>"$LOG")" \
+  || FINISH_RC=$?
+if [ "$FINISH_RC" != "0" ] && [ "$FINISH_RC" != "4" ]; then
+  say "STOP exit-7: could not read the ladder finish branch for $ISSUE; no attempt charged"
+  exit 7
+fi
+if [ "$FINISH_RC" = "0" ] && [ -n "$FINISH_BRANCH" ]; then
+  BRANCH="$FINISH_BRANCH"
+fi
 # shellcheck disable=SC2086
 pr_for_branch() { gh pr list $KIPI_GH_REPO_ARGS --head "$BRANCH" --json number -q '.[0].number' 2>/dev/null; }
 # THE MERGED HALF OF THE SAME QUESTION, asked only when pr_for_branch finds no
@@ -1471,7 +1488,11 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # error line for the PR's owner, not "no verdict", which sent ASK-7314 to the
     # review lane while one CI line said what to fix.
     # One exit site either way: the terminal-states registry counts exits per row.
-    if CI_RED="$(python3 "$SCRIPT_DIR/ci_red.py" read --records "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr "$PR" --head "$SHA" --repo "$TARGET_SLUG" 2>/dev/null)"; then
+    if REFUSAL_LINE="$(python3 "$SCRIPT_DIR/review-rounds.py" refused --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr "$PR" --head "$SHA" 2>>"$LOG")"; then
+      printf '%s\n' "$REFUSAL_LINE"
+      say "STOP exit-7: PR #$PR has no verdict after round $ROUND -- $REFUSAL_LINE"
+      bash "$NOTIFY" "converge $ISSUE: $REFUSAL_LINE" 2>/dev/null || true
+    elif CI_RED="$(python3 "$SCRIPT_DIR/ci_red.py" read --records "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr "$PR" --head "$SHA" --repo "$TARGET_SLUG" 2>/dev/null)"; then
       say "STOP exit-7: PR #$PR was not reviewed because CI is red on ${SHA:0:12}: $CI_RED. Fix CI; the next push gets a review."
       bash "$NOTIFY" "converge $ISSUE: CI red: $CI_RED. The head was never reviewed; fix CI, then re-run." 2>/dev/null || true
     else
@@ -1511,7 +1532,7 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     STALL_PAGE="converge $ISSUE: stalled at '$VERDICT', no code change in round $ROUND"
     if [ "$GATE" = "40" ]; then
       STALL_LOG="STOP exit-5: round $ROUND changed no code, and PR #$PR is STILL approved at $REVIEWED_SHA with an unreviewed head of $SHA. Re-reviewing it is not working; not burning another round."
-      STALL_PAGE="converge $ISSUE: PR #$PR is '$VERDICT' at $REVIEWED_SHA but its head $SHA was never reviewed, and round $ROUND changed nothing - unreviewed code is sitting at the head. wip_release (linear-worker.sh) closes this PR and requeues the ticket at the WIP ceiling; ASK-3962 builds the exit below it"
+      STALL_PAGE="converge $ISSUE: PR #$PR is '$VERDICT' at $REVIEWED_SHA but its head $SHA was never reviewed, and round $ROUND changed nothing - unreviewed code is sitting at the head. The PR stays open: cap-ladder.py (com.kipi.cap-ladder, every 2h) takes the next step at the cap, and pr-owner.py takes it by age"
     fi
     say "$STALL_LOG"
     bash "$NOTIFY" "$STALL_PAGE" 2>/dev/null || true
