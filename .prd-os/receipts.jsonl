@@ -332,6 +332,8 @@
 {"commit_sha": "54780243724437c1fce9ac7edf43f3763417f741", "issue_id": "ASK-7149", "receipts": {"reviewed": "2026-12-23T21:31:02Z"}, "reviewed_at": "2026-12-23T21:31:02Z"}
 {"commit_sha": "b26ad9f0cd4f862235616543706bad09591a55c0", "issue_id": "ASK-7759", "receipts": {"reviewed": "2026-12-24T05:20:14Z"}, "reviewed_at": "2026-12-24T05:20:14Z"}
 {"commit_sha": "6ac57f50e6c57db7d8955592a3005bc4c7819833", "issue_id": "ASK-7777", "receipts": {"reviewed": "2026-12-24T06:36:10Z"}, "reviewed_at": "2026-12-24T06:36:10Z"}
+{"commit_sha": "6002b5a64cf19f7448724769b4bbf119d42da020", "issue_id": "ASK-7920", "receipts": {"reviewed": "2026-12-24T09:18:10Z"}, "reviewed_at": "2026-12-24T09:18:10Z"}
+{"commit_sha": "ac5b8dfbe4052555140ce9e878b54ddd78fde342", "issue_id": "ASK-7920", "receipts": {"reviewed": "2026-12-24T17:42:32Z"}, "reviewed_at": "2026-12-24T17:42:32Z"}
 {"commit_sha": "16095bb72203b33768551dd925455bda0720b14e", "issue_id": "ASK-7845", "receipts": {"reviewed": "2026-12-24T09:26:01Z"}, "reviewed_at": "2026-12-24T09:26:01Z"}
 {"commit_sha": "90a7b5f93ae186f362946ad6429afa78fde07f4b", "issue_id": "ASK-7977", "receipts": {"reviewed": "2026-12-24T13:57:59Z"}, "reviewed_at": "2026-12-24T13:57:59Z"}
 {"commit_sha": "e584cfeb46f5fdcd31e84f7fe4b90eeb22b97642", "issue_id": "ASK-7914", "receipts": {"reviewed": "2026-12-24T15:43:56Z"}, "reviewed_at": "2026-12-24T15:43:56Z"}
@@ -343,3 +345,4 @@
 {"commit_sha": "b182de95054e974527c40643915e37c11dcc0207", "issue_id": "ASK-7908", "receipts": {"reviewed": "2026-12-25T09:55:52Z"}, "reviewed_at": "2026-12-25T09:55:52Z"}
 {"commit_sha": "8afde8c8c420f6301e9695d60687f427c5adf9ac", "issue_id": "ASK-8115", "receipts": {"reviewed": "2026-12-25T13:50:39Z"}, "reviewed_at": "2026-12-25T13:50:39Z"}
 {"commit_sha": "9992d7866af83741fab393d12b49036f7b4f37b5", "issue_id": "ASK-3817", "receipts": {"reviewed": "2026-12-25T15:07:51Z"}, "reviewed_at": "2026-12-25T15:07:51Z"}
+{"commit_sha": "d36a6e41bf6afc13f890076dc058302b0d440189", "issue_id": "ASK-7950", "receipts": {"reviewed": "2026-12-25T14:55:02Z"}, "reviewed_at": "2026-12-25T14:55:02Z"}

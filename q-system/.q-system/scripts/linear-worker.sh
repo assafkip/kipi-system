@@ -220,6 +220,11 @@ ATTEMPTS="$STATE_DIR/linear-worker-attempts.json"
 # my round-4 lock covered only one of the six.
 LEDGER="$SCRIPT_DIR/attempts-ledger.py"
 LOG="$STATE_DIR/linear-worker.log"
+# The worker's own run-result rows (ASK-7920 review). linear-worker.log is tee'd
+# console output, so a build can print text that looks like a worker result.
+# stall-check reads this file, and a hand run with another KIPI_STATE_DIR writes
+# another file, so its console never enters the live 4-hour window.
+RUN_RESULTS="$STATE_DIR/linear-worker-results.log"
 REVIEWS_DIR="$STATE_DIR/pr-reviews"
 # Verdict semantics shared with pr-review-agent.sh -- one extractor, one gate.
 . "$SCRIPT_DIR/pr-verdict-lib.sh"
@@ -556,20 +561,52 @@ record_run_tokens() {
   return 0
 }
 
+# emit_run_result <issue> <session> <result>: one worker result row on the
+# console (for the human log) and in the private file stall-check reads
+# (ASK-7920 review). The console copy is for people; it is not the count.
+emit_run_result() {
+  local issue="$1" sid="$2" result="$3"
+  say "run-result $issue session=$sid pr=$result"
+  printf '%s run-result %s session=%s pr=%s\n' "$(TS)" "$issue" "$sid" "$result" \
+    >>"$RUN_RESULTS"
+}
+
+emit_private_refusal() {
+  local line="$1"
+  printf '%s\n' "${COMMIT_REFUSED_OUT:-}" \
+    | sed -n '/^🥊 [A-Za-z0-9_.-]\{1,40\}[: (]/p' >>"$RUN_RESULTS"
+  printf '%s\n' "$line" >>"$RUN_RESULTS"
+}
+
+emit_edit_left_result() {
+  local issue="$1" reason="$2" tree="$3" line
+  line="$(printf '%s WARN: %s: %s: %s; edits left in %s' \
+    "$(TS)" "$issue" "${REFUSED_FINAL_MARK:-}" "$reason" "$tree")"
+  emit_private_refusal "$line"
+}
+
+# The no-eligible-ticket result (ASK-7920). A dispatch that finds nothing to
+# work is a legitimate idle run, not a picked ticket that failed to ship.
+emit_idle_result() {
+  emit_run_result "${ONLY_ISSUE:-none}" none idle
+}
+
 # flush_run_tokens <pr>: write the pending run's token row with the PR it ended
 # with, and log one `run-result` line keyed by session (ASK-6415). primary_run
 # only marks the row pending; the PR is known at step 5, after the worker may
 # have opened it itself (12 of 52 runs to 2026-12-04 had the worker open it, most
-# after a timeout). Called there, before the env-halt break, and at the top and
-# end of each loop iteration, so no exit path drops a row. Never after `done`:
+# after a timeout). The final flush in the loop body passes the current $PR_NUM;
+# a no-PR run passes the outcome in $RUN_RESULT (ASK-7920), so an idle or verified
+# no-op is not reported as a failed pr=none. Never move the flush after `done`:
 # the loop is the right side of a pipe, so its variables die with it (PR #993
-# review round 1). The last three pass "" on purpose: $PR_NUM there can belong
-# to an older issue.
+# review round 1).
 flush_run_tokens() {
   [ -n "${RUN_TOKENS_ISSUE:-}" ] || return 0
-  say "run-result $RUN_TOKENS_ISSUE session=${RUN_TOKENS_SID:-none} pr=${1:-none}"
-  record_run_tokens "${RUN_TOKENS_SID:-}" "$RUN_TOKENS_ISSUE" "${RUN_TOKENS_REPO:-}" "${1:-}"
-  RUN_TOKENS_SID=""; RUN_TOKENS_ISSUE=""; RUN_TOKENS_REPO=""
+  local pr="${1:-}" shown
+  if [ -n "$pr" ]; then shown="$pr"; else shown="${RUN_RESULT:-none}"; fi
+  emit_run_result "$RUN_TOKENS_ISSUE" "${RUN_TOKENS_SID:-none}" "$shown"
+  record_run_tokens "${RUN_TOKENS_SID:-}" "$RUN_TOKENS_ISSUE" "${RUN_TOKENS_REPO:-}" "$pr"
+  RUN_TOKENS_SID=""; RUN_TOKENS_ISSUE=""; RUN_TOKENS_REPO=""; RUN_RESULT=""
   return 0
 }
 
@@ -698,11 +735,13 @@ clear_refused_edits() {
     REFUSED_EDITS_REF="$ref"
     if git -C "$tree" read-tree --reset -u HEAD >>"$LOG" 2>&1; then
       say "$issue: $REFUSED_FINAL_MARK: $reason; uncommitted edits kept on $ref, tree is clean"
+      emit_private_refusal "$(printf '%s %s: %s: %s; uncommitted edits kept on %s, tree is clean' "$(TS)" "$issue" "$REFUSED_FINAL_MARK" "$reason" "$ref")"
       return 0
     fi
   fi
   git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
   say "WARN: $issue: $REFUSED_FINAL_MARK: $reason; could not keep the uncommitted edits on a ref, edits left in $tree"
+  emit_edit_left_result "$issue" "$reason" "$tree"
   return 1
 }
 
@@ -2490,6 +2529,7 @@ WIP_COUNT_CLAIM="$STATE_DIR/wip-count-outage"
 [ "${WIP_COUNTED:-0}" = "1" ] && env_alert_release "$WIP_COUNT_CLAIM"
 if [ "$READY_COUNT" = "0" ] && [ "${WIP_HOLDS:-0}" != "1" ]; then
   say "nothing ready. The DoR drafter feeds this queue; check kipi dor."
+  emit_idle_result
   exit 0
 fi
 
@@ -3874,6 +3914,7 @@ printf '%s' "$PICKED" | python3 -c 'import json,sys;[print(i["id"], i.get("state
 while IFS= read -r ISSUE; do
   flush_run_tokens ""
   PICK_STATE=""; PICK_WHY=""
+  RUN_RESULT=""
   # Reset per issue: a done claim from the previous issue must never close this one.
   ALREADY_DONE_WHY=""
   case "$ISSUE" in
@@ -4945,7 +4986,12 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     commit_runner_edits "$TREE" "$ISSUE" "WIP: the worker's ${TIMEOUT_SECONDS}s wall clock ended this run; partial tree saved so the next attempt resumes"
     case $? in
       0) RUN_WIP=1; RUN_OUTCOME="timeout, WIP committed" ;;
-      2) RUN_OUTCOME="timeout, WIP commit refused, edits left in the tree" ;;
+      2)
+        RUN_OUTCOME="timeout, WIP commit refused, edits left in the tree"
+        emit_private_refusal "$(printf '%s run-duration %s secs=%s limit=%s edits_last_10m=%s session=%s outcome=%s' \
+          "$(TS)" "$ISSUE" "${RUN_ELAPSED:-?}" "${TIMEOUT_SECONDS}s" "${EDITS10:-?}" \
+          "${RUN_SID:-none}" "$RUN_OUTCOME")"
+        ;;
       *) RUN_OUTCOME="timeout, nothing uncommitted to save" ;;
     esac
   fi
@@ -5051,6 +5097,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     # the queue behind it is bounded by --limit, so "every ready issue after this
     # one" would overstate a number a human then cannot reconcile against the log.
     printf '%s|%s|%s' "$ISSUE" "$DONE" "$ENV_FAIL" > "$ENV_HALT_FILE" 2>/dev/null || true
+    RUN_RESULT="env-halt"
     flush_run_tokens ""
     RUN_PR="${EXISTING_PR:-}"; FINISH_PR="${EXISTING_PR:-}"
     RUN_HEAD_AFTER="${RUN_HEAD_BEFORE:-}"
@@ -5554,7 +5601,6 @@ Review runs next. Do not merge without it." >/dev/null 2>&1) || true
       [ -n "$PR_NUM" ] && say "$ISSUE: opened PR #$PR_NUM"
     fi
   fi
-  flush_run_tokens "$PR_NUM"
   # A PR IS A DIFF, so a done claim beside it is ignored (ASK-7448): the PR goes
   # through review like any other, and the issue is not moved to Done.
   if [ -n "$PR_NUM" ] && [ -n "$ALREADY_DONE_WHY" ]; then
@@ -5790,6 +5836,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # issue STUCK after three, which is the founder-queue routing the whole of
     # ASK-275 removed.
     if [ -n "$REFUSED" ]; then
+      RUN_RESULT="refused-$REFUSED"
       say "$ISSUE: refused ($REFUSED) and left no PR -- nothing to review, and a refusal is not a failed attempt"
       # SAY SO WHERE converge CAN READ IT (PR #192 review round 2). converge
       # stops at exit-7 on "no PR" and charges an attempt when nothing else did.
@@ -5801,6 +5848,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # The ledger can -- both scripts already share it, through one locked writer.
       python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" refused_no_pr >/dev/null 2>&1 || true
     elif [ -n "$ALREADY_DONE_WHY" ] && already_done_exit "$ISSUE" "$TREE" "$ALREADY_DONE_WHY"; then
+      RUN_RESULT="already-done"
       # A VERIFIED NO-OP IS A CORRECT ANSWER, NOT A FAILED ATTEMPT (ASK-7448).
       # already_done_exit posted the evidence, moved the issue to Done and set
       # already_done_no_pr, which converge reads so it charges no attempt either.
@@ -5808,16 +5856,19 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # the bump below: the old behaviour, which retries rather than closes.
       :
     elif [ -n "$RUN_WIP" ]; then
+      RUN_RESULT="timeout"
       # The timeout was charged once at step 4; a second charge here for "no PR"
       # would spend two of three attempts on one killed run.
       say "$ISSUE: WIP saved on $BRANCH; the timeout is this run's one charged attempt"
     elif [ -n "$CLOSED_HEAD_FAULT" ]; then
+      RUN_RESULT="env-halt"
       # A closed-head read that failed (gh, or the ladder would not load) is the
       # machine's, not this ticket's: env_halt so converge charges nothing.
       say "$ISSUE: no attempt charged: $CLOSED_HEAD_WHY; the next run asks again"
       python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
     elif SHAPE_KEY="$(fault_shape_key "$COMMIT_REFUSED_WHY")" \
          && fault_shape_seen "$STATE_DIR" "$ISSUE" "$SHAPE_KEY"; then
+      RUN_RESULT="env-halt"
       # The same refusal on its third ticket inside the hour is the machine's, not
       # this ticket's (ASK-7806, env-failure-lib.sh). Held the way step 4a holds a
       # marked line: env_halt so converge charges nothing, the halt file so the
@@ -5828,6 +5879,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       printf '%s|%s|%s' "$ISSUE" "$DONE" "the same no-PR fault ($SHAPE_KEY) on $ENV_SHAPE_TICKETS different tickets inside an hour" > "$ENV_HALT_FILE" 2>/dev/null || true
       SHAPE_HALT=1
     else
+      if [ -n "$COMMIT_REFUSED_WHY" ]; then RUN_RESULT="commit-refused"; elif [ -n "$CLOSED_HEAD_WHY" ]; then RUN_RESULT="closed-head"; else RUN_RESULT="no-diff"; fi
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
       bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}}"
@@ -5889,7 +5941,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
   # the right side of a pipe, so a flush after `done` is dead).
   [ -z "${SHAPE_HALT:-}" ] || { flush_run_tokens ""; break; }
   [ -n "$REFUSED" ] || DONE=$((DONE+1))
-  flush_run_tokens ""
+  flush_run_tokens "$PR_NUM"
 done
 
 # THE ONE ALERT (ASK-873). Fired here rather than at the point of detection so
