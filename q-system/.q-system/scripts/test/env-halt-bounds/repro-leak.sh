@@ -10,6 +10,9 @@ export KIPI_ROUTE_SEAT=claude
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
 WORKER="$ROOT/q-system/.q-system/scripts/linear-worker.sh"
 WORK="$(mktemp -d)"; trap 'kill "${SRV_PID:-}" 2>/dev/null; rm -rf "$WORK"' EXIT
+# The free disk of this Mac decides nothing here (ASK-7562): the worker reads a floor of 0.
+printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"
+export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
 
 cat > "$WORK/srv.py" <<'PY'
 import json
