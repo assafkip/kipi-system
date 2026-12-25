@@ -419,7 +419,9 @@ def merge_gate_verdict(gh_args, cwd) -> str:
     a crashed or missing gate is not an allow, the rule archived() keeps for the
     archive hook.
     """
-    payload = json.dumps({"tool_name": "Bash", "cwd": str(cwd),
+    # gh_write asks spec-merge-gate.py itself, right after this and with its own time. So the
+    # hook leaves the work order to it (PR #1688 round 1).
+    payload = json.dumps({"tool_name": "Bash", "cwd": str(cwd), "sender_asks_order_gate": True,
                           "tool_input": {"command": shlex.join(["gh"] + [str(a) for a in gh_args])}})
     try:
         p = subprocess.run([sys.executable, str(MERGE_GATE)], input=payload, capture_output=True,
