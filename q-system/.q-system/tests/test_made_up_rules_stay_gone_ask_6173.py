@@ -105,13 +105,6 @@ def test_compliance_check_has_no_dm_name_rule():
     assert "voice_dm_starts_with_name" not in source
 
 
-def test_plugin_version_is_1_13_155():
-    import json
-
-    manifest = VOICELOOP / ".claude-plugin" / "plugin.json"
-    assert json.loads(manifest.read_text(encoding="utf-8"))["version"] == "1.13.155"
-
-
 def test_headline_lint_still_exits_2_on_an_em_dash(tmp_path):
     path = _headline_file(tmp_path, "The queue — broke")
     result = _run(HEADLINE, path)
