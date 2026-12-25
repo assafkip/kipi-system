@@ -213,17 +213,18 @@ if grep -q 'ignored, it is a symlink' <<<"$OUT1"; then
 else
   bad "the worker says the symlinked sentinel was ignored" "Output: $(tr '\n' '|' <<<"$OUT1" | cut -c1-700)"
 fi
-if [ ! -L "$SKEL1/.sana-stop-report" ] && [ ! -e "$SKEL1/.sana-stop-report" ]; then
-  ok "the symlinked sentinel is consumed"
+TREE1="$STATE1/worktrees/ask-920"
+if [ -d "$TREE1" ] && [ ! -L "$TREE1/.sana-stop-report" ] && [ ! -e "$TREE1/.sana-stop-report" ]; then
+  ok "the symlinked sentinel is consumed from the state worktree"
 else
-  bad "the symlinked sentinel is consumed" "the symlink survived in the tree"
+  bad "the symlinked sentinel is consumed from the state worktree" "TREE1='$TREE1' symlink/exists: $(ls -ld "$TREE1/.sana-stop-report" 2>&1)"
 fi
 
 # RUN 2 -- the detailed reason stays on the issue; the ledger/page use fixed text.
 : > "$OPS"
 write_board "[$(issue_json ASK-921)]"
 SKEL2="$(new_skel "$WORK/run2")"; STATE2="$WORK/state2"
-run_worker "$SKEL2" "$STATE2" "$WORK/run2.out"
+run_worker "$SKEL2" "$STATE2" "$WORK/run2.out"; RC2=$?
 OUT2="$(cat "$WORK/run2.out")
 $(cat "$STATE2/linear-worker.log" 2>/dev/null)"
 COMMENTS2="$(grep '"op": "commentCreate"' "$OPS" 2>/dev/null)"
@@ -247,13 +248,18 @@ if [ "$CLASS2" = "stop-and-report" ] && ! grep -q 'code_writer\|PRIVATE' <<<"$PA
 else
   bad "the converge alert keeps the closed class and no raw check output" "page='$PAGE2'"
 fi
+if [ "${RC2:-1}" -eq 0 ] && grep -q 'worker: run complete' <<<"$OUT2"; then
+  ok "a posted stop still finishes as a successful worker run"
+else
+  bad "a posted stop still finishes as a successful worker run" "rc=$RC2 run-complete=$(grep -c 'worker: run complete' <<<"$OUT2")"
+fi
 
 # RUN 3 -- a rejected stop comment is not reported as posted and is not charged.
 : > "$OPS"
 : > "$WORK/fail-stop-comment"
 write_board "[$(issue_json ASK-922)]"
 SKEL3="$(new_skel "$WORK/run3")"; STATE3="$WORK/state3"
-run_worker "$SKEL3" "$STATE3" "$WORK/run3.out"
+run_worker "$SKEL3" "$STATE3" "$WORK/run3.out"; RC3=$?
 OUT3="$(cat "$WORK/run3.out")
 $(cat "$STATE3/linear-worker.log" 2>/dev/null)"
 if grep -q 'commentCreateFailed' "$OPS"; then
@@ -270,6 +276,11 @@ if grep -q 'STOP-AND-REPORT NOT POSTED' <<<"$OUT3"; then
   ok "the worker names the comment failure"
 else
   bad "the worker names the comment failure" "Output: $(tr '\n' '|' <<<"$OUT3" | cut -c1-700)"
+fi
+if [ "${RC3:-0}" -eq 9 ] && ! grep -q 'worker: run complete' <<<"$OUT3"; then
+  ok "a rejected stop exits 9 instead of reporting a complete run"
+else
+  bad "a rejected stop exits 9 instead of reporting a complete run" "THE DEFECT: rc=$RC3, run-complete=$(grep -c 'worker: run complete' <<<"$OUT3")"
 fi
 if [ "$(att_count "$STATE3" ASK-922)" = "0" ] && [ -z "$(att_why "$STATE3" ASK-922)" ]; then
   ok "the rejected stop is not charged as an attempt"

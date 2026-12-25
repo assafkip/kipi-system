@@ -271,6 +271,11 @@ ENV_HALT_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-env-halt.$$"
 # real outage into ordinary output and the issue is charged for it. Same defect
 # as the marker, pointed at the ledger instead of the alert.
 RUN_OUT_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-runout.$$"
+# A RUN WHOSE STOP-AND-REPORT COMMENT WAS REJECTED IS NOT A COMPLETE RUN.
+# The reason is that exit's whole product; if Linear refused it, the direct
+# caller must not read the closing "run complete" + exit 0 as success. A file
+# because the loop is a pipe subshell, like the two markers above.
+STOP_POST_FAILED_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-stop-post-failed.$$"
 # PROOF THIS RUN HEARD THE RUNNER ANSWER, the only thing that may re-arm the
 # once-per-outage page (PR #421 round 5, major). The release after the loop used
 # to be unconditional, so a tick that SKIPPED every ready issue (attempt cap,
@@ -2964,12 +2969,12 @@ DONE=0
 # Now that the path carries `$$` this clears only OUR OWN file, which is what
 # makes it safe to run while another worker is mid-loop. The unsuffixed name is
 # swept too: it is what pre-upgrade runs wrote, and nothing reads it any more.
-rm -f "$ENV_HALT_FILE" "$RUN_OUT_FILE" "$RUNNER_OK_FILE" "$STATE_DIR/linear-worker-env-halt" 2>/dev/null || true
+rm -f "$ENV_HALT_FILE" "$RUN_OUT_FILE" "$RUNNER_OK_FILE" "$STOP_POST_FAILED_FILE" "$STATE_DIR/linear-worker-env-halt" 2>/dev/null || true
 # AND ANY PAIR WHOSE PID IS DEAD (PR #421 round 1, minor). A run killed
 # mid-loop (launchd reap, SIGKILL, reboot) never reaches its own clear, and
 # nothing else ever removed its files. A live worker's pair is left alone:
 # `kill -0` answers for the pid, and a pid cannot be reused while its owner runs.
-for _stale in "$STATE_DIR"/linear-worker-env-halt.* "$STATE_DIR"/linear-worker-runout.* "$STATE_DIR"/linear-worker-runner-ok.*; do
+for _stale in "$STATE_DIR"/linear-worker-env-halt.* "$STATE_DIR"/linear-worker-runout.* "$STATE_DIR"/linear-worker-runner-ok.* "$STATE_DIR"/linear-worker-stop-post-failed.*; do
   [ -e "$_stale" ] || continue
   _pid="${_stale##*.}"
   case "$_pid" in ''|*[!0-9]*) continue ;; esac
@@ -5900,6 +5905,7 @@ This run is recorded in the attempts ledger with that stop reason, not as a sile
         say "$ISSUE: STOP-AND-REPORT NOT POSTED -- the Linear comment write failed; no stop attempt charged (env_halt)"
         printf '%s\n' "$STOP_WHY" >> "$LOG"
         ENV_FAIL="the stop-and-report comment was not posted (Linear write failed)"
+        printf '%s' "$ISSUE" > "$STOP_POST_FAILED_FILE" 2>/dev/null || true
         python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
         python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
       fi
@@ -6061,6 +6067,16 @@ if [ -f "$RUNNER_OK_FILE" ]; then
   env_alert_release "$STATE_DIR"
 fi
 rm -f "$RUNNER_OK_FILE" 2>/dev/null || true
+# A STOP-AND-REPORT WHOSE COMMENT LINEAR REJECTED IS NOT A COMPLETE RUN
+# (ASK-7495 review round 2, major). The branch above already set env_halt and
+# charged nothing; without this, a direct worker caller still saw the closing
+# success line and exit 0 after the reason failed to reach the ticket.
+if [ -f "$STOP_POST_FAILED_FILE" ]; then
+  STOP_POST_FAILED_ISSUE="$(cat "$STOP_POST_FAILED_FILE" 2>/dev/null)"
+  rm -f "$STOP_POST_FAILED_FILE" 2>/dev/null || true
+  say "worker: NOT COMPLETE -- the stop-and-report reason for ${STOP_POST_FAILED_ISSUE:-an issue} was not posted to Linear; no attempt was charged (env_halt), and the next run tries again."
+  exit 9
+fi
 say "worker: run complete"
 # The `exit 0` below is the last statement INSIDE the ASK-351 brace, and it has to
 # stay last and stay unconditional: it is what stops bash from ever reading this
