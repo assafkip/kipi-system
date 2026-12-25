@@ -4931,10 +4931,23 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   # major): a runner could point the sentinel at any worker-readable file and
   # have the worker publish it to a permanent Linear comment. -L rejects the
   # link before either read; -f still rejects directories, FIFOs and devices.
+  # A HARD LINK is the same move past those tests (ASK-7495 review round 4,
+  # major): `ln <worker-readable secret> .sana-stop-report` is an ordinary file
+  # to -f and -L, so the link count is the only thing left to check. A sentinel
+  # the builder wrote has one name; a second name means another file.
+  STOP_UNSAFE=""
   if [ "${PRIMARY_RC:-1}" = "0" ] && [ -L "$STOP_FILE" ]; then
     say "$ISSUE: .sana-stop-report ignored, it is a symlink; counted as a normal no-PR run"
+    STOP_UNSAFE=symlink
   fi
   if [ "${PRIMARY_RC:-1}" = "0" ] && [ -f "$STOP_FILE" ] && [ ! -L "$STOP_FILE" ]; then
+    if [ -n "$(find "$STOP_FILE" -links +1 -print -quit 2>/dev/null)" ]; then
+      say "$ISSUE: .sana-stop-report ignored, it has multiple hard links; counted as a normal no-PR run"
+      STOP_UNSAFE=hardlink
+    fi
+  fi
+  if [ "${PRIMARY_RC:-1}" = "0" ] && [ -f "$STOP_FILE" ] && [ ! -L "$STOP_FILE" ] \
+     && [ -z "$STOP_UNSAFE" ]; then
     STOP_WHY="$(head -c 6000 "$STOP_FILE" 2>/dev/null)"
   fi
   rm -f "$STOP_FILE"

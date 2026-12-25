@@ -130,6 +130,12 @@ if grep -q 'ASK-922' <<<"\$*"; then
   printf '%s\n' "$STOP_REASON"
   printf '%s' "$STOP_REASON" > .sana-stop-report
 fi
+if grep -q 'ASK-923' <<<"\$*"; then
+  printf '%s' 'lin_api_PRIVATE_DO_NOT_PUBLISH' > "$WORK/private-linear-token-hard"
+  if ln "$WORK/private-linear-token-hard" .sana-stop-report && [ ! -L .sana-stop-report ]; then
+    : > "$WORK/hardlink-made"
+  fi
+fi
 exit 0
 SH
 cat > "$STUB/gh" <<'SH'
@@ -218,6 +224,48 @@ if [ -d "$TREE1" ] && [ ! -L "$TREE1/.sana-stop-report" ] && [ ! -e "$TREE1/.san
   ok "the symlinked sentinel is consumed from the state worktree"
 else
   bad "the symlinked sentinel is consumed from the state worktree" "TREE1='$TREE1' symlink/exists: $(ls -ld "$TREE1/.sana-stop-report" 2>&1)"
+fi
+
+# RUN 4 -- a hard link to a worker-readable secret is not read or posted.
+: > "$OPS"
+write_board "[$(issue_json ASK-923)]"
+SKEL4="$(new_skel "$WORK/run4")"; STATE4="$WORK/state4"
+run_worker "$SKEL4" "$STATE4" "$WORK/run4.out"
+OUT4="$(cat "$WORK/run4.out")
+$(cat "$STATE4/linear-worker.log" 2>/dev/null)"
+if grep -q "start ASK-923" <<<"$OUT4"; then
+  ok "self-test: the hard-link run dispatched ASK-923"
+else
+  bad "self-test: the hard-link run dispatched ASK-923" "Output: $(tr '\n' '|' <<<"$OUT4" | cut -c1-700)"
+fi
+if [ -f "$WORK/hardlink-made" ]; then
+  ok "self-test: the fixture made a real hard link"
+else
+  bad "self-test: the fixture made a real hard link" "the sentinel was not a multi-link file; the fixture cannot exercise the check"
+fi
+OPS4="$(cat "$OPS")"
+if grep -q 'lin_api_PRIVATE_DO_NOT_PUBLISH' <<<"$OPS4"; then
+  bad "a hard-linked sentinel is not read and published" "THE DEFECT: the secret reached Linear ops: '$(tr '\n' '|' <<<"$OPS4" | cut -c1-700)'"
+else
+  ok "a hard-linked sentinel is not read and published"
+fi
+WHY_HARD="$(att_why "$STATE4" ASK-923)"
+if [ "$(att_count "$STATE4" ASK-923)" = "1" ] && grep -q '(no output)' <<<"$WHY_HARD" \
+   && ! grep -q 'PRIVATE' <<<"$WHY_HARD"; then
+  ok "the hard link falls through to the ordinary no-output path with no secret"
+else
+  bad "the hard link falls through to the ordinary no-output path" "count=$(att_count "$STATE4" ASK-923) why='$WHY_HARD'"
+fi
+if grep -q 'ignored, it has multiple hard links' <<<"$OUT4"; then
+  ok "the worker says the hard-linked sentinel was ignored"
+else
+  bad "the worker says the hard-linked sentinel was ignored" "Output: $(tr '\n' '|' <<<"$OUT4" | cut -c1-700)"
+fi
+TREE4="$STATE4/worktrees/$(printf '%s' 'ASK-923' | tr 'A-Z' 'a-z')"
+if [ -d "$TREE4" ] && [ ! -L "$TREE4/.sana-stop-report" ] && [ ! -e "$TREE4/.sana-stop-report" ]; then
+  ok "the hard-linked sentinel is consumed from the state worktree"
+else
+  bad "the hard-linked sentinel is consumed from the state worktree" "TREE4='$TREE4' symlink/exists: $(ls -ld "$TREE4/.sana-stop-report" 2>&1)"
 fi
 
 # RUN 2 -- the detailed reason stays on the issue; the ledger/page use fixed text.
