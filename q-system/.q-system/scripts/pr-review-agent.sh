@@ -2230,8 +2230,19 @@ light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it 
   # AN OPEN REQUEST FOR CHANGES IS ANSWERED BY A REVIEW (PR #1175 round 1, major 2): a PR
   # whose last model verdict asked for changes could shrink to tier S and get a green no
   # model looked at. Only a PR with no verdict yet, or an approving one, can go light.
-  local prev
+  local prev cw
   prev="$(verdict_from_record "$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" 2>/dev/null || true)"
+  # AN EXACT COPY FIRST (ASK-7405). A refusal of one can only name kipi-system's own files, and
+  # a sync PR may not change those, so no answer to it can come. On 2026-12-24 four of the 12
+  # open sync PRs stood on such a refusal.
+  # A BLOCK STAYS: equal bytes do not show that a file belongs in this project.
+  cw="$(carry_lane_why)"
+  case "$cw|$prev" in
+    # In front: the posted status is cut at 140 characters (PR 1717 review).
+    LIGHT:*"|REQUEST CHANGES") echo "LIGHT:sync carry, over an earlier REQUEST CHANGES, ${cw#LIGHT:sync carry, }"; return ;;
+    LIGHT:*"|"|LIGHT:*"|APPROVE"|LIGHT:*"|APPROVE WITH NITS") echo "$cw"; return ;;
+    "a carry, but "*) echo "$cw"; return ;;
+  esac
   case "$prev" in
     ""|"APPROVE"|"APPROVE WITH NITS") ;;
     *) echo "the last review said $prev; a full review checks it was answered"; return ;;
@@ -2241,9 +2252,7 @@ light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it 
   # round spent, on every later push too. The count and not CAP_CONFIRM: a ladder raise passes
   # the cap too. And 3 and not MAX_ROUNDS: the raise lifts that one above the count.
   [ "$PRIOR_ROUNDS" -lt 3 ] || { echo "$PRIOR_ROUNDS model rounds already used; past the cap only a model read approves"; return; }
-  local bn base sz rt cw
-  cw="$(carry_lane_why)"
-  case "$cw" in LIGHT:*|"a carry, but "*) echo "$cw"; return ;; esac
+  local bn base sz rt
   bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
   base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${bn:-main}^{commit}" 2>/dev/null || true)"
   [ -n "$base" ] || { echo "no origin/${bn:-main} in the review tree to size the PR against"; return; }
