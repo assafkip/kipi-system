@@ -1046,9 +1046,31 @@ PY
       if [ "$ran" = "0" ] && [ "$(order_status_at "$tree" "$head" ".prd-os/issues/$ISSUE.md")" = "closed" ]; then
         # The ordinary worker flow already committed this order closed. The runner did not run,
         # so there are no pending close outputs: this is not the refused-close retry below
-        # (PR #1750 review, finding 1).
-        say "order close: $ISSUE is already closed at $(printf '%.12s' "$head"); nothing to commit"
+        # (PR #1750 review, finding 1). A local close is still not delivery: an earlier worker
+        # may have committed it and failed to push, and an arm recorded before this run would
+        # otherwise survive over an origin that still reads in-progress (PR #1750 review,
+        # finding 1, latest round).
         git -C "$tree" reset -q HEAD -- .prd-os 2>>"$LOG" || :
+        local remote_head="" remote_status=""
+        if git -C "$tree" fetch -q origin "$BRANCH" 2>>"$LOG"; then
+          remote_head="$(git -C "$tree" rev-parse FETCH_HEAD 2>/dev/null)" || remote_head=""
+        else
+          remote_head="$(git -C "$tree" rev-parse --verify "refs/remotes/origin/$BRANCH" 2>/dev/null)" || remote_head=""
+        fi
+        if [ -n "$remote_head" ]; then
+          remote_status="$(order_status_at "$tree" "$remote_head" ".prd-os/issues/$ISSUE.md")"
+        fi
+        if [ "$remote_status" = "closed" ]; then
+          say "order close: $ISSUE is already closed on origin/$BRANCH at $(printf '%.12s' "$remote_head"); nothing to push"
+          return 0
+        fi
+        ORDER_CLOSE_HELD=1
+        if [ -z "$remote_head" ]; then
+          ORDER_CLOSE_ERR="$ISSUE is closed at local $(printf '%.12s' "$head") but origin/$BRANCH could not be read, so the close is not confirmed on origin and the PR stays unarmed"
+        else
+          ORDER_CLOSE_ERR="$ISSUE is closed at local $(printf '%.12s' "$head") but origin/$BRANCH at $(printf '%.12s' "$remote_head") still reads ${remote_status:-missing}; the local close was never pushed, so the PR stays unarmed until the branch is pushed"
+        fi
+        say "order close: $ORDER_CLOSE_ERR"
         return 0
       fi
       # A retry after a refused close commit. The runner's closed outputs were already in the

@@ -11,6 +11,12 @@ trap 'rm -rf "$WORK"' EXIT
 FAILS=0
 fail() { echo "  FAIL: $1" >&2; FAILS=$((FAILS + 1)); }
 ok()   { echo "  ok: $1"; }
+replace() {  # replace <file> <sed-expression>; portable in-place edit
+  local file="$1" expr="$2" tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/kipi-test-edit.XXXXXX")" || exit 2
+  if sed "$expr" "$file" > "$tmp"; then cat "$tmp" > "$file"; else rm -f -- "$tmp"; return 1; fi
+  rm -f -- "$tmp"
+}
 
 mkdir -p "$WORK/bin"
 export PATH="$WORK/bin:$PATH"
@@ -344,7 +350,7 @@ if [ "$FAILS" = "0" ]; then ok "a refused close is held, never armed as a false 
 new_case same_file
 make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
 echo in-progress > "$FAKE_ORDER_STATUS_FILE"
-sed -i '' 's/^title: Order left open$/title: PRE-STAGED UNREVIEWED/' "$CASE/tree/.prd-os/issues/ASK-999.md"
+replace "$CASE/tree/.prd-os/issues/ASK-999.md" 's/^title: Order left open$/title: PRE-STAGED UNREVIEWED/'
 git -C "$CASE/tree" add -- .prd-os/issues/ASK-999.md
 run_converge "$CASE/repo" 209 "$CASE/out"
 [ "$RC" = "1" ] || fail "same-file: converge rc=$RC, expected 1: $(cat "$CASE/out")"
@@ -365,7 +371,7 @@ if [ "$FAILS" = "0" ]; then ok "pre-staged content in a runner-written file stay
 new_case already_closed
 make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
 echo closed > "$FAKE_ORDER_STATUS_FILE"
-sed -i '' 's/^status: in-progress$/status: closed/' "$CASE/tree/.prd-os/issues/ASK-999.md"
+replace "$CASE/tree/.prd-os/issues/ASK-999.md" 's/^status: in-progress$/status: closed/'
 git -C "$CASE/tree" add -- .prd-os/issues/ASK-999.md
 git -C "$CASE/tree" commit -qm "ordinary worker closeout"
 git -C "$CASE/tree" push -q origin sana/ask-999
@@ -381,6 +387,34 @@ grep -q 'approved and auto-merge armed' "$FAKE_PAGES" \
 grep -q 'still open' "$FAKE_PAGES" \
   && fail "already-closed: the page falsely says the order is still open: $(cat "$FAKE_PAGES")"
 if [ "$FAILS" = "0" ]; then ok "an already-closed order committed by the worker is not held as a refused close"; fi
+
+# 8. A local close the ordinary worker committed but never pushed is not delivery. A stale
+# armed record must not keep auto-merge over an origin that still reads in-progress.
+new_case unpushed_close
+make_repo "$CASE/repo" "$CASE/origin.git" "$CASE/tree"
+echo closed > "$FAKE_ORDER_STATUS_FILE"
+replace "$CASE/tree/.prd-os/issues/ASK-999.md" 's/^status: in-progress$/status: closed/'
+git -C "$CASE/tree" add -- .prd-os/issues/ASK-999.md
+git -C "$CASE/tree" commit -qm "ordinary worker closeout"
+printf 'armed\n' > "$(am_record "$CASE/repo" 211)"
+echo true > "$FAKE_ARMED_FILE"
+run_converge "$CASE/repo" 211 "$CASE/out"
+[ "$RC" = "1" ] || fail "unpushed-close: converge rc=$RC, expected 1: $(cat "$CASE/out")"
+runner_calls="$(grep -c '^close$' "$FAKE_ORDER_RUNNER_LOG" || true)"
+[ "$runner_calls" = "0" ] || fail "unpushed-close: the runner ran $runner_calls time(s), expected 0"
+git --git-dir="$CASE/origin.git" show sana/ask-999:.prd-os/issues/ASK-999.md | grep -q '^status: in-progress$' \
+  || fail "unpushed-close: origin no longer reads in-progress"
+[ "$(cat "$FAKE_ARMED_FILE")" = "false" ] \
+  || fail "unpushed-close: auto-merge stayed armed over an undelivered close"
+[ "$(cat "$(am_record "$CASE/repo" 211)")" = "unarmed" ] \
+  || fail "unpushed-close: the record does not say unarmed: $(cat "$(am_record "$CASE/repo" 211)")"
+grep -q -- '--disable-auto' "$FAKE_GHLOG" \
+  || fail "unpushed-close: converge never disarmed the stale arm"
+grep -q 'approved and auto-merge armed' "$FAKE_PAGES" \
+  && fail "unpushed-close: the page claims an undelivered close is armed: $(cat "$FAKE_PAGES")"
+grep -q 'never pushed' "$FAKE_PAGES" \
+  || fail "unpushed-close: the page does not say the local close was never pushed: $(cat "$FAKE_PAGES")"
+if [ "$FAILS" = "0" ]; then ok "an unpushed worker close is held and disarmed, never reported as delivered"; fi
 
 if [ "$FAILS" -ne 0 ]; then
   echo "FAIL: $FAILS order-close assertion(s)"
