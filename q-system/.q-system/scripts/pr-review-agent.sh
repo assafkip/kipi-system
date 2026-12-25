@@ -742,26 +742,22 @@ echo "  head sha under review: ${HEAD_SHA:-unknown}"
 # THE SECOND READER'S REFUSAL STARTS THE REPAIR (ASK-7973). The worker's run ends with the
 # first reader's approval, so no run is alive when the second one refuses minutes later, and
 # only the dispatcher's 15-minute clock saw it: 7 repairs of 2026-12-21 to 23 waited 274
-# minutes for it, 50 with this start. A tick that is running loses nothing: launchd starts
-# the job again when it ends. A session's lane repairs its own PR and needs no tick. Never
-# from a test (kick_cap_ladder's rule); KIPI_DISPATCH_KICK overrides the command.
+# minutes for it, 50 with this start. launchd drops a start of a running job, so it goes
+# through start_after_run.py, which waits for that run's end and never starts a live job from
+# a test. A session's lane repairs its own PR and needs no tick. KIPI_DISPATCH_KICK overrides
+# the command.
 kick_dispatcher() {
   [ "$REPLAY" = "1" ] && return 0
   [ -n "$ISSUE" ] || return 0
-  local home lane
+  local lane
   lane="$(python3 -c 'import importlib.util as u, sys
 s = u.spec_from_file_location("ls", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
 print(m.lane_marker(sys.argv[2]))' "$SCRIPT_DIR/linear-sync.py" "$ISSUE" 2>/dev/null)"
   if [ -n "$lane" ]; then echo "  no dispatcher start for PR #$PR: $lane"; return 0; fi
-  home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
   if [ -n "${KIPI_DISPATCH_KICK:-}" ]; then
     $KIPI_DISPATCH_KICK >/dev/null 2>&1 || true
-  elif [ -n "$home" ] && [ "$HOME" = "$home" ] && command -v launchctl >/dev/null 2>&1; then  # portability-lint-skip: the guard itself
-    if launchctl kickstart "gui/$(id -u)/com.kipi.dispatch" >/dev/null 2>&1; then  # portability-lint-skip: guarded above
-      echo "  dispatcher started for the repair of PR #$PR"
-    else
-      echo "  WARN: could not start com.kipi.dispatch; its next tick takes PR #$PR" >&2
-    fi
+  else
+    python3 "$SCRIPT_DIR/start_after_run.py" com.kipi.dispatch --why "PR #$PR was refused" || true
   fi
 }
 
@@ -786,22 +782,15 @@ print(m.lane_marker(sys.argv[2]))' "$SCRIPT_DIR/linear-sync.py" "$ISSUE" 2>/dev/
 # every 2h, so a capped PR waited for a clock that protected nothing. The 2h
 # schedule stays as the backstop. Never from a test: a run whose HOME is not the
 # account's home is a fixture world, and kicking the live job from it would run
-# the real ladder. KIPI_CAP_LADDER_KICK overrides the command (a test points it
-# at a stub). Best effort: a failed kick leaves the 2h run to take the cap.
+# the real ladder (start_after_run.py holds that rule). KIPI_CAP_LADDER_KICK overrides
+# the command (a test points it at a stub). Best effort: a failed kick leaves the 2h run
+# to take the cap.
 kick_cap_ladder() {
   [ "$REPLAY" = "1" ] && return 0   # a replay moves nothing
-  local acct_home
-  acct_home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
   if [ -n "${KIPI_CAP_LADDER_KICK:-}" ]; then
     $KIPI_CAP_LADDER_KICK >/dev/null 2>&1 || true
-  elif ! command -v launchctl >/dev/null 2>&1; then  # portability-lint-skip: the guard itself
-    echo "  no launchd on this machine; the scheduled cap-ladder run takes PR #$PR"
-  elif [ -n "$acct_home" ] && [ "$HOME" = "$acct_home" ]; then
-    if launchctl kickstart "gui/$(id -u)/com.kipi.cap-ladder" >/dev/null 2>&1; then  # portability-lint-skip: guarded above
-      echo "  cap-ladder kickstarted for PR #$PR"
-    else
-      echo "  WARN: could not kickstart com.kipi.cap-ladder; its 2h run takes PR #$PR" >&2
-    fi
+  else
+    python3 "$SCRIPT_DIR/start_after_run.py" com.kipi.cap-ladder --why "PR #$PR is at its cap" || true
   fi
 }
 
