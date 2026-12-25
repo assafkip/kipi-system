@@ -33,8 +33,10 @@ WHAT COUNTS AS A CONSUMER ACTION (fresh = inside the last p85 window)
 
 THE CONSUMER'S OWN OUTCOME (ASK-7556). The per-item question above is blind to a
 consumer that fails every ticket it touches: a named worker reads like a working
-one. run-result rows in linear-worker.log for the last 4h are read too. 10+ runs
-with over half ending pr=none, or one pre-commit check on most "edits left in"
+one. run-result rows in the worker's private result file for the last 4h are read too. 10+ runs
+with over half of the picked-ticket runs ending in a failed result (a PR or a
+non-failure result such as already-done or a refusal does not count, and an idle
+row is not a picked-ticket run), or one pre-commit check on most "edits left in"
 lines, is one CONSUMER-FAILING line and, with --apply, one critical alert per
 refusing check. The worker itself and cap-ladder are not changed.
 
@@ -118,9 +120,20 @@ RUN_INTERVAL_H = 4
 CONSUMER_WINDOW_H = 4
 CONSUMER_MIN_RUNS = 10
 CONSUMER_LOG_NAME = "linear-worker.log"
+# The worker appends its real run-result rows here (ASK-7920 review). The
+# console log above is build output too, so it cannot be the source of a count.
+CONSUMER_RESULTS_NAME = "linear-worker-results.log"
 RUN_RESULT_RE = re.compile(
     r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) run-result \S+ "
     r"session=\S+ pr=(?P<pr>\S+)\s*$")
+# Results that mean the worker did its job without a PR (ASK-7920). The
+# non-idle ones stay in `runs` but never enter `pr_none`, so a verified no-op
+# is not reported as a consumer failure. `idle` is a run of the worker with no
+# picked ticket: consumer_failure keeps it out of the activity floor and the
+# ratio's denominator (ASK-7920 review). An unknown result counts as a failure.
+NON_FAILURE_RESULTS = frozenset({
+    "idle", "already-done", "refused-capability", "refused-scope", "env-halt",
+})
 # A run whose commit was refused for good, after its rework pass (ASK-7872). The
 # mark is the worker's own, read from the file the worker sources, so the writer
 # and this reader cannot drift apart again. A file without it stops this script:
@@ -313,75 +326,127 @@ def worker_log_for(fixture: pathlib.Path | None) -> pathlib.Path | None:
     return base / CONSUMER_LOG_NAME
 
 
-def read_worker_outcomes(path: pathlib.Path | None, now: datetime) -> dict:
+def worker_results_for(fixture: pathlib.Path | None) -> pathlib.Path | None:
+    """The worker's own run-result and refusal telemetry file (ASK-7920 review).
+
+    linear-worker.log is console output, so a build can print a line that looks
+    like a worker result or an edits-left-in refusal. The worker appends its
+    real rows here, and stall-check reads them only from here. A fixture reads
+    its own copy or nothing, never the founder's live file.
+    """
+    if fixture:
+        return fixture / CONSUMER_RESULTS_NAME
+    explicit = os.environ.get("KIPI_STALL_CHECK_WORKER_RESULTS")
+    if explicit:
+        return pathlib.Path(explicit)
+    log = worker_log_for(None)
+    return log.with_name(CONSUMER_RESULTS_NAME) if log else None
+
+
+def _lines_of(path):
+    """One line at a time; None when the file cannot be opened."""
+    try:
+        # One line in memory at a time: read whole, a 191 MB log peaked at 1.9 GB
+        # and pushed the Mac into swap (ASK-7562). open() runs here, so a missing
+        # file raises here and not inside the caller's loop.
+        return (l for raw in open(path, errors="replace") for l in raw.splitlines())
+    except OSError:
+        return None
+
+
+def read_worker_outcomes(path: pathlib.Path | None, now: datetime,
+                         results_path: pathlib.Path | None = None) -> dict:
     """run-result and commit-refusal rows in the last CONSUMER_WINDOW_H hours.
 
-    The worker logs through tee, so one logical row usually appears twice; both
-    copies count, the same way the incident's 286-of-348 count was made. A
-    refusal names its check on the nearest 🥊 line above it, as cap-ladder reads
-    the same log; a repeated WARN for one commit reuses that check.
+    With results_path, BOTH are read only from the worker's private file, never
+    from the tee'd console log in path: a build can print a line that looks like
+    a worker result or an edits-left-in refusal (ASK-7920 review). Without it,
+    one file holds both, the shape the direct readers and older callers use.
+    `idle` rows are runs of the worker but not picked-ticket
+    runs: they never count toward `pr_none`, and consumer_failure keeps them out
+    of both the activity floor and the ratio's denominator (ASK-7920 review).
+    A run-result's pr value is a PR number or an outcome: `already-done`,
+    `refused-*` and `env-halt` are legitimate no-PR outcomes, every other
+    non-numeric value is a failure. An unknown value fails closed. A refusal
+    names its check on the nearest 🥊 line above it, as cap-ladder reads the
+    same log; a repeated WARN for one commit reuses that check.
     """
     out = {"runs": 0, "pr_none": 0, "refusals": 0, "checks": {}}
-    if not path:
-        return out
-    try:
-        # One line in memory at a time: read whole, a 191 MB log peaked at 1.9 GB and
-        # pushed the Mac into swap (ASK-7562). open() runs here, so a missing file raises here.
-        lines = (l for raw in open(path, errors="replace") for l in raw.splitlines())
-    except OSError:
+    if path is None and results_path is None:
         return out
     cutoff = now - timedelta(hours=CONSUMER_WINDOW_H)
     latest = now + timedelta(minutes=5)
     pending, seen, refused = "", {}, {}
-    for line in lines:
-        check = REFUSING_CHECK_RE.search(line)
-        if check:
-            name = check.group(1)
-            pending = "" if name == "lefthook" else name
+    sources = ((path, True, True),) if results_path is None else (
+        (results_path, True, True),)
+    for source, scan_results, scan_refusals in sources:
+        if source is None:
             continue
-        run = RUN_RESULT_RE.match(line)
-        if run:
+        lines = _lines_of(source)
+        if lines is None:
+            continue
+        for line in lines:
+            if scan_refusals:
+                check = REFUSING_CHECK_RE.search(line)
+                if check:
+                    name = check.group(1)
+                    pending = "" if name == "lefthook" else name
+                    continue
+            if scan_results:
+                run = RUN_RESULT_RE.match(line)
+                if run:
+                    try:
+                        at = _ts(run.group("ts"))
+                    except ValueError:
+                        continue
+                    if cutoff <= at <= latest:
+                        result = run.group("pr")
+                        out["runs"] += 1
+                        if result == "idle":
+                            # The worker ran, but it picked no ticket, so
+                            # consumer_failure keeps it out of the activity
+                            # floor and the ratio's denominator. Absent at
+                            # zero, so the original exact-shape reader needs
+                            # no idle field.
+                            out["idle"] = out.get("idle", 0) + 1
+                            continue
+                        if not result.isdigit() and result not in NON_FAILURE_RESULTS:
+                            out["pr_none"] += 1
+                    continue
+            if not scan_refusals:
+                continue
+            final = REFUSED_FINAL_RE.match(line)
+            if final:
+                try:
+                    in_window = cutoff <= _ts(final.group("ts")) <= latest
+                except ValueError:
+                    in_window = False
+                # The LAST check named refused the rework pass; tickets, not lines,
+                # because tee writes each line twice.
+                named = REFUSED_BY_RE.findall(final.group("why")) if in_window else []
+                for name in (named[-1].strip(",").split(",") if named else []):
+                    refused.setdefault(name, set()).add(final.group("issue"))
+            refusal = EDIT_LEFT_RE.match(line)
+            if not refusal:
+                continue
             try:
-                at = _ts(run.group("ts"))
+                at = _ts(refusal.group("ts"))
             except ValueError:
                 continue
+            body = refusal.group("body")
+            found = WARN_ISSUE_RE.search(body) or re.search(
+                r"\b([A-Z][A-Z0-9]*-\d+)\b", body)
+            key = (refusal.group("ts"), found.group(1) if found else body)
+            if key in seen:
+                name = seen[key]
+            else:
+                name = pending
+                seen[key] = name
+                pending = ""
             if cutoff <= at <= latest:
-                out["runs"] += 1
-                if run.group("pr") == "none":
-                    out["pr_none"] += 1
-            continue
-        final = REFUSED_FINAL_RE.match(line)
-        if final:
-            try:
-                in_window = cutoff <= _ts(final.group("ts")) <= latest
-            except ValueError:
-                in_window = False
-            # The LAST check named refused the rework pass; tickets, not lines,
-            # because tee writes each line twice.
-            named = REFUSED_BY_RE.findall(final.group("why")) if in_window else []
-            for name in (named[-1].strip(",").split(",") if named else []):
-                refused.setdefault(name, set()).add(final.group("issue"))
-        refusal = EDIT_LEFT_RE.match(line)
-        if not refusal:
-            continue
-        try:
-            at = _ts(refusal.group("ts"))
-        except ValueError:
-            continue
-        body = refusal.group("body")
-        found = WARN_ISSUE_RE.search(body) or re.search(
-            r"\b([A-Z][A-Z0-9]*-\d+)\b", body)
-        key = (refusal.group("ts"), found.group(1) if found else body)
-        if key in seen:
-            name = seen[key]
-        else:
-            name = pending
-            seen[key] = name
-            pending = ""
-        if cutoff <= at <= latest:
-            out["refusals"] += 1
-            if name:
-                out["checks"][name] = out["checks"].get(name, 0) + 1
+                out["refusals"] += 1
+                if name:
+                    out["checks"][name] = out["checks"].get(name, 0) + 1
     if refused:
         out["refused"] = {name: len(tickets) for name, tickets in refused.items()}
     return out
@@ -390,9 +455,13 @@ def read_worker_outcomes(path: pathlib.Path | None, now: datetime) -> dict:
 def consumer_failure(outcome: dict) -> dict | None:
     """One failing consumer shape, or None. Pure, so the thresholds are tested.
 
-    Two independent signals: most runs produced no PR, or one refusing check
-    accounts for most "edits left in" lines. The refusal majority names the
-    reason when it fired; otherwise the reason is pr=none itself.
+    Two independent signals: most picked-ticket runs produced no PR, or one
+    refusing check accounts for most "edits left in" lines. The refusal majority
+    names the reason when it fired; otherwise the reason is pr=none itself.
+
+    Idle rows count toward `runs`, but the activity floor and the failed share
+    are both over picked-ticket runs, so idle dispatch ticks can neither trigger
+    an alert nor hide a worker failing every ticket it picks (ASK-7920 review).
     """
     runs = outcome["runs"]
     refusals = outcome["refusals"]
@@ -401,7 +470,9 @@ def consumer_failure(outcome: dict) -> dict | None:
     for name in sorted(counts):
         if counts[name] > top_n:
             top, top_n = name, counts[name]
-    ratio_bad = runs >= CONSUMER_MIN_RUNS and outcome["pr_none"] * 2 > runs
+    ticket_runs = runs - outcome.get("idle", 0)
+    ratio_bad = (ticket_runs >= CONSUMER_MIN_RUNS
+                 and outcome["pr_none"] * 2 > ticket_runs)
     majority_bad = bool(top) and top_n * 2 > refusals
     refused = outcome.get("refused", {})
     by = max(sorted(refused), key=refused.get, default="")
@@ -413,13 +484,15 @@ def consumer_failure(outcome: dict) -> dict | None:
         return None
     reason, reason_count = (top, top_n) if majority_bad else ("pr=none", outcome["pr_none"])
     return {"reason": reason, "reason_count": reason_count,
-            "runs": runs, "pr_none": outcome["pr_none"],
+            "runs": runs, "ticket_runs": ticket_runs,
+            "pr_none": outcome["pr_none"],
             "refusals": refusals, "refusal_count": top_n}
 
 
 def consumer_detail(failure: dict) -> str:
     if failure["reason"] == "pr=none":
-        return f"{failure['pr_none']} of {failure['runs']} runs ended pr=none"
+        return (f"{failure['pr_none']} of {failure['ticket_runs']} runs "
+                f"ended pr=none")
     if failure.get("refused"):
         return f"{failure['refused']} tickets had their commit refused for good by {failure['reason']}"
     return (f"{failure['refusal_count']} of {failure['refusals']} edits-left-in "
@@ -434,7 +507,14 @@ def consumer_line(failure: dict) -> str:
 
 def consumer_message(failure: dict) -> str:
     """The stable alert shape: counts vary, the reason does not, and
-    alert-to-linear drops digits from the fingerprint."""
+    alert-to-linear drops digits from the fingerprint.
+
+    `runs` is every result row, idle included, so the trailing row count is
+    raw. The ratio in consumer_detail is over picked-ticket runs (see
+    consumer_failure). The wording is frozen because it feeds the alert
+    fingerprint, which ASK-7920 forbids changing; alert-to-linear drops the
+    digits, so the corrected denominator keeps the fingerprint.
+    """
     return (f"CRITICAL stall-check (ASK-7556): consumer {CONSUMER_STARTED} is failing. "
             f"reason={failure['reason']} count={failure['reason_count']} in the last "
             f"{CONSUMER_WINDOW_H}h. {consumer_detail(failure)}. "
@@ -808,7 +888,8 @@ def cmd_run(args) -> int:
     now = _now()
     stalled, bars = decide(repos, issues, read_actions(), now, table,
                            lane=lane_holder())
-    failure = consumer_failure(read_worker_outcomes(worker_log_for(fixture), now))
+    failure = consumer_failure(read_worker_outcomes(
+        worker_log_for(fixture), now, worker_results_for(fixture)))
     for repo, bar in bars.items():
         if bar is None:
             incomplete.append(f"{repo}: fewer than {MIN_SAMPLE} merged PRs, no p85")
