@@ -2,7 +2,7 @@
 """ruff_added.py: fail on the ruff findings a change adds, never on the ones a file already had (ASK-8083).
 
   ruff_added.py <tree> <repo> <base commit>   changed paths on stdin, one per line
-  ruff_added.py --total <tree>                print the whole tree's count; findings never fail
+  ruff_added.py --total <tree>                print the whole tree's count; findings still fail
 
 WHY. verify.sh ran `ruff check .` wherever ruff was installed. Neither the Mac nor GitHub had it,
 so nothing judged main. The cloud image ships ruff, and there every commit was refused for the
@@ -61,9 +61,10 @@ def before(repo, base, path):
 
 def main(argv):
     if argv[:1] == ["--total"]:
-        print(f"{len(ruff(['.'], argv[1]))} ruff finding(s) in the whole tree. Information only: a change "
+        total = len(ruff(["."], argv[1]))
+        print(f"{total} ruff finding(s) in the whole tree. The full run still answers for them; a change "
               "answers for the findings it adds, and --staged and --changed check that (ASK-3828).")
-        return 0
+        return 1 if total else 0
     tree, repo, base = argv
     added = 0
     for path in sys.stdin.read().splitlines():

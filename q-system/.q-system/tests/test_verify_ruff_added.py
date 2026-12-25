@@ -70,7 +70,12 @@ def test_old_findings_that_only_moved_pass(repo):
     assert rc == 0, out
 
 
-@pytest.mark.parametrize("stub", ["#!/bin/sh\necho boom >&2\nexit 2\n", "#!/bin/sh\necho not json\n"])
+@pytest.mark.parametrize("stub", [
+    "#!/bin/sh\necho boom >&2\nexit 2\n",
+    "#!/bin/sh\necho not json\n",
+    "#!/bin/sh\necho '[{\"code\":\"F401\",\"location\":{\"row\":1},\"message\":\"stub\"}]'\n",
+    "#!/bin/sh\nexit 1\n",
+])
 def test_a_ruff_that_cannot_answer_is_refused(repo, stub):
     rc, out = verify(repo, "old.py", "z = 0\n", stub)
     assert rc == 1 and "ruff could not check" in out, out
@@ -78,7 +83,12 @@ def test_a_ruff_that_cannot_answer_is_refused(repo, stub):
 
 def test_the_full_run_prints_the_total(repo):
     rc, out = verify(repo, "old.py", "a = 1  # F401\nb = 2  # F401\n", mode="--full")
-    assert rc == 0 and "2 ruff finding(s) in the whole tree" in out, out
+    assert rc == 1 and "2 ruff finding(s) in the whole tree" in out, out
+
+
+def test_a_clean_full_run_passes(repo):
+    rc, out = verify(repo, "old.py", "a = 1\n", mode="--full")
+    assert rc == 0 and "0 ruff finding(s) in the whole tree" in out, out
 
 
 def test_a_full_run_whose_ruff_cannot_answer_is_refused(repo):
