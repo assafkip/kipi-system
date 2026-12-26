@@ -1,10 +1,9 @@
 """A push of minors onto an approved commit is refused; every other push goes through (ASK-7973).
 
 Real pushes: a bare repo is the remote, the hook is this repo's own `pre-push` section of
-lefthook.yml run by the real lefthook, and the script is the one the hook names. Only GitHub is
-stood in for, by a `gh` on PATH that prints one JSON file. Records, ledger and HOME are temporary.
+lefthook.yml run by lefthook, and the script is the one the hook names. GitHub is stood in for, by a
+`gh` on PATH that prints one JSON file. Records, ledger and HOME are temporary.
 """
-# mac_only: the cases push through the real lefthook, which a GitHub runner does not have
 import json
 import os
 import re
@@ -58,10 +57,25 @@ class Lane:
         self.approved = self.commit("app.py", "one\ntwo\n", "the change")
         self.git("push", "-q", "origin", "topic")
         self.git("fetch", "-q", "origin")
-        if shutil.which("lefthook"):
-            subprocess.run(["lefthook", "install"], cwd=self.tree, env=self.env, check=True, capture_output=True)
+        self.install_hook()
         self.record()
         self.github()
+
+    def install_hook(self):
+        """The real lefthook on the Mac and in `validate`. `verify` and ticket-passes.yml have none and skipped
+        every push while they read green (PR 1689, PR 1768). There sh does lefthook's part: each step's `run`,
+        with git's lines only for a step that asks for them."""
+        if shutil.which("lefthook"):
+            subprocess.run(["lefthook", "install"], cwd=self.tree, env=self.env, check=True, capture_output=True)
+            return
+        lines, sh = self.tmp / "git.stdin", ""
+        for step in re.split(r"(?m)^    (?=\S+:$)", (self.tree / "lefthook.yml").read_text())[1:]:
+            given = lines if re.search(r"(?m)^      use_stdin: true$", step) else "/dev/null"
+            sh += f"( {re.search(r'(?m)^      run: (.+)$', step)[1]} ) < '{given}' || bad=1\n"
+        hook = self.tree / ".git/hooks/pre-push"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(f"#!/bin/sh\nbad=0\ncat > '{lines}'\n{sh}exit $bad\n")
+        hook.chmod(0o755)
 
     def git(self, *a):
         return subprocess.run(["git", *a], cwd=self.tree, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
@@ -102,10 +116,6 @@ class Lane:
 
     def push(self):
         """(went through, what the hook said). Read from the remote, not from the exit code alone."""
-        # Only a real push needs lefthook. With the skip in the fixture, GitHub's re-verify job ran no
-        # case at all, the script's own run included, and that read as green (PR 1689).
-        if not shutil.which("lefthook"):
-            pytest.skip("lefthook is not installed here")
         p = subprocess.run(["git", "push", "origin", "topic"], cwd=self.tree, env=self.env, capture_output=True, text=True)
         there = subprocess.run(["git", "--git-dir", str(self.tmp / "remote.git"), "rev-parse", "topic"],
                                capture_output=True, text=True, env=self.env).stdout.strip()
