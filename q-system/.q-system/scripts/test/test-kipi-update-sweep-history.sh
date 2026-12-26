@@ -120,7 +120,7 @@ echo "PASS: an undeclared instance is named in the row"
 cp "$ROOT/q-system/.q-system/scripts/size-push-door.py" "$work/skel/q-system/.q-system/scripts/size-push-door.py"
 printf 'raise SystemExit(0)\n' > "$work/skel/q-system/.q-system/scripts/capability-gate.py"
 G -C "$work/skel" add -A && G -C "$work/skel" commit -qm gate
-perl -pi -e 's/^MODEL_FREE_FLOOR_KB=.*/MODEL_FREE_FLOOR_KB=0/; s{/tmp/kipi-gate-}{$ENV{TMPDIR}/kipi-gate-}g' "$work/skel/kipi-update.sh"
+perl -pi -e 's/^MODEL_FREE_FLOOR_KB=.*/MODEL_FREE_FLOOR_KB=0/' "$work/skel/kipi-update.sh"
 # The updater commits in the instance. A machine without a git identity (GitHub's) fails there with a 1.
 G -C "$work/inst" config user.name test && G -C "$work/inst" config user.email t@t.t
 G -C "$work/inst" checkout -q . && mkdir -p "$work/plain" && G init -q "$work/other"
