@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-instructions
 title: The small-change rule in the instructions of all ticket work
-status: closed
+status: in-progress
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
