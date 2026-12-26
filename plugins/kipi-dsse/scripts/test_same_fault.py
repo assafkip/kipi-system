@@ -50,19 +50,22 @@ def _set(repo, *args, issue="ASK-1", disp="accepted"):
 def test_search_answers_and_named_place_history(repo):
     _add(repo)
     _add(repo, issue="ASK-H")
-    assert _set(repo, "--search", "BAD = 1").returncode == 0
+    named = ("--place", "a.py:1=fixed: the caller now checks it first")
+    assert _set(repo, "--search", "BAD = 1").returncode == 2
+    assert _set(repo, "--search", "BAD = 1", "--place", "a.py:1=fixed").returncode == 2
+    assert _set(repo, "--search", "BAD = 1", *named).returncode == 0
     (repo / "b.py").write_text("BAD = 1\n")
     path = repo / "issues" / "findings" / "ASK-1-findings.jsonl"
     before = path.read_bytes()
-    out = _set(repo, "--search", "BAD = 1")
+    out = _set(repo, "--search", "BAD = 1", *named)
     assert out.returncode == 2 and "b.py" in out.stderr
     assert path.read_bytes() == before
     (repo / "c.py").write_text("BAD = 1\n")
-    assert _set(repo, "--search", "BAD", "--place", "b.py:1=not the same: short", "--place", "c.py:1=fixed").returncode == 2
-    out = _set(repo, "--search", "BAD", "--place", "b.py:1=fixed", "--place",
+    assert _set(repo, "--search", "BAD", *named, "--place", "b.py:1=not the same: short", "--place", "c.py:1=fixed: the caller now checks it first").returncode == 2
+    out = _set(repo, "--search", "BAD", *named, "--place", "b.py:1=fixed: the caller now checks it first", "--place",
                "c.py:1=not the same, because it is a different constant")
     assert out.returncode == 0, out.stderr
-    assert _set(repo, "--search", "BAD", "--place", "./=fixed").returncode == 2
+    assert _set(repo, "--search", "BAD", "--place", "./=fixed: the caller now checks it first").returncode == 2
     (repo / "b.py").write_text("OTHER = 2\n")
     out = _set(repo, "--search", "OTHER = 2", issue="ASK-H")
     assert out.returncode == 2 and "does not find the place" in out.stderr
@@ -70,13 +73,15 @@ def test_search_answers_and_named_place_history(repo):
     (repo / "b.py").write_text("ok = 1\n")
     (repo / "c.py").write_text("ok = 1\n")
     _git(repo, "commit", "-q", "-am", "repair")
-    out = _set(repo, "--search", "BAD = 1", issue="ASK-H")
+    out = _set(repo, "--search", "BAD = 1", "--place", "b.py:1=fixed", issue="ASK-H")
     assert out.returncode == 0, out.stderr
+    (repo / "b.py").write_text("BAD = 1\n")   # a bare "fixed" covers nothing that comes back
+    assert issue_runner._count_in_scope_pending(issue_runner.Paths(repo), "ASK-H")[1]
 
 
 def test_unanswered_new_copy_rows_and_rejected(repo):
     _add(repo)
-    assert _set(repo, "--search", "BAD").returncode == 0
+    assert _set(repo, "--search", "BAD", "--place", "a.py:1=fixed: the caller now checks it first").returncode == 0
     path = repo / "a.py"
     path.write_text("\n\n\n" + path.read_text())
     assert issue_runner._count_in_scope_pending(issue_runner.Paths(repo), "ASK-1") == (0, [])
@@ -108,9 +113,10 @@ def test_the_same_line_twice_in_one_file_is_two_places(repo):
     (repo / "a.py").write_text("BAD = 1\n" + "x = 0\n" * 8 + "BAD = 1\n")
     _git(repo, "commit", "-q", "-am", "twice")
     _add(repo)
-    out = _set(repo, "--search", "BAD = 1")
+    first, second = ("--place", "a.py:1=fixed: the caller now checks it first"), ("--place", "a.py:10=fixed: the caller now checks it first")
+    out = _set(repo, "--search", "BAD = 1", *first, *first)
     assert out.returncode == 2 and "a.py:10" in out.stderr
-    assert _set(repo, "--search", "BAD = 1", "--place", "a.py:10=fixed").returncode == 0
+    assert _set(repo, "--search", "BAD = 1", *first, *second).returncode == 0
     with (repo / "a.py").open("a") as fh:
         fh.write("BAD = 1\n")
     assert issue_runner._count_in_scope_pending(issue_runner.Paths(repo), "ASK-1")[1]

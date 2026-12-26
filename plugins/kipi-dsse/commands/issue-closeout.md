@@ -33,11 +33,11 @@ Close the active DSSE issue. Execute in order:
      ```bash
      python3 "${CLAUDE_PLUGIN_ROOT}/scripts/issue_findings.py" set-disposition "$ISSUE_ID" <finding-id> accepted \
        --search 'fault pattern' \
-       --place 'other/file.py:12=fixed'
+       --place 'other/file.py:12=not the same: <reason>'
      ```
 
-     Before recording it, look for the same fault everywhere; one place needs only `--search`.
-     Answer each other hit with a `--place`; the code runs the search again at triage, at the stop gate and at close.
+     Before recording it, look for the same fault everywhere. A repair the search no longer finds needs only `--search`.
+     Each line it still finds needs a `--place` with one sentence (`fixed: <why it still matches>` or `not the same: <reason>`); the code runs the search again at triage, at the stop gate and at close.
 
      If the patch requires re-running checks, re-run `/issue-verify`. Do NOT auto-relaunch `/issue-review`. The runner's review-rounds cap exists to break loops; you must respect it. The founder opts in if they want another adversarial pass.
 

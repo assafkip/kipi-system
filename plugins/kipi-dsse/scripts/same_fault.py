@@ -6,7 +6,9 @@ from collections import Counter
 
 _LINE_RE = re.compile(r":(\d+)(?:-\d+)?$")
 _BODY_LINE_RE = re.compile(r"\([^()]*:(\d+)(?:-\d+)?\)(?:\s*\[reviewer marked nonblocking\])?\s*$")
-_PLACE_HELP = ("a place is 'path:line=fixed' or 'path:line=not the same: <reason>'; "
+_ANSWER_RE = re.compile(r"(?is)(fixed|not the same)(?:\s*[:,]?\s*(?:because\b)?\s*(\S.{9,}))?$")
+_PLACE_HELP = ("a line the search still finds needs its reason, 10 characters or more: "
+               "'path:line=fixed: <why it still matches>' or 'path:line=not the same: <reason>'; "
                "a path or a folder ending in / covers every hit under it")
 
 
@@ -84,39 +86,30 @@ def answer_places(root, rec: dict, pattern: str, places: list[str]) -> dict:
         raise ValueError(f"the search does not find the place the review named ({shown}), "
                          "so it cannot find the same fault elsewhere")
     hits = search(root, pattern)
-    seen = {(p, n) for p, n, _ in hits if p == path and (line is None or abs(n - line) <= 3)}
-    answers = [{"path": p, "text": t, "answer": "fixed"} for p, n, t in hits if (p, n) in seen]
+    answers, seen = [], set()
     for raw in places or []:
-        where, sep, answer = raw.partition("=")
-        where, answer = where.strip(), answer.strip()
-        if not sep or not where:
-            raise ValueError(_PLACE_HELP)
-        low = answer.lower()
-        if low != "fixed":
-            prefix = next((p for p in ("not the same:", "not the same, because",
-                                       "not the same because") if low.startswith(p)), None)
-            if prefix is None or len(answer[len(prefix):].strip(" :")) < 10:
-                raise ValueError(_PLACE_HELP)
-        if where.endswith("/"):
-            if not where.strip("./"):   # one answer for the whole repo is no answer
-                raise ValueError(_PLACE_HELP)
-            answers.append({"path": where.removeprefix("./"), "text": None, "answer": answer})
-            continue
-        found, hit_line = _split_line(where)
-        found = found.removeprefix("./")
-        if hit_line is None:
+        where, _, answer = (part.strip() for part in raw.partition("="))
+        where = where.removeprefix("./")
+        found, line = _split_line(where)
+        said = _ANSWER_RE.match(answer)
+        covers = [h for h in hits if (h[0] == found and line in (None, h[1]))
+                  or (found.endswith("/") and h[0].startswith(found))]
+        # "fixed" alone is only for a line the search no longer finds. A line it still finds was
+        # not visibly changed, and the author's bare word closed such findings before.
+        if not where.strip("./") or not said or not (said[2] or (said[1].lower() == "fixed" and not covers)):
+            raise ValueError(f"--place {raw}: {_PLACE_HELP}")
+        if not covers:
+            answers.append({"path": where, "text": "", "answer": answer})
+        elif line is None:
             answers.append({"path": found, "text": None, "answer": answer})
-            continue
-        text = next((t for p, n, t in hits if p == found and n == hit_line), None)
-        if text is None:
-            raise ValueError(f"--place {where}: the search has no hit at {found}:{hit_line}")
-        if (found, hit_line) not in seen:   # a place named twice is still one answer
-            answers.append({"path": found, "text": text, "answer": answer})
-            seen.add((found, hit_line))
+        elif (found, line) not in seen:   # a place named twice is still one answer
+            answers.append({"path": found, "text": covers[0][2], "answer": answer})
+            seen.add((found, line))
     missing = _missing(hits, answers)
     if missing:
-        shown = "\n".join(f"  --place '{p}:{n}=fixed'   # {t}" for p, n, t in missing[:20])
-        raise ValueError(f"the search found {len(missing)} place(s) with no answer:\n{shown}")
+        shown = "\n".join(f"  --place '{p}:{n}=not the same: '   # {t}" for p, n, t in missing[:20])
+        raise ValueError(f"the search still finds {len(missing)} place(s) with no answer. Repair each one, "
+                         f"or answer it. {_PLACE_HELP}\n{shown}")
     return {"search": pattern, "answers": answers}
 
 
