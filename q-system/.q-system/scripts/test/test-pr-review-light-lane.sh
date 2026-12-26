@@ -408,9 +408,9 @@ size_table_cell() {  # <seat-key> <seat label> <engine> <light> <target> <carry>
   2>&1)"
   rc=$?
   case "$kind" in
-    fork|big|short) [ "$rc" = 14 ] && printf '%s' "$out" | grep -q 'REFUSING:' ;;
+    fork|big|short) [ "$rc" = 14 ] && grep -q 'REFUSING:' <<<"$out" ;;
     # A warning or a missing function also lets a PR through, and would prove nothing here.
-    *) [ "$rc" = 0 ] && ! printf '%s' "$out" | grep -qE 'REFUSING:|WARN|not found|rror:' ;;
+    *) [ "$rc" = 0 ] && ! grep -qE 'REFUSING:|WARN|not found|rror:' <<<"$out" ;;
   esac
 }
 for kind in normal small carry fork records order big exception short; do
