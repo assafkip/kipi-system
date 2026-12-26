@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-findings-first
 title: Findings of a refused review are answered before the repair is pushed
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
