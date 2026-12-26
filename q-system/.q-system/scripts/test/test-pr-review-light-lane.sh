@@ -67,7 +67,7 @@ case "\$*" in
   *"pr view"*"headRefName,body"*) printf 'sana/ask-1\n\n' ;;
   *"pr view"*"isCrossRepository,baseRefName"*) printf '%s\n' "\${CARRY:-sana/ask-1 false main}" ;;
   *"pr view"*"headRefOid"*)       printf '%s\t%s\n' "\$("$REAL_GIT" -C "\$FX" rev-parse HEAD)" "the change (ASK-1)" ;;
-  *"pr view"*"baseRefName"*)      echo main ;;
+  *"pr view"*"baseRefName"*)      case "\${BASE:-main}" in THIRD) echo >> "\$FX/asked"; [ \$((\$(wc -l < "\$FX/asked") % 3)) = 0 ] && echo main || exit 1 ;; *) echo "\${BASE:-main}" ;; esac ;;
   # GitHub lists no files for a PR of over 300: HTTP 406, which is what a sync carry gets.
   *"pr diff"*"--name-only"*)      case "\${CARRY:-}" in kipi-sync/*) echo "HTTP 406" >&2; exit 1 ;; esac
                                   "$REAL_GIT" -C "\$FX" diff --name-only origin/main...HEAD ;;
@@ -93,12 +93,12 @@ export PATH="$STUB:$PATH"
 GREEN='[{"name":"validate","bucket":"pass"},{"name":"reviewer-floor","bucket":"pass"},{"name":"kipi/reviewer-approved","bucket":"fail"}]'
 RED='[{"name":"validate","bucket":"fail"}]'
 
-run() {  # run <target> <ci-json> [env...] -> output in <target>/run.out
+run() {  # run <target> <ci-json> [env...] -> output in <target>/run.out; ARGS replaces the arguments
   local n="$1" t="$W/$1" ci="$2"; shift 2
   : > "$t/gh.log"; rm -f "$t/model-ran"
   ( cd "$t" && env FX="$t" CI="$ci" HOME="$W/home-$n" KIPI_STATE_DIR="$W/state-$n" \
       KIPI_NOTIFY=/usr/bin/true KIPI_REVIEW_LIGHT_POLL=1 KIPI_REVIEW_LIGHT_CI_WAIT=5 "$@" \
-      bash "$AGENT" 1 --issue ASK-1 --post --engine claude --repo "$t" ) > "$t/run.out" 2>&1
+      bash "$AGENT" 1 ${ARGS:---issue ASK-1 --post --engine claude} --repo "$t" ) > "$t/run.out" 2>&1
   echo $? > "$t/rc"
 }
 light_status() { grep -E 'statuses/.*state=success.*description=light lane' "$1/gh.log"; }
@@ -180,7 +180,7 @@ fi
 # change to skeleton code. 40 app lines here, so only the carry lane can make these light.
 carry() {  # carry <name> <file> <where the skeleton gets its copy: same|none> [env...]
   local n="$1" f="$2" sk="$3"; shift 3
-  mk_target "$n" "$f" 40 >/dev/null
+  mk_target "$n" "$f" "${LINES_N:-40}" >/dev/null
   if [ "$sk" = same ]; then
     mkdir -p "$(dirname "$W/skel/$f")"
     git -C "$W/$n" show origin/main:"$f" > "$W/skel/$f"; G -C "$W/skel" add -A; G -C "$W/skel" commit -q -m "v1 $n"
@@ -296,75 +296,43 @@ else
   bad "a repo with a workflow was read as having no checks: rc $(cat "$T/rc")"
 fi
 
-# pr_rule_start reads origin/main. Only from here on: with this ref skeleton_bytes.py stops at it,
-# and the carries above are proven by later commits.
-git -C "$W/skel" update-ref refs/remotes/origin/main HEAD
+# A SYNC PR PASSES THE SIZE DOOR ON PROOF, NOT ON ITS NAME: then no model reads it.
+LINES_N=400 carry bigsame plugins/h/x.py same CARRY="kipi-sync/main false main"; T="$W/bigsame"
+light_status "$T" >/dev/null && [ ! -f "$T/model-ran" ] && ok "a big exact carry: approved without a model" || bad "a big exact carry: $(tail -3 "$T/run.out")"
+LINES_N=400 carry bigown plugins/i/x.py none CARRY="kipi-sync/main false main"; T="$W/bigown"
+[ "$(cat "$T/rc")" = 14 ] && [ ! -f "$T/model-ran" ] && ok "a big carry with bytes of its own is not read" || bad "a big carry with its own bytes got through: $(tail -3 "$T/run.out")"
+
 # The fixture's head never moves, so the fixed three-second settle wait is dead time.
 printf '%s\n' '#!/usr/bin/env bash' '[ "${1:-}" = 3 ] || exec /bin/sleep "$@"' > "$STUB/sleep"; chmod +x "$STUB/sleep"
 export KIPI_FLEET_API_KEYS=0  # the stubbed claude, not the API door this fixture lacks (rc 127 in CI)
-size_meta() { printf '%s\n' "$2" > "$W/$1/pr.json"; }
-size_not_refused() { local t="$1"; [ "$(cat "$t/rc")" != 14 ] && ! grep -q 'REFUSING: PR' "$t/run.out"; }
-size_case() {  # size_case <name> <label> [ledger answer] [text in run.out]
-  run "$1" "$GREEN"; T="$W/$1"; local log="$W/home-$1/.config/kipi/pr-reviews/size-door.jsonl"
-  if size_not_refused "$T" && [ -f "$T/model-ran" ] \
-     && { [ -z "${3:-}" ] || { [ "$(grep -c . "$log")" = 1 ] && grep -q "\"answer\": \"$3\"" "$log"; }; } \
-     && { [ -z "${4:-}" ] || grep -q "$4" "$T/run.out"; }; then
-    ok "$2"
-  else
-    bad "$2: $(tail -4 "$T/run.out")"
-  fi
+refused() { [ "$(cat "$1/rc")" = 14 ] && [ ! -f "$1/model-ran" ] && grep -q 'REFUSING: PR #1 is too big' "$1/run.out"; }
+# ONE PR WITH THE OLD EXCUSES (founder 2026-12-26: "We cannot have giant reviews anymore,
+# anywhere"): the worker's branch, read once before. It meets the door on every road to a read.
+mk_target sized app/tool.py 400 >/dev/null; T="$W/sized"; RV="$W/home-sized/.config/kipi/pr-reviews"
+mkdir -p "$RV/codex"
+for d in "$RV" "$RV/codex"; do printf 'FINDINGS:\nmajor|x|a:1\nEND FINDINGS\n' > "$d/assafkip_sized__pr-1-20260101-000000.md"; done
+road() {  # road <label> <arguments> [env...]
+  local label="$1"; ARGS="$2"; shift 2
+  run sized "$GREEN" "$@"
+  refused "$T" && ok "too big: $label" || bad "too big: $label got through (rc=$(cat "$T/rc")): $(tail -3 "$T/run.out")"
 }
-NEW='{"createdAt":"2099-01-01T00:00:00Z","body":"","headRefName":"sana/ask-1-x"}'
-mk_target sized app/tool.py 400 >/dev/null; size_meta sized "$NEW"
-run sized "$GREEN"; T="$W/sized"
-if [ "$(cat "$T/rc")" = 14 ] && [ ! -f "$T/model-ran" ] \
-   && ls "$W"/home-sized/.config/kipi/pr-reviews/*.refused.json >/dev/null 2>&1 \
-   && [ "$(grep -c 'pr comment' "$T/gh.log")" = 1 ] && grep -q 'too big' "$T/run.out"; then
-  ok "a 400-line new PR is refused before the model"
-else
-  bad "the size door did not refuse (rc=$(cat "$T/rc")): $(tail -4 "$T/run.out")"
-fi
-run sized "$GREEN"
-if [ "$(cat "$T/rc")" = 14 ] && ! grep -q 'pr comment' "$T/gh.log"; then
-  ok "the same head is refused once, with no second comment"
-else
-  bad "the second call on one head was not quiet (rc=$(cat "$T/rc"))"
-fi
-size_meta sized '{"createdAt":"2099-01-01T00:00:00Z","body":"Size-exception: too short","headRefName":"sana/ask-1-x"}'
-run sized "$GREEN"
-if [ "$(cat "$T/rc")" = 14 ] && grep 'pr comment' "$T/gh.log" | grep -q 'does not count'; then
-  ok "a short reason at the same head posts its own comment, and says why it does not count"
-else
-  bad "the short reason at the same head posted nothing new (rc=$(cat "$T/rc")): $(tail -4 "$T/run.out")"
-fi
-run sized "$GREEN"
-if [ "$(cat "$T/rc")" = 14 ] && ! grep -q 'pr comment' "$T/gh.log"; then
-  ok "the same short reason at the same head posts nothing twice"
-else
-  bad "the same short reason posted twice (rc=$(cat "$T/rc"))"
-fi
-size_meta sized '{"createdAt":"2099-01-01T00:00:00Z","body":"Size-exception: this generated migration cannot be split safely","headRefName":"sana/ask-1-x"}'
-run sized "$GREEN"
-if size_not_refused "$T" && grep -q "pr comment.*over the size limit" "$T/gh.log"; then
-  ok "a Size-exception at the same refused head is never silent"
-else
-  bad "the exception at the same head was not posted (rc=$(cat "$T/rc")): $(tail -4 "$T/run.out")"
-fi
-mk_target sizeold app/tool.py 400 >/dev/null
-size_meta sizeold '{"createdAt":"2001-01-01T00:00:00Z","body":"","headRefName":"sana/ask-1-x"}'
-size_case sizeold "a PR opened before the rule still gets its review"
-mk_target sizeexc app/tool.py 400 >/dev/null
-size_meta sizeexc '{"createdAt":"2099-01-01T00:00:00Z","body":"Size-exception: this generated migration cannot be split safely","headRefName":"sana/ask-1-x"}'
-size_case sizeexc "a written size exception is let through and recorded" exception
-mk_target sizenone app/tool.py 400 >/dev/null; size_case sizenone "unreadable PR metadata warns and the review goes on" unknown "size door"
-mk_target sizeprior app/tool.py 400 >/dev/null
-mkdir -p "$W/home-sizeprior/.config/kipi/pr-reviews"
-printf 'earlier round\n' > "$W/home-sizeprior/.config/kipi/pr-reviews/assafkip_sizeprior__pr-1-20260101-000000.md"
-size_meta sizeprior "$NEW"
-size_case sizeprior "a PR with an earlier review round is never size-refused"
-mk_target sizeworker app/tool.py 400 >/dev/null
-size_meta sizeworker '{"createdAt":"2099-01-01T00:00:00Z","body":"","headRefName":"sana/ask-1"}'
-size_case sizeworker "the fleet worker is let through and recorded" worker
+road "linear-worker.sh" "--issue ASK-1 --post --engine claude" KIPI_REVIEW_INVOKER=worker
+[ "$(grep -c 'pr comment' "$T/gh.log")" = 1 ] && grep -q '"next_actor": "agent sana"' "$RV/assafkip_sized__pr-1.refused.json" \
+  && ok "it says so on the PR once, and its record names the agent that cuts it" || bad "no comment, or no next actor"
+road "review-redrive.py through kipi-dispatch.sh" "--issue ASK-1 --post" KIPI_REVIEW_INVOKER=dispatcher
+grep -q 'pr comment' "$T/gh.log" && bad "a second comment at the same head" || ok "the same head gets no second comment"
+road "cap-ladder.py, delta and successor" "--issue ASK-1 --post" KIPI_ROUTE_SEAT=claude
+road "cap-ladder.py, unread head" "--issue ASK-1 --post --full" KIPI_ROUTE_SEAT=claude
+road "the second seat" "--engine codex --post --issue ASK-1" KIPI_ROUTE_SEAT=route KIPI_REVIEW_SEAT=route
+road "pr-owner.py, lessons-daily.sh, kipi review" "--post"
+road "hosted-review-gate.sh" "--post" "KIPI_REVIEW_EXPECT_HEAD=$(git -C "$T" rev-parse HEAD)"
+[ "$(ls "$RV"/*.md | wc -l)" -eq 1 ] && ok "no refusal spent a round" || bad "a refusal wrote a review"
+# A new road that starts a reader by itself, and not through pr-review-agent.sh, turns this red.
+roads="$(cd "$SRC" && grep -lE "(fleet-run\.sh|bedrock_review\.py)['\"]* review " ./*.sh ./*.py "$ROOT/kipi" "$ROOT"/*.sh | sort | tr '\n' ' ')"
+[ "$roads" = "./bedrock_review.py ./fleet-run.sh ./pr-review-agent.sh " ] && ok "only pr-review-agent.sh starts a reader" || bad "a reader is started by: $roads"
+unset ARGS
+mk_target silent app/tool.py 400 >/dev/null; run silent "$GREEN" BASE=THIRD KIPI_REVIEW_LIGHT=0; T="$W/silent"
+refused "$T" && ok "GitHub silent twice: asked again, and measured" || bad "a silent answer opened the door: $(tail -3 "$T/run.out")"
 
 # --- 9. the size door reads the carry fact on every seat (ASK-4617) --------
 # The block is the real script text, not a copy: the light lane decides first,
@@ -408,7 +376,7 @@ size_table_cell() {  # <seat-key> <seat label> <engine> <light> <target> <carry>
   2>&1)"
   rc=$?
   case "$kind" in
-    fork|big|short) [ "$rc" = 14 ] && grep -q 'REFUSING:' <<<"$out" ;;
+    fork|carry|big|exception|short) [ "$rc" = 14 ] && grep -q 'REFUSING:' <<<"$out" ;;
     # A warning or a missing function also lets a PR through, and would prove nothing here.
     *) [ "$rc" = 0 ] && ! grep -qE 'REFUSING:|WARN|not found|rror:' <<<"$out" ;;
   esac

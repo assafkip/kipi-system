@@ -909,26 +909,15 @@ def test_speed_mutants_are_killed(label, old, new, case, tmp_path):
 # ------------------------------------------------------- PR size door (ASK-4617)
 
 
-def _pr_meta(created="2099-01-01T00:00:00Z", body="", head="sana/ask-1-x"):
-    return {"createdAt": created, "body": body, "headRefName": head}
-
-
-def _pr_case(cs, tmp_path, files, meta=None, base="main", skeleton=True, rule=1):
-    root = _repo(tmp_path, skeleton, files)
-    return cs.pr_door(root, base, _pr_meta() if meta is None else meta,
-                      now_rule=lambda: rule)
-
-
-@pytest.mark.parametrize("app,meta,want,lines,files", [
-    (200, None, "too-big", 350, [["app/x.py", 200], ["tests/test_x.py", 150]]),
-    (150, {}, "fits", 300, [["app/x.py", 150], ["tests/test_x.py", 150]]),
-    (151, None, "too-big", 301, [["app/x.py", 151], ["tests/test_x.py", 150]]),
+@pytest.mark.parametrize("app,want,files", [
+    (200, "too-big", [["app/x.py", 200], ["tests/test_x.py", 150]]),
+    (150, "fits", [["app/x.py", 150], ["tests/test_x.py", 150]]),
+    (151, "too-big", [["app/x.py", 151], ["tests/test_x.py", 150]]),
 ])
-def test_pr_door_limit_boundaries(cs, tmp_path, app, meta, want, lines, files):
-    v = _pr_case(cs, tmp_path, {"app/x.py": "x = 1\n" * app,
-                                "tests/test_x.py": "x = 1\n" * 150}, meta)
-    assert (v["lines"], v["files"]) == (lines, files)
-    assert v["answer"] == want
+def test_pr_door_limit_boundaries(cs, tmp_path, app, want, files):
+    root = _repo(tmp_path, True, {"app/x.py": "x = 1\n" * app, "tests/test_x.py": "x = 1\n" * 150})
+    v = cs.pr_door(root, "main")
+    assert (v["answer"], v["lines"], v["files"]) == (want, app + 150, files)
 
 
 def test_pr_size_skips_uncounted_deleted_and_moved_files(cs, tmp_path):
@@ -955,27 +944,10 @@ def test_pr_size_q_system_depends_on_the_registry(cs, tmp_path, skeleton, want):
     assert cs.pr_size(root, "main")["lines"] == want
 
 
-@pytest.mark.parametrize("name,meta,rule,base,want,why", [
-    ("old", _pr_meta(created="2001-01-01T00:00:00Z"), 2_000_000_000, "main", "old", ""),
-    ("bad_date", _pr_meta(created="not-a-date"), 1, "main", "unknown", "createdAt"),
-    ("no_rule", _pr_meta(created="2001-01-01T00:00:00Z"), None, "main", "unknown", "rule"),
-    ("bad_base", _pr_meta(), 1, "no-such-ref", "unknown", "could not count"),
-    ("no_base", _pr_meta(), 1, "", "unknown", "could not count"),
-    ("worker", _pr_meta(head="sana/ask-1"), 1, "main", "worker", "fleet worker"),
-    ("exception", _pr_meta(body="text\r\nSize-exception: this generated migration cannot be split safely\r\n"),
-     1, "main", "exception", "this generated migration cannot be split safely"),
-    ("short", _pr_meta(body="Size-exception: too short"), 1, "main", "too-big", "does not count"),
-    ("placeholder", _pr_meta(body="Size-exception: <why it cannot be cut>"), 1, "main", "too-big", "does not count"),
-    ("short29", _pr_meta(body="Size-exception: " + "a" * 29), 1, "main", "too-big", "does not count"),
-    ("exact30", _pr_meta(body="Size-exception: " + "a" * 30), 1, "main", "exception", ""),
-    ("bold", _pr_meta(body="**Size-exception:** a long bold reason that is long enough here"),
-     1, "main", "too-big", "does not count"),
-    ("plain", _pr_meta(body="nothing to declare"), 1, "main", "too-big", ""),
-])
-def test_pr_door_decisions(cs, tmp_path, name, meta, rule, base, want, why):
-    v = _pr_case(cs, tmp_path / name, {"app/tool.py": "x = 1\n" * 400}, meta, base, rule=rule)
-    assert v["answer"] == want and (not why or why in v["why"])
-    assert ("does not count" in v["why"]) == (why == "does not count")
+@pytest.mark.parametrize("base", ["no-such-ref", ""])
+def test_pr_door_says_unknown_when_it_cannot_count(cs, tmp_path, base):
+    v = cs.pr_door(_repo(tmp_path, True, {"app/tool.py": "x = 1\n" * 400}), base)
+    assert v["answer"] == "unknown" and "could not count" in v["why"]
 
 
 @pytest.mark.parametrize("how", ["squash", "merge", "copy"])
@@ -1024,32 +996,17 @@ def test_pr_rule_start(cs, tmp_path, how):
     script = target / "change-size.py"
     assert cs.pr_rule_start(script) == 946857600
 
-    g(target, "checkout", "-qb", "pr", day="2000-01-04T00:00:00Z")
-    (target / "app").mkdir(exist_ok=True)
-    (target / "app" / "tool.py").write_text("x = 1\n" * 400)
-    g(target, "add", "-A", day="2000-01-04T00:00:00Z")
-    g(target, "commit", "-qm", "400 lines", day="2000-01-04T00:00:00Z")
-
-    def answer(created):
-        meta = {"createdAt": created, "body": "", "headRefName": "sana/ask-1-x"}
-        return cs.pr_door(target, "main", meta,
-                          now_rule=lambda: cs.pr_rule_start(script))["answer"]
-
-    assert [answer(c) for c in ("2000-01-01T12:00:00Z", "2000-01-02T12:00:00Z",
-                                "2000-01-04T12:00:00Z")] == ["old", "old", "too-big"]
-
     clone = tmp_path / how / "shallow"
     subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", "main",
                     f"file://{target}", str(clone)], check=True, capture_output=True)
     assert cs.pr_rule_start(clone / "change-size.py") is None
 
 
-def test_pr_door_command_prints_one_line_and_logs_it(tmp_path):
-    root = _repo(tmp_path / "r", True, {"app/tool.py": "x = 1\n" * 400})
-    (tmp_path / "m.json").write_text(json.dumps(_pr_meta()))
+@pytest.mark.parametrize("lines,want", [(400, "too-big"), (3, "fits")])
+def test_pr_door_command_prints_one_line_and_logs_it(tmp_path, lines, want):
+    root = _repo(tmp_path / "r", True, {"app/tool.py": "x = 1\n" * lines})
     r = subprocess.run([sys.executable, str(HERE / "change-size.py"), "--base", "main", "--repo-root", str(root),
-                        "--pr-door", str(tmp_path / "m.json"), "--ledger", str(tmp_path / "l")], capture_output=True, text=True)
-    answer, lines = r.stdout.split("\t")[:2]
-    # The script at its real path asks this clone's origin/main: before the rule is there, "unknown".
-    assert lines == "400" and answer in ("too-big", "unknown"), r
-    assert json.loads((tmp_path / "l").read_text())["answer"] == answer
+                        "--pr-door", "--ledger", str(tmp_path / "l")], capture_output=True, text=True)
+    assert r.stdout.split("\t")[:2] == [want, str(lines)], r
+    logged = [json.loads(x)["answer"] for x in (tmp_path / "l").read_text().splitlines()] if (tmp_path / "l").exists() else []
+    assert logged == [w for w in [want] if w != "fits"]
