@@ -504,11 +504,6 @@
       "reason": "A local time baseline for one cleanup pass.",
       "clears_on": "not a wait; the named age rules hold it"
     },
-    "disk_janitor.py:deadline": {
-      "holds": false,
-      "reason": "When LEFTOVER_WAIT_S is over: the seconds a leftover program gets to end after SIGTERM.",
-      "clears_on": "the program ends, or SIGKILL ends it"
-    },
     "env-failure-lib.sh:ENV_SHAPE_WINDOW_S": {
       "holds": true,
       "reason": "The same fault on 3 tickets is the machine failing, so no ticket is charged for it.",
