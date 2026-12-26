@@ -118,7 +118,8 @@ name passes when every commit of every repo in it, author and committer, has a t
 address. A file with a secret name keeps the folder, also one of an installed package.
 
 ASK-7424 (2026-12-26): --leftovers lists the programs that lost their parent, and says which of them a run of ours
-left behind. It stops nothing. It prints no argument of a command line, because one can hold a key.
+left behind, but stops nothing. --floor-check stops them every 5 minutes; "leftovers_apply": false turns that off.
+No argument of a command line is printed, because one can hold a key.
 
 Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
 (epoch seconds), JANITOR_LOG, JANITOR_LIVE (JSON list of paths; replaces the
@@ -127,7 +128,9 @@ JANITOR_NO_NOTIFY=1, JANITOR_REPO (where slack-notify.sh lives),
 JANITOR_CLAUDETMP (the Claude temp root), JANITOR_GH (the gh binary),
 JANITOR_FREE_GB (the free-space reading; also the free-disk check before an
 OpenCode VACUUM), the OpenCode db is read under JANITOR_HOME (ASK-7844), JANITOR_PROCS (JSON list of {start, exe},
-or null for an unreadable process table), JANITOR_APPS (where installed apps live). Tests: test_disk_janitor_reclaim.py. JANITOR_NO_UV=1 skips `uv cache prune` (tests set it).
+or null for an unreadable process table), JANITOR_APPS (where installed apps live), JANITOR_LEFTOVER_PIDS
+(with a made-up home or JANITOR_NOW, the only pids that may be stopped). Tests: test_disk_janitor_reclaim.py.
+JANITOR_NO_UV=1 skips `uv cache prune` (tests set it).
 """
 import argparse
 import base64
@@ -144,8 +147,10 @@ import hashlib
 import io
 import json
 import os
+import pwd
 import re
 import shutil
+import signal
 import sqlite3
 import stat
 import struct
@@ -5366,6 +5371,7 @@ def grown_scratch(seconds=20):
 
 
 LEFTOVER_AGE_S = 3600.0
+LEFTOVER_WAIT_S = 10.0
 
 
 def _leftover_run(*args):
@@ -5375,6 +5381,17 @@ def _leftover_run(*args):
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout if r.returncode == 0 else None
+
+
+def _leftover_start(pid):
+    out = _leftover_run("ps", "-p", str(pid), "-o", "stat=,lstart=")
+    try:
+        words = out.split()
+        if words[0].startswith("Z"):
+            return None
+        return calendar.timegm(time.strptime(" ".join(words[1:6]), "%a %b %d %H:%M:%S %Y"))
+    except (AttributeError, IndexError, ValueError):
+        return None
 
 
 def _leftover_rows():
@@ -5539,13 +5556,80 @@ def leftover_programs(home):
         if not tool and (exe.startswith(("/System/", "/usr/", "/sbin/", "/bin/", "/Library/")) or ".app/" in exe):
             continue
         stop, what, why = _leftover_verdict(row, facts, home, look=_leftover_look)
-        out.append(dict(pid=row["pid"], age_h=round(age / 3600, 1), mb=round(row["rss_kb"] / 1024.0, 1),
+        out.append(dict(pid=row["pid"], start=row["start"], age_h=round(age / 3600, 1),
+                        mb=round(row["rss_kb"] / 1024.0, 1),
                         what=what, say="stop" if stop else "keep", stop=stop, why=why))
     return out
 
 
+def stop_leftovers(items, wait_s=LEFTOVER_WAIT_S):
+    answer, waiting = {}, {}
+
+    def send(pid, sig):
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            return "gone"
+        except OSError as e:
+            return "error: %s" % e
+        return "SIGTERM" if sig == signal.SIGTERM else "SIGKILL"
+
+    for item in items:
+        pid = item["pid"]
+        if pid <= 0 or item["start"] is None or _leftover_start(pid) != item["start"]:
+            answer[pid] = "gone"
+            continue
+        answer[pid] = send(pid, signal.SIGTERM)
+        if answer[pid] == "SIGTERM":
+            waiting[pid] = item["start"]
+    deadline = time.monotonic() + max(0.0, wait_s)
+    while waiting and time.monotonic() < deadline:
+        time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+        for pid, start in list(waiting.items()):
+            if _leftover_start(pid) != start:
+                del waiting[pid]
+    for pid, start in waiting.items():
+        if _leftover_start(pid) == start:
+            last = send(pid, signal.SIGKILL)
+            answer[pid] = "SIGTERM" if last == "gone" else last
+    return answer
+
+
+def clear_leftovers(home, wait_s=LEFTOVER_WAIT_S):
+    real_home, allowed = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir), None
+    if home != real_home or "JANITOR_NOW" in os.environ:
+        named = os.environ.get("JANITOR_LEFTOVER_PIDS", "")
+        allowed = {int(x) for x in named.split(",") if x.strip().isdigit() and int(x) > 0}
+        if not allowed:
+            return
+    items = leftover_programs(home)
+    listed = os.path.join(_kipi_dir(home), "disk-janitor-last-leftovers.log")
+    if items is None:
+        _reset_log(listed)
+        _append_json(listed, dict(ts=_iso(_now()), rule="leftover-program", action="unknown"))
+        return
+    targets = [x for x in items if x["stop"] and (allowed is None or x["pid"] in allowed)]
+    enabled = load_config(home)[0].get("leftovers_apply") is not False
+    results = stop_leftovers(targets, wait_s) if targets and enabled else {}
+    for item in targets:
+        result = results.get(item["pid"], "gone")
+        if result == "gone":
+            continue
+        action = "stopped" if result in ("SIGTERM", "SIGKILL") else "error"
+        rec = dict(ts=_iso(_now()), rule="leftover-program", action=action, path=item["what"],
+                   pid=item["pid"], age_h=item["age_h"], mb=item["mb"], reason=item["why"], signal=result)
+        _append_json(_log_path(home), rec)
+        if action == "stopped":
+            print("disk-janitor: stopped leftover program %s (%s): %s" % (item["pid"], item["what"], item["why"]))
+    _reset_log(listed)
+    for item in items:
+        if results.get(item["pid"], "gone") == "gone":
+            _append_json(listed, dict(ts=_iso(_now()), rule="leftover-program", action="listed", path=item["what"],
+                                      pid=item["pid"], age_h=item["age_h"], mb=item["mb"], reason=item["why"]))
+
+
 def floor_check(args, rules):
-    """The floor trigger. Cheap when there is room: one statvfs, a lock and a look for
+    """The floor trigger. First it stops leftover programs. Cheap when there is room: one statvfs, a lock and a look for
     released folders (take_released), no census, no log line. Under low_disk_gb() it runs a
     full --apply at most once per FLOOR_COOLDOWN_S; under HARD_FLOOR_GB it runs on every check. A run that started
     above the fleet's stop does not hold back the first one under it (ASK-7790)."""
@@ -5554,6 +5638,12 @@ def floor_check(args, rules):
     if lock is None:
         return 0
     try:
+        # A leftover fault must not stop the disk check.
+        try:
+            clear_leftovers(home)
+        except Exception as e:
+            _append_json(_log_path(home), dict(ts=_iso(_now()), rule="leftover-program",
+                                               action="error", reason=repr(e)))
         free = free_gb(home)
         state = load_floor_state(home)
         if free < 0:
