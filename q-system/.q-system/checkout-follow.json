@@ -116,6 +116,14 @@
       "branch": "main",
       "page": true,
       "why": "On main and ahead by fleet-sync commits (70 on 2026-12-14); same shape and mode as consulting."
+    },
+    "social-voice": {
+      "mode": "merge",
+      "upstream": "@{u}",
+      "page": false,
+      "hold_unlanded": true,
+      "conflicts": "settle",
+      "why": "The default row, plus settle. PR 4 there carried scripts that lived only on this Mac to GitHub and fixed them in the same step, so the Mac's older commits of 6 files conflict with their own fixed versions, and without settle that holds with no end (ASK-7405). Every other default row stays as it is: several are client trees nobody has checked the same way."
     }
   },
   "default": {
