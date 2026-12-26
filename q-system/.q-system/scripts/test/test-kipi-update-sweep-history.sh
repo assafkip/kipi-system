@@ -121,6 +121,8 @@ cp "$ROOT/q-system/.q-system/scripts/size-push-door.py" "$work/skel/q-system/.q-
 printf 'raise SystemExit(0)\n' > "$work/skel/q-system/.q-system/scripts/capability-gate.py"
 G -C "$work/skel" add -A && G -C "$work/skel" commit -qm gate
 perl -pi -e 's/^MODEL_FREE_FLOOR_KB=.*/MODEL_FREE_FLOOR_KB=0/; s{/tmp/kipi-gate-}{$ENV{TMPDIR}/kipi-gate-}g' "$work/skel/kipi-update.sh"
+# The updater commits in the instance. A machine without a git identity (GitHub's) fails there with a 1.
+G -C "$work/inst" config user.name test && G -C "$work/inst" config user.email t@t.t
 G -C "$work/inst" checkout -q . && mkdir -p "$work/plain" && G init -q "$work/other"
 printf '%s%s%s\n' '{"instances":[{"name":"testinst","path":"'"$work/inst"'","subtree_prefix":"q-system","type":"subtree"},' \
   '{"name":"plain","path":"'"$work/plain"'","skeleton_managed":false},' \
