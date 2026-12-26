@@ -3068,9 +3068,10 @@ recut_diverged_tree() {
   fi
 }
 
-# start_next_part (ASK-4617): re-cut after a merged part, join -s ours so the push is a fast-forward.
+# Preflight every read before salvage or checkout: a failure must leave HEAD and the tree untouched.
+# Saved next-part work already contains $landed and wins; otherwise join the old branch without its tree.
 start_next_part() {
-  local tree="$1" branch="$2" issue="$3" landed dirty rc
+  local tree="$1" branch="$2" issue="$3" landed dirty rc old="" base target="" out head_landed=0
   if ! landed="$(gh pr list $KIPI_GH_REPO_ARGS --head "$branch" --state merged \
        --limit 1 --json mergeCommit -q '.[0].mergeCommit.oid // empty' 2>>"$LOG")"; then
     PART_WHY="gh could not read the newest merged PR of $branch (see $LOG)"
@@ -3079,14 +3080,56 @@ start_next_part() {
   if [ -z "$landed" ]; then
     return 0
   fi
-  if git -C "$tree" merge-base --is-ancestor "$landed" HEAD 2>>"$LOG"; then
-    return 0
-  else
-    rc="$?"
+  rc=0
+  git -C "$tree" ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>>"$LOG" || rc="$?"
+  if [ "$rc" = "0" ]; then
+    if ! git -C "$tree" fetch -q origin "$branch" 2>>"$LOG"; then
+      PART_WHY="could not fetch origin/$branch (see $LOG)"; return 1
+    fi
+    if ! old="$(git -C "$tree" rev-parse --verify -q FETCH_HEAD 2>>"$LOG")"; then
+      PART_WHY="git rev-parse could not resolve FETCH_HEAD for origin/$branch (see $LOG)"; return 1
+    fi
+  elif [ "$rc" != "2" ]; then
+    PART_WHY="git ls-remote failed for $branch (rc $rc; see $LOG)"; return 1
   fi
-  if [ "$rc" != "1" ]; then
-    PART_WHY="git could not compare $landed with the tree's HEAD (see $LOG)"
-    return 1
+  if ! out="$(git -C "$tree" rev-list --max-count=1 "$landed" "^origin/$DEFAULT_BRANCH" 2>>"$LOG")"; then
+    PART_WHY="git rev-list could not compare $landed with origin/$DEFAULT_BRANCH (see $LOG)"; return 1
+  fi
+  if [ -n "$out" ]; then
+    PART_WHY="this checkout's origin/$DEFAULT_BRANCH does not hold the merge $landed yet (see $LOG)"; return 1
+  fi
+  if ! out="$(git -C "$tree" rev-list --max-count=1 "$landed" ^HEAD 2>>"$LOG")"; then
+    PART_WHY="git rev-list could not compare $landed with HEAD (see $LOG)"; return 1
+  fi
+  if [ -z "$out" ]; then
+    head_landed=1
+    if [ -z "$old" ]; then return 0; fi
+    if ! out="$(git -C "$tree" rev-list --max-count=1 "$old" ^HEAD 2>>"$LOG")"; then
+      PART_WHY="git rev-list could not compare origin/$branch with HEAD (see $LOG)"; return 1
+    fi
+    if [ -z "$out" ]; then return 0; fi
+  fi
+  if [ -n "$old" ]; then
+    if ! out="$(git -C "$tree" rev-list --max-count=1 "$landed" ^"$old" 2>>"$LOG")"; then
+      PART_WHY="git rev-list could not compare $landed with origin/$branch (see $LOG)"; return 1
+    fi
+    if [ -z "$out" ]; then target="$old"; fi
+  fi
+  if [ -z "$target" ]; then
+    base="origin/$DEFAULT_BRANCH"
+    if [ "$head_landed" = "1" ]; then base=HEAD; fi
+    target="$base"
+    if [ -n "$old" ]; then
+      if ! out="$(git -C "$tree" rev-list --max-count=1 "$old" ^"$base" 2>>"$LOG")"; then
+        PART_WHY="git rev-list could not compare origin/$branch with $base (see $LOG)"; return 1
+      fi
+      if [ -n "$out" ]; then
+        if ! target="$(git -C "$tree" commit-tree "$base^{tree}" -p "$base" -p "$old" \
+             -m "Start the next part from $DEFAULT_BRANCH ($issue)" 2>>"$LOG")"; then
+          PART_WHY="could not join origin/$branch with $base using commit-tree (see $LOG)"; return 1
+        fi
+      fi
+    fi
   fi
   if ! dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>>"$LOG")" \
      || [ -n "$dirty" ]; then
@@ -3097,25 +3140,8 @@ start_next_part() {
     PART_WHY="worktree-reaper.py --salvage-only failed (see $LOG)"
     return 1
   fi
-  if ! git -C "$tree" checkout -q -B "$branch" "origin/$DEFAULT_BRANCH" 2>>"$LOG"; then
-    PART_WHY="could not check out $branch from origin/$DEFAULT_BRANCH (see $LOG)"
-    return 1
-  fi
-  rc=0
-  git -C "$tree" ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>>"$LOG" || rc="$?"
-  if [ "$rc" = "0" ]; then
-    if ! git -C "$tree" fetch -q origin "$branch" 2>>"$LOG"; then
-      PART_WHY="could not fetch origin/$branch (see $LOG)"
-      return 1
-    fi
-    if ! git -C "$tree" merge -q -s ours --no-edit \
-         -m "Start the next part from $DEFAULT_BRANCH ($issue)" FETCH_HEAD 2>>"$LOG"; then
-      PART_WHY="could not join origin/$branch with -s ours (see $LOG)"
-      return 1
-    fi
-  elif [ "$rc" != "2" ]; then
-    PART_WHY="git ls-remote failed for $branch (rc $rc; see $LOG)"
-    return 1
+  if ! git -C "$tree" checkout -q -B "$branch" "$target" 2>>"$LOG"; then
+    PART_WHY="could not check out $branch from $target (see $LOG)"; return 1
   fi
   return 0
 }

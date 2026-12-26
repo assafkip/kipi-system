@@ -128,17 +128,31 @@ def test_a_landed_part_passes_step0(monkeypatch):
     assert (landed["decision"], landed["checked"], opened["decision"]) == ("pass", False, "stop")
 
 
-def test_start_next_part_runs_in_real_git(tmp_path):
-    helper = SCRIPTS / "test" / "test-worker-recut-diverged.sh"
-    script = r"""set -eo pipefail
+START_NEXT_PART_SETUP = r"""set -eo pipefail
 WORK="$1"
 SCRIPTS="$2"
 HELPER="$3"
+export REAL_GIT="$(command -v git)" REAL_PYTHON="$(command -v python3)"
+cat > "$WORK/git" <<'GIT'
+#!/bin/sh
+cmd="$1"
+if [ "$cmd" = -C ]; then cmd="$3"; fi
+if [ "${FAIL_AT:-}" = "$cmd" ]; then
+  case "$cmd" in ls-remote|rev-list) exit 128 ;; *) exit 1 ;; esac
+fi
+exec "$REAL_GIT" "$@"
+GIT
 cat > "$WORK/gh" <<'GH'
 #!/bin/sh
+[ "${FAIL_AT:-}" != gh ] || exit 1
 printf '%s\n' "$STUB_MERGE_OID"
 GH
-chmod +x "$WORK/gh"
+cat > "$WORK/python3" <<'PY'
+#!/bin/sh
+[ "${FAIL_AT:-}" != salvage ] || exit 1
+exec "$REAL_PYTHON" "$@"
+PY
+chmod +x "$WORK/git" "$WORK/gh" "$WORK/python3"
 export PATH="$WORK:/usr/bin:/bin:/usr/local/bin"
 export HOME="$WORK" KIPI_STATE_DIR="$WORK" TMPDIR="$WORK"
 # The worker commits as the user of the machine. An empty HOME has none; only a Mac guesses one.
@@ -161,6 +175,11 @@ RUNNER_SENTINEL_EXCLUDES=()
 eval "$(awk 'index($0,"start_next_part() {")==1{p=1} p{print} p&&$0=="}"{exit}' \
   "$SCRIPTS/linear-worker.sh")"
 g -C "$repo" worktree add -q -b "$branch" "$tree" "$part1"
+"""
+
+
+def test_start_next_part_runs_in_real_git(tmp_path):
+    script = r"""
 build_part() {
   g -C "$tree" checkout -q -B "$branch" "$1"
   start_next_part "$tree" "$branch" ASK-9001
@@ -174,6 +193,7 @@ build_part() {
 build_part "$part1"
 g -C "$repo" push -q origin ":$branch"
 build_part "$part1"
+g -C "$repo" push -q origin ":$branch"
 g -C "$tree" checkout -q -B "$branch" origin/main
 before="$(g -C "$tree" rev-parse HEAD)"
 start_next_part "$tree" "$branch" ASK-9001
@@ -184,6 +204,47 @@ rc=0
 start_next_part "$tree" "$branch" ASK-9001 || rc=$?
 [ "$rc" = 1 ]
 case "$PART_WHY" in *worktree-reaper.py*) ;; *) exit 1 ;; esac"""
-    done = subprocess.run(["bash", "-c", script, "_", str(tmp_path), str(SCRIPTS), str(helper)],
+    helper = SCRIPTS / "test" / "test-worker-recut-diverged.sh"
+    done = subprocess.run(["bash", "-c", START_NEXT_PART_SETUP + script, "_", str(tmp_path), str(SCRIPTS), str(helper)],
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr + "".join(f.read_text() for f in tmp_path.glob("part.log"))
+
+
+def test_start_next_part_leaves_no_half_state(tmp_path):
+    script = r"""
+reset_case() {
+  g -C "$repo" push -q --force origin "$part1:refs/heads/$branch"; g -C "$tree" checkout -q -B "$branch" "$part1"
+}
+finish_part() {
+  start_next_part "$tree" "$branch" ASK-9001
+  printf 'two\n' > "$tree/part2.txt"; g -C "$tree" add part2.txt; g -C "$tree" commit -qm "Part 2"
+  g -C "$tree" push -q origin "$branch"
+  [ "$(g -C "$tree" diff --name-only origin/main HEAD)" = part2.txt ]
+}
+for point in gh ls-remote fetch rev-parse rev-list commit-tree status salvage checkout; do
+  reset_case
+  before="$(g -C "$tree" rev-parse HEAD)"
+  PART_WHY=""
+  export FAIL_AT="$point"
+  rc=0
+  start_next_part "$tree" "$branch" ASK-9001 || rc=$?
+  unset FAIL_AT
+  [ "$rc" = 1 ]
+  [ -n "$PART_WHY" ]
+  [ "$(g -C "$tree" rev-parse HEAD)" = "$before" ]
+  [ -z "$(g -C "$tree" status --porcelain)" ]
+  finish_part
+done
+reset_case
+g -C "$repo" worktree remove -f "$tree"; g -C "$repo" worktree add -q -B "$branch" "$tree" origin/main
+finish_part; saved="$(g -C "$tree" rev-parse HEAD)"
+printf 'main advanced\n' > "$repo/main3.txt"
+g -C "$repo" add main3.txt; g -C "$repo" commit -qm "Main advances again"; g -C "$repo" push -q origin main
+g -C "$repo" worktree remove -f "$tree"; g -C "$repo" worktree add -q -B "$branch" "$tree" origin/main
+start_next_part "$tree" "$branch" ASK-9001
+[ "$(g -C "$tree" rev-parse HEAD)" = "$saved" ]
+[ -f "$tree/part2.txt" ]"""
+    helper = SCRIPTS / "test" / "test-worker-recut-diverged.sh"
+    done = subprocess.run(["bash", "-c", START_NEXT_PART_SETUP + script, "_", str(tmp_path), str(SCRIPTS), str(helper)],
                           capture_output=True, text=True)
     assert done.returncode == 0, done.stderr + "".join(f.read_text() for f in tmp_path.glob("part.log"))
