@@ -87,6 +87,12 @@ SCOPED = {
         "RULE-2026-12-23-SCOPE-PATCHES",
         {"**/*.py", "**/*.sh", "**/*.json", "q-system/output/rca/**"},
     ),
+    # ASK-4617: scoped for the same budget reason. The subject: changing code, and the order
+    # it is built under. The always-loaded pointer is one line in q-system/CLAUDE.md.
+    "small-changes.md": (
+        "RULE-2026-12-25-SCOPE-SMALL",
+        {"**/*.py", "**/*.sh", "**/*.js", "**/*.ts", "**/*.json", "**/*.yml", "plugins/**", ".prd-os/**"},
+    ),
     # ASK-8001: was `**/*`, so always-on in fact. Its first layer is token-guard.py, which
     # runs on every tool call and prints its own message whether or not the rule is loaded.
     # What the text adds (echo the plan, two grep passes) is about changing code, so it

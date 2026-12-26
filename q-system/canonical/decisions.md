@@ -920,3 +920,13 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Date:** 2026-12-23
 - **Enforcement:** CODE
 - **Held by:** `receipt_short_of_bar`, `built_by` and `review_door` in `q-system/.q-system/scripts/model_route.py` and `Box` in `q-system/.q-system/scripts/bedrock_review.py`; tested by `q-system/.q-system/tests/test_kimi_box.py`.
+
+### RULE-2026-12-25-SMALL: A change stays small, and a fault is looked for everywhere
+- **Origin:** [USER-DIRECTED] (founder, typed, 2026-12-25, 9:16 PM Pacific, verbatim): "bulid this into the instructions for all ticket work for all repos and enforce that in code - this work is top priority ahead of all other work". "This" is the small-change rule. About faults, the same evening: "shouldnt a fix be looked for everywhere so this doesnt happen?"
+- **Decision:** a PR stays under 300 changed lines, tests counted; the scripts and the test under "Held by" check it. A bigger ticket lands in parts, one after the other, and each part works alone. When a review names a fault, the same fault is looked for everywhere and each place gets an answer. PRs opened before the rule are finished as they are.
+- **Why:** of 308 PRs in one repo from 2026-12-19 to 12-25, 71 of 100 under 150 lines passed their first review, 41 of 100 between 150 and 500, 21 of 100 up to 1500, and 3 of 100 above that. This is a link, not proof, so the rule is also a test.
+- **Judged:** per ticket, by all review rounds and hours until it is live. Not per PR.
+- **Date:** 2026-12-25
+- **Enforcement:** CODE
+- **Held by:** `PR_MAX_LINES` in `q-system/.q-system/scripts/change-size.py` and `size_door` in `q-system/.q-system/scripts/pr-review-agent.sh`; the texts by `q-system/.q-system/tests/test_small_change_rule.py`.
+- **Revisit:** when the report per ticket shows more rounds or hours than before the rule.

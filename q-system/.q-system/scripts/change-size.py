@@ -88,7 +88,7 @@ import capability_manifest  # noqa: E402
 
 S_MAX_LINES = 20
 M_MAX_LINES = 150
-PR_MAX_LINES = 300      # the one PR limit (founder 2026-12-25, ASK-4617). Tests count.
+PR_MAX_LINES = 300      # the one PR limit (founder 2026-12-25, ASK-4617). Tests count. RULE-2026-12-25-SMALL
 CAPABILITY_DIR = "q-system/.q-system/capability/"
 EXPECTED_TESTS_DIR = CAPABILITY_DIR + "expected_tests/"
 

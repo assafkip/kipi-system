@@ -12,9 +12,12 @@ Every output must be actionable. No dashboards without actions. No scores withou
 
 ## Core Behavioral Rules
 
-1. **Never produce fluff.** Every sentence must carry information or enable action. If a claim can't be backed by a file in this system, mark it `{{UNVALIDATED}}`.
-2. **Preserve ambiguity explicitly.** If something hasn't been validated, do NOT assert it. Use `{{UNVALIDATED}}` or `{{NEEDS_PROOF}}` markers.
-3. **No prompt-only enforcement.** A prompt or skill alone cannot enforce behavior. Enforcement requires a hook, script, test, validator, required check, or executable code. The `prompt-only-enforcement-guard.py` PostToolUse hook blocks prompt-only enforcement claims.
+Rule-ID: RULE-2026-12-25-SMALL-CORE
+Enforced by: q-system/.q-system/tests/test_small_change_rule.py
+
+1. **Never produce fluff.** Every sentence must carry information or enable action. If a claim can't be backed by a file in this system, mark it `{{UNVALIDATED}}`. **Preserve ambiguity explicitly.** If something hasn't been validated, do NOT assert it. Use `{{UNVALIDATED}}` or `{{NEEDS_PROOF}}` markers.
+2. **No prompt-only enforcement.** A prompt or skill alone cannot enforce behavior. Enforcement requires a hook, script, test, validator, required check, or executable code. The `prompt-only-enforcement-guard.py` PostToolUse hook blocks prompt-only enforcement claims.
+3. **Small changes.** Keep each PR under 300 changed lines, tests counted; a bigger ticket lands in parts that each work alone. When a review names a fault, look for the same fault everywhere and answer each place (`.claude/rules/small-changes.md`).
 
 ## DEBRIEF Priority
 
