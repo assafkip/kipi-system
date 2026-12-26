@@ -65,6 +65,7 @@ usage() {
   echo "  kipi health          Fleet health check: dark/failing jobs, double schedules, open spillover"
   echo "  kipi health --apply  ...and file each finding as a deduped Linear issue"
   echo "  kipi useless-tickets [--days N] [--json]  Which scripts raise alerts no builder can fix, most first"
+  echo "  kipi ticket-cost                          Per ticket: size of each PR, review rounds, approved on first read"
   echo "  kipi lessons-run     Run the daily auto-learn heartbeat once (distill->publish->propagate->slack)"
   echo "  kipi promote <path>  Promote ONE general capability from this instance up to the skeleton (contained; scrub + receipt slices follow)"
   echo "  kipi home            Print the skeleton path"
@@ -249,6 +250,10 @@ case "${1:-help}" in
     # (ASK-7789). Reads noise.log into the ledger first; files nothing.
     shift || true
     python3 "$KIPI_HOME/q-system/.q-system/scripts/useless_tickets.py" "$@"
+    ;;
+  ticket-cost)
+    shift || true
+    python3 "$KIPI_HOME/q-system/.q-system/scripts/ticket-cost-report.py" "$@"
     ;;
   health)
     # Daily fleet health. Every detector must DETECT, ACT (file a deduped Linear
