@@ -720,18 +720,19 @@ def cmd_set_disposition(args: argparse.Namespace) -> int:
                                  "here, or rejected with --rationale.\n")
                 return 2
             places = None
-            if args.disposition == "accepted" and rec.get("places_due"):
-                if not (getattr(args, "search", "") or "").strip():
-                    sys.stderr.write(
-                        "--search takes a pattern that finds this fault, git grep -P; "
-                        "the exact text of the line is enough when it stands in one place\n")
+            if args.disposition == "accepted":
+                search = (getattr(args, "search", "") or "").strip()
+                given = getattr(args, "place", [])
+                if not search and (given or rec.get("places_due")):
+                    sys.stderr.write("--search takes a pattern that finds this fault, git grep -P; "
+                                     "a --place needs that search\n")
                     return 2
-                try:
-                    places = same_fault.answer_places(
-                        repo_root, rec, args.search.strip(), getattr(args, "place", []))
-                except ValueError as exc:
-                    sys.stderr.write(f"{exc}\n")
-                    return 2
+                if search:
+                    try:
+                        places = same_fault.answer_places(repo_root, rec, search, given)
+                    except ValueError as exc:
+                        sys.stderr.write(f"{exc}\n")
+                        return 2
             target = rec
             found = True
             old = rec.get("disposition")
