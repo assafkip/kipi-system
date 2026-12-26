@@ -8,7 +8,7 @@
 # answers:
 #
 #   no key <slots>  nothing will ever run until the item is created
-#   paused          both credits read as exhausted; tomorrow re-probes itself
+#   paused          both credits read as exhausted; the tick bills the plan
 #
 # Those need different pages because they need different responses. One line
 # claiming "both credits read as exhausted" for a fleet that simply has no key
@@ -25,9 +25,9 @@
 #   1. with a key and live credit the gate passes and pages nothing;
 #   2. with no key it stops the tick, pages api-keys-missing, names the
 #      Keychain rather than the credit, and leaves a no_key event;
-#   3. with a key but both credits exhausted it pages api-keys-paused instead;
-#   4. the two red answers never wear each other's page;
-#   5. a flip from one condition to the other still pages (the marker clear);
+#   3. with a key but both credits exhausted it bills the plan, not a pause;
+#   4. the missing-key answer never wears the plan-billing line;
+#   5. a flip from missing-key to plan billing clears the stale marker;
 #   6. a red gate does not consume the paused fleet's one daily re-probe;
 #   7. a missing helper FILE (a checkout before the door) lets the tick go on;
 #   8. a present but CRASHING helper stops the tick under its own page;
@@ -109,9 +109,9 @@ run_gate() {
     unset KIPI_FLEET_API_KEYS  # case 13d reads the through line: unset means keys stay on
     # Case 16 hands in the installed job's own value (the plist template's).
     [ -z "${GATE_KEYS:-}" ] || export KIPI_FLEET_API_KEYS="$GATE_KEYS"
-    # Default to a file that does not exist so no case reads the live
-    # ~/.config/kipi/fleet-plan-billing-until (F3). Cases 13x set their own.
-    export KIPI_FLEET_PLAN_BILLING_FILE="${KIPI_FLEET_PLAN_BILLING_FILE:-$WORK/none}"
+    # No dated plan-billing file exists for any case. A pre-ASK-7758 dispatcher
+    # reads this path, so the RED run proves the new behavior does not need it.
+    export KIPI_FLEET_PLAN_BILLING_FILE="$WORK/none"
     . "$GATE"
     # Read from a CHILD process: the worker is a child, so only an exported value
     # reaches it. A same-shell read passed with a bare assignment (PR #999 r1 minor 1).
@@ -191,7 +191,7 @@ NK="$(grep -c "no_key" "$WORK/nokey-events.jsonl" 2>/dev/null)"; NK="${NK:-0}"
   && ok "case 2d: a second tick in the same budget day adds no second event" \
   || bad "case 2d: one no_key event a budget day" "rows=$NK"
 
-# --- 3: a key, but both credits paused ---------------------------------------
+# --- 3: a key, but both credits exhausted -> plan billing (ASK-7758) ---------
 PAUSED="$WORK/paused-state.json"
 write_paused() {
   python3 - "$PAUSED" <<'PY'
@@ -204,40 +204,41 @@ PY
 write_paused
 KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 KIPI_FLEET_NOW="$NOW12" \
   run_gate paused "$PAUSED"
-if ! through paused && marker "$WORK/paused-pages" api-keys-paused; then
-  ok "case 3: with a key but both credits exhausted the gate pages api-keys-paused"
+if through paused && grep -q 'keys=0' "$WORK/paused.through" \
+   && ! marker "$WORK/paused-pages" api-keys-paused \
+   && paged "$WORK/paused-pages" "PLAN BILLING"; then
+  ok "case 3: with both credits exhausted the gate bills the plan, not a pause"
 else
-  bad "case 3: a paused fleet pages the pause" \
-      "through=$(through paused && echo yes || echo no) markers=$(ls "$WORK/paused-pages" 2>/dev/null | tr '\n' ' ')"
+  bad "case 3: an exhausted fleet must bill the plan" \
+      "through=$(cat "$WORK/paused.through" 2>/dev/null) markers=$(ls "$WORK/paused-pages" 2>/dev/null | tr '\n' ' ')"
 fi
 ! marker "$WORK/paused-pages" api-keys-missing \
-  && ok "case 4: a pause is never reported as a missing key" \
-  || bad "case 4: the two red answers stay distinct"
+  && ok "case 4: plan billing is never reported as a missing key" \
+  || bad "case 4: the missing-key answer stays distinct"
 
 # --- 5: the flip, which is what reading page_once turned up -------------------
 # One page dir across both ticks, the way a real machine has one. The
-# missing-key tick pages first; the paused tick must still page, which it can
-# only do if the first branch's marker was cleared.
+# missing-key tick pages first; the plan-billing tick must clear that marker.
 FLIP="$WORK/flip-pages"; mkdir -p "$FLIP"
 ( unset KIPI_FLEET_FAKE_KEY_1 KIPI_FLEET_FAKE_KEY_2
   GATE_PAGEDIR="$FLIP" KIPI_FLEET_NOW="$NOW12" run_gate flip1 )
 write_paused
 GATE_PAGEDIR="$FLIP" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
   KIPI_FLEET_NOW="$NOW12" run_gate flip2 "$PAUSED"
-if marker "$FLIP" api-keys-paused && ! marker "$FLIP" api-keys-missing; then
-  ok "case 5: a flip from missing-key to paused still pages, and drops the stale marker"
+if through flip2 && grep -q 'keys=0' "$WORK/flip2.through" \
+   && ! marker "$FLIP" api-keys-missing && ! marker "$FLIP" api-keys-paused; then
+  ok "case 5: a flip from missing-key to plan billing drops the stale marker"
 else
-  bad "case 5: the flip pages the new condition" \
+  bad "case 5: the flip must bill the plan and clear the missing marker" \
       "markers=$(ls "$FLIP" 2>/dev/null | tr '\n' ' ')"
 fi
 
 # --- 5b: the RECURRENCE, which is the half case 5 cannot see -----------------
 # Case 5 passes even with one cross-clear removed, because the branch it lands
 # on still clears the other marker. The damage only shows on a RETURN to the
-# first condition: paused, then missing, then paused again. PAGE_REPING_SECONDS
-# is 86400, so a marker left behind by tick 1 suppresses tick 3 for a full day
-# and a real pause goes unpaged. Measured: without the clear in the missing
-# branch, tick 3 logs "page suppressed (api-keys-paused ...)".
+# first condition: plan billing, then missing, then plan billing again.
+# PAGE_REPING_SECONDS is 86400, so a marker left behind by tick 1 suppresses
+# tick 3 for a full day.
 SEQ="$WORK/seq-pages"; mkdir -p "$SEQ"
 write_paused
 GATE_PAGEDIR="$SEQ" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
@@ -247,11 +248,13 @@ GATE_PAGEDIR="$SEQ" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
 write_paused
 GATE_PAGEDIR="$SEQ" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
   KIPI_FLEET_NOW="$NOW12" run_gate seq3 "$PAUSED"
-if paged "$SEQ" "page suppressed (api-keys-paused"; then
-  bad "case 5b: a pause recurring after a missing-key spell still pages" \
-      "tick 2 left the paused marker behind, so tick 3 was suppressed for 24h"
+if through seq3 && grep -q 'keys=0' "$WORK/seq3.through" \
+   && ! marker "$SEQ" api-keys-missing && ! marker "$SEQ" api-keys-paused \
+   && ! paged "$SEQ" "page suppressed (api-keys-paused"; then
+  ok "case 5b: plan billing after a missing-key spell still clears every marker"
 else
-  ok "case 5b: a pause recurring after a missing-key spell still pages (no stale marker)"
+  bad "case 5b: the returning plan-billing tick left a stale marker" \
+      "markers=$(ls "$SEQ" 2>/dev/null | tr '\n' ' ')"
 fi
 
 # --- 6: the gate is still a reader -------------------------------------------
@@ -262,7 +265,7 @@ BEFORE="$(cat "$PAUSED")"
 KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 KIPI_FLEET_NOW="$NOW12" \
   run_gate reader "$PAUSED"
 [ "$BEFORE" = "$(cat "$PAUSED")" ] \
-  && ok "case 6: a red gate leaves the key state untouched (it burns no re-probe)" \
+  && ok "case 6: a plan-billing tick leaves the key state untouched (it burns no re-probe)" \
   || bad "case 6: the gate stays a reader" "state now: $(cat "$PAUSED")"
 
 # --- 7: a MISSING helper file is a pre-door checkout, not a crash ------------
@@ -376,8 +379,10 @@ through k2null \
   && ok "case 12: key 2 with an unknown credit is skipped, key 1 carries the fleet" \
   || bad "case 12: an unknown key 2 stopped the tick" "$(cat "$WORK/k2null-pages/dispatch.log" 2>/dev/null)"
 
-# --- 13: plan-billing override file (ASK-4714) -------------------------------
-# Only the paused branch may read it. Each case reuses case 3's paused state.
+# --- 13: credit exhausted bills the plan, no dated file (ASK-7758) ----------
+# The dated override file is gone. No file, a future date, a past date and a
+# bad date all mean the same thing: the ASK-7120 permanent switch bills the
+# plan. Each case reuses case 3's exhausted state.
 TODAY="$(date -u +%Y-%m-%d)"
 pb_case() {  # pb_case <label> <file content or NOFILE>
   local f="$WORK/$1-pb"
@@ -388,54 +393,60 @@ pb_case() {  # pb_case <label> <file content or NOFILE>
 }
 pb_case pbfuture "2999-01-01"
 if through pbfuture && grep -q 'keys=0' "$WORK/pbfuture.through" \
-   && paged "$WORK/pbfuture-pages" "PLAN BILLING OVERRIDE" && paged "$WORK/pbfuture-pages" "2999-01-01" \
+   && paged "$WORK/pbfuture-pages" "PLAN BILLING" \
    && ! marker "$WORK/pbfuture-pages" api-keys-paused; then
-  ok "case 13a: paused plus a future date runs with KIPI_FLEET_API_KEYS=0 and logs the plan line"
+  ok "case 13a: a dated file is ignored, the permanent plan switch holds"
 else
-  bad "case 13a: future date overrides the pause" "$(cat "$WORK/pbfuture.through" 2>&1) $(cat "$WORK/pbfuture-pages/dispatch.log" 2>/dev/null)"
+  bad "case 13a: a future date must not be needed for plan billing" \
+      "$(cat "$WORK/pbfuture.through" 2>&1) $(cat "$WORK/pbfuture-pages/dispatch.log" 2>/dev/null)"
 fi
 for c in "pbpast:2000-01-01" "pbtoday:$TODAY" "pbbad:not-a-date" "pbmonth:2999-13-45" "pbempty:"; do
   pb_case "${c%%:*}" "${c#*:}"
-  if ! through "${c%%:*}" && marker "$WORK/${c%%:*}-pages" api-keys-paused; then
-    ok "case 13b: override '${c#*:}' stays paused with today's page"
+  if through "${c%%:*}" && grep -q 'keys=0' "$WORK/${c%%:*}.through" \
+     && ! marker "$WORK/${c%%:*}-pages" api-keys-paused; then
+    ok "case 13b: override '${c#*:}' does not stop plan billing"
   else
-    bad "case 13b: override '${c#*:}' must stay paused" "$(cat "$WORK/${c%%:*}.through" 2>&1)"
+    bad "case 13b: override '${c#*:}' must not stop plan billing" \
+        "$(cat "$WORK/${c%%:*}.through" 2>&1)"
   fi
 done
 pb_case pbnone NOFILE
-! through pbnone && marker "$WORK/pbnone-pages" api-keys-paused \
-  && ok "case 13c: no file stays paused" || bad "case 13c: a missing file must stay paused"
-# A key with credit: the file is never read, keys stay on.
+if through pbnone && grep -q 'keys=0' "$WORK/pbnone.through" \
+   && paged "$WORK/pbnone-pages" "PLAN BILLING" \
+   && ! marker "$WORK/pbnone-pages" api-keys-paused; then
+  ok "case 13c: all keys exhausted and no dated file bills the plan"
+else
+  bad "case 13c: an exhausted fleet with no dated file must bill the plan" \
+      "$(cat "$WORK/pbnone.through" 2>&1)"
+fi
+# A key with credit: plan billing never starts, with or without a file.
 KIPI_FLEET_PLAN_BILLING_FILE="$WORK/pbfuture-pb" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
   KIPI_FLEET_NOW="$NOW12" run_gate pbcredit
 if through pbcredit && grep -q 'keys=unset' "$WORK/pbcredit.through" \
    && ! paged "$WORK/pbcredit-pages" "PLAN BILLING"; then
-  ok "case 13d: a key with credit ignores the file"
+  ok "case 13d: a key with credit keeps API billing"
 else
-  bad "case 13d: credit must beat the override" "$(cat "$WORK/pbcredit.through" 2>&1)"
+  bad "case 13d: credit must beat plan billing" "$(cat "$WORK/pbcredit.through" 2>&1)"
 fi
 
-# A pause page raised before the override must clear while it holds, or the
-# page re-pings the day the override lapses with a stale marker.
-FLP="$WORK/pbflip-pages"; mkdir -p "$FLP"
-GATE_PAGEDIR="$FLP" pb_case pbflip1 "2000-01-01"
-marker "$FLP" api-keys-paused || bad "case 13e: precondition, the pause marker was never raised" "$(ls "$FLP")"
-GATE_PAGEDIR="$FLP" pb_case pbflip2 "2999-01-01"
-! marker "$FLP" api-keys-paused && ok "case 13e: an active override clears the stale pause marker" \
-  || bad "case 13e: stale api-keys-paused marker survived the override"
+# A pause page left by an older dispatcher must clear on the first plan tick.
+FLP="$WORK/pbflip-pages"; mkdir -p "$FLP"; : > "$FLP/paged-api-keys-paused"
+write_paused
+GATE_PAGEDIR="$FLP" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
+  KIPI_FLEET_NOW="$NOW12" run_gate pbflip "$PAUSED"
+! marker "$FLP" api-keys-paused && ok "case 13e: a plan-billing tick clears the stale pause marker" \
+  || bad "case 13e: stale api-keys-paused marker survived plan billing" "$(ls "$FLP")"
 
 # --- 14: with no daily allowance, the API credit runs before the plan ------
 # ASK-6443 (2026-12-04) sent a "spent day" to the plan; ASK-4761 removed the
 # daily allowance the same day (founder: run "until you run out of API
 # credits"; "when we have API credits we should use the API credits"). So a
-# day past its old share, with a valid plan file present, still bills the API
-# key. The plan file is read only once every key reads exhausted (case 13).
-printf '%s\n' "2999-01-01" > "$WORK/apifirst-pb"
-GATE_LEDGER="$WORK/spent-spend.jsonl" KIPI_FLEET_PLAN_BILLING_FILE="$WORK/apifirst-pb" \
-  KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 KIPI_FLEET_NOW="$NOW12" run_gate apifirst
+# day past its old share still bills the API key while any credit remains.
+GATE_LEDGER="$WORK/spent-spend.jsonl" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
+  KIPI_FLEET_NOW="$NOW12" run_gate apifirst
 if through apifirst && ! grep -q 'keys=0' "$WORK/apifirst.through" \
-   && ! paged "$WORK/apifirst-pages" "PLAN BILLING OVERRIDE"; then
-  ok "case 14: a day past its old share bills the API key even with a plan file"
+   && ! paged "$WORK/apifirst-pages" "PLAN BILLING"; then
+  ok "case 14: a day past its old share still bills the API key"
 else
   bad "case 14: API credit must run before the plan" \
       "$(cat "$WORK/apifirst.through" 2>&1) $(cat "$WORK/apifirst-pages/dispatch.log" 2>/dev/null)"

@@ -1206,8 +1206,9 @@ fi
 # dont want to pay more myself". Each key's credit and billing cycle come from
 # ~/.config/kipi/fleet-api.json. There is no per-day share: the key probe below
 # is the only stop, and it reads a key unusable once its credit left reaches
-# the reserve_usd floor. The plan-billing file is read in one place, the
-# paused branch, so API credit is always spent before the plan.
+# the reserve_usd floor. API credit is always spent before the plan. When every
+# key reads exhausted, the ASK-7120 permanent switch bills the plan instead of
+# pausing; the dated fleet-plan-billing-until path is gone (ASK-7758).
 #
 # A READER, DELIBERATELY. `probe` only reads. Neither consumes the
 # paused fleet's one daily re-probe, which a 15-minute tick would otherwise burn
@@ -1220,9 +1221,9 @@ fi
 # wrong half to keep: every fleet run goes through this same helper, so a crash
 # here is a crash in every run, and launching them burns each issue's attempts
 # for nothing. So a crash now stops the tick too, but under its OWN page that
-# names the exit code and the helper's last stderr line. Four answers, four
-# pages, and each branch clears the others' markers so a flip between
-# conditions cannot leave a stale marker that silences the next page.
+# names the exit code and the helper's last stderr line. Four answers, and each
+# branch clears the others' markers so a flip between conditions cannot leave
+# a stale marker that silences the next page.
 # A MISSING helper file is not a crash: it means this checkout predates the
 # fleet door, its worker still bills the plan, and there is nothing to gate.
 KEY_HELPER="$REPO/q-system/.q-system/scripts/fleet_api_key.py"
@@ -1233,25 +1234,11 @@ api_gate_page() {   # api_gate_page <marker> <text>: page one condition, clear t
   done
   page_once "$1" "$2"
 }
-# PLAN-BILLING OVERRIDE (ASK-4714). The founder ruled 2026-11-12 that the
-# worker may run on the Claude plan while the API credit cannot pay, and
-# 2026-12-04: "when we have API credits we should use the API credits", the
-# plan only "if I say we do". A bare KIPI_FLEET_API_KEYS=0 has no expiry and
-# launchd never had it, so the ruling lives in a dated file instead. It is read
-# in ONE place: every key exhausted (4:paused). ASK-6443 also read it on a spent
-# day; ASK-4761 removed the daily allowance, so a key with credit is never
-# overridden. The plan's own weekly stop is usage-pacer.py cap_pct, which gates
-# only while this file holds. Any bad or lapsed file returns 1 and the caller
-# stops the tick. The file's date is a UTC date and holds until UTC midnight
-# before it.
-plan_billing_active() {   # -> 0 and sets PB_FILE / PB_UNTIL when the file holds
-  PB_FILE="${KIPI_FLEET_PLAN_BILLING_FILE:-$HOME/.config/kipi/fleet-plan-billing-until}"
-  PB_UNTIL="$(head -n 1 "$PB_FILE" 2>/dev/null | tr -d '[:space:]')"
-  # Round-trip the date: a shape match alone lets 2026-13-45 through.
-  local ok
-  ok="$(date -u -d "$PB_UNTIL" +%Y-%m-%d 2>/dev/null || date -u -j -f %Y-%m-%d "$PB_UNTIL" +%Y-%m-%d 2>/dev/null)"
-  [ -n "$PB_UNTIL" ] && [ "$ok" = "$PB_UNTIL" ] && [[ "$(date -u +%Y-%m-%d)" < "$PB_UNTIL" ]]
-}
+# PLAN-BILLING SWITCH (ASK-7120, ASK-7758). The fleet bills the plan when
+# every key's credit reads exhausted. KIPI_FLEET_API_KEYS=0 is the permanent
+# switch, set in every com.kipi job and exported here for this tick's worker
+# runs. There is no dated override file: the old fleet-plan-billing-until
+# reading path is removed, so an expiry can never pause the fleet again.
 if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ] && [ -f "$KEY_HELPER" ]; then
   API_ERR="$(mktemp "${TMPDIR:-/tmp}/kipi-api-gate.XXXXXX" 2>/dev/null || echo /dev/null)"
   KEY_RC=0
@@ -1271,17 +1258,12 @@ if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ] && [ -f "$KEY_HELPER" ]; then
       api_gate_page api-keys-missing "kipi dispatch: the fleet has no usable API key ($KEY_LINE), so no run starts. Every run would exit 4 with no spend row. Do: what the line names. A missing Keychain item: add service kipi-fleet-api-key-<slot>. An unknown credit or cycle: set monthly_credit_usd and current_cycle_expires_utc in ~/.config/kipi/fleet-api.json. Auto-reload not confirmed off: auto_reload_off_confirmed_at, set only once it is. The next tick starts on its own."
       exit 0 ;;
     "4:paused")
-      if plan_billing_active; then
-        say "API KEYS: PLAN BILLING OVERRIDE: every key reads exhausted, so runs bill the PLAN, not the API credit, until $PB_UNTIL (file $PB_FILE); KIPI_FLEET_API_KEYS=0 for this tick's worker runs"
-        export KIPI_FLEET_API_KEYS=0
-        # The budget branch used to clear these; with it gone (ASK-4761) the
-        # override clears them itself, so a stale paused page cannot linger.
-        for k in api-keys-missing api-keys-paused api-helper-broken api-budget; do page_clear "$k"; done
-      else
-      say "API KEYS: every known key's credit read as exhausted; paused until the next budget day re-probes"
-      api_gate_page api-keys-paused "kipi dispatch: every known API key's credit read as exhausted, so the fleet is paused. It re-probes once at the start of the next budget day and the first success resumes it. Nothing buys credit. Do: nothing, or check \`fleet_api_key.py status\`."
-      exit 0
-      fi ;;
+      say "API KEYS: PLAN BILLING: every known key's credit read as exhausted, so runs bill the PLAN, not the API credit; KIPI_FLEET_API_KEYS=0 for this tick's worker runs"
+      export KIPI_FLEET_API_KEYS=0
+      # Clear every stale page, including one left by an older dispatcher's
+      # api-keys-paused branch. Plan billing is not a page.
+      for k in api-keys-missing api-keys-paused api-helper-broken api-budget; do page_clear "$k"; done
+      ;;
     0:*)
       for k in api-keys-missing api-keys-paused api-helper-broken api-budget; do page_clear "$k"; done ;;
     *)
