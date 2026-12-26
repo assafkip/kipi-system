@@ -4,6 +4,7 @@ ASK-4947. The close needs the approval, so it always lands after it. PR 1503 and
 review round for that commit. The commit under test is made by the real `issue_runner.py close`, and
 the question is asked the way the reviewer asks it: approval_carry_paths in pr-verdict-lib.sh.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -141,6 +142,58 @@ def test_anything_beside_the_close_is_read_again(at_close, case):
     change(repo)
     git(repo, "add", "-A", "-f", "README.md", ".prd-os", *(["extra.py"] if (repo / "extra.py").exists() else []))
     git(repo, "commit", "-q", "--amend", "--no-edit")
+    out = carry(repo, base, approved)
+    assert out.startswith("no: the push changes the PR's own diff") and why in out, out
+
+
+RUNTIME = ".prd-os/reviews/probe-1-runtime-receipt.json"
+RUNTIME_NO = f"{RUNTIME} is not the runtime receipt that this close sealed"
+
+
+def _runtime_close(repo, change=None):
+    p = repo / RUNTIME
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b'{"exit_code": 0}\n')
+    seal = {"path": RUNTIME, "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+            "command": "python3 check.py", "ran_at": "2026-12-24T12:23:24Z",
+            "exit_code": 0, "claim_terms": ["limit"]}
+    _amend(repo, _receipt(repo),
+           lambda t: json.dumps({**json.loads(t), "runtime_receipt": seal}) + "\n")
+    if change:
+        change(repo)
+    git(repo, "add", "-A", "-f", ".prd-os", "README.md")
+    git(repo, "commit", "-q", "--amend", "--no-edit")
+
+
+def test_the_sealed_runtime_receipt_may_come_along(at_close):
+    repo, base, approved = at_close
+    _runtime_close(repo)
+    assert carry(repo, base, approved) == "carry"
+
+
+RUNTIME_CASES = {
+    "one byte changed after the seal": (
+        lambda r: (r / RUNTIME).write_bytes(b'{"exit_code": 1}\n'), RUNTIME_NO),
+    "the file of another order": (
+        lambda r: ((r / RUNTIME).unlink(),
+                   (r / ".prd-os/reviews/other-9-runtime-receipt.json").write_bytes(b"{}\n")),
+        ".prd-os/reviews/other-9-runtime-receipt.json is not part of a close"),
+    "the row names another path": (
+        lambda r: _amend(r, _receipt(r),
+                         lambda t: t.replace(RUNTIME, ".prd-os/reviews/probe-1-other.json")), RUNTIME_NO),
+    "no runtime_receipt": (
+        lambda r: _amend(r, _receipt(r), lambda t: json.dumps(
+            {k: v for k, v in json.loads(t).items() if k != "runtime_receipt"}) + "\n"), RUNTIME_NO),
+    "a changed code line beside it": (
+        lambda r: _amend(r, "README.md", lambda t: t + "one more\n"), "README.md is not part of a close"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(RUNTIME_CASES))
+def test_only_the_sealed_runtime_receipt_may_come_along(at_close, case):
+    repo, base, approved = at_close
+    change, why = RUNTIME_CASES[case]
+    _runtime_close(repo, change)
     out = carry(repo, base, approved)
     assert out.startswith("no: the push changes the PR's own diff") and why in out, out
 
