@@ -2448,6 +2448,16 @@ $(findings_block "$_f")
     [ -z "$_EARLIER" ] || printf '\n\n--- Earlier rounds of this review, from the review files on this machine. The repository is public, so they are not in the PR comments above. ---\n%s' \
       "$_EARLIER" >> "$PR_CONTEXT_DIR/comments.txt"
   fi
+  # ASK-4617: a later round that reads the whole change again finds the same fault one function
+  # further, so it gets the author's own list of places. A list that is missing is said, here and
+  # in this log: in silence it looks like an author with nothing to say. The review goes on.
+  if [ "$REPLAY" != "1" ]; then
+    _AUTHOR_LIST="$(python3 "$SCRIPT_DIR/author-places.py" "$ISSUE" "$REVIEW_ROOT" "$REVIEW_REPO" "$HEAD_SHA" \
+      2>>"$PR_CONTEXT_DIR/err")" || _AUTHOR_LIST="NOTE: author-places.py failed, so the author's list was not looked up."
+    printf '\n%s\n' "$_AUTHOR_LIST" >> "$PR_CONTEXT_DIR/comments.txt"
+    echo "  author's list: $(printf '%s\n' "$_AUTHOR_LIST" | grep -c '^    searched: ') finding(s) with a search"
+    printf '%s\n' "$_AUTHOR_LIST" | sed -n 's/^NOTE: /  author list note: /p'
+  fi
 fi
 
 ROUND_RULE=""
@@ -2544,7 +2554,8 @@ Two jobs, in this order, then the verdict:
 
 1. Earlier findings. comments.txt lists them. For each earlier blocker or major,
    say FIXED or STILL LIVE, settled by one check: the fix site at the head, or the
-   one test that covers it. One line each for earlier minors.
+   one test that covers it. One line each for earlier minors. When a finding or the
+   author's list names several places, check each of those places.
 2. New problems in the delta. Read every hunk of pr.diff. For each function the
    delta changes, grep once for its callers and read the ones whose behaviour the
    change alters. Code outside the delta is in scope only when a delta line
@@ -2673,6 +2684,11 @@ packages it lacks, say so in one line and review by reading.
 
 For each finding: severity, a one-sentence claim, the exact file:line, the
 reproducer command and its real output.
+
+Before you write a finding, look for the same fault in the rest of the code the PR
+touches or calls: one git grep -n -P for its shape. One fault is one finding, however
+many places it has. End its claim with \"Same fault at: path:line, path:line\", or
+with \"One place, searched: <pattern>\". Never put a | into the claim.
 
 Then:
 - **What is sound**: the attacks you tried that the code survived.

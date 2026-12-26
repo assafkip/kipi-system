@@ -55,12 +55,13 @@ unset KIPI_TARGET_REPO KIPI_REVIEW_ENGINE KIPI_REVIEW_PRIMARY_ENGINE KIPI_REVIEW
 G() { git -c user.email=t@t.t -c user.name=t "$@"; }
 STUB="$WORK/bin"; mkdir -p "$STUB"
 
-mkdir -p "$WORK/skel/q-system/.q-system/scripts"
+mkdir -p "$WORK/skel/q-system/.q-system/scripts" "$WORK/skel/plugins/kipi-dsse/scripts"
 git init -q "$WORK/skel"
 echo "base" > "$WORK/skel/FILE.txt"
-cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/fleet-run.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slug-lib.sh" \
+cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/author-places.py" "$SRC_DIR/fleet-run.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slug-lib.sh" \
    "$SRC_DIR/env-failure-lib.sh" "$SRC_DIR/reviewer-token-lib.sh" "$SRC_DIR/review-lean-lib.sh" \
    "$WORK/skel/q-system/.q-system/scripts/"
+cp "$ROOT/plugins/kipi-dsse/scripts/"*.py "$WORK/skel/plugins/kipi-dsse/scripts/"
 # The round limit is 3 and nothing in the environment moves it (ASK-6627). This suite needs more
 # rounds on one head, so its OWN fixture skeleton carries a helper that always allows. The real
 # helper and the cap have their own suites (test-review-round-cap.sh, test_review_cap_bypass.py).
@@ -90,7 +91,7 @@ printf '%s\n' "\$*" >> "$GH_LOG"
 case "\$*" in *"--name-only"*) [ -f "$WORK/on-name-only" ] && { bash "$WORK/on-name-only"; mv "$WORK/on-name-only" "$WORK/on-name-only.done"; } ;; esac
 case "\$*" in
   *"pr view"*"headRefName,body"*) printf 'sana/ask-1\n\n' ;;  # ASK-6916 --issue guard
-  *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/head")" "a PR title" ;;
+  *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/head")" "a PR title (ASK-1)" ;;
   *"pr view"*"baseRefName"*) echo main ;;
   *"pr diff"*)              echo "WHOLE_PR_DIFF_MARKER"; echo "+ROUND1_LINE"; echo "+ROUND2_LINE" ;;
   *"pr comment"*)           echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
@@ -114,6 +115,8 @@ for a in "\$@"; do
   p="\$(printf '%s' "\$a" | grep -o '/[^ ]*/pr\.diff' | head -1)"
   if [ -n "\$p" ]; then
     cp "\$p" "$SEEN/call-\$n.diff"
+    c="\$(dirname "\$p")/comments.txt"
+    [ ! -f "\$c" ] || cp "\$c" "$SEEN/call-\$n.comments.txt"
     printf '%s' "\$a" > "$SEEN/call-\$n.prompt"
     break
   fi
@@ -157,6 +160,8 @@ grep -q WHOLE_PR_DIFF_MARKER "$SEEN/call-1.diff" \
   || fail "round 1 (no receipt) was not handed the whole PR diff:
 $(cat "$SEEN/call-1.diff")"
 grep -q 'This is a delta round' "$SEEN/call-1.prompt" && fail "round 1 was told it is a delta round"
+grep -qF 'One fault is one finding' "$SEEN/call-1.prompt" || fail "round 1 prompt does not group one fault"
+grep -qF 'Same fault at:' "$SEEN/call-1.prompt" || fail "round 1 prompt does not ask for the other places"
 [ "$(rec_field head_sha)" = "$SHA1" ] || fail "round 1 receipt head_sha is '$(rec_field head_sha)', expected $SHA1"
 grep -q "no usable earlier review" "$WORK/r1.out" || fail "round 1 did not log why it read the whole PR:
 $(tail -10 "$WORK/r1.out")"
@@ -168,6 +173,13 @@ echo "ROUND2_LINE" >> "$WORK/skel/FILE.txt"
 G -C "$WORK/skel" commit -q -am "round 2 fix"
 SHA2="$(git -C "$WORK/skel" rev-parse HEAD)"
 echo "$SHA2" > "$WORK/head"
+# The author's ledger, untracked, in the tree the author worked in. ASK-11 is another ticket.
+LEDGER="$WORK/author/issues/findings"
+git -C "$WORK/skel" worktree add -q --detach "$WORK/author" "$SHA2" && mkdir -p "$LEDGER"
+printf '%s\n' 'not json' '{"severity":"minor","body":"NO_PLACES_ROW_MARKER"}' \
+  '{"severity":"major","body":"AUTHOR_BODY","places":{"search":"PLACE_PATTERN","answers":[{"path":"a.py:3","text":"x = 1","answer":"not the same: other unit"},{"path":"b.py:7","text":"","answer":"fixed"}]}}' \
+  > "$LEDGER/ASK-1-part-findings.jsonl"
+printf '%s\n' '{"severity":"major","body":"OTHER_TICKET","places":{"search":"x","answers":[]}}' > "$LEDGER/ASK-11-findings.jsonl"
 
 # --- round 2: NO flag reads only git diff SHA1 SHA2 -------------------------------
 : > "$GH_LOG"
@@ -183,6 +195,7 @@ grep -q '^+ROUND1_LINE' "$D2" && fail "round 2 diff re-includes the round-1 chan
 $(cat "$D2")"
 grep -q 'This is a delta round' "$SEEN/call-2.prompt" || fail "round 2 prompt does not say it is a delta round"
 grep -q "${SHA1:0:12}" "$SEEN/call-2.prompt" || fail "round 2 prompt does not name the base it diffs from"
+grep -qF 'check each of those places' "$SEEN/call-2.prompt" || fail "round 2 prompt does not check the author's named places"
 grep -q "delta: reviewing only ${SHA1:0:12}" "$WORK/r2.out" || fail "round 2 did not log the delta line:
 $(tail -10 "$WORK/r2.out")"
 ok "round 2 read only git diff ${SHA1:0:8}..${SHA2:0:8}"
@@ -197,6 +210,16 @@ ok "round 2 posted kipi/reviewer-approved=success on the new head, labelled as a
 [ "$(rec_field head_sha)" = "$SHA2" ] || fail "round 2 receipt head_sha is '$(rec_field head_sha)', expected $SHA2"
 [ "$(rec_field review_base)" = "$SHA1" ] || fail "round 2 receipt review_base is '$(rec_field review_base)', expected $SHA1"
 ok "round 2 receipt records head $SHA2 and review_base $SHA1"
+
+C2="$SEEN/call-2.comments.txt"
+[ -f "$C2" ] || fail "round 2 did not capture comments.txt"
+grep -qF 'PLACE_PATTERN' "$C2" || fail "round 2 comments lost the author's search pattern"
+grep -qF 'a.py:3: x = 1 -> not the same: other unit' "$C2" && grep -qF 'b.py:7: no longer found -> fixed' "$C2" || fail "round 2 comments lost the author's place answer"
+[ "$(grep -c -- '--- The author' "$C2")" = "1" ] || fail "round 2 comments must carry the author header once"
+grep -qE 'NO_PLACES_ROW_MARKER|OTHER_TICKET' "$C2" && fail "a row without places, or another ticket's, is in the author's list"
+grep -qF "author's list: 1 finding(s) with a search" "$WORK/r2.out" && grep -qF "author list note: 1 finding(s) of ASK-1 carry no search" "$WORK/r2.out" \
+  || fail "round 2 run log does not say what the author's list held and what was missing"
+ok "round 2 hands the reviewer the author's place list, and only rows that carry places"
 
 # --- round 2's prompt SCOPES the work to the delta (ASK-6021) -----------------
 # Measured 2026-11-30 over 7 days: delta rounds handed the reviewer a median 17%
