@@ -89,7 +89,7 @@ import capability_manifest  # noqa: E402
 S_MAX_LINES = 20
 M_MAX_LINES = 150
 PR_MAX_LINES = 300      # the one PR limit (founder 2026-12-25, ASK-4617). Tests count.
-REASON_MIN = 30         # a Size-exception reason shorter than this is not a reason.
+REASON_CHARS = 30       # a Size-exception reason shorter than this is not a reason.
 CAPABILITY_DIR = "q-system/.q-system/capability/"
 EXPECTED_TESTS_DIR = CAPABILITY_DIR + "expected_tests/"
 
@@ -727,13 +727,13 @@ def pr_door(root: Path, base: str, meta, now_rule=pr_rule_start) -> dict:
         return result("worker", "the fleet worker has no step that cuts a PR yet")
     body = meta.get("body")
     body = body.replace("\r\n", "\n").replace("\r", "\n") if isinstance(body, str) else ""
-    match = re.search(rf"^Size-exception:[ \t]*(?!<)(\S.{{{REASON_MIN - 1},}})$", body, re.M)
+    match = re.search(rf"^Size-exception:[ \t]*(?!<)(\S.{{{REASON_CHARS - 1},}})$", body, re.M)
     if match:
         return result("exception", " ".join(match.group(1).split())[:300])
     why = f"{lines} changed lines, the limit is {size['limit']} (tests count)"
     if re.search(r"^[^\w\n]*size[- ]exception\b", body, re.M | re.I):
         why += ("; its Size-exception line does not count: it has to start the line as "
-                f"`Size-exception: `, with a reason of {REASON_MIN} characters or more")
+                f"`Size-exception: `, with a reason of {REASON_CHARS} characters or more")
     return result("too-big", why)
 
 def read_changed(root: Path, base: str, head: str) -> tuple[list[tuple[str, int]], str]:
