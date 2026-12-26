@@ -969,3 +969,12 @@ def test_pr_size_q_system_depends_on_the_registry(cs, tmp_path, skeleton, want):
 def test_pr_door_decisions(cs, tmp_path, name, meta, rule, base, want, why):
     v = _pr_case(cs, tmp_path / name, {"app/tool.py": "x = 1\n" * 400}, meta, base, rule=rule)
     assert v["answer"] == want and (not why or why in v["why"])
+
+
+def test_pr_door_command_prints_one_line_and_logs_it(tmp_path):
+    root = _repo(tmp_path / "r", True, {"app/tool.py": "x = 1\n" * 400})
+    (tmp_path / "m.json").write_text(json.dumps(_pr_meta()))
+    r = subprocess.run([sys.executable, str(HERE / "change-size.py"), "--base", "main", "--repo-root", str(root),
+                        "--pr-door", str(tmp_path / "m.json"), "--ledger", str(tmp_path / "l")], capture_output=True, text=True)
+    assert r.stdout.split("\t")[:2] == ["too-big", "400"], r
+    assert json.loads((tmp_path / "l").read_text())["answer"] == "too-big"
