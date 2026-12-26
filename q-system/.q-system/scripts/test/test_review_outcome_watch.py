@@ -48,6 +48,15 @@ def check(cond: bool, msg: str) -> None:
         FAILS.append(msg)
 
 
+def reviews(root: Path) -> Path:
+    """The reviewer's folder with its two round ledgers, empty until a case writes in it."""
+    d = root / "pr-reviews"
+    (d / "codex").mkdir(parents=True, exist_ok=True)
+    for f in (d, d / "codex"):
+        (f / ".work-rounds.jsonl").touch()
+    return d
+
+
 def run(root: Path, now: str, labels: Path | None = None, extra: list[str] | None = None,
         runs: Path = FX / "runs-main.json") -> subprocess.CompletedProcess:
     env = dict(os.environ, KIPI_STATE_DIR=str(root / "state"), KIPI_ALERT_CAPTURE=str(root / "alerts.txt"))
@@ -60,7 +69,7 @@ def run(root: Path, now: str, labels: Path | None = None, extra: list[str] | Non
     cmd = [sys.executable, str(SCRIPT), "--repo", "assafkip/kipi-system", "--now", now,
            "--prs-json", str(FX / "prs-merged.json"), "--runs-json", str(runs),
            "--commits-json", str(FX / "commits-main.json"), "--rca-dir", str(rca),
-           "--labels", str(labels or root / "no-labels.json"), *(extra or [])]
+           "--labels", str(labels or root / "no-labels.json"), "--reviews-dir", str(reviews(root)), *(extra or [])]
     return subprocess.run(cmd, capture_output=True, text=True, env=env)
 
 
@@ -168,6 +177,62 @@ def case_missing_rca_dir_or_labels_exits_1(root: Path) -> None:
     check(not (root / "state" / "review-outcome-watch.json").exists(), "and neither judges anything")
 
 
+def case_who_found_the_major(root: Path) -> None:
+    """Four heads read by two; and rows that say nothing: another week, no tools, two heads."""
+    d = reviews(root)
+    kimi, claude = "bedrock_review: us.moonshotai.kimi-k3.1 ran 9 commands\n\n", "Review.\n"
+    codex = "OpenAI Codex v0.153.4\nFINDINGS:\nseverity|one-sentence claim|file:line\nEND FINDINGS\n"
+    major, minor = "major|wrong|a.py:3\n", "minor|a word|a.py:3\n"
+
+    def read(second: bool, pr: int, who: str, rows: str, day: str = "20261212", **row) -> None:
+        folder, name = d / "codex" if second else d, f"o_r__pr-{pr}-{day}-120000.md"
+        (folder / name).write_text(f"{who}FINDINGS:\n{rows}END FINDINGS\n")
+        with open(folder / ".work-rounds.jsonl", "a") as fh:
+            fh.write(json.dumps(dict({"slug": "o/r", "pr": pr, "head": f"{pr}" * 8, "review": name, "tools": True}, **row)) + "\n")
+
+    for pr, first, second in ((11, major, major), (12, major, minor), (13, "", "blocker|x|b:1\n"), (14, minor, "")):
+        read(False, pr, kimi, first)
+        read(True, pr, claude, second)
+    read(False, 15, codex, minor)
+    with open(d / "o_r__pr-15-20261212-120000.md", "a") as fh:   # later_round_drop_apply writes such a note
+        fh.write("\nDROPPED BY THE PARSER (ASK-6756): 1 finding(s) removed before the verdict.\n    dropped: major|old|z.sh:9\n")
+    read(True, 15, claude, "")
+    read(False, 16, kimi, major, day="20261201")
+    read(True, 16, claude, "", day="20261201")
+    read(False, 17, kimi, major, tools=False)
+    read(True, 17, claude, "")
+    read(False, 18, kimi, major)
+    read(True, 18, claude, "", head="moved")
+    read(False, 19, kimi, "")
+    read(True, 19, claude, "")
+    (d / "codex" / "o_r__pr-19-20261212-120000.md").write_text("cut off")
+    read(False, 20, codex, "")
+    read(True, 20, claude, "")
+    (d / "o_r__pr-20-20261212-120000.md").write_text(codex + "tokens used\n")   # stopped before its answer
+    read(False, 23, kimi, "")
+    read(True, 23, claude, "")
+    (d / "o_r__pr-23-20261212-120000.md").write_text(kimi + "FINDINGS:\nEND FINDINGS\nFINDINGS:\nmajor|cut")
+    read(False, 21, claude, "")
+    read(False, 22, claude, "")
+    (d / "o_r__pr-22-20261212-120000.md.codex-primary-failed").write_text("out of credits")
+    (root / "review-seats-health.log").write_text(
+        "2026-12-01 codex:primary rc=1 PR 1: old\n2026-12-10 codex:primary rc=1 PR 1: the eighth day\n2026-12-12 codex:primary rc=1 PR 2: out of credits\n"
+        "2026-12-13 codex:primary rc=1 PR 3: out of credits\n2026-12-13 codex:secondary rc=1 PR 3: limit\n")
+    out = run(root, W51)
+    got = state(root).get("readers")
+    want = {"pairs": {"kimi then claude": {"heads": 4, "only_first": 1, "only_second": 1, "both": 1},
+                      "codex then claude": {"heads": 1, "only_first": 0, "only_second": 0, "both": 0}},
+            "unreadable": 3, "forced_to_claude": ["o/r#21"], "seats_down": {"codex:primary": 2, "codex:secondary": 1}}
+    check(got == want, f"who found the major, per pair of readers, and the seats that were down: {got}")
+    check('"kimi then claude"' in out.stdout and out.returncode == 0, "the daily line says it")
+    check(not any("kimi" in line for line in alerts(root)), "and nobody gets a ticket for it")
+
+
+def case_no_ledger_is_no_answer(root: Path) -> None:
+    out = run(root, W51, extra=["--reviews-dir", str(root / "gone")])
+    check(out.returncode == 1 and "COULD NOT READ" in out.stderr, "a ledger that is not there is an error, not zero heads")
+
+
 def case_old_head_argument_still_runs(root: Path) -> None:
     out = run(root, W51, extra=["--head", "sana/ask-6627-rollout"])
     check(out.returncode == 0 and state(root)["mode"] == "rolling", "a stale plist's --head runs the rolling loop")
@@ -248,7 +313,8 @@ def main() -> int:
                  case_continuation_run_follows_its_first_red, case_classified_seven_leave_two_under_min_sample,
                  case_sustained_miss_files_again_next_week, case_fix_forwards_reported_never_alerted,
                  case_rca_cites, case_unreadable_source_exits_1, case_missing_rca_dir_or_labels_exits_1,
-                 case_old_head_argument_still_runs, case_nightly_red_streak_files_once_per_workflow,
+                 case_old_head_argument_still_runs, case_who_found_the_major, case_no_ledger_is_no_answer,
+                 case_nightly_red_streak_files_once_per_workflow,
                  case_green_night_ends_the_streak, case_two_dates_one_evening_is_not_a_streak,
                  case_unreadable_schedule_source_exits_1, case_a_long_window_is_read_a_week_at_a_time):
         with tempfile.TemporaryDirectory() as tmp:

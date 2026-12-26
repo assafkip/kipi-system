@@ -58,7 +58,8 @@ import review_discipline as rd  # noqa: E402
 import same_fault  # noqa: E402
 
 CONFIG_RELPATH = ".prd-os/config.json"
-DEFAULT_ISSUES_DIR = "issues"
+# Runner triage reads this folder; the defaults differed until 2026-12-26 and open findings were not counted (ASK-4617)
+DEFAULT_ISSUES_DIR = ".prd-os/issues"
 DEFAULT_FINDINGS_SUBDIR = "findings"
 
 SEVERITIES = ("blocker", "major", "minor", "nit")
