@@ -84,8 +84,7 @@ def test_prompt_carries_rule(name):
     assert not found, f"{name}: {found}"
 def test_drafter_sends_size_rule_in_both_templates():
     source = DRAFTER.read_text()
-    count = source.count("size_rule=SIZE_RULE")
-    assert count >= 2, f"linear-dor-drafter.py: {count} format calls pass size_rule"
+    assert source.count("size_rule=SIZE_RULE") >= 2, "a format call does not pass size_rule"
     assert source.count("does not cover, never a part of it") == 2, "a Not doing bullet invites a part"
 def test_no_tracked_text_names_another_number():
     # One word with -r (git's default) so change-size.py sees a tree scan and runs it on every PR.
@@ -104,19 +103,20 @@ def test_check_can_fail():
     fault_sentence = "If it is a fault, cover the same fault everywhere."
     good = f"{size_sentence} {fault_sentence}"
     assert problems(good, LIMIT) == []
-    assert problems(good.replace(size_sentence, ""), LIMIT)
-    assert problems(good.replace(str(LIMIT), str(LIMIT + 100)), LIMIT)
-    assert problems(good.replace(fault_sentence, ""), LIMIT)
-    assert problems(f"{good} under {LIMIT + 100} changed lines", LIMIT)
+    for bad in (fault_sentence, size_sentence, good.replace(str(LIMIT), "9"), f"{good} under 9 changed lines"):
+        assert problems(bad, LIMIT), bad
     wrapped = (f"Keep the whole change under {LIMIT} changed\nlines, tests counted. "
                "If it is a fault, cover the same\nfault everywhere.")
     assert problems(wrapped, LIMIT) == []
-
 GATE = _load("exec_ticket_gate_small_rule", REPO / "q-system/.q-system/scripts/exec_ticket_gate.py")
 SPLIT = _load("prd_split_small_rule", REPO / "plugins/prd-os/scripts/prd_split.py")
 CUT_PLACES = [p for p in PLACES if not p.endswith(("/issue.md", "/review-rubric.md"))]
 # PR #1762 told the drafter to name the parts under "Not doing" after #1766 had made them lines,
-# so the ticket would have gone Done after part 1.
+# so the ticket would have gone Done after part 1. CLASHES: a sentence of a finished prompt that
+# forbids the parts, and the words that must stand beside it.
+CLASHES = [("exactly these five bullets", "the one bullet allowed beyond the five"),
+           ("arrowing the outcome is correct", "Without parts,"),
+           ("cannot be done in that, refuse it", "(with parts: only this run's part)")]
 def cut_ticket(flat):
     found = re.search(r"`(- \[ \] Part 1: [^`]*)`", flat)
     ticket = ["## Definition of Ready", "- **Files:** `src/one.py`, `src/two.py`",
@@ -126,7 +126,6 @@ def cut_ticket(flat):
     parts = ["- **Parts:**"] if "**Parts:**" in flat else []
     parts += [found[1], found[1].replace("Part 1:", "Part 2:") + " src/two.py"]
     return "\n".join(ticket + parts)
-
 def cut_problems(text):
     flat = " ".join(text.split()).replace("\\`", "`")
     ticket = cut_ticket(flat)
@@ -136,16 +135,17 @@ def cut_problems(text):
               "part_note: not part 1 of 2": "part 1 of 2" in GATE.part_note(ticket),
               "src/two.py under Not doing": "src/two.py" not in fields["not doing"],
               "no never under Not doing": re.search(r"never under (\"Not doing\"|'Not doing')", flat) is not None,
-              "under Not doing without never": not re.search(r'(?<!never )under ["\']?Not doing', flat)}
+              "under Not doing without never": not re.search(r'(?<!never )under ["\']?Not doing', flat),
+              **{f"{said} WITHOUT {beside}": said not in flat or beside in flat for said, beside in CLASHES}}
     return [message for message, ok in checks.items() if not ok]
-
 @pytest.mark.parametrize("name", CUT_PLACES + ["q-system/canonical/decisions.md", "drafter", "redrafter", "worker"])
 def test_cut_ticket_is_read(name):
     text = (REPO / name).read_text() if "." in name else prompts()[name]
     assert cut_problems(text) == [], name
-
 def test_cut_check_can_fail():
     good = (REPO / CUT_PLACES[0]).read_text()
+    for name, clash in zip(("drafter", "redrafter", "redrafter", "worker"), CLASHES[:1] + CLASHES):
+        assert f"{clash[0]} WITHOUT" in str(cut_problems(prompts()[name].replace(clash[1], ""))), name
     for text, why in (
             ("name the other parts under Not doing.", "ticket_parts: []"),
             ("name the parts, each working alone, and build only the first.", "ticket_parts: []"),

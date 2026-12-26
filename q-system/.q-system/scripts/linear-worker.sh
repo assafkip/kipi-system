@@ -4756,7 +4756,7 @@ that will outlast the time left. Time spent waiting on background work after you
 1. Read the issue: \`python3 $SYNC progress $ISSUE\` is for REPORTING; to read it use the Linear MCP or
    \`gh\`-style inspection. The issue carries a Definition of Ready: Outcome, Files, Check, Blast radius, Not doing.
 2. Work ONLY what the DoR scopes. The 'Not doing' line is binding.
-   Keep a new PR under 300 changed lines, tests counted. If the DoR cannot be done in that, refuse it with
+   Keep a new PR under 300 changed lines, tests counted. If the DoR (with parts: only this run's part) cannot be done in that, refuse it with
    file (a) of step 7 and name the parts in it, each working alone, one line per part in build order:
    \`- [ ] Part 1: <outcome; its files; its check>\`. The drafter writes them into the DoR under
    **Parts:**, never under 'Not doing'.

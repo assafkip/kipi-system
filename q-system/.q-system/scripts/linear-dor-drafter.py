@@ -275,7 +275,7 @@ FILES_RULE = """the explicit paths you'd expect to touch, comma-separated on ONE
 # (ASK-4617).
 SIZE_RULE = """The whole change fits in one PR under 300 changed lines, tests counted. If
   the issue needs more, keep the whole ticket's outcome here, name the paths of all parts in
-  Files, and add one more bullet after "Not doing": `- **Parts:**`, with one line per part in
+  Files, and add the one bullet allowed beyond the five, after "Not doing": `- **Parts:**`, with one line per part in
   build order, at least two, each working alone with its tests, exactly like this:
   `- [ ] Part 1: <outcome; its files; its check>`. A line already [x] has merged: keep it word
   for word. A part is named there, never under "Not doing". If the issue is a fault, cover the
@@ -331,7 +331,7 @@ Rewrite the DoR so THAT refusal no longer applies. The usual cause is scope: the
 spec asked for an unbounded amount of work, or asked for a judgment call the agent
 cannot make from a non-interactive session. Cut it down to ONE bounded change that
 a single agent session can finish and prove, or into parts that each are one such change.
-Narrowing the outcome is correct and expected; do not preserve ambition you cannot bound.
+Without parts, narrowing the outcome is correct and expected; do not preserve ambition you cannot bound.
 
 Write ONLY the body of the section. No preamble, no heading, no code fences. Use
 exactly these five bullets, in this order:
