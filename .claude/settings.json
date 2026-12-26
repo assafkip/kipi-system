@@ -167,6 +167,16 @@
     ],
     "PreToolUse": [
       {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"${CLAUDE_CODE_REMOTE:-}\" = true ] || exit 0; G=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/hooks/destructive-op-deny.sh\"; [ -x \"$G\" ] || { echo \"destructive-op-deny: $G is missing or not executable, so the deletion guard cannot run; refused (ASK-8083)\" >&2; exit 2; }; command -v jq >/dev/null || { echo \"destructive-op-deny: jq is not installed, so the deletion guard cannot read the call; refused (ASK-8083)\" >&2; exit 2; }; \"$G\" || { echo \"destructive-op-deny: the deletion guard ended with an error; refused (ASK-8083)\" >&2; exit 2; }",
+            "timeout": 5
+          }
+        ]
+      },
+      {
         "matcher": "mcp__(.*[Ll]inear.*__.+|[0-9a-f]{8}-[0-9a-f-]{27}__([A-Z].*|.*[Ii]ssue.*))",
         "hooks": [
           {
