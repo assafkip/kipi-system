@@ -425,7 +425,7 @@ lessons_half() {
         REVIEW="bash \"$LREPO/q-system/.q-system/scripts/pr-review-agent.sh\" \"$PR_NUMBER\" --post"; fi
       ( cd "$LREPO" && eval "$REVIEW" ) >> "$LOG" 2>&1; REVIEW_RC=$?
       if [ "$REVIEW_RC" = "14" ]; then
-        echo "$(TS) reviewer refused $PR_URL (cap or reopen); cap-ladder.py owns it and no round was spent" >> "$LOG"
+        echo "$(TS) reviewer refused $PR_URL and no round was spent; the refusal record names the next step" >> "$LOG"
       elif [ "$REVIEW_RC" != "0" ]; then
         echo "$(TS) reviewer did not finish cleanly on $PR_URL (rc=$REVIEW_RC); the armed PR waits for a verdict" >> "$LOG"
       fi
