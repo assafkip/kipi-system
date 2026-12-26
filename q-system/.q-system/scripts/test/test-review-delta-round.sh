@@ -55,12 +55,13 @@ unset KIPI_TARGET_REPO KIPI_REVIEW_ENGINE KIPI_REVIEW_PRIMARY_ENGINE KIPI_REVIEW
 G() { git -c user.email=t@t.t -c user.name=t "$@"; }
 STUB="$WORK/bin"; mkdir -p "$STUB"
 
-mkdir -p "$WORK/skel/q-system/.q-system/scripts"
+mkdir -p "$WORK/skel/q-system/.q-system/scripts" "$WORK/skel/plugins/kipi-dsse/scripts"
 git init -q "$WORK/skel"
 echo "base" > "$WORK/skel/FILE.txt"
-cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/fleet-run.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slug-lib.sh" \
+cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/author-places.py" "$SRC_DIR/fleet-run.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slug-lib.sh" \
    "$SRC_DIR/env-failure-lib.sh" "$SRC_DIR/reviewer-token-lib.sh" "$SRC_DIR/review-lean-lib.sh" \
    "$WORK/skel/q-system/.q-system/scripts/"
+cp "$ROOT/plugins/kipi-dsse/scripts/"*.py "$WORK/skel/plugins/kipi-dsse/scripts/"
 # The round limit is 3 and nothing in the environment moves it (ASK-6627). This suite needs more
 # rounds on one head, so its OWN fixture skeleton carries a helper that always allows. The real
 # helper and the cap have their own suites (test-review-round-cap.sh, test_review_cap_bypass.py).
@@ -173,10 +174,10 @@ G -C "$WORK/skel" commit -q -am "round 2 fix"
 SHA2="$(git -C "$WORK/skel" rev-parse HEAD)"
 echo "$SHA2" > "$WORK/head"
 # The author's ledger, untracked, in the tree the author worked in. ASK-11 is another ticket.
-LEDGER="$WORK/author/.prd-os/findings/issue"
+LEDGER="$WORK/author/issues/findings"
 git -C "$WORK/skel" worktree add -q --detach "$WORK/author" "$SHA2" && mkdir -p "$LEDGER"
 printf '%s\n' 'not json' '{"severity":"minor","body":"NO_PLACES_ROW_MARKER"}' \
-  '{"severity":"major","body":"AUTHOR_BODY","places":{"search":"PLACE_PATTERN","answers":[{"path":"a.py","text":null,"answer":"not the same: other unit"},{"path":"b.py:7","text":"","answer":"fixed"}]}}' \
+  '{"severity":"major","body":"AUTHOR_BODY","places":{"search":"PLACE_PATTERN","answers":[{"path":"a.py:3","text":"x = 1","answer":"not the same: other unit"},{"path":"b.py:7","text":"","answer":"fixed"}]}}' \
   > "$LEDGER/ASK-1-part-findings.jsonl"
 printf '%s\n' '{"severity":"major","body":"OTHER_TICKET","places":{"search":"x","answers":[]}}' > "$LEDGER/ASK-11-findings.jsonl"
 
@@ -213,9 +214,11 @@ ok "round 2 receipt records head $SHA2 and review_base $SHA1"
 C2="$SEEN/call-2.comments.txt"
 [ -f "$C2" ] || fail "round 2 did not capture comments.txt"
 grep -qF 'PLACE_PATTERN' "$C2" || fail "round 2 comments lost the author's search pattern"
-grep -qF 'a.py: every hit -> not the same: other unit' "$C2" && grep -qF 'b.py:7: no longer found -> fixed' "$C2" || fail "round 2 comments lost the author's place answer"
+grep -qF 'a.py:3: x = 1 -> not the same: other unit' "$C2" && grep -qF 'b.py:7: no longer found -> fixed' "$C2" || fail "round 2 comments lost the author's place answer"
 [ "$(grep -c -- '--- The author' "$C2")" = "1" ] || fail "round 2 comments must carry the author header once"
 grep -qE 'NO_PLACES_ROW_MARKER|OTHER_TICKET' "$C2" && fail "a row without places, or another ticket's, is in the author's list"
+grep -qF "author's list: 1 finding(s) with a search" "$WORK/r2.out" && grep -qF "author list note: 1 finding(s) of ASK-1 carry no search" "$WORK/r2.out" \
+  || fail "round 2 run log does not say what the author's list held and what was missing"
 ok "round 2 hands the reviewer the author's place list, and only rows that carry places"
 
 # --- round 2's prompt SCOPES the work to the delta (ASK-6021) -----------------

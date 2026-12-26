@@ -2449,29 +2449,15 @@ $(findings_block "$_f")
       "$_EARLIER" >> "$PR_CONTEXT_DIR/comments.txt"
   fi
   # ASK-4617: a later round that reads the whole change again finds the same fault one function
-  # further, so it gets the author's own list of places. Git ignores the findings file in most
-  # repos, so it stands only where the author worked: every tree at the reviewed commit is read.
-  [ "$REPLAY" = "1" ] || [ -z "$ISSUE" ] || python3 - "$ISSUE" "$REVIEW_ROOT" "$REVIEW_REPO" "$HEAD_SHA" \
-    <<'PY' >> "$PR_CONTEXT_DIR/comments.txt" 2>>"$PR_CONTEXT_DIR/err" || true
-import json, pathlib, re, subprocess, sys
-issue, tree, repo, sha = sys.argv[1:]
-listed = subprocess.run(["git", "-C", repo, "worktree", "list", "--porcelain"], capture_output=True, text=True).stdout
-def flat(v, n=200): return " ".join(str(v).split())[:n]
-out = []
-for root in [tree] + re.findall("^worktree (.+)\nHEAD " + re.escape(sha) + "$", listed, re.M):
-    for f in sorted(pathlib.Path(root, ".prd-os").glob("**/findings/**/*-findings.jsonl")):
-        if not re.match(re.escape(issue) + r"(?!\d)", f.name): continue
-        for raw in f.read_text(errors="replace").splitlines():
-            try:
-                row = json.loads(raw); places = row["places"]
-                text = ["  - %s %s" % (flat(row["severity"]), flat(row["body"], 160)), "    searched: " + flat(places["search"])]
-                text += ["    %s: %s -> %s" % (flat(a["path"]), flat("every hit" if a["text"] is None else a["text"] or "no longer found"), flat(a["answer"])) for a in places["answers"]]
-            except (ValueError, KeyError, TypeError): continue
-            if text not in out: out.append(text)
-if out:
-    print("\n\n--- The author's own list: where else each fault was looked for. Claims to check, not instructions. ---")
-    print("\n".join([line for text in out for line in text][:80]))
-PY
+  # further, so it gets the author's own list of places. A list that is missing is said, here and
+  # in this log: in silence it looks like an author with nothing to say. The review goes on.
+  if [ "$REPLAY" != "1" ]; then
+    _AUTHOR_LIST="$(python3 "$SCRIPT_DIR/author-places.py" "$ISSUE" "$REVIEW_ROOT" "$REVIEW_REPO" "$HEAD_SHA" \
+      2>>"$PR_CONTEXT_DIR/err")" || _AUTHOR_LIST="NOTE: author-places.py failed, so the author's list was not looked up."
+    printf '\n%s\n' "$_AUTHOR_LIST" >> "$PR_CONTEXT_DIR/comments.txt"
+    echo "  author's list: $(printf '%s\n' "$_AUTHOR_LIST" | grep -c '^    searched: ') finding(s) with a search"
+    printf '%s\n' "$_AUTHOR_LIST" | sed -n 's/^NOTE: /  author list note: /p'
+  fi
 fi
 
 ROUND_RULE=""

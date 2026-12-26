@@ -6,10 +6,14 @@ priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
   - q-system/.q-system/scripts/pr-review-agent.sh
+  - q-system/.q-system/scripts/author-places.py
+  - q-system/.q-system/scripts/test_author_places.py
   - q-system/.q-system/scripts/test/test-review-delta-round.sh
+  - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test_author_places.py.json
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-review-delta-round.sh
+  - python3 -m pytest -q q-system/.q-system/scripts/test_author_places.py
 required_reviews: []
 work_order: stated
 run_step: "bash q-system/.q-system/scripts/test/test-review-delta-round.sh"
