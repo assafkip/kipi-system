@@ -723,7 +723,6 @@ def pr_door(root: Path, base: str, meta, now_rule=pr_rule_start, head: str = "HE
         return result("exception", " ".join(match.group(1).split())[:300])
     return result("too-big", f"{lines} changed lines, the limit is {size['limit']} (tests count)")
 
-
 def read_changed(root: Path, base: str, head: str) -> tuple[list[tuple[str, int]], str]:
     """Three-dot: what the branch changed since it left base, which is what a PR
     is. --no-renames so a rename is a delete plus an add and BOTH names are

@@ -1,29 +1,21 @@
 #!/usr/bin/env python3
 """The size door at the push (ASK-4617): a branch that would open a PR over the limit stays here.
-
-As a hook: git's pre-push arguments and stdin. The number and the count are change-size.py's. What
-cannot be read lets the push go on and is logged; the review's own door counts it again.
-`install REGISTRY`, called by kipi-update.sh, sets it as a git config hook in every repo of the registry
-and of this machine's list: beside the repo's own hooks, in every worktree, no file added. The list,
-~/.config/kipi/size-door-repos.txt, names the repos the public registry does not, one path a line. Its
-writer is the agent that adds such a repo to this machine, its only reader is install. A missing list, a
-repo that is gone, or a git that does not run the hook: exit 1, and it stands in the updater's summary."""
+As a hook: git's pre-push arguments and stdin. The number and the count are change-size.py's. What cannot be
+read lets the push go on and is logged; the review's own door counts it again. `install REGISTRY [ONLY]`, called
+by kipi-update.sh, sets it as a git config hook in every repo of the registry and of this machine's list: beside
+the repo's own hooks, in every worktree, no file added. The list, ~/.config/kipi/size-door-repos.txt, one path a
+line, is written by the agent that adds a repo to this machine and read by install only. No list, no hook script,
+a repo that is gone or whose git does not run it: exit 1, the updater's 3. No git or a merged row is no failure."""
 from __future__ import annotations
 
-import importlib.util
-import json
-import os
-import re
-import subprocess
-import sys
+import importlib.util, json, os, re, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 REVIEWS = Path.home() / ".config/kipi/pr-reviews"
+HOOK_SCRIPT = ".local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/size-push-door.py"
 HOOK = {"hook.kipi-size-door.event": "pre-push", "hook.kipi-size-door.command":
-        'f="$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/size-push-door.py"; '
-        '[ -f "$f" ] || exit 0; python3 "$f"'}
-
+        f'f="$HOME/{HOOK_SCRIPT}"; [ -f "$f" ] || exit 0; python3 "$f"'}
 
 def git(root, *args: str) -> str:
     r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=30)
@@ -31,13 +23,11 @@ def git(root, *args: str) -> str:
         raise RuntimeError(" ".join(r.stderr.split())[:200] or f"git {args[0]} exited {r.returncode}")
     return r.stdout.strip()
 
-
 def load_counter():
     spec = importlib.util.spec_from_file_location("change_size", Path(__file__).resolve().with_name("change-size.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
 
 def open_pr(slug: str, branch: str) -> dict | None:
     r = subprocess.run(["gh", "pr", "list", "-R", slug, "--head", branch, "--state", "open", "--limit", "1",
@@ -47,26 +37,22 @@ def open_pr(slug: str, branch: str) -> dict | None:
         raise RuntimeError("GitHub did not say whether the branch has a PR")
     return next(iter(json.loads(r.stdout)), None)
 
-
 def judge(root, counter, remote: str, slug: str, default: str, branch: str, sha: str) -> dict:
-    # A stacked branch is counted from the pushed branch it stands on, not from the default one.
+    # A stacked branch is counted from the pushed branch it stands on, an open PR from its own base.
     under = git(root, "for-each-ref", f"--merged={sha}", f"--no-merged={default}", "--count=20",
                 "--sort=-committerdate", "--format=%(refname)", f"refs/remotes/{remote}").split()
-    lines, base = min((counter.pr_size(root, b, sha)["lines"], b)
-                      for b in [default, *under] if b != f"refs/remotes/{remote}/{branch}")
-    if lines <= counter.PR_MAX_LINES:
-        return {"answer": "fits", "lines": lines}   # no call to GitHub for a push that fits
-    if pr := open_pr(slug, branch):
-        if any(REVIEWS.glob(f"{slug.replace('/', '_')}__pr-{pr['number']}-*.md")):
-            return {"answer": "reviewed", "lines": lines}   # a repair may grow a PR that was read
-        base = f"refs/remotes/{remote}/{pr['baseRefName']}"
-    new = {"createdAt": datetime.now(timezone.utc).isoformat(), "headRefName": branch}
-    return counter.pr_door(root, base, pr or new, head=sha)
-
+    counts = sorted((counter.pr_size(root, b, sha)["lines"], b)
+                    for b in [default, *under] if b != f"refs/remotes/{remote}/{branch}")
+    if counts[-1][0] <= counter.PR_MAX_LINES:
+        return {"answer": "fits"}   # from every base, so GitHub is not asked which one the PR has
+    pr = open_pr(slug, branch)
+    if pr and any(REVIEWS.glob(f"{slug.replace('/', '_')}__pr-{pr['number']}-*.md")):
+        return {"answer": "reviewed"}   # a repair may grow a PR that was read
+    base = f"refs/remotes/{remote}/{pr['baseRefName']}" if pr else counts[0][1]
+    return counter.pr_door(root, base, pr or {"createdAt": datetime.now(timezone.utc).isoformat(), "headRefName": branch}, head=sha)
 
 def say(text: str) -> None:
     print(f"size door: {text}", file=sys.stderr)
-
 
 def hook(remote: str, url: str) -> int:
     for name in [n for n in os.environ if n.startswith("GIT_")]:
@@ -76,8 +62,7 @@ def hook(remote: str, url: str) -> int:
     for line in sys.stdin.read().splitlines():
         _, sha, target, _ = line.split()
         branch = target.removeprefix("refs/heads/")
-        # Not a tag, a delete or main. kipi-sync/ is kipi-update.sh's copy of files that were reviewed
-        # in the skeleton; the door would have stopped one of 1025 lines (measured 2026-12-26).
+        # Not a tag, a delete or main. kipi-sync/ copies files reviewed in the skeleton, once 1025 lines (2026-12-26).
         if branch == target or not sha.strip("0") or re.match(r"(main|master)$|kipi-sync/", branch):
             continue
         try:
@@ -105,19 +90,25 @@ def hook(remote: str, url: str) -> int:
             say("a change that cannot be cut: a line 'Size-exception: <why, 30 characters or more>' in a commit message; it is counted")
     return refused
 
-
-def install(registry: str) -> int:
-    paths = [row["path"] for row in json.loads(Path(registry).read_text())["instances"]]
-    covered, missing = 0, []
+def install(registry: str, only: str = "") -> int:
+    paths = [row["path"] for row in json.loads(Path(registry).read_text())["instances"]
+             if only in ("", row.get("name")) and not str(row.get("status", "")).startswith("merged")]
+    covered, missing, nogit = 0, [], []
     # A registry outside the home folder is a test's: 18 updater suites run with the real HOME.
-    if Path(registry).resolve().is_relative_to(Path.home().resolve()):
+    ours = Path(registry).resolve().is_relative_to(Path.home().resolve())
+    if ours and not (Path.home() / HOOK_SCRIPT).is_file():   # the hook then lets every push go, without a word
+        missing.append(f"the hook's script (~/{HOOK_SCRIPT})")
+    if ours and not only:
         try:
-            listed = (REVIEWS.parent / "size-door-repos.txt").read_text()
-            paths += [p for row in listed.splitlines() if (p := row.split("#")[0].strip())]
+            listed = (REVIEWS.parent / "size-door-repos.txt").read_text().splitlines()
+            paths += [p for row in listed if (p := row.split("#")[0].strip())]
         except OSError as exc:
             missing.append(f"this machine's list ({exc})")
     for path in dict.fromkeys(Path(p).expanduser().resolve() for p in paths):
         try:
+            if path.is_dir() and not any((folder / ".git").exists() for folder in (path, *path.parents)):
+                nogit.append(path.name)   # nothing can be pushed from it
+                continue
             if Path(git(path, "rev-parse", "--show-toplevel")).resolve() != path:
                 raise RuntimeError("a folder inside another repo")
             for key, value in HOOK.items():
@@ -127,9 +118,9 @@ def install(registry: str) -> int:
             covered += 1
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             missing.append(f"{path.name} ({exc})")
-    print(f"{covered} repos covered" + (f", ERROR, NOT covered: {'; '.join(missing)}" if missing else ""))
+    print(f"{covered} repos covered" + (f", no git: {', '.join(nogit)}" if nogit else "")
+          + (f", ERROR, NOT covered: {'; '.join(missing)}" if missing else ""))
     return 1 if missing else 0
-
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["install"]:

@@ -4812,6 +4812,11 @@ timing_mark instance-loop-done
 echo "=== Launchd jobs ==="
 arm_new_jobs
 
+# ASK-4617. A repo without the door makes the run a 3, not a 1: lessons-daily.sh counts a 1 as a failed propagation.
+DOOR_LINE="not set: a dry run, or a skeleton without it" DOOR_RC=0
+if [ -z "$DRY_RUN" ] && [ -f "$SCRIPT_DIR/q-system/.q-system/scripts/size-push-door.py" ]; then
+  DOOR_LINE="$(python3 "$SCRIPT_DIR/q-system/.q-system/scripts/size-push-door.py" install "$REGISTRY" "${ONLY:-}" 2>&1 | tail -1)" || DOOR_RC=$?
+fi
 # WHO SHOULD HAVE GOT IT, AGAINST WHO DID (ASK-7953, rca-ask7953-pr1554-review-rounds). The
 # one place a run's outcome is decided. Exit 0 used to mean "no failure was counted", so each
 # way of missing an instance needed its own flag, and one without a flag was a success: a
@@ -4830,7 +4835,7 @@ print(sum(1 for i in json.load(open(sys.argv[1], encoding="utf-8"))["instances"]
 REACHED=$((PASS + PLANNED_SKIP))
 RUN_OUTCOME=0
 if [ "$FAIL" -ne 0 ] || [ -n "${GATE_FAIL:-}" ]; then RUN_OUTCOME=1
-elif [ "$REACHED" != "$EXPECTED" ]; then RUN_OUTCOME=3; fi
+elif [ "$REACHED" != "$EXPECTED" ] || [ "$DOOR_RC" -ne 0 ]; then RUN_OUTCOME=3; fi
 
 # ASK-776. The summary below went to stdout and nothing else: no history, no
 # alert. On 2026-09-23 a read-only audit found 21 of 24 instances syncing and
@@ -4889,10 +4894,7 @@ fi
 timing_mark summary
 echo "=== Summary ==="
 [ -n "$CHARS_LINE" ] && echo "  Instruction excludes: $CHARS_LINE"
-# The size door at every repo's push (ASK-4617). Reported only, it never changes this script's exit.
-if [ -z "$DRY_RUN" ]; then
-  echo "  Push size door: $(python3 "$SCRIPT_DIR/q-system/.q-system/scripts/size-push-door.py" install "$REGISTRY" 2>&1 | tail -1)"
-fi
+echo "  Push size door: $DOOR_LINE"
 echo "  Updated: $PASS"
 echo "  Failed:  $FAIL"
 if [ -n "$FAILED_NAMES" ]; then
@@ -4942,6 +4944,6 @@ if [ -n "$WAIT_GUARD_NOT_INSTALLED" ]; then
 fi
 
 if [ "$RUN_OUTCOME" = 3 ]; then
-  echo "  PARTIAL: $REACHED of $EXPECTED instance(s) on the fleet list are accounted for; see the SKIP lines above"
+  echo "  PARTIAL: $REACHED of $EXPECTED instance(s) on the fleet list are accounted for; see the SKIP lines and the push size door above"
 fi
 exit "$RUN_OUTCOME"
