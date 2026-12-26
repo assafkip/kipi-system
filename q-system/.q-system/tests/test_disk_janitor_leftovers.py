@@ -49,6 +49,11 @@ CASES = [
     ("python3 /Users/x/.config/kipi/review-scratch/run.Ab1/s.py", {}, {}, BASE, True, ""),
     ("python3 /Users/x/projects/p/.claude/worktrees/agent-1/s.py", {}, {}, BASE, True, ""),
     ("python3 /Users/x/.cache/sana-work/a/s.py", {}, {}, BASE, True, ""),
+    (P, {}, {}, "TMPDIR=/private/var/folders/aa/bb/T//opencode/build-776.Ab1/kimi-box.x", True, ""),
+    (P, {}, {}, "TMPDIR=/private/var/folders/aa/bb/T//opencode/build-777.Ab1/kimi-box.x", False,
+     "its run still works"),
+    (P, {}, {}, "TMPDIR=/Users/x/.config/kipi/review-scratch/run.Ab1/kimi-box.x", True, ""),
+    (P, {}, {}, "XPC_SERVICE_NAME=com.kipi.a", False, "no run of ours started it"),
 ]
 
 
@@ -115,3 +120,22 @@ def test_reads_and_facts(monkeypatch, tmp_path):
     assert m._leftover_facts(str(tmp_path))["jobs"] == {9}
     monkeypatch.setattr(m, "_leftover_sessions", mock.Mock(side_effect=ValueError))
     assert m._leftover_facts(str(tmp_path)) is None
+
+
+def test_review_run_lives(tmp_path, monkeypatch):
+    monkeypatch.setattr(m, "_pid_alive", lambda pid: pid == 777)
+    folder = tmp_path / "review-scratch" / "run.Ab1"
+    folder.mkdir(parents=True)
+    text = "TMPDIR=%s/kimi-box.x" % folder
+    marker = folder / ".review-pid"
+    assert m._leftover_run_lives(text) is True
+    for value, wanted in (("777", True), ("776", False), ("bad", True)):
+        marker.write_text(value)
+        assert m._leftover_run_lives(text) is wanted
+    with mock.patch.object(m.Path, "read_text", side_effect=PermissionError()):
+        assert m._leftover_run_lives(text) is True
+    ctx = tmp_path / "review-scratch" / "ctx.Z9"
+    ctx.mkdir()
+    assert m._leftover_run_lives("TMPDIR=%s/kimi-box.x" % ctx) is True
+    assert m._leftover_run_lives("/x/opencode/build-776.A /x/opencode/build-777.B") is True
+    assert m._leftover_run_lives("no run folder") is None
