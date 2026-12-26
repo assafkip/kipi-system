@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-push-fleet
 title: Small changes in every repo: a new PR over the line limit is refused before its first review, and big jobs land in parts
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
