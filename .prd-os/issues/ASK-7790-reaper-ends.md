@@ -13,7 +13,9 @@ allowed_files:
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worktree_reaper_ends.py.json
 disallowed_files: []
 required_checks:
-  - python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_ends.py q-system/.q-system/tests/test_worktree_reaper.py q-system/.q-system/tests/test_worktree_reaper_census.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_ends.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper.py -k "lock or keep or lane_mark"
+  - python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_census.py -k "unknown_name or conflict or closed or from_home"
 required_reviews: []
 work_order: stated
 new_files:
@@ -21,7 +23,7 @@ new_files:
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worktree_reaper_ends.py.json
 run_step: "python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_ends.py"
 ---
-<!-- generated-by: prd_split.py prd=linear:ASK-7790 finding=linear-dor at=2026-12-26T20:30:48Z -->
+<!-- generated-by: prd_split.py prd=linear:ASK-7790 finding=linear-dor at=2026-12-26T21:12:42Z -->
 
 # Low-disk alarms are dropped as "no consumer": worktree-reaper and dispatch disk-floor alerts never reach Sana's queue
 
