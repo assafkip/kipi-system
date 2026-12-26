@@ -614,7 +614,7 @@ class ReviewFork(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if k != "KIPI_ROUTE_SEAT"}
             r = subprocess.run([sys.executable, str(QS / "scripts" / "model_route.py"), "pick", "--job", "worker",
                                 "--files-from", str(f)], capture_output=True, text=True, env=env)
-        self.assertEqual(r.stdout.strip(), "bedrock:us.amazon.ergo-1.0")
+        self.assertEqual(r.stdout.strip(), "bedrock:us.moonshotai.kimi-k3.1")
 
 
 if __name__ == "__main__":
