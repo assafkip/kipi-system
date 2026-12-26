@@ -57,6 +57,13 @@ fall_log() {  # fall_log <line>: one line per fall down the build chain (ASK-784
   return 0
 }
 
+build_log() {  # build_log <link> <seconds> <rc> <edited>: the one build whose output returns
+  local log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"
+  mkdir -p "$(dirname "$log")" 2>/dev/null && printf '%s build model=%s seconds=%s rc=%s edited=%s ticket=%s\n' \
+    "$(date -u +%FT%TZ)" "$1" "$2" "$3" "$4" "${KIPI_DISPATCHED_ISSUE:-none}" >> "$log" 2>/dev/null
+  return 0
+}
+
 # BEDROCK REFUSED THE REQUEST, NOT THE AGENT FAILING (ASK-7844). Measured 2026-12-21:
 # opencode exits 1 and prints one `Error:` line ("The provided request is not valid",
 # "invalid_prompt", "is not available for this account"), within seconds and with no
@@ -481,17 +488,25 @@ case "$verb:$MODEL" in
     own_build_tmp || die "no temp folder for the build"
     build_git_guard_start "$build_tmp" "$DIR" || die "could not install the build branch guard"
     # A REFUSED BUILD MOVES DOWN THE CHAIN, NEVER CLOSED (founder 2026-12-21, ASK-7844):
-    # --model first, then routes.jobs.worker.fallback's bedrock: links (Kimi). On
+    # --model first, then the row's first link (Kimi), then its fallback's bedrock: links (Ergo). On
     # 2026-12-21 one bad Linear tool schema made Bedrock refuse every Ergo build and
     # the fleet built nothing for hours. The claude:seat link is the worker's: this
     # is the non-Claude door. Every fall is one line in fleet-run.log with its reason.
     # Only when every link refused does the build exit 75, the worker's hold.
     links="$MODEL"
-    for l in $(python3 "$HERE/model_route.py" fallback --job worker 2>/dev/null); do
-      case "$l" in bedrock:*) [ "$l" = "$MODEL" ] || links="$links $l" ;; esac
+    for l in $(env -u KIPI_ROUTE_SEAT python3 "$HERE/model_route.py" pick --job worker 2>/dev/null) \
+             $(python3 "$HERE/model_route.py" fallback --job worker 2>/dev/null); do
+      case "$l" in
+        bedrock:*)
+          case " $links ${KIPI_LINKS_ASKED:-} " in
+            *" $l "*) ;;
+            *) links="$links $l" ;;
+          esac ;;
+      esac
     done
     why=""
     for link in $links; do
+      link_started=$SECONDS
       lid="${link#bedrock:}"
       if ! probe "$lid"; then
         why="${why:+$why; }$lid did not answer a probe on profile $AWS_PROFILE/$AWS_REGION"
@@ -559,6 +574,9 @@ case "$verb:$MODEL" in
         continue
       fi
       [ "$link" = "$MODEL" ] || echo "fleet-run: built on $link after: $why"
+      edited=0
+      [ "$(tree_print "$DIR")" = "$before" ] || edited=1
+      build_log "$link" "$((SECONDS - link_started))" "$rc" "$edited"
       cat "$out"; rm -f "$out"
       exit "$rc"
     done

@@ -82,7 +82,7 @@ want "ladder-opus-crash calls=codex:primary,codex:secondary,ergo,kimi,opus conti
 want "ladder-opus-refuse-sana calls=codex:primary,codex:secondary,ergo,kimi,opus continued=0 parked=0 down=0 attempts=1 pages=0" "rung 2's last link answered: the hand-over has no unasked links, but that is an answer, not an outage"
 want "ergo-down-kimi-up calls=codex:primary,codex:secondary,ergo,kimi continued=1 parked=0 down=0 attempts=1 pages=0" "Ergo is down: the door's Kimi build does the work in the same pass"
 want "ergo-refuses calls=codex:primary,codex:secondary,ergo continued=0 parked=0 down=0 attempts=1 pages=0" "a stand-in's own capability refusal is an answer, not a Codex outage"
-want "ergo-built-first calls=ergo,codex:primary,codex:secondary,kimi continued=1 parked=0 down=0 attempts=1 pages=0" "the main build already used Ergo: the second runner skips it and reaches Kimi"
+want "kimi-built-first calls=kimi,codex:primary,codex:secondary,ergo continued=1 parked=0 down=0 attempts=1 pages=0" "the main build already used Kimi: the second runner skips it and reaches Ergo"
 want "ladder-credits-ergo calls=codex:primary,codex:secondary,ergo continued=0 parked=0 down=0 attempts=1 pages=0" "both Codex logins are out of credits: Ergo takes cap-ladder rung 2"
 want "ladder-credits-ergo-build: commits=1 halted=0" "rung 2 gives a build by Ergo, committed under its name, and the run is not halted"
 want "ergo-down-kimi-up-build: ergo=0 kimi=1" "a Kimi build is committed under Kimi's name"

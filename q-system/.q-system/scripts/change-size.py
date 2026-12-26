@@ -89,7 +89,6 @@ import capability_manifest  # noqa: E402
 S_MAX_LINES = 20
 M_MAX_LINES = 150
 PR_MAX_LINES = 300      # the one PR limit (founder 2026-12-25, ASK-4617). Tests count.
-REASON_CHARS = 30       # a Size-exception reason shorter than this is not a reason.
 CAPABILITY_DIR = "q-system/.q-system/capability/"
 EXPECTED_TESTS_DIR = CAPABILITY_DIR + "expected_tests/"
 
@@ -697,7 +696,7 @@ def pr_rule_start(script=None) -> int | None:
         return None
 
 
-def pr_door(root: Path, base: str, meta, now_rule=pr_rule_start) -> dict:
+def pr_door(root: Path, base: str) -> dict:
     try:
         size = pr_size(root, base)
     except (RuntimeError, ValueError, OSError) as exc:
@@ -709,31 +708,7 @@ def pr_door(root: Path, base: str, meta, now_rule=pr_rule_start) -> dict:
 
     if lines <= size["limit"]:
         return result("fits", "")
-    meta = meta if isinstance(meta, dict) else {}
-    try:
-        raw = str(meta.get("createdAt") or "").strip().replace("Z", "+00:00")
-        parsed = datetime.fromisoformat(raw)
-        created = parsed.replace(tzinfo=parsed.tzinfo or timezone.utc).timestamp()
-    except (ValueError, OverflowError, OSError):
-        created = None
-    rule = now_rule()
-    if created is None or rule is None:
-        return result("unknown", "createdAt or the start of the rule is not readable")
-    if created < rule:
-        return result("old", "")
-    if re.fullmatch(r"sana/ask-\d+", str(meta.get("headRefName") or "")):
-        # linear-worker.sh gets the cutting step in part (b) of ASK-4617, which
-        # deletes this answer.
-        return result("worker", "the fleet worker has no step that cuts a PR yet")
-    body = meta.get("body")
-    body = body.replace("\r\n", "\n").replace("\r", "\n") if isinstance(body, str) else ""
-    match = re.search(rf"^Size-exception:[ \t]*(?!<)(\S.{{{REASON_CHARS - 1},}})$", body, re.M)
-    if match:
-        return result("exception", " ".join(match.group(1).split())[:300])
     why = f"{lines} changed lines, the limit is {size['limit']} (tests count)"
-    if re.search(r"^[^\w\n]*size[- ]exception\b", body, re.M | re.I):
-        why += ("; its Size-exception line does not count: it has to start the line as "
-                f"`Size-exception: `, with a reason of {REASON_CHARS} characters or more")
     return result("too-big", why)
 
 def read_changed(root: Path, base: str, head: str) -> tuple[list[tuple[str, int]], str]:
@@ -813,19 +788,15 @@ def main(argv=None) -> int:
     ap.add_argument("--base", required=True)
     ap.add_argument("--repo-root", default=".")
     ap.add_argument("--json", action="store_true")
-    ap.add_argument("--pr-door", metavar="FILE")
+    ap.add_argument("--pr-door", action="store_true")
     ap.add_argument("--ledger", metavar="FILE")
     ap.add_argument("--pr", metavar="SLUG#N")
     ap.add_argument("--head", metavar="SHA")
     args = ap.parse_args(argv)
     if args.pr_door:
         root = Path(args.repo_root).resolve()
-        try:
-            meta = json.loads(Path(args.pr_door).read_text())
-        except (OSError, ValueError):
-            meta = {}
-        verdict = pr_door(root, args.base, meta if isinstance(meta, dict) else {})
-        if args.ledger and verdict["answer"] not in ("fits", "old"):
+        verdict = pr_door(root, args.base)
+        if args.ledger and verdict["answer"] != "fits":
             # No duplicate check: the size report counts a head once.
             row = {"ts": datetime.now(timezone.utc).isoformat(), "pr": args.pr or "",
                    "head": args.head or "", "answer": verdict["answer"],
