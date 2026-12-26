@@ -199,6 +199,8 @@ GH
 chmod +x "$WORK/gh"
 export PATH="$WORK:/usr/bin:/bin:/usr/local/bin"
 export HOME="$WORK" KIPI_STATE_DIR="$WORK" TMPDIR="$WORK"
+# The worker commits as the user of the machine. An empty HOME has none; only a Mac guesses one.
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
 printf '%s\n' "{\"salvage_dir\":\"$WORK/no-volume\",\
 \"salvage_fallback_dir\":\"$WORK/salvage\",\"refuse_worktree_below_gb\":0}" \
@@ -240,5 +242,6 @@ rc=0
 start_next_part "$tree" "$branch" ASK-9001 || rc=$?
 [ "$rc" = 1 ]
 case "$PART_WHY" in *worktree-reaper.py*) ;; *) exit 1 ;; esac"""
-    subprocess.run(["bash", "-c", script, "_", str(tmp_path), str(SCRIPTS), str(helper)],
-                   check=True)
+    done = subprocess.run(["bash", "-c", script, "_", str(tmp_path), str(SCRIPTS), str(helper)],
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr + "".join(f.read_text() for f in tmp_path.glob("part.log"))
