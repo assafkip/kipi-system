@@ -649,6 +649,11 @@
       "reason": "branch_refused_active drops the hold when the refusing PR ends or the ladder takes finish after it; the day covers only a gh outage.",
       "clears_on": "the refusing PR merges, closes or is renamed, or the ladder takes finish on it"
     },
+    "kipi-dispatch.sh:EMPTY_REPO_LATE_S": {
+      "holds": true,
+      "reason": "Empty repos were asked ahead of the busy one each hour: 44 turns, 36 minutes of 7.1 hours on 2026-12-24.",
+      "clears_on": "no other repo has something left to start in the tick, or a pass finds a ready ticket, at most 4h"
+    },
     "kipi-dispatch.sh:EMPTY_REPO_TTL_S": {
       "holds": true,
       "reason": "A repo with 0 ready tickets costs a 15 to 40 second dry pick every tick; an hour is four ticks.",
@@ -663,6 +668,11 @@
       "holds": false,
       "reason": "Three missed 15-minute ticks: how the dispatcher notices the machine was off. It reports a gap; it delays nothing.",
       "clears_on": "not a wait"
+    },
+    "kipi-dispatch.sh:HELD_REPO_TTL_S": {
+      "holds": true,
+      "reason": "A repo whose ready tickets are all held was asked in every tick: 16 turns, 15 minutes of 7.1 hours on 2026-12-24.",
+      "clears_on": "15 minutes, one tick; a hold there can lift any minute"
     },
     "kipi-dispatch.sh:PAGE_REPING_SECONDS": {
       "holds": false,
