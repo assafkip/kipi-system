@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/scripts/test_size_push_door.py",
+ "runner": "pytest"
+}
