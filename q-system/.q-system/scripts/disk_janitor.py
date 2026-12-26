@@ -5361,6 +5361,10 @@ LEFTOVER_AGE_S = 3600.0
 LEFTOVER_MARKS = re.compile(
     r"(?:^|\s)(?:CLAUDECODE|CLAUDE_CODE_SESSION_ID|CLAUDE_PID|CODEX_SANDBOX|CODEX_SANDBOX_NETWORK_DISABLED|"
     r"CODEX_THREAD_ID|CODEX_SESSION_ID|CODEX_CI|OPENCODE|OPENCODE_PID)=")
+# The box of Kimi and Ergo hands over only TMPDIR, so the folder of a run counts too. A launchd job is no mark: macOS
+# gives its name to the job's own program, and what that starts carries XPC_SERVICE_NAME=0.
+LEFTOVER_RUN = re.compile(
+    r"(?:^|[\s=:'\"])(/[^\s=:'\"]*/(?:opencode/+build-([0-9]+)|review-scratch/+(?:run|ctx))\.[A-Za-z0-9]+)")
 
 
 def _leftover_run(*args):
@@ -5493,6 +5497,23 @@ def _leftover_look(pid, command):
     return env, [match.group(1)] + re.findall(r"^n(/.*)$", out, re.M)
 
 
+def _leftover_run_lives(text):
+    found = list(LEFTOVER_RUN.finditer(text))
+    for match in found:
+        folder, pid = match.group(1, 2)
+        try:
+            pid = int(pid or Path(folder, ".review-pid").read_text())
+        except FileNotFoundError:
+            if not os.path.lexists(folder):
+                continue
+            return True
+        except (OSError, ValueError):
+            return True
+        if _pid_alive(pid):
+            return True
+    return False if found else None
+
+
 # An unanswered check keeps the program: a wrong stop ends live work and a wrong keep only costs memory.
 def _leftover_verdict(row, facts, home, look=_leftover_look):
     env, paths = look(row["pid"], row["command"])
@@ -5506,12 +5527,14 @@ def _leftover_verdict(row, facts, home, look=_leftover_look):
     age = _now() - row["start"]
     text = " ".join([env, row["command"]] + paths)
     owners = re.findall(r"(?:^|\s)(?:CLAUDE_PID|OPENCODE_PID)=([0-9]+)(?=\s|$)", env)
+    run_lives = _leftover_run_lives(text)
     codex = any(not k.startswith("COMPANION") for k in re.findall(r"(?:^|\s)CODEX_([^=\s]+)=", env))
     lane = next(((i, w) for i, w in facts["lanes"] if (w and w in text)
                  or (i and re.search(re.escape(i) + r"(?![0-9])", text, re.I))), ("", ""))
     named = re.compile(r"(?<![0-9])%s(?![0-9])" % row["pid"])
     ours = (LEFTOVER_MARKS.search(env)
-            or re.search(r"/claude-[0-9]+/", " ".join([row["command"]] + paths)))
+            or re.search(r"/claude-[0-9]+/", " ".join([row["command"]] + paths))
+            or run_lives is not None)
     reason = next((why for bad, why in [
         (row["pid"] in facts["jobs"], "a launchd job"),
         ((kind != "one-liner" and not _leftover_place(path, home)) or kind == "module",
@@ -5520,7 +5543,7 @@ def _leftover_verdict(row, facts, home, look=_leftover_look):
         (kind in ("script", "program") and path and path in facts["plists"], "a launchd plist names it"),
         (kind == "one-liner" and ".app/" in row["command"].split(None, 1)[1], "it names an app"),
         (any(sid in text for sid in facts["sessions"]), "its session is open"),
-        (any(_pid_alive(int(n)) for n in owners), "its run still works"),
+        (any(_pid_alive(int(n)) for n in owners) or run_lives, "its run still works"),
         (codex and any(os.path.basename(r["command"].split()[0]) == "codex" for r in facts["rows"]
                        if r["command"].split()), "a Codex session is open"),
         (any(lane), "lane %s is open" % lane[0]),
