@@ -180,6 +180,11 @@ fi
 if grep -q 'ASK-822' <<<"\$*"; then
   : > .sana-already-done
 fi
+# ASK-832: the second part of three; the prompt must name it as this run's work.
+if grep -q 'ASK-832' <<<"\$*"; then
+  printf '%s' "\$*" > "$WORK/prompt-832.txt"
+  printf '%s' "$EVIDENCE" > .sana-already-done
+fi
 exit 0
 SH
 cat > "$STUB/gh" <<'SH'
@@ -599,6 +604,24 @@ else
   ok "a resumed run that added a commit: the diff still wins"
 fi
 
+: > "$OPS"
+cat > "$BOARD_FILE" <<'JSON'
+[{"id":"ASK-832","identifier":"ASK-832","title":"fixture ASK-832",
+"description":"## Definition of Ready\n- **Parts:**\n  - [x] Part 1: one\n  - [ ] Part 2: two\n  - [ ] Part 3: three",
+"state":{"name":"Backlog","type":"backlog"},"project":{"name":"kipi-system"},
+"labels":{"nodes":[{"name":"owner:sana"}]}}]
+JSON
+run_worker "$(new_skel "$WORK/run14")" "$WORK/state14" "$WORK/run14.out"
+if grep -q "This run's only work: Part 2: two" "$WORK/prompt-832.txt" \
+  && grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-832' | grep 'sid-backlog' \
+    | grep -q '\[x\] Part 2' \
+  && ! grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-832' | grep -q 'sid-done' \
+  && [ "$(att_count "$WORK/state14" ASK-832)" = "0" ]; then
+  ok "ASK-4617 run 14 lands Part 2, returns it to Backlog, and charges no attempt"
+else
+  bad "ASK-4617 run 14 lands one part and returns the rest" \
+    "ops: $(tr '\n' '|' < "$OPS" | cut -c1-700); count=$(att_count "$WORK/state14" ASK-832)"
+fi
 echo
 echo "  $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

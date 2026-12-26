@@ -49,6 +49,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import datetime, timezone
 
@@ -903,6 +904,23 @@ def open_prs(issue_id: str) -> list:
 ATTEMPTS_LEDGER_NAME = "linear-worker-attempts.json"
 
 
+def fresh_attempts(ident):
+    """Clear the worker's spend on a part that just landed (ASK-4617)."""
+    state_dir = os.environ.get("KIPI_STATE_DIR") or os.path.expanduser("~/.config/kipi")
+    path = os.path.join(state_dir, ATTEMPTS_LEDGER_NAME)
+    ledger = os.path.join(os.path.dirname(os.path.abspath(__file__)), "attempts-ledger.py")
+    if not os.path.isfile(path):
+        return
+    try:
+        out = subprocess.run([sys.executable, ledger, path, "clear-flag", ident, "count"],
+                             capture_output=True, text=True)
+        if out.returncode != 0:
+            detail = (out.stderr or out.stdout).strip()[:200]
+            print(f"linear-sync: attempts not cleared for {ident}: {detail}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - the state move must not depend on this
+        print(f"linear-sync: attempts not cleared for {ident}: {exc}", file=sys.stderr)
+
+
 def worker_history(state_dir: str, identifier: str) -> str:
     """"" when the fleet has run this issue before, else why that is not proven.
 
@@ -1158,7 +1176,7 @@ def cmd_requeue(args) -> int:
 
 
 ISSUE_FOR_DONE_Q = """
-query($id: String!) { issue(id: $id) { id identifier title state { name type } team { id }
+query($id: String!) { issue(id: $id) { id identifier title description state { name type } team { id }
                                        labels { nodes { name } } } }
 """
 
@@ -1244,21 +1262,33 @@ def cmd_done(args) -> int:
         # Three answers reach this writer since ASK-7806 (PR #1386 review, minor):
         # already true, made true by a step outside the repo, or no change is right.
         # The evidence says which; this line must not claim the first for all three.
+        new_desc, part_text, open_left = _exec_ticket_gate().land_part(issue.get("description") or "")
+        back = open_left > 0
+        target_id = requeue_state_id((issue.get("team") or {}).get("id") or "") if back else done[0]["id"]
+        if back and not target_id:
+            print(f"BLOCK: {ident}: the team has no Backlog or Todo state", file=sys.stderr)
+            return EXIT_USAGE
+        moved = (f"{part_text} holds with no repo change; {open_left} part(s) are "
+                 "still open, so back to Backlog for the next worker run") if back else "Moving to Done."
         body = (f"**{who}** · {stamp}\n\nVerified with no repo change: the evidence below shows the "
                 f"outcome holds (already true, made true by a step outside the repo, or no change is "
-                f"the right answer), so there is no PR. Moving to Done. Evidence:\n\n```\n{evidence}\n```")
+                f"the right answer), so there is no PR. {moved} Evidence:\n\n```\n{evidence}\n```")
         made = (graphql(COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": body}}) or {})
         if not (made.get("commentCreate") or {}).get("success"):
             print(f"BLOCK: {ident}: the evidence comment did not post, nothing moved. Raw: {made}", file=sys.stderr)
             return EXIT_USAGE
-        res = (graphql(ISSUE_UPDATE, {"id": issue["id"], "input": {"stateId": done[0]["id"]}}) or {})
+        update = {"stateId": target_id, **({"description": new_desc} if part_text else {})}
+        res = (graphql(ISSUE_UPDATE, {"id": issue["id"], "input": update}) or {})
         if not (res.get("issueUpdate") or {}).get("success"):
-            print(f"BLOCK: {ident}: evidence posted but Linear did not move it to Done. Raw: {res}", file=sys.stderr)
+            print(f"BLOCK: {ident}: evidence posted but Linear did not move it. Raw: {res}", file=sys.stderr)
             return EXIT_USAGE
+        if back:
+            fresh_attempts(ident)
     except LinearAPIError as exc:
         print(f"BLOCK: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    print(f"{ident}: moved to {done[0].get('name') or 'Done'} (verified already done)")
+    print(f"{ident}: {moved}" if back else
+          f"{ident}: moved to {done[0].get('name') or 'Done'} (verified already done)")
     return EXIT_OK
 
 

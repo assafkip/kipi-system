@@ -777,6 +777,55 @@ def unchecked_items(description: str) -> list:
     return [m.group(1).strip()[:120] for m in _UNCHECKED.finditer(description or "")]
 
 
+# ASK-4617: a DoR part line is the ticket's build order, one PR per part.
+_PART_LINE = re.compile(r"^[ \t]*[-*][ \t]+\[(?P<box>[ xX])\][ \t]+Part[ \t]+(?P<num>\d+):"
+                        r"[ \t]*(?P<text>\S.*?)[ \t]*$", re.M)
+
+
+def ticket_parts(desc) -> list:
+    return [(m.group("box").lower() == "x", f"Part {m.group('num')}: {m.group('text').strip()}")
+            for m in _PART_LINE.finditer(desc or "")]
+
+
+def land_part(desc):
+    for match in _PART_LINE.finditer(desc or ""):
+        if match.group("box").lower() == "x":
+            continue
+        at = match.start("box")
+        new = f"{desc[:at]}x{desc[at + 1:]}"
+        label = f"Part {match.group('num')}: {match.group('text').strip()}"
+        return new, label, sum(1 for landed, _label in ticket_parts(new) if not landed)
+    return desc, "", 0
+
+
+def part_note(desc) -> str:
+    rows = ticket_parts(desc)
+    if not rows:
+        return ""
+    open_parts = [label for done, label in rows if not done]
+    out = ["", "", "## THIS RUN BUILDS ONE PART OF THE TICKET (ASK-4617)"]
+    if any(done for done, _label in rows):
+        out.append("already merged, do not build again:")
+        out.extend(f"- [x] {label}" for done, label in rows if done)
+    tail = ["If this part does not fit, write .sana-needs-scope as step 7 says "
+            "and name smaller parts that each work alone.",
+            "If this part already holds on main, write .sana-already-done for this part only."]
+    if not open_parts:
+        return "\n".join(out + ["No part is open: every listed part has merged; "
+                                "build only what the Definition of Ready still scopes beyond them."])
+    which = f"part {len(rows) - len(open_parts) + 1} of {len(rows)}"
+    work = [f"This run's only work: {open_parts[0]}", "Open one new PR within the PR size limit.",
+            f'Write "{which}" in the PR title.']
+    if len(open_parts) == 1:
+        work.append("This is the last part.")
+    else:
+        work += ["Later parts, not this run's work:"]
+        work += [f"- [ ] {label}" for label in open_parts[1:]]
+        work.append("The ticket is not done after this PR: linear-not-done-reopen.py "
+                    "brings it back for the next part.")
+    return "\n".join(out + work + tail)
+
+
 def doc_only(files) -> bool:
     """True when a PR changed files and every one is a plan, RCA, research or spec doc."""
     return bool(files) and all(_DOC_FILE.search(f) for f in files)
