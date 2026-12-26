@@ -270,6 +270,17 @@ FILES_RULE = """the explicit paths you'd expect to touch, comma-separated on ONE
   tests", no parentheses. If the paths are genuinely unknown, write exactly
   "unknown - needs a recon pass" rather than inventing them."""
 
+# ONE wording for the draft and the redraft, so the two cannot drift apart.
+# The number is PR_MAX_LINES in change-size.py, held by test_small_change_rule.py
+# (ASK-4617).
+SIZE_RULE = """The whole change fits in one PR under 300 changed lines, tests counted. If
+  the issue needs more, keep the whole ticket's outcome here, name the paths of all parts in
+  Files, and add the one bullet allowed beyond the five, after "Not doing": `- **Parts:**`, with one line per part in
+  build order, at least two, each working alone with its tests, exactly like this:
+  `- [ ] Part 1: <outcome; its files; its check>`. A line already [x] has merged: keep it word
+  for word. A part is named there, never under "Not doing". If the issue is a fault, cover the
+  same fault everywhere it occurs, not only the place named."""
+
 PROMPT = """You are writing a Definition of Ready for one Linear issue in a software fleet.
 
 Repo/project: {project}
@@ -284,12 +295,13 @@ Write ONLY the body of a "Definition of Ready" section. No preamble, no heading,
 code fences. Use exactly these five bullets, in this order:
 
 - **Outcome:** one sentence, what is true when this is done, in plain terms.
+  {size_rule}
 - **Files:** {files_rule}
 - **Check:** the command that proves it works, or that currently fails. Runnable.
   If none exists, say what would have to be written.
 - **Blast radius:** does this propagate to other repos via `kipi update`? Is it
   skeleton-only or fleet-wide? Does it touch always-on rules or settings?
-- **Not doing:** the adjacent thing this issue explicitly does not cover.
+- **Not doing:** the adjacent thing this issue explicitly does not cover, never a part of it.
 
 Then one final line exactly like:
 **Energy:** <Quick Win|Deep Focus|People|Admin> · **Time Est:** <e.g. 30 min, 2 h, half day>
@@ -318,20 +330,21 @@ Why it refused it:
 Rewrite the DoR so THAT refusal no longer applies. The usual cause is scope: the
 spec asked for an unbounded amount of work, or asked for a judgment call the agent
 cannot make from a non-interactive session. Cut it down to ONE bounded change that
-a single agent session can finish and prove. Narrowing the outcome is correct and
-expected; do not preserve ambition you cannot bound.
+a single agent session can finish and prove, or into parts that each are one such change.
+Without parts, narrowing the outcome is correct and expected; do not preserve ambition you cannot bound.
 
 Write ONLY the body of the section. No preamble, no heading, no code fences. Use
 exactly these five bullets, in this order:
 
 - **Outcome:** one sentence, what is true when this is done, in plain terms.
+  {size_rule}
 - **Files:** {files_rule}
 - **Check:** the command that proves it works, or that currently fails. Runnable.
   If none exists, say what would have to be written.
 - **Blast radius:** does this propagate to other repos via `kipi update`? Is it
   skeleton-only or fleet-wide? Does it touch always-on rules or settings?
-- **Not doing:** the adjacent thing this issue explicitly does not cover. Name here
-  whatever you cut out of the old scope.
+- **Not doing:** the adjacent thing this issue explicitly does not cover, never a part of it.
+  Name here what you dropped from the old scope for good.
 
 Then one final line exactly like:
 **Energy:** <Quick Win|Deep Focus|People|Admin> · **Time Est:** <e.g. 30 min, 2 h, half day>
@@ -860,7 +873,7 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
         return None, reason
     if prompt is None:
         prompt = PROMPT.format(
-            files_rule=FILES_RULE,
+            files_rule=FILES_RULE, size_rule=SIZE_RULE,
             project=(issue.get("project") or {}).get("name") or "unassigned",
             title=issue.get("title") or "",
             description=(issue.get("description") or "(empty)")[:4000],
@@ -1620,6 +1633,7 @@ def main() -> int:
             attempt = redraft_state(desc)[0] + 1
             body, reason = draft_one(issue, args.timeout, REDRAFT_PROMPT.format(
                 attempt=attempt, cap=REDRAFT_CAP, files_rule=FILES_RULE,
+                size_rule=SIZE_RULE,
                 project=(issue.get("project") or {}).get("name") or "unassigned",
                 title=issue.get("title") or "",
                 old_dor=existing_dor(desc),
