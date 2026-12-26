@@ -1490,6 +1490,11 @@
       "reason": "Age before a leftover snapshot is deleted.",
       "clears_on": "not a wait"
     },
+    "worktree-reaper.py:UNFINISHED_IDLE_HOURS": {
+      "holds": true,
+      "reason": "A merge, rebase or other git step left half done keeps its tree for a day, so a lane that paused can finish it.",
+      "clears_on": "24h without a write in the tree; then the git step's files are saved and the tree goes"
+    },
     "worktree-reaper.py:age": {
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
