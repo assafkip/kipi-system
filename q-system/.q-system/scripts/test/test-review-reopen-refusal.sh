@@ -130,7 +130,7 @@ PY
   [ -e "$REVIEWS/.raise-used.jsonl" ] && fail "#$1 spent a raise on a refusal"
   [ -e "$REVIEWS/.work-rounds.jsonl" ] && fail "#$1 spent a round on a refusal"
   line="$(python3 "$SRC_DIR/review-rounds.py" refused --dir "$REVIEWS" --slug "$SLUG" --pr "$1" --head "$HEAD_SHA")"
-  [ "$line" = "refused: reopen of #$2" ] || fail "#$1 read line was '$line'"
+  [ "$line" = "refused: reopen of #$2; next step: cap-ladder.py" ] || fail "#$1 read line was '$line'"
   ok "#$1 reopening #$2: exit 14, record, no model call, no spent round"
   finish_case
 
@@ -190,7 +190,7 @@ RETIRE="$(mktemp -d)"
 python3 "$SRC_DIR/review-rounds.py" refuse --dir "$RETIRE" --slug "$SLUG" --pr 99 \
   --head "$HEAD_SHA" --reason "reopen of #98" --next-actor cap-ladder.py
 line="$(python3 "$SRC_DIR/review-rounds.py" refused --dir "$RETIRE" --slug "$SLUG" --pr 99 --head "$HEAD_SHA")"
-[ "$line" = "refused: reopen of #98" ] || fail "the refusal was not readable before a verdict: '$line'"
+[ "$line" = "refused: reopen of #98; next step: cap-ladder.py" ] || fail "the refusal was not readable before a verdict: '$line'"
 python3 - "$RETIRE/${KEY}__pr-99.verdict.json" "$HEAD_SHA" <<'PY'
 import json, sys
 json.dump({"pr": 99, "head_sha": sys.argv[2], "verdict": "REQUEST CHANGES",

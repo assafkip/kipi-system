@@ -386,6 +386,32 @@ with tempfile.TemporaryDirectory() as _records:
 check("CODEX SLOT: an inherited cap on the codex slot is offered too",
       [c["action"] for c in got], ["re-review"])
 
+# =============================================================================
+# ASK-4617. The refusal record names its own next actor.
+# =============================================================================
+_rtmp = tempfile.TemporaryDirectory()
+_rdir = _rtmp.name
+_rsha = "c" * 40
+_rslug = "assafkip/kipi-system"
+_rkey = _rslug.replace("/", "_")
+Path(_rdir, "%s__pr-77.refused.json" % _rkey).write_text(_json.dumps({
+    "pr": 77, "slug": _rslug, "head_sha": _rsha,
+    "reason": "too big: 400 changed lines",
+    "next_actor": "the agent that opened PR #77",
+    "at": "2026-01-01T00:00:00Z"}))
+_saved_slug = rr.slug_for_repo
+rr.slug_for_repo = lambda repo_dir: _rslug
+rr.CI.list_prs = lambda repo_dir: [pr(77, ABSENT_ROLLUP, headsha=_rsha)]
+_rerr = _io.StringIO()
+with _ctx.redirect_stderr(_rerr):
+    _rgot = rr.candidates("/nonexistent-repo", Path(_rdir))
+rr.slug_for_repo = _saved_slug
+check("ASK-4617: a live refusal is not offered", _rgot, [])
+check("ASK-4617: stderr names the record's next actor",
+      "the agent that opened PR #77" in _rerr.getvalue(), True)
+check("ASK-4617: stderr does not name cap-ladder.py",
+      "cap-ladder.py" in _rerr.getvalue(), False)
+
 if failures:
     for f in failures:
         print("  FAIL - " + f)

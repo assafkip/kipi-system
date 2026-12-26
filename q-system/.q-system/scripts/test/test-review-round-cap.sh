@@ -210,7 +210,7 @@ assert d["at"], d
 PY
 [ "$?" = 0 ] || fail "the refusal record shape is wrong: $(cat "$REFUSED" 2>/dev/null)"
 REF_LINE="$(python3 "$SRC_DIR/review-rounds.py" refused --dir "$WORK/home/.config/kipi/pr-reviews" --slug "example-owner/example-repo" --pr 1 --head "$SHA")"
-[ "$?" = 0 ] && [ "$REF_LINE" = "refused: review cap reached (3)" ] \
+[ "$?" = 0 ] && [ "$REF_LINE" = "refused: review cap reached (3); next step: cap-ladder.py" ] \
   || fail "the refused reader did not return the cap line at this head: rc=$? line=$REF_LINE"
 ok "the cap refusal writes one record and the reader prints its line"
 

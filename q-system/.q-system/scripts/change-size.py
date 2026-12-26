@@ -80,6 +80,7 @@ import json
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -87,6 +88,8 @@ import capability_manifest  # noqa: E402
 
 S_MAX_LINES = 20
 M_MAX_LINES = 150
+PR_MAX_LINES = 300      # the one PR limit (founder 2026-12-25, ASK-4617). Tests count.
+REASON_CHARS = 30       # a Size-exception reason shorter than this is not a reason.
 CAPABILITY_DIR = "q-system/.q-system/capability/"
 EXPECTED_TESTS_DIR = CAPABILITY_DIR + "expected_tests/"
 
@@ -641,6 +644,98 @@ def _git(root: Path, *args: str) -> str:
     return r.stdout
 
 
+PR_LOCKS = frozenset(
+    "package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb "
+    "poetry.lock uv.lock Pipfile.lock Cargo.lock Gemfile.lock composer.lock go.sum".split())
+
+
+def pr_uncounted(path: str, skeleton: bool) -> bool:
+    p = Path(path)
+    return (path.startswith((".prd-os/", "lesson-candidates/", "q-system/lessons/"))
+            or p.name in PR_LOCKS
+            or p.name.endswith((".min.js", ".min.css", ".map"))
+            or path == "q-system/.q-system/test-seconds.json"
+            or any(part in {"node_modules", "vendor", "vendored", "third_party"}
+                   for part in p.parts[:-1])
+            or (not skeleton and is_synced(path)))
+
+
+def pr_size(root: Path, base: str, head: str = "HEAD") -> dict:
+    if not base:
+        raise ValueError("no base revision")
+    rows = re.findall(r"(\d+|-)\t(\d+|-)\t(?:([^\0]+)\0|\0[^\0]*\0([^\0]+)\0)",
+                      _git(Path(root), "diff", "--numstat", "-z", "-M",
+                           "--diff-filter=d", f"{base}...{head}"))
+    skeleton = (Path(root) / "instance-registry.json").exists()
+    files = []
+    for a, d, path, moved in rows:
+        n = (0 if a == "-" else int(a)) + (0 if d == "-" else int(d))
+        if n and not pr_uncounted(path or moved, skeleton):
+            files.append([path or moved, n])
+    files.sort(key=lambda row: row[1], reverse=True)
+    return {"lines": sum(n for _, n in files), "limit": PR_MAX_LINES, "files": files}
+
+
+def pr_rule_start(script=None) -> int | None:
+    # A PR opened before the rule reached main is let through. Git keeps that
+    # time. First-parent: on a real merge the branch commit is not on main's
+    # own line, and the merge commit is when the constant arrived.
+    here = Path(__file__ if script is None else script).resolve()
+    refs = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main",
+            "refs/remotes/origin/master")
+    try:
+        if _git(here.parent, "rev-parse", "--is-shallow-repository").strip() == "true":
+            return None
+        have = set(_git(here.parent, "for-each-ref", "--format=%(refname)", *refs).split())
+        ref = next((r for r in refs if r in have), None)
+        if ref is None:
+            return None
+        out = _git(here.parent, "log", "--first-parent", "-SPR_MAX_LINES = ",
+                   "--reverse", "--format=%ct", ref, "--", here.name).split()
+        return int(out[0]) if out else None
+    except (RuntimeError, OSError, ValueError, IndexError):
+        return None
+
+
+def pr_door(root: Path, base: str, meta, now_rule=pr_rule_start) -> dict:
+    try:
+        size = pr_size(root, base)
+    except (RuntimeError, ValueError, OSError) as exc:
+        return {"answer": "unknown", "why": f"could not count the PR ({exc})",
+                "lines": 0, "files": []}
+    lines, files = size["lines"], size["files"]
+    def result(answer, why):
+        return {"answer": answer, "why": why, "lines": lines, "files": files}
+
+    if lines <= size["limit"]:
+        return result("fits", "")
+    meta = meta if isinstance(meta, dict) else {}
+    try:
+        raw = str(meta.get("createdAt") or "").strip().replace("Z", "+00:00")
+        parsed = datetime.fromisoformat(raw)
+        created = parsed.replace(tzinfo=parsed.tzinfo or timezone.utc).timestamp()
+    except (ValueError, OverflowError, OSError):
+        created = None
+    rule = now_rule()
+    if created is None or rule is None:
+        return result("unknown", "createdAt or the start of the rule is not readable")
+    if created < rule:
+        return result("old", "")
+    if re.fullmatch(r"sana/ask-\d+", str(meta.get("headRefName") or "")):
+        # linear-worker.sh gets the cutting step in part (b) of ASK-4617, which
+        # deletes this answer.
+        return result("worker", "the fleet worker has no step that cuts a PR yet")
+    body = meta.get("body")
+    body = body.replace("\r\n", "\n").replace("\r", "\n") if isinstance(body, str) else ""
+    match = re.search(rf"^Size-exception:[ \t]*(?!<)(\S.{{{REASON_CHARS - 1},}})$", body, re.M)
+    if match:
+        return result("exception", " ".join(match.group(1).split())[:300])
+    why = f"{lines} changed lines, the limit is {size['limit']} (tests count)"
+    if re.search(r"^[^\w\n]*size[- ]exception\b", body, re.M | re.I):
+        why += ("; its Size-exception line does not count: it has to start the line as "
+                f"`Size-exception: `, with a reason of {REASON_CHARS} characters or more")
+    return result("too-big", why)
+
 def read_changed(root: Path, base: str, head: str) -> tuple[list[tuple[str, int]], str]:
     """Three-dot: what the branch changed since it left base, which is what a PR
     is. --no-renames so a rename is a delete plus an add and BOTH names are
@@ -718,7 +813,33 @@ def main(argv=None) -> int:
     ap.add_argument("--base", required=True)
     ap.add_argument("--repo-root", default=".")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--pr-door", metavar="FILE")
+    ap.add_argument("--ledger", metavar="FILE")
+    ap.add_argument("--pr", metavar="SLUG#N")
+    ap.add_argument("--head", metavar="SHA")
     args = ap.parse_args(argv)
+    if args.pr_door:
+        root = Path(args.repo_root).resolve()
+        try:
+            meta = json.loads(Path(args.pr_door).read_text())
+        except (OSError, ValueError):
+            meta = {}
+        verdict = pr_door(root, args.base, meta if isinstance(meta, dict) else {})
+        if args.ledger and verdict["answer"] not in ("fits", "old"):
+            # No duplicate check: the size report counts a head once.
+            row = {"ts": datetime.now(timezone.utc).isoformat(), "pr": args.pr or "",
+                   "head": args.head or "", "answer": verdict["answer"],
+                   "lines": verdict["lines"], "why": verdict["why"]}
+            try:
+                with open(args.ledger, "a") as fh:
+                    fh.write(json.dumps(row) + "\n")
+            except OSError as exc:
+                print(f"  WARN: could not write the size-door record: {exc}", file=sys.stderr)
+        files = ", ".join(f"{p} ({n})" for p, n in (verdict.get("files") or [])[:5])
+        print("\t".join(" ".join(str(v).split()) for v in (
+            verdict.get("answer", "unknown"), verdict.get("lines", 0),
+            verdict.get("why") or "-", files or "-")))
+        return 0
     try:
         verdict = plan_for_repo(Path(args.repo_root).resolve(), args.base)
     except (RuntimeError, ValueError, OSError) as exc:
