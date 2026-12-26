@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-reviewer-places
 title: The reviewer names every place of a fault and reads the list of the author
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
@@ -48,3 +48,20 @@ Live check: bash q-system/.q-system/scripts/test/test-review-delta-round.sh
 
 <!-- Check each box when it ships. -->
 - [ ] The reviewer names every place of a fault and reads the list of the author
+
+## Amendments
+
+### 2026-12-26T08:20:27Z
+Reason: review finding: the list is read through the writer's own folder rule, in its own script with its own test
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-review-delta-round.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-review-delta-round.sh']
+- disallowed_files: []
+- run_step: bash q-system/.q-system/scripts/test/test-review-delta-round.sh
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/author-places.py', 'q-system/.q-system/scripts/test_author_places.py', 'q-system/.q-system/scripts/test/test-review-delta-round.sh', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test_author_places.py.json']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-review-delta-round.sh', 'python3 -m pytest -q q-system/.q-system/scripts/test_author_places.py']
+- disallowed_files: []
+- run_step: bash q-system/.q-system/scripts/test/test-review-delta-round.sh
