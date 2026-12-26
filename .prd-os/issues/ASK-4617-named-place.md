@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-named-place
 title: The author's list names the reviewed place and never calls it gone
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
