@@ -41,7 +41,7 @@ def env(tmp_path, monkeypatch):
     ledger.write_text(json.dumps({ISSUE: {"env_halt": True}}))  # a flag, not a run
     tickets = tmp_path / "tickets.json"
     tickets.write_text(json.dumps({ISSUE: {"state": "started",
-                                           "startedAt": _iso(NOW - timedelta(hours=9))}}))
+                                           "startedAt": _iso(NOW - timedelta(hours=4))}}))
     log = tmp_path / "dispatch.log"
     monkeypatch.setenv("KIPI_STATE_DIR", str(tmp_path))
     monkeypatch.setenv("KIPI_LANES_DIR", str(lanes))
@@ -65,28 +65,28 @@ def test_no_dispatch_is_still_a_hand_lane(env):
 
 def test_a_fleet_dispatch_at_the_start_is_the_fleets_run(env):
     ci = _load()
-    _dispatched(env["log"], NOW - timedelta(hours=9, seconds=5))
+    _dispatched(env["log"], NOW - timedelta(hours=4, seconds=5))
     assert ci.lane_live(ISSUE, str(env["ledger"]), now=NOW) == ""
 
 
 def test_a_dispatch_before_someone_started_it_is_not_enough(env):
     """Started 2h after the fleet's run: that start may be a person's."""
     ci = _load()
-    _dispatched(env["log"], NOW - timedelta(hours=11))
+    _dispatched(env["log"], NOW - timedelta(hours=6))
     assert "no fleet run on record" in ci.lane_live(ISSUE, str(env["ledger"]), now=NOW)
 
 
 def test_another_tickets_dispatch_does_not_count(env):
     ci = _load()
-    _dispatched(env["log"], NOW - timedelta(hours=9), issue="ASK-91150")
-    _dispatched(env["log"], NOW - timedelta(hours=9), issue="ASK-1")
+    _dispatched(env["log"], NOW - timedelta(hours=4), issue="ASK-91150")
+    _dispatched(env["log"], NOW - timedelta(hours=4), issue="ASK-1")
     assert "no fleet run on record" in ci.lane_live(ISSUE, str(env["ledger"]), now=NOW)
 
 
 def test_a_lane_marker_still_wins(env, tmp_path):
     """A person who marks the lane holds it, whatever the dispatcher did."""
     ci = _load()
-    _dispatched(env["log"], NOW - timedelta(hours=9))
+    _dispatched(env["log"], NOW - timedelta(hours=4))
     (tmp_path / "lanes" / f"{ISSUE}.json").write_text(json.dumps({
         "issue": ISSUE, "agent": "session-sana", "since": _iso(NOW - timedelta(hours=1)),
         "pr": "-", "worktree": str(tmp_path), "until": _iso(NOW + timedelta(hours=3))}))
@@ -105,5 +105,5 @@ def test_a_worker_that_starts_the_ticket_late_is_still_the_fleets_run(env):
     148s to 2843s after the dispatcher confirms the run (ASK-7323: 669s). A 600s
     slack missed 12 of 32, so the worker's own PR read as a hand lane again."""
     ci = _load()
-    _dispatched(env["log"], NOW - timedelta(hours=9, seconds=2843))
+    _dispatched(env["log"], NOW - timedelta(hours=4, seconds=2843))
     assert ci.lane_live(ISSUE, str(env["ledger"]), now=NOW) == ""

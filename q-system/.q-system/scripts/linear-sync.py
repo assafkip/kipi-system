@@ -696,15 +696,18 @@ query($id: String!) {
 # whether a started ticket is abandoned. Three copies of "abandoned" would drift
 # the way ASK-839's alert test did across three readers.
 
-# How long a ticket must sit in a started state before an unclaimed one counts
-# as abandoned. 24 hours, because the orchestrator moves a lane's tickets to In
-# Progress BY HAND when the lane starts, precisely so the fleet worker leaves
-# them alone, and those tickets carry no worker claim and often no PR yet. A
-# lane that runs inside a day is never raced; at end of day the orchestrator
-# moves unfinished ones back itself. A worker run is bounded at 1800s, so no
-# legitimate worker-owned started state outlives this window without a claim.
-# The measured abandoned population is 7 to 43 days old, far past it.
+# How long a start with no other evidence keeps a PR from being CLOSED: linear-worker.sh's
+# WIP release and pr-owner.py read this. PR #666 was closed as capped 6.5h after its start
+# while its lane was coming (ASK-4111), so a close keeps the full day. It never holds a pick
+# or a redrive; those read UNMARKED_START_HOURS.
 STARTED_STALE_HOURS = 24
+
+# How long a ticket nobody marked is held from a PICK or a redrive: the case left over when
+# there is no lane mark, live claim, open PR or fleet run. This was the 24 above, a guess at
+# a lane that wrote no marker (2026-11-06). Lanes have written one since ASK-4095, with its
+# own end, so the guess held 45 tickets for about 196 ticket-hours on 2026-12-22. An unmarked
+# lane still at work past the 6 hours is held by touching the ticket (quiet_hours below).
+UNMARKED_START_HOURS = 6
 
 # THE WINDOW IS FOR A LANE, SO THE FLEET'S OWN START DOES NOT OPEN ONE (ASK-7444).
 # Measured 2026-12-22 08:09Z: every ticket the window held but one had a fleet run
@@ -786,7 +789,7 @@ def lane_marker(identifier: str, now=None) -> str:
 def lane_ended(identifier: str, started, now=None) -> str:
     """Why the lane that may have started this ticket is over, or "" (ASK-7444).
 
-    The 24h window guesses at a lane that wrote no marker. A marker that was live at
+    The window guesses at a lane that wrote no marker. A marker that was live at
     or after the start and has since ended (lane-mark.py `end`, or its "until"
     passed) is the lane saying it is done, so the guess has nothing left to cover.
     Real case: ASK-7444 was refused by the worker and by review-redrive.py 8h into
@@ -913,7 +916,7 @@ def worker_history(state_dir: str, identifier: str) -> str:
     in the attempts ledger is proof the fleet worker, the redrives or converge
     took the issue, so a started ticket WITHOUT one was started by someone the
     fleet cannot see. Since ASK-5845 that alone no longer holds it forever:
-    started_hold_reason releases it after 24h of age AND 6h without a Linear
+    started_hold_reason releases it after the window AND 6h without a Linear
     update, a lane marker, a live claim or an open PR. Measured 2026-11-06: none
     of the 19 lane tickets ASK-3815 to ASK-3833 has a row; every started ticket
     the fleet worked (ASK-2058, ASK-1876, ASK-2810, ASK-3036, ASK-142, ASK-767)
@@ -1020,8 +1023,8 @@ def started_hold_reason(issue: dict, now=None, state_dir: str = "") -> str:
 
     Always: no live lane marker, no live worker claim, no open PR. A start the
     fleet made (fleet_started) is past FLEET_RUN_GUARD_HOURS; any other start is
-    past STARTED_STALE_HOURS or its lane's marker ended after it (lane_ended).
-    The fleet never ran it (no ledger row): also no Linear update for
+    past UNMARKED_START_HOURS or its lane's marker ended after it (lane_ended).
+    The fleet never ran it (no ledger row), or no mark says who started it: also no Linear update for
     STARTED_ABANDONED_QUIET_HOURS. `state_dir` is the worker's
     KIPI_STATE_DIR: its worktrees/ and its attempts ledger are both read from
     there. Cheap checks first; the Linear reads run only for a ticket that
@@ -1049,7 +1052,7 @@ def started_hold_reason(issue: dict, now=None, state_dir: str = "") -> str:
     claim = live_claim(os.path.join(state_dir, "worktrees"), ident)
     if claim:
         return claim
-    # The 24h lane window is a guess at a lane that wrote no marker (PR #906 review,
+    # The lane window is a guess at a lane that wrote no marker (PR #906 review,
     # finding 1): updatedAt equals startedAt on a ticket a person moved by hand, so
     # the 6h quiet clock alone would be a 6h window. Two kinds of evidence answer
     # the guess (ASK-7444): the fleet started it (then only FLEET_RUN_GUARD_HOURS,
@@ -1059,17 +1062,23 @@ def started_hold_reason(issue: dict, now=None, state_dir: str = "") -> str:
         since = (now - fleet).total_seconds() / 3600.0
         if since < FLEET_RUN_GUARD_HOURS:
             return (f"the fleet started it {since:.1f}h ago, inside the "
-                    f"{FLEET_RUN_GUARD_HOURS}h a run and its PR attachment take")
-    elif hours < STARTED_STALE_HOURS and not lane_ended(ident, started, now):
-        return (f"started {hours:.1f}h ago, inside the {STARTED_STALE_HOURS}h window "
-                f"a lane gets before the worker may take it")
-    if never_ran:
+                    f"{FLEET_RUN_GUARD_HOURS}h a run and its PR attachment take; ends then, or when its PR opens")
+    elif hours < UNMARKED_START_HOURS and not lane_ended(ident, started, now):
+        return (f"started {hours:.1f}h ago, inside the {UNMARKED_START_HOURS}h window "
+                f"a lane gets before the worker may take it; ends on lane-mark.py end, a fleet "
+                f"dispatch, or the {UNMARKED_START_HOURS}h")
+    # An unmarked start asks the quiet clock whatever the ticket's history: a session on a
+    # ticket the fleet once ran is as unseen as one on a ticket it never ran.
+    if never_ran or (fleet is None and not lane_ended(ident, started, now)):
         quiet, unknown = quiet_hours(issue, now)
+        # Unread is not quiet, whatever the ticket's history: a failed read holds
+        # the ticket rather than proving its lane went quiet.
         if unknown:
             return unknown
         if quiet < STARTED_ABANDONED_QUIET_HOURS:
-            return (f"{NO_HISTORY_PREFIX}, but updated {quiet:.1f}h ago, inside the "
-                    f"{STARTED_ABANDONED_QUIET_HOURS}h quiet window")
+            return (f"{NO_HISTORY_PREFIX if never_ran else 'no lane mark'}, but updated {quiet:.1f}h ago, inside the "
+                    f"{STARTED_ABANDONED_QUIET_HOURS}h quiet window; ends after {STARTED_ABANDONED_QUIET_HOURS}h "
+                    f"with no Linear update")
     try:
         prs = open_prs(issue.get("id") or issue.get("identifier") or "")
     except Exception as exc:

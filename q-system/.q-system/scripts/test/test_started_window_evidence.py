@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The 24h started window ends on evidence: the fleet's own start, or an ended lane (ASK-7444).
+"""The started window ends on evidence: the fleet's own start, or an ended lane (ASK-7444).
 
 Every fixture below is copied from a live record of 2026-12-22, not invented:
 - the worker log line at 2026-12-22T08:09:17Z, "worker: started ticket(s) held, not
@@ -132,16 +132,21 @@ got = LS.started_hold_reason(ticket("ASK-7444", 9.9), NOW, sd)
 check(got == "", "ASK-7444: a lane start whose marker ended after it is released", got)
 
 marker("ASK-7444", dict(ENDED_7444_MARKER, until=iso(ago(10.5)), ended=iso(ago(10.5))))
-got = LS.started_hold_reason(ticket("ASK-7444", 9.9), NOW, sd)
-check("inside the 24h window" in got, "a marker that ended BEFORE the start leaves the window on", got)
+got = LS.started_hold_reason(ticket("ASK-7444", 4.9), NOW, sd)
+check("inside the 6h window" in got, "a marker that ended BEFORE the start leaves the window on", got)
 
 marker("ASK-7444", dict(ENDED_7444_MARKER, until=iso(NOW + timedelta(hours=6))) | {"ended": None})
 got = LS.started_hold_reason(ticket("ASK-7444", 9.9), NOW, sd)
 check("lane marker" in got, "a live marker holds a ticket with a ledger row", got)
 marker("ASK-7444", None)
 
+got = LS.started_hold_reason(ticket("ASK-7444", 4.9), NOW, sd)
+check("inside the 6h window" in got and "ends on" in got, "no marker and no fleet start: the window holds and says what ends it", got)
+# The day clock is gone (2026-12-22): ASK-7494 sat 22.5h in it with no mark, claim or run.
 got = LS.started_hold_reason(ticket("ASK-7444", 9.9), NOW, sd)
-check("inside the 24h window" in got, "no marker and no fleet start: the window still holds", got)
+check(got == "", "no marker, no fleet start, 9.9h old and quiet: released, not held to 24h", got)
+got = LS.started_hold_reason(dict(ticket("ASK-7444", 9.9), updatedAt=iso(ago(1))), NOW, sd)
+check("updated 1.0h ago" in got, "an unmarked lane that touched the ticket an hour ago still holds it", got)
 
 marker("ASK-3678", REAL_3678_MARKER)
 sd = state({"ASK-3678": ROW_3678}, ["2026-12-21T01:19:50Z dispatched ASK-3678 (confirmed running)"])
@@ -152,18 +157,23 @@ marker("ASK-3678", None)
 sd = state({"ASK-3678": {"review_rework_pr1_abc": True}},
            ["2026-12-21T01:19:50Z dispatched ASK-3678 (confirmed running)"])
 got = LS.started_hold_reason(ticket("ASK-3678", 2.15), NOW, sd)
-check("inside the 24h window" in got,
+check("inside the 6h window" in got,
       "a dispatch 29h before the start, no fleet run, no marker: the start is not the fleet's", got)
 
 sd = state({"ASK-7551": ROW_7551}, [])
-got = LS.started_hold_reason(ticket("ASK-7551", 23.9), NOW, sd)
-check("inside the 24h window" in got, "a ledger row with no dispatch at this start is not this start's evidence", got)
+got = LS.started_hold_reason(ticket("ASK-7551", 5.9), NOW, sd)
+check("inside the 6h window" in got, "a ledger row with no dispatch at this start is not this start's evidence", got)
 
 # PR #1437 round 1 (major), the reviewer's reproducer: ASK-3678's real row and its
-# dispatch 29h before a session lane's start, and no marker. Still the 24h window.
+# dispatch 29h before a session lane's start, and no marker. Still the window.
 sd = state({"ASK-3678": ROW_3678}, ["2026-12-21T01:19:50Z dispatched ASK-3678 (confirmed running)"])
 got = LS.started_hold_reason(ticket("ASK-3678", 2.15), NOW, sd)
-check("inside the 24h window" in got, "an old fleet run does not make a later marker-less start the fleet's", got)
+check("inside the 6h window" in got, "an old fleet run does not make a later marker-less start the fleet's", got)
+
+sd = state({"ASK-7551": ROW_7551}, [])
+got = LS.started_hold_reason(dict(ticket("ASK-7551", 7.9), updatedAt=iso(ago(1))), NOW, sd)
+check("updated 1.0h ago" in got,
+      "a fleet-run ticket's later unmarked start is held while it is being touched", got)
 
 print("== fail closed")
 lonely = tempfile.mkdtemp(dir=ROOT)
@@ -174,11 +184,11 @@ with open(os.path.join(lonely, "linear-sync.py"), "w") as fh:
 LS2 = load("ls_window_lonely", os.path.join(lonely, "linear-sync.py"))
 LS2.graphql = no_prs
 sd = state({"ASK-7551": ROW_7551}, ["2026-12-21T22:24:47Z dispatched ASK-7551 (confirmed running)"])
-got = LS2.started_hold_reason(ticket("ASK-7551", 23.9), NOW, sd)
-check("inside the 24h window" in got, "the redrive rule cannot load: the window holds, nothing is released", got)
+got = LS2.started_hold_reason(ticket("ASK-7551", 5.9), NOW, sd)
+check("inside the 6h window" in got, "the redrive rule cannot load: the window holds, nothing is released", got)
 
 got = LS.started_hold_reason(ticket("ASK-7551", 23.9), NOW, "")
-check("inside the 24h window" in got or "ledger" in got, "no state dir proves no fleet start", got)
+check("inside the 6h window" in got or "ledger" in got, "no state dir proves no fleet start", got)
 
 print("== the helpers' own contracts (the worker's WIP walk is their next caller)")
 marker("ASK-7444", dict(ENDED_7444_MARKER, until=iso(NOW + timedelta(hours=2))) | {"ended": None})
@@ -210,11 +220,26 @@ marker("ASK-7444", ENDED_7444_MARKER)
 got = CI.lane_live("ASK-7444", ledger, now=NOW)
 check(got == "", "PR #1409's ticket: an ended lane is not a live lane", got)
 marker("ASK-7444", dict(ENDED_7444_MARKER, until=iso(ago(8.5)), ended=iso(ago(8.5))))
+
+
+def lane_ticket(hours, updated=None):
+    with open(tickets, "w") as fh:
+        json.dump({"ASK-7444": {"state": "started", "startedAt": iso(ago(hours)),
+                                **({"updatedAt": iso(ago(updated))} if updated is not None else {})}}, fh)
+
+
+lane_ticket(4.9)
 got = CI.lane_live("ASK-7444", ledger, now=NOW)
-check("inside the 24h lane window" in got, "a marker that ended before the start leaves the redrive window on", got)
+check("inside the 6h lane window" in got, "a marker that ended before the start leaves the redrive window on", got)
 marker("ASK-7444", None)
 got = CI.lane_live("ASK-7444", ledger, now=NOW)
-check("inside the 24h lane window" in got, "no marker: the redrive window holds as before", got)
+check("inside the 6h lane window" in got, "no marker: the redrive window holds as before", got)
+lane_ticket(7.9, updated=7.9)
+got = CI.lane_live("ASK-7444", ledger, now=NOW)
+check(got == "", "no marker, 7.9h old and quiet: the redrive is not held to 24h", got)
+lane_ticket(7.9, updated=1)
+got = CI.lane_live("ASK-7444", ledger, now=NOW)
+check("updated 1.0h ago" in got, "no marker, touched an hour ago: no second writer", got)
 
 print(f"\n{'PASS' if not FAILS else 'FAIL'}: {len(FAILS)} failed")
 sys.exit(1 if FAILS else 0)
