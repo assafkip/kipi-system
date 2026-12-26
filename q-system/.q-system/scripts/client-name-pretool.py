@@ -253,33 +253,33 @@ def _read_command(command, found, first=True):
             return os.path.expanduser(string.Template(word).safe_substitute({**os.environ, **variables}))
 
         for i, token in enumerate(tokens):
-            before, after, calls = tokens[i - 1] if i else "", tokens[i + 1:i + 3], len(found.calls)
+            left, right, calls = tokens[i - 1] if i else "", tokens[i + 1:i + 3], len(found.calls)
             if token and set(token) <= PUNCT | {"\n"}:
                 at_start, first = True, first and not token.strip("\n;")
                 continue
-            if before in _TEXT_FLAGS:
+            if left in _TEXT_FLAGS:
                 continue
-            if token.endswith("$") and "".join(after).startswith("("):
+            if token.endswith("$") and "".join(right).startswith("("):
                 token += "("   # `$(` cut in two by shlex; the `$` that ends a grep pattern is no expansion
             word, match = expand(token), at_start and _ASSIGN.match(token)
             if match and match.group(1):
                 word = variables[match.group(1)] = expand(match.group(2))
-            elif os.path.basename(token) == "gh" and after in (["pr", "create"], ["pr", "new"]):
+            elif os.path.basename(token) == "gh" and right in (["pr", "create"], ["pr", "new"]):
                 own = takewhile(lambda part: not part or not set(part) <= PUNCT | {"\n"}, tokens[i + 3:])
                 parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
                 for flags in (("-B", "--base"), ("-H", "--head"), ("-R", "--repo")):
                     parser.add_argument(*flags, default="")
                 found.calls.append(parser.parse_known_args([expand(part) for part in own])[0])
-            elif before == "eval" or (re.match(r"-\w*c$", before)
+            elif left == "eval" or (re.match(r"-\w*c$", left)
                                       and _SHELLS & {os.path.basename(part) for part in tokens[:i]}):
                 _read_command(word, found, first=False)
-            elif _UNREAD.search(word) or (before, word) == ("cd", "-"):
+            elif _UNREAD.search(word) or (left, word) == ("cd", "-"):
                 unread = unread or word[:60]
             found.unread = found.unread or (unread if len(found.calls) > calls else "")
             if not match:
                 # Begun with `cd <folder> &&`, the command never runs in the start folder.
-                if (first and token == "cd" and len(after) == 2 and after[1].strip("\n") in ("&&", ";", "")
-                        and os.path.isdir(os.path.join(found.bases[0], expand(after[0])))):
+                if (first and token == "cd" and len(right) == 2 and right[1].strip("\n") in ("&&", ";", "")
+                        and os.path.isdir(os.path.join(found.bases[0], expand(right[0])))):
                     found.folders.clear()
                 at_start = first = False
             for piece in {word, *re.findall(r"[^\s;&|()<>\"'=]+", word)}:
