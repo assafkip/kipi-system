@@ -129,22 +129,18 @@ def test_a_landed_part_passes_step0(monkeypatch):
 
 
 START_NEXT_PART_SETUP = r"""set -eo pipefail
-WORK="$1"
-SCRIPTS="$2"
-HELPER="$3"
+WORK="$1"; SCRIPTS="$2"; HELPER="$3"
 export REAL_GIT="$(command -v git)" REAL_PYTHON="$(command -v python3)"
 cat > "$WORK/git" <<'GIT'
 #!/bin/sh
-cmd="$1"
-if [ "$cmd" = -C ]; then cmd="$3"; fi
-if [ "${FAIL_AT:-}" = "$cmd" ]; then
-  case "$cmd" in ls-remote|rev-list) exit 128 ;; *) exit 1 ;; esac
-fi
+cmd="$1"; if [ "$cmd" = -C ]; then cmd="$3"; fi
+if [ "${FAIL_AT:-}" = "$cmd" ]; then case "$cmd" in ls-remote|rev-list) exit 128 ;; *) exit 1 ;; esac; fi
 exec "$REAL_GIT" "$@"
 GIT
 cat > "$WORK/gh" <<'GH'
 #!/bin/sh
 [ "${FAIL_AT:-}" != gh ] || exit 1
+case "$*" in *"--state merged"*) case "$*" in *"--base main"*) ;; *) exit 2 ;; esac ;; esac
 printf '%s\n' "$STUB_MERGE_OID"
 GH
 cat > "$WORK/python3" <<'PY'
@@ -153,98 +149,98 @@ cat > "$WORK/python3" <<'PY'
 exec "$REAL_PYTHON" "$@"
 PY
 chmod +x "$WORK/git" "$WORK/gh" "$WORK/python3"
-export PATH="$WORK:/usr/bin:/bin:/usr/local/bin"
-export HOME="$WORK" KIPI_STATE_DIR="$WORK" TMPDIR="$WORK"
-# The worker commits as the user of the machine. An empty HOME has none; only a Mac guesses one.
+export PATH="$WORK:/usr/bin:/bin:/usr/local/bin" HOME="$WORK" KIPI_STATE_DIR="$WORK" TMPDIR="$WORK"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
-printf '%s\n' "{\"salvage_dir\":\"$WORK/no-volume\",\
-\"salvage_fallback_dir\":\"$WORK/salvage\",\"refuse_worktree_below_gb\":0}" \
-  > "$KIPI_WORKTREE_REAPER_CONFIG"
+printf '%s\n' "{\"salvage_dir\":\"$WORK/no-volume\",\"salvage_fallback_dir\":\"$WORK/salvage\",\"refuse_worktree_below_gb\":0}" > "$KIPI_WORKTREE_REAPER_CONFIG"
 eval "$(sed -n '/^g() /,/^}/p; /^build() /,/^}/p' "$HELPER")"
-D="$(build case)"
-repo="$D/repo"
-tree="$D/tree"
-branch=sana/ask-9001
+D="$(build case)"; repo="$D/repo"; tree="$D/tree"; branch=sana/ask-9001
 part1="$(g -C "$repo" rev-parse origin/sana/ask-9001)"
 export STUB_MERGE_OID="$(g -C "$repo" rev-parse origin/main)"
-LOG="$WORK/part.log"
-SCRIPT_DIR="$SCRIPTS"
-DEFAULT_BRANCH=main
-RUNNER_SENTINEL_EXCLUDES=()
-eval "$(awk 'index($0,"start_next_part() {")==1{p=1} p{print} p&&$0=="}"{exit}' \
-  "$SCRIPTS/linear-worker.sh")"
+LOG="$WORK/part.log"; SCRIPT_DIR="$SCRIPTS"; DEFAULT_BRANCH=main; RUNNER_SENTINEL_EXCLUDES=(":(exclude).sana-needs-scope*")
+say() { :; }
+for fn in stage_runner_edits start_next_part; do
+  eval "$(awk -v fn="$fn" 'index($0,fn "() {")==1{p=1} p{print} p&&$0=="}"{exit}' "$SCRIPTS/linear-worker.sh")"
+done
 g -C "$repo" worktree add -q -b "$branch" "$tree" "$part1"
-"""
-
-
-def test_start_next_part_runs_in_real_git(tmp_path):
-    script = r"""
-build_part() {
-  g -C "$tree" checkout -q -B "$branch" "$1"
-  start_next_part "$tree" "$branch" ASK-9001
-  [ -z "$(g -C "$tree" diff --name-only origin/main...HEAD)" ]
-  printf 'two\n' > "$tree/part2.txt"
-  g -C "$tree" add part2.txt
-  g -C "$tree" commit -qm "Part 2"
+reset_case() { g -C "$repo" push -q --force origin "$part1:refs/heads/$branch"; g -C "$tree" checkout -q -B "$branch" "$part1"; }
+make_dirty() { printf 'kept bytes\n' > "$tree/uncommitted.txt"; printf 'tracked edit\n' >> "$tree/app.py"; }
+part2() {
+  printf 'two\n' > "$tree/part2.txt"; g -C "$tree" add part2.txt; g -C "$tree" commit -qm "Part 2"
   g -C "$tree" push -q origin "$branch"
   [ "$(g -C "$tree" diff --name-only origin/main...HEAD)" = part2.txt ]
 }
-build_part "$part1"
-g -C "$repo" push -q origin ":$branch"
-build_part "$part1"
-g -C "$repo" push -q origin ":$branch"
-g -C "$tree" checkout -q -B "$branch" origin/main
-before="$(g -C "$tree" rev-parse HEAD)"
-start_next_part "$tree" "$branch" ASK-9001
-[ "$(g -C "$tree" rev-parse HEAD)" = "$before" ]
-g -C "$tree" checkout -q -B "$branch" "$part1"
-printf 'dirty\n' > "$tree/dirty.txt"
-rc=0
-start_next_part "$tree" "$branch" ASK-9001 || rc=$?
-[ "$rc" = 1 ]
-case "$PART_WHY" in *worktree-reaper.py*) ;; *) exit 1 ;; esac"""
+build_part() { start_next_part "$tree" "$branch" ASK-9001; [ -z "$(g -C "$tree" diff --name-only origin/main...HEAD)" ]; part2; }
+check_dirty() {
+  before="$(g -C "$tree" rev-parse HEAD)"; make_dirty
+  start_next_part "$tree" "$branch" "$1"
+  [ -z "$(g -C "$tree" status --porcelain)" ]
+  [ "$(g -C "$tree" symbolic-ref --short HEAD)" = "$branch" ]
+  [ "${2:-}" != same ] || [ "$(g -C "$tree" rev-parse HEAD)" = "$before" ]
+  ref="$(g -C "$tree" for-each-ref --format='%(refname)' "refs/kipi/next-part/$1" | grep -v -- -branch | tail -1)"
+  [ "$(g -C "$tree" show "$ref:uncommitted.txt")" = "kept bytes" ]
+  part2
+}
+"""
+
+
+def run_start_next_part(tmp_path, script):
     helper = SCRIPTS / "test" / "test-worker-recut-diverged.sh"
-    done = subprocess.run(["bash", "-c", START_NEXT_PART_SETUP + script, "_", str(tmp_path), str(SCRIPTS), str(helper)],
-                          capture_output=True, text=True)
-    assert done.returncode == 0, done.stderr + "".join(f.read_text() for f in tmp_path.glob("part.log"))
+    done = subprocess.run(["bash", "-c", START_NEXT_PART_SETUP + script, "_", str(tmp_path), str(SCRIPTS), str(helper)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr + "".join(f.read_text() for f in tmp_path.glob("part.log"))
+
+
+def test_start_next_part_runs_in_real_git(tmp_path):
+    run_start_next_part(tmp_path, r"""
+build_part; g -C "$repo" push -q origin ":$branch"
+g -C "$tree" checkout -q -B "$branch" "$part1"; build_part
+g -C "$repo" push -q origin ":$branch"; g -C "$tree" checkout -q -B "$branch" origin/main
+before="$(g -C "$tree" rev-parse HEAD)"; start_next_part "$tree" "$branch" ASK-9001
+[ "$(g -C "$tree" rev-parse HEAD)" = "$before" ]
+# No merged PR: even a dirty first part is left alone.
+reset_case; make_dirty; export STUB_MERGE_OID=""
+start_next_part "$tree" "$branch" ASK-9001
+[ -f "$tree/uncommitted.txt" ]; grep -q 'tracked edit' "$tree/app.py"
+export STUB_MERGE_OID="$(g -C "$repo" rev-parse origin/main)"
+# Dirty landed part; already complete with a joined old branch; complete without one.
+reset_case; check_dirty ASK-9303
+reset_case; start_next_part "$tree" "$branch" ASK-9001; check_dirty ASK-9304 same
+reset_case; g -C "$repo" push -q origin ":$branch"; g -C "$tree" checkout -q -B "$branch" origin/main
+check_dirty ASK-9314 same
+# A real conflict is resolved only by ending the operation after the snapshot.
+reset_case; g -C "$tree" checkout -qb conflict-side
+printf 'side\n' > "$tree/conflict.txt"; g -C "$tree" add conflict.txt; g -C "$tree" commit -qm side
+g -C "$tree" checkout -q "$branch"; printf 'ours\n' > "$tree/conflict.txt"
+g -C "$tree" add conflict.txt; g -C "$tree" commit -qm ours; g -C "$tree" merge conflict-side >/dev/null 2>&1 || true
+[ -n "$(g -C "$tree" ls-files -u)" ]; check_dirty ASK-9305
+[ ! -e "$(g -C "$tree" rev-parse --absolute-git-dir)/MERGE_HEAD" ]
+# Detached HEAD keeps the old branch commit, then checks out the computed target.
+reset_case; start_next_part "$tree" "$branch" ASK-9001; branch_before="$(g -C "$tree" rev-parse HEAD)"
+g -C "$tree" checkout -q --detach HEAD; check_dirty ASK-9315
+branch_ref="$(g -C "$tree" for-each-ref --format='%(refname)' "refs/kipi/next-part/ASK-9315" | grep -- -branch)"
+[ "$(g -C "$tree" rev-parse "$branch_ref")" = "$branch_before" ]
+""")
 
 
 def test_start_next_part_leaves_no_half_state(tmp_path):
-    script = r"""
-reset_case() {
-  g -C "$repo" push -q --force origin "$part1:refs/heads/$branch"; g -C "$tree" checkout -q -B "$branch" "$part1"
-}
-finish_part() {
-  start_next_part "$tree" "$branch" ASK-9001
-  printf 'two\n' > "$tree/part2.txt"; g -C "$tree" add part2.txt; g -C "$tree" commit -qm "Part 2"
-  g -C "$tree" push -q origin "$branch"
-  [ "$(g -C "$tree" diff --name-only origin/main HEAD)" = part2.txt ]
-}
+    run_start_next_part(tmp_path, r"""
 for point in gh ls-remote fetch rev-parse rev-list commit-tree status salvage checkout; do
-  reset_case
-  before="$(g -C "$tree" rev-parse HEAD)"
-  PART_WHY=""
-  export FAIL_AT="$point"
-  rc=0
-  start_next_part "$tree" "$branch" ASK-9001 || rc=$?
-  unset FAIL_AT
-  [ "$rc" = 1 ]
-  [ -n "$PART_WHY" ]
-  [ "$(g -C "$tree" rev-parse HEAD)" = "$before" ]
-  [ -z "$(g -C "$tree" status --porcelain)" ]
-  finish_part
+  reset_case; before="$(g -C "$tree" rev-parse HEAD)"; PART_WHY=""; export FAIL_AT="$point"
+  rc=0; start_next_part "$tree" "$branch" ASK-9001 || rc=$?; unset FAIL_AT
+  [ "$rc" = 1 ]; [ -n "$PART_WHY" ]; [ "$(g -C "$tree" rev-parse HEAD)" = "$before" ]
+  [ -z "$(g -C "$tree" status --porcelain)" ]; build_part
 done
-reset_case
-g -C "$repo" worktree remove -f "$tree"; g -C "$repo" worktree add -q -B "$branch" "$tree" origin/main
-finish_part; saved="$(g -C "$tree" rev-parse HEAD)"
-printf 'main advanced\n' > "$repo/main3.txt"
-g -C "$repo" add main3.txt; g -C "$repo" commit -qm "Main advances again"; g -C "$repo" push -q origin main
+for point in write-tree update-ref; do
+  reset_case; before="$(g -C "$tree" rev-parse HEAD)"; make_dirty; export FAIL_AT="$point"
+  rc=0; start_next_part "$tree" "$branch" ASK-9001 || rc=$?; unset FAIL_AT
+  [ "$rc" = 1 ]; [ -n "$PART_WHY" ]; [ "$(g -C "$tree" rev-parse HEAD)" = "$before" ]
+  [ -f "$tree/uncommitted.txt" ]; g -C "$tree" reset --hard -q HEAD; g -C "$tree" clean -fdq
+done
+# Saved next-part work on the remote still wins after main advances.
+reset_case; g -C "$repo" worktree remove -f "$tree"; g -C "$repo" worktree add -q -B "$branch" "$tree" origin/main
+build_part; saved="$(g -C "$tree" rev-parse HEAD)"
+printf 'main advanced\n' > "$repo/main3.txt"; g -C "$repo" add main3.txt; g -C "$repo" commit -qm "Main advances again"; g -C "$repo" push -q origin main
 g -C "$repo" worktree remove -f "$tree"; g -C "$repo" worktree add -q -B "$branch" "$tree" origin/main
 start_next_part "$tree" "$branch" ASK-9001
-[ "$(g -C "$tree" rev-parse HEAD)" = "$saved" ]
-[ -f "$tree/part2.txt" ]"""
-    helper = SCRIPTS / "test" / "test-worker-recut-diverged.sh"
-    done = subprocess.run(["bash", "-c", START_NEXT_PART_SETUP + script, "_", str(tmp_path), str(SCRIPTS), str(helper)],
-                          capture_output=True, text=True)
-    assert done.returncode == 0, done.stderr + "".join(f.read_text() for f in tmp_path.glob("part.log"))
+[ "$(g -C "$tree" rev-parse HEAD)" = "$saved" ]; [ -f "$tree/part2.txt" ]
+""")

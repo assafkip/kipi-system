@@ -634,6 +634,35 @@ else
   bad "ASK-4617 run 14 lands one part and returns the rest" \
     "ops: $(tr '\n' '|' < "$OPS" | cut -c1-700); count=$(att_count "$WORK/state14" ASK-832)"
 fi
+# RUN 15 -- a failed merged-PR read is an uncharged environmental halt (ASK-832)
+mkdir "$WORK/stub15"
+cat > "$WORK/stub15/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *"--state merged"*mergeCommit*) [ "${LANDED_FAIL:-}" != 1 ] || exit 1 ;;
+  *"--state merged"*) [ -z "${LANDED_OID:-}" ] || echo "$LANDED_OID" ;;
+esac
+SH
+chmod +x "$WORK/stub15/gh"
+SKEL15="$(new_skel "$WORK/run15")"
+echo one > "$SKEL15/part1.txt"; git -C "$SKEL15" add part1.txt; git -C "$SKEL15" commit --quiet -m "Part 1"
+git -C "$SKEL15" push --quiet origin HEAD:refs/heads/sana/ask-832
+git -C "$SKEL15" worktree add --quiet -b sana/ask-832 "$WORK/state15/worktrees/ask-832" 2>/dev/null
+git -C "$SKEL15" commit --quiet --amend -m "Part 1, squashed"; git -C "$SKEL15" push --quiet origin HEAD:main
+rm -f "$WORK/prompt-832.txt"
+PATH="$WORK/stub15:$STUB:$PATH" KIPI_SKEL="$SKEL15" KIPI_TARGET_REPO="$SKEL15" KIPI_STATE_DIR="$WORK/state15" \
+  KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" \
+  KIPI_PR_REVIEWER="/usr/bin/true" KIPI_CODEX_RUNNER="/usr/bin/true" KIPI_NOTIFY="/usr/bin/true" \
+  LANDED_FAIL=1 LANDED_OID="$(git -C "$SKEL15" rev-parse HEAD)" \
+  bash "$REPO_SCRIPTS/converge.sh" --issue ASK-832 --max-rounds 1 > "$WORK/run15.out" 2>&1
+RC15=$?
+if [ "$RC15" = 9 ] && [ "$(att_count "$WORK/state15" ASK-832)" = 0 ] \
+  && grep -q 'the next part cannot start: gh could not read' "$WORK/run15.out" \
+  && ! grep -q 'STOP exit-7' "$WORK/run15.out" && [ ! -e "$WORK/prompt-832.txt" ]; then
+  ok "run 15 returns 9 with no attempt, no builder, and the next-part reason"
+else
+  bad "run 15 reports the worker's environmental halt" "rc=$RC15 count=$(att_count "$WORK/state15" ASK-832); $(tr '\n' '|' < "$WORK/run15.out" | cut -c1-800)"
+fi
 echo
 echo "  $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

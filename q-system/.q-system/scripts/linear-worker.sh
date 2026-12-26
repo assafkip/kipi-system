@@ -3066,84 +3066,79 @@ recut_diverged_tree() {
   fi
 }
 
-# Preflight every read before salvage or checkout: a failure must leave HEAD and the tree untouched.
+# Start the next part on a clean tree. The tree is read FIRST: "already complete" once
+# answered before that read, and leftovers reached the next part's commit (PR #1773).
+# Uncommitted work is kept on a ref and never refused: every run touches the tree, so the
+# reaper's idle clock would not end. Not clear_refused_edits: its lines count as refusals.
+# HEAD moves only in the last step, so a failed step leaves it where it was.
 # Saved next-part work already contains $landed and wins; otherwise join the old branch without its tree.
 start_next_part() {
   local tree="$1" branch="$2" issue="$3" landed dirty rc old="" base target="" out head_landed=0
-  if ! landed="$(gh pr list $KIPI_GH_REPO_ARGS --head "$branch" --state merged \
-       --limit 1 --json mergeCommit -q '.[0].mergeCommit.oid // empty' 2>>"$LOG")"; then
-    PART_WHY="gh could not read the newest merged PR of $branch (see $LOG)"
-    return 1
+  local snap keep now op complete=1
+  PART_WHY="git status could not read $tree (see $LOG)"; dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>>"$LOG")" || return 1
+  PART_WHY="gh could not read the newest merged PR of $branch (see $LOG)"
+  landed="$(gh pr list $KIPI_GH_REPO_ARGS --head "$branch" --state merged --base "$DEFAULT_BRANCH" \
+    --limit 1 --json mergeCommit -q '.[0].mergeCommit.oid // empty' 2>>"$LOG")" || return 1
+  [ -n "$landed" ] || return 0
+  if [ -n "$dirty" ]; then
+    keep="refs/kipi/next-part/$issue/$(date -u +%Y%m%dT%H%M%SZ)"
+    PART_WHY="could not stage uncommitted work in $tree (see $LOG)"; stage_runner_edits "$tree" || return 1
+    PART_WHY="git write-tree could not save uncommitted work in $tree (see $LOG)"; snap="$(git -C "$tree" write-tree 2>>"$LOG")" || return 1
+    PART_WHY="git commit-tree could not keep uncommitted work in $tree (see $LOG)"; snap="$(git -C "$tree" commit-tree "$snap" -m "$issue: uncommitted work before the next part" 2>>"$LOG")" || return 1
+    PART_WHY="git update-ref could not keep uncommitted work on $keep (see $LOG)"; git -C "$tree" update-ref "$keep" "$snap" >>"$LOG" 2>&1 || return 1
+    PART_WHY="git read-tree could not empty $tree (see $LOG)"; git -C "$tree" read-tree --reset -u HEAD >>"$LOG" 2>&1 || return 1
+    PART_WHY="git status could not verify that $tree is clean (see $LOG)"; dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>>"$LOG")" || return 1
+    PART_WHY="uncommitted work remains in $tree after it was kept on $keep"; [ -z "$dirty" ] || return 1
+    say "$issue: uncommitted work in $tree kept on $keep; the next part starts clean"
   fi
-  if [ -z "$landed" ]; then
-    return 0
-  fi
-  rc=0
-  git -C "$tree" ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>>"$LOG" || rc="$?"
-  if [ "$rc" = "0" ]; then
-    if ! git -C "$tree" fetch -q origin "$branch" 2>>"$LOG"; then
-      PART_WHY="could not fetch origin/$branch (see $LOG)"; return 1
+  for op in merge rebase cherry-pick revert; do git -C "$tree" "$op" --quit >>"$LOG" 2>&1 || true; done
+  PART_WHY="git symbolic-ref could not inspect HEAD in $tree (see $LOG)"
+  rc=0; now="$(git -C "$tree" symbolic-ref --short -q HEAD 2>>"$LOG")" || rc=$?
+  [ "$rc" -le 1 ] || return 1
+  if [ "$rc" = 1 ] || [ "$now" != "$branch" ]; then
+    complete=0
+    PART_WHY="git show-ref could not inspect refs/heads/$branch (see $LOG)"
+    rc=0; git -C "$tree" show-ref --verify --quiet "refs/heads/$branch" 2>>"$LOG" || rc=$?
+    [ "$rc" -le 1 ] || return 1
+    if [ "$rc" = 0 ]; then
+      keep="refs/kipi/next-part/$issue/$(date -u +%Y%m%dT%H%M%SZ)-branch"
+      PART_WHY="git update-ref could not keep refs/heads/$branch on $keep (see $LOG)"; git -C "$tree" update-ref "$keep" "refs/heads/$branch" >>"$LOG" 2>&1 || return 1
     fi
-    if ! old="$(git -C "$tree" rev-parse --verify -q FETCH_HEAD 2>>"$LOG")"; then
-      PART_WHY="git rev-parse could not resolve FETCH_HEAD for origin/$branch (see $LOG)"; return 1
-    fi
-  elif [ "$rc" != "2" ]; then
-    PART_WHY="git ls-remote failed for $branch (rc $rc; see $LOG)"; return 1
   fi
-  if ! out="$(git -C "$tree" rev-list --max-count=1 "$landed" "^origin/$DEFAULT_BRANCH" 2>>"$LOG")"; then
-    PART_WHY="git rev-list could not compare $landed with origin/$DEFAULT_BRANCH (see $LOG)"; return 1
+  PART_WHY="git ls-remote failed for $branch (see $LOG)"
+  rc=0; git -C "$tree" ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>>"$LOG" || rc=$?
+  [ "$rc" = 0 ] || [ "$rc" = 2 ] || return 1
+  if [ "$rc" = 0 ]; then
+    PART_WHY="could not fetch origin/$branch (see $LOG)"; git -C "$tree" fetch -q origin "$branch" 2>>"$LOG" || return 1
+    PART_WHY="git rev-parse could not resolve FETCH_HEAD for origin/$branch (see $LOG)"; old="$(git -C "$tree" rev-parse --verify -q FETCH_HEAD 2>>"$LOG")" || return 1
   fi
-  if [ -n "$out" ]; then
-    PART_WHY="this checkout's origin/$DEFAULT_BRANCH does not hold the merge $landed yet (see $LOG)"; return 1
-  fi
-  if ! out="$(git -C "$tree" rev-list --max-count=1 "$landed" ^HEAD 2>>"$LOG")"; then
-    PART_WHY="git rev-list could not compare $landed with HEAD (see $LOG)"; return 1
-  fi
+  PART_WHY="git rev-list could not compare $landed with origin/$DEFAULT_BRANCH (see $LOG)"; out="$(git -C "$tree" rev-list --max-count=1 "$landed" "^origin/$DEFAULT_BRANCH" 2>>"$LOG")" || return 1
+  if [ -n "$out" ]; then PART_WHY="this checkout's origin/$DEFAULT_BRANCH does not hold the merge $landed yet (see $LOG)"; return 1; fi
+  PART_WHY="git rev-list could not compare $landed with HEAD (see $LOG)"; out="$(git -C "$tree" rev-list --max-count=1 "$landed" ^HEAD 2>>"$LOG")" || return 1
   if [ -z "$out" ]; then
     head_landed=1
-    if [ -z "$old" ]; then return 0; fi
-    if ! out="$(git -C "$tree" rev-list --max-count=1 "$old" ^HEAD 2>>"$LOG")"; then
-      PART_WHY="git rev-list could not compare origin/$branch with HEAD (see $LOG)"; return 1
+    if [ "$complete" = 1 ]; then
+      [ -n "$old" ] || return 0
+      PART_WHY="git rev-list could not compare origin/$branch with HEAD (see $LOG)"; out="$(git -C "$tree" rev-list --max-count=1 "$old" ^HEAD 2>>"$LOG")" || return 1
+      [ -n "$out" ] || return 0
     fi
-    if [ -z "$out" ]; then return 0; fi
   fi
   if [ -n "$old" ]; then
-    if ! out="$(git -C "$tree" rev-list --max-count=1 "$landed" ^"$old" 2>>"$LOG")"; then
-      PART_WHY="git rev-list could not compare $landed with origin/$branch (see $LOG)"; return 1
-    fi
-    if [ -z "$out" ]; then target="$old"; fi
+    PART_WHY="git rev-list could not compare $landed with origin/$branch (see $LOG)"; out="$(git -C "$tree" rev-list --max-count=1 "$landed" ^"$old" 2>>"$LOG")" || return 1
+    [ -n "$out" ] || target="$old"
   fi
   if [ -z "$target" ]; then
-    base="origin/$DEFAULT_BRANCH"
-    if [ "$head_landed" = "1" ]; then base=HEAD; fi
-    target="$base"
+    base="origin/$DEFAULT_BRANCH"; [ "$head_landed" = 0 ] || base=HEAD; target="$base"
     if [ -n "$old" ]; then
-      if ! out="$(git -C "$tree" rev-list --max-count=1 "$old" ^"$base" 2>>"$LOG")"; then
-        PART_WHY="git rev-list could not compare origin/$branch with $base (see $LOG)"; return 1
-      fi
+      PART_WHY="git rev-list could not compare origin/$branch with $base (see $LOG)"; out="$(git -C "$tree" rev-list --max-count=1 "$old" ^"$base" 2>>"$LOG")" || return 1
       if [ -n "$out" ]; then
-        if ! target="$(git -C "$tree" commit-tree "$base^{tree}" -p "$base" -p "$old" \
-             -m "Start the next part from $DEFAULT_BRANCH ($issue)" 2>>"$LOG")"; then
-          PART_WHY="could not join origin/$branch with $base using commit-tree (see $LOG)"; return 1
-        fi
+        PART_WHY="could not join origin/$branch with $base using commit-tree (see $LOG)"; target="$(git -C "$tree" commit-tree "$base^{tree}" -p "$base" -p "$old" -m "Start the next part from $DEFAULT_BRANCH ($issue)" 2>>"$LOG")" || return 1
       fi
     fi
   fi
-  if ! dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>>"$LOG")" \
-     || [ -n "$dirty" ]; then
-    PART_WHY="uncommitted work, or git status failed, in $tree; worktree-reaper.py is the one that saves and removes the tree"
-    return 1
-  fi
-  if ! python3 "$SCRIPT_DIR/worktree-reaper.py" --salvage-only "$tree" >>"$LOG" 2>&1; then
-    PART_WHY="worktree-reaper.py --salvage-only failed (see $LOG)"
-    return 1
-  fi
-  if ! git -C "$tree" checkout -q -B "$branch" "$target" 2>>"$LOG"; then
-    PART_WHY="could not check out $branch from $target (see $LOG)"; return 1
-  fi
-  return 0
+  PART_WHY="worktree-reaper.py --salvage-only failed (see $LOG)"; python3 "$SCRIPT_DIR/worktree-reaper.py" --salvage-only "$tree" >>"$LOG" 2>&1 || return 1
+  PART_WHY="could not check out $branch from $target (see $LOG)"; git -C "$tree" checkout -q -B "$branch" "$target" 2>>"$LOG" || return 1
 }
-
 # --- BACK TO BACKLOG ON A NON-SUCCESS EXIT (ASK-3825, RULE-2026-11-06-B) -----
 # A ticket that went In Progress (Linear moves it there when the branch or PR
 # appears) stayed there after its run failed, capped or parked, and every drain
@@ -4581,6 +4576,9 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
     say "skip $ISSUE: the next part cannot start: $PART_WHY"
     ( cd "$TREE" && python3 "$CLAIM" release "$ISSUE" --agent "$AGENT" \
         --session "$SESSION" ) >/dev/null 2>&1 || true
+    # converge.sh charges the ticket for a stop without this flag.
+    python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+    mkdir -p "$STATE_DIR/next-part-why" && printf '%s' "the next part cannot start: $PART_WHY" > "$STATE_DIR/next-part-why/$ISSUE" || true
     requeue_issue "$ISSUE" park "the next part cannot start: $PART_WHY"
     continue
   fi
