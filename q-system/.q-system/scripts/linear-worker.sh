@@ -1209,13 +1209,13 @@ from datetime import datetime, timezone
 here = pathlib.Path(os.environ["SCRIPT_DIR"])
 spec = importlib.util.spec_from_file_location("ls", here / "linear-sync.py")
 ls = importlib.util.module_from_spec(spec); spec.loader.exec_module(ls)
-gate = ls._exec_ticket_gate()
+sys.path.insert(0, str(here)); import exec_ticket_gate as gate
 only = (sys.argv[1] or "").strip()
 state_dir = sys.argv[2] if len(sys.argv) > 2 else ""
 now = datetime.now(timezone.utc)
 
 
-# ASK-4617: keep a landed part inside step 0's 4000-character cut.
+# ASK-4617: keep a landed part inside the 4000 characters step 0 reads.
 def step0_text(issue):
     description = issue.get("description") or ""
     landed = [label for done, label in gate.ticket_parts(description) if done]
