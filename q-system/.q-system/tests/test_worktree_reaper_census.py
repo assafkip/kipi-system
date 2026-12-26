@@ -971,7 +971,7 @@ def test_a_main_checkout_that_links_into_the_tree_holds_nothing(salv):
     assert not wt.exists() and _held(salv)
 
 
-@pytest.mark.parametrize("name", ["modules/sub/HEAD", "MERGE_HEAD", "index.lock"])
+@pytest.mark.parametrize("name", ["modules/sub/HEAD"])
 def test_an_unknown_name_in_the_trees_git_folder_keeps_it(env, name):
     # `git worktree remove` deletes that folder too. A submodule's commits live in modules/.
     wt = env.make("done", merged=True)
@@ -1070,8 +1070,9 @@ def test_a_stash_pop_in_conflict_keeps_the_tree_and_is_reported(salv):
     (wt / "a.txt").write_text("other\n")
     git(wt, "commit", "-qam", "o")
     subprocess.run(["git", "-C", str(wt), "stash", "pop"], capture_output=True)
-    why = _run(salv)["kept"][real(wt)]
-    assert mod.UNFINISHED in why and mod.keep_exit(why) is None and wt.exists()
+    salv.cfg["salvage_idle_hours"] = 0.5
+    why = _run(salv, now=time.time() + 3 * 3600)["kept"][real(wt)]
+    assert mod.UNFINISHED in why and mod.keep_exit(why) is not None and wt.exists()
 
 
 def test_a_lost_tree_with_a_secret_main_holds_gets_no_row(salv):

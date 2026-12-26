@@ -108,6 +108,7 @@ def env(tmp_path, monkeypatch, base_repos):
     monkeypatch.setitem(mod.DEFAULTS, "kept_report", str(tmp_path / "kept-default.txt"))
     monkeypatch.setitem(mod.DEFAULTS, "orphan_manifest", str(tmp_path / "orphans.jsonl"))
     monkeypatch.setitem(mod.DEFAULTS, "last_run_stamp", str(tmp_path / "last-run"))
+    mod._NAMED.clear()     # pytest gives a passed test's folder name to the next one
     # One home for repos and lost folders, all under tmp; no live plist is read.
     cfg = {"repo_homes": [str(tmp_path)], "lost_homes": [str(tmp_path)], "pinned": [],
            "launch_agents": str(tmp_path / "LaunchAgents"), "min_idle_hours": 6, "alarm_below_gb": 0,
@@ -280,7 +281,7 @@ def test_locked_tree_is_kept(env):
     wt = env.make("done", merged=True)
     git(env.primary, "worktree", "lock", str(wt))
     out = mod.run(env.cfg, apply=True, now=LATER)
-    assert out["kept"][os.path.realpath(wt)] == "locked"
+    assert "locked by git worktree lock" in out["kept"][os.path.realpath(wt)]
 
 
 def test_a_process_working_inside_keeps_the_tree(env):
@@ -826,7 +827,7 @@ def test_a_keep_that_is_not_dirty_or_unpushed_is_never_salvaged(salv):
     wt = salv.make("live")
     git(salv.primary, "worktree", "lock", str(wt))
     out = mod.run(salv.cfg, apply=True, now=LATER)
-    assert out["kept"][os.path.realpath(wt)] == "locked"
+    assert "locked by git worktree lock" in out["kept"][os.path.realpath(wt)]
 
 
 def test_excluded_tree_is_kept(salv):
@@ -1499,7 +1500,7 @@ def test_open_pr_tree_with_a_lock_is_kept(env):
     wt, _ = _open_pr_tree(env, "ask-7602c")
     git(env.primary, "worktree", "lock", str(wt))
     out = mod.run(env.cfg, apply=True, now=LATER)
-    assert out["kept"][os.path.realpath(wt)] == "locked" and wt.exists()
+    assert "locked by git worktree lock" in out["kept"][os.path.realpath(wt)] and wt.exists()
 
 
 def test_open_pr_tree_with_a_process_in_it_is_kept(env):
@@ -1807,7 +1808,8 @@ def test_already_on_main_without_a_lane_mark_is_removed_after_one_hour(env, monk
     assert out["removed"] == [os.path.realpath(wt)] and not wt.exists()
 
 
-def test_already_on_main_with_a_lane_mark_and_a_closed_ticket_is_removed(env, monkeypatch):
+def test_already_on_main_with_a_lane_mark_and_a_closed_ticket_is_kept(env, monkeypatch):
+    # Removed until 2026-12-26. Lanes work on closed tickets, and the wait is 30 minutes now.
     env.cfg.update(min_idle_hours=1, salvage_idle_hours=2, short_wait_below_gb=8,
                    ticket_team="ASK")
     monkeypatch.setattr(mod, "free_gb", lambda *_: 100.0)
@@ -1818,7 +1820,7 @@ def test_already_on_main_with_a_lane_mark_and_a_closed_ticket_is_removed(env, mo
     _tickets(monkeypatch, {7613: True})
     now = time.time()
     out = mod.run(env.cfg, apply=True, now=now + 3 * 3600)
-    assert out["removed"] == [os.path.realpath(wt)] and not wt.exists()
+    assert "lane marker:" in out["kept"][os.path.realpath(wt)] and wt.exists()
 
 
 def test_closed_pr_keeps_todays_wait_even_under_short_wait_below_gb(env, monkeypatch):
@@ -1929,8 +1931,8 @@ BOUNDED = [
     f"PR #9 merged; {mod.CHANGED}",
     f"{mod.DIRTY}; work touched 1.0h ago, salvage waits 2h",
     f"{mod.DIRTY}; a PR for it is open", f"{mod.DIRTY}; locked or in use",
-    "review lock could not be taken (mutex busy)", "locked",
-    f"{mod.DIRTY}; locked by git worktree lock",
+    "review lock could not be taken (mutex busy)",
+    f"{mod.DIRTY}; locked by git worktree lock", f"{mod.NOT_LISTED}; {mod.BUILDER_BOX}",
     f"{mod.ORPHAN}: its git dir /x is gone; archived to /s/o.tgz; {mod.JANITOR_EXIT}",
     "the tree changed during salvage (saved on refs/kipi-salvage/x)", mod.GONE,
     f"{mod.DIRTY}; salvage check failed (boom)",
@@ -1944,7 +1946,7 @@ UNBOUNDED = [
     "its worker tree claim is not valid JSON",
     "worker tree claim could not be read (RuntimeError)",
     "not salvaged: bundle not verified (x)", "remove failed: git refused",
-    f"PR #9 merged; {mod.INNER_REPO}: a/.git", f"PR #9 merged; {mod.UNFINISHED}: rebase-merge",
+    f"PR #9 merged; {mod.INNER_REPO}: a/.git", f"PR #9 merged; {mod.UNFINISHED}: modules",
     f"{mod.MOVED} (orphaned: its git dir /x is gone)",
     "PR #9 merged; .env is a secret file no remote holds; it is never archived",
 ]
