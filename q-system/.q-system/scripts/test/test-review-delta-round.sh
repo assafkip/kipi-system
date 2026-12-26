@@ -214,7 +214,7 @@ ok "round 2 receipt records head $SHA2 and review_base $SHA1"
 C2="$SEEN/call-2.comments.txt"
 [ -f "$C2" ] || fail "round 2 did not capture comments.txt"
 grep -qF 'PLACE_PATTERN' "$C2" || fail "round 2 comments lost the author's search pattern"
-grep -qF 'a.py:3: x = 1 -> not the same: other unit' "$C2" && grep -qF 'b.py:7: no longer found -> fixed' "$C2" || fail "round 2 comments lost the author's place answer"
+grep -qF 'a.py:3: x = 1 -> not the same: other unit' "$C2" && grep -qF 'b.py:7: the named place -> fixed' "$C2" || fail "round 2 comments lost the author's place answer"
 [ "$(grep -c -- '--- The author' "$C2")" = "1" ] || fail "round 2 comments must carry the author header once"
 grep -qE 'NO_PLACES_ROW_MARKER|OTHER_TICKET' "$C2" && fail "a row without places, or another ticket's, is in the author's list"
 grep -qF "author's list: 1 finding(s) with a search" "$WORK/r2.out" && grep -qF "author list note: 1 finding(s) of ASK-1 carry no search" "$WORK/r2.out" \

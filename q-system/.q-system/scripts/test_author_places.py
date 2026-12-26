@@ -68,7 +68,7 @@ def test_the_file_the_writer_wrote_is_found_in_every_layout(repo, layout):
     _put(repo, _row(), folder=folder)
     out = _run(repo)
     for line in ("  - major FOUND", "    searched: SEARCHED", "    a.py:3: x = 1 -> not the same: other unit",
-                 "    b.py:7: no longer found -> fixed"):
+                 "    b.py:7: the named place -> fixed"):
         assert line + "\n" in out
 
 
@@ -96,6 +96,23 @@ def test_what_a_file_does_not_give_is_said(repo, row, said):
     _put(repo, row)
     out = _run(repo)
     assert "NOTE: " in out and said in out
+
+
+def test_what_the_real_writer_stored_is_never_called_gone(repo):
+    """It stores no text for the place the review named, still found or not, and for a blank line."""
+    (repo / "a.py").write_text("x = 1\n\n")
+    _git(repo, "add", "a.py")
+    _git(repo, "commit", "-q", "-m", "a")
+    said = "not the same: another unit"
+    for args, given in ((["add", "ASK-1", "--source", "codex-review"],
+                         [{"severity": "major", "body": "WRITTEN", "affected_path": "a.py:1"}]),
+                        (["set-disposition", "ASK-1", "finding-1", "accepted", "--search", "x = 1|^$",
+                          "--rationale", "guarded at the caller", "--place", f"a.py:1={said}",
+                          "--place", f"a.py:2={said}"], "")):
+        subprocess.run([sys.executable, str(WRITER), *args], input=json.dumps(given), text=True, check=True,
+                       capture_output=True, cwd=repo, env=dict(os.environ, CLAUDE_PROJECT_DIR=str(repo)))
+    assert (f"    a.py:1: the named place -> fixed: guarded at the caller\n    a.py:1: x = 1 -> {said}\n"
+            f"    a.py:2: a blank line -> {said}\n") in _run(repo)
 
 
 def test_an_unreadable_file_config_or_ticket_is_said(repo):

@@ -55,9 +55,11 @@ def config_note(writer, root: Path) -> list[str]:
 
 def entry(row: dict) -> list[str]:
     places = row["places"]
+    # same_fault.py stores text "" and sha "" for the place the review named, still there or not (ASK-4617).
+    empty = {True: "a blank line", False: "the named place"}
     return [f"  - {flat(row['severity'])} {flat(row['body'], 160)}",
             f"    searched: {flat(places['search'])}",
-            *(f"    {flat(a['path'])}: {flat(a['text'] or 'no longer found')} -> {flat(a['answer'])}"
+            *(f"    {flat(a['path'])}: {flat(a['text'] or empty[bool(a.get('sha'))])} -> {flat(a['answer'])}"
               for a in places["answers"])]
 
 
