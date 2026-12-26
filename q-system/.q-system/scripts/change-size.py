@@ -717,11 +717,8 @@ def pr_door(root: Path, base: str, meta, now_rule=pr_rule_start, head: str = "HE
         return result("worker", "the fleet worker has no step that cuts a PR yet")
     body = meta.get("body")
     body = body.replace("\r\n", "\n").replace("\r", "\n") if isinstance(body, str) else ""
-    try:
-        commits = _git(Path(root), "log", "--format=%B", f"{base}..{head}")
-    except (RuntimeError, OSError):
-        commits = ""  # a commit message we cannot read is no written reason
-    match = re.search(r"^Size-exception:[ \t]*(?!<)(\S.{29,})$", body + "\n" + commits, re.M)
+    body += "\n" + _git(Path(root), "log", "--format=%B", f"{base}..{head}")   # at a push there is no PR text yet
+    match = re.search(r"^Size-exception:[ \t]*(?!<)(\S.{29,})$", body, re.M)
     if match:
         return result("exception", " ".join(match.group(1).split())[:300])
     return result("too-big", f"{lines} changed lines, the limit is {size['limit']} (tests count)")
