@@ -1212,11 +1212,11 @@ SUBJECT_SHAPES = (
     ("converge-no-verdict", "q-system/.q-system/scripts/converge.sh",
      "converge $ISSUE: review produced no verdict on round",
      re.compile(rf"^converge {_SUBJECT_ISSUE}: review produced no verdict on round \d+")),
-    # A cap or reopen refusal (ASK-3829), by the two reasons pr-review-agent.sh writes. A
+    # A cap, reopen or size refusal (ASK-3829), by the reasons pr-review-agent.sh writes. A
     # bare "refused: " also matches the attempts-ledger fault, which outlives the issue.
     ("converge-review-refused", "q-system/.q-system/scripts/converge.sh",
      "converge $ISSUE: $REFUSAL_LINE",
-     re.compile(rf"^converge {_SUBJECT_ISSUE}: refused: (?:reopen of #\d+|review cap reached \(\d+\))")),
+     re.compile(rf"^converge {_SUBJECT_ISSUE}: refused: (?:reopen of #\d+|review cap reached \(\d+\)|too big: \d+ )")),
     ("converge-stalled", "q-system/.q-system/scripts/converge.sh",
      "converge $ISSUE: stalled at '$VERDICT', no code change",
      re.compile(rf"^converge {_SUBJECT_ISSUE}: stalled at '[^']*', no code change")),

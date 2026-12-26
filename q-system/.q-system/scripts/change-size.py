@@ -89,6 +89,7 @@ import capability_manifest  # noqa: E402
 S_MAX_LINES = 20
 M_MAX_LINES = 150
 PR_MAX_LINES = 300      # the one PR limit (founder 2026-12-25, ASK-4617). Tests count.
+REASON_MIN = 30         # a Size-exception reason shorter than this is not a reason.
 CAPABILITY_DIR = "q-system/.q-system/capability/"
 EXPECTED_TESTS_DIR = CAPABILITY_DIR + "expected_tests/"
 
@@ -675,13 +676,22 @@ def pr_size(root: Path, base: str, head: str = "HEAD") -> dict:
     return {"lines": sum(n for _, n in files), "limit": PR_MAX_LINES, "files": files}
 
 
-def pr_rule_start() -> int | None:
-    # A PR opened before the rule merged is let through. Git keeps that time, so
-    # there is no second timestamp to maintain.
-    here = Path(__file__).resolve()
+def pr_rule_start(script=None) -> int | None:
+    # A PR opened before the rule reached main is let through. Git keeps that
+    # time. First-parent: on a real merge the branch commit is not on main's
+    # own line, and the merge commit is when the constant arrived.
+    here = Path(__file__ if script is None else script).resolve()
+    refs = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main",
+            "refs/remotes/origin/master")
     try:
-        out = _git(here.parent, "log", "-SPR_MAX_LINES = ", "--reverse",
-                   "--format=%ct", "--", here.name).split()
+        if _git(here.parent, "rev-parse", "--is-shallow-repository").strip() == "true":
+            return None
+        have = set(_git(here.parent, "for-each-ref", "--format=%(refname)", *refs).split())
+        ref = next((r for r in refs if r in have), None)
+        if ref is None:
+            return None
+        out = _git(here.parent, "log", "--first-parent", "-SPR_MAX_LINES = ",
+                   "--reverse", "--format=%ct", ref, "--", here.name).split()
         return int(out[0]) if out else None
     except (RuntimeError, OSError, ValueError, IndexError):
         return None
@@ -717,10 +727,14 @@ def pr_door(root: Path, base: str, meta, now_rule=pr_rule_start) -> dict:
         return result("worker", "the fleet worker has no step that cuts a PR yet")
     body = meta.get("body")
     body = body.replace("\r\n", "\n").replace("\r", "\n") if isinstance(body, str) else ""
-    match = re.search(r"^Size-exception:[ \t]*(?!<)(\S.{29,})$", body, re.M)
+    match = re.search(rf"^Size-exception:[ \t]*(?!<)(\S.{{{REASON_MIN - 1},}})$", body, re.M)
     if match:
         return result("exception", " ".join(match.group(1).split())[:300])
-    return result("too-big", f"{lines} changed lines, the limit is {size['limit']} (tests count)")
+    why = f"{lines} changed lines, the limit is {size['limit']} (tests count)"
+    if re.search(r"^[^\w\n]*size[- ]exception\b", body, re.M | re.I):
+        why += ("; its Size-exception line does not count: it has to start the line as "
+                f"`Size-exception: `, with a reason of {REASON_MIN} characters or more")
+    return result("too-big", why)
 
 def read_changed(root: Path, base: str, head: str) -> tuple[list[tuple[str, int]], str]:
     """Three-dot: what the branch changed since it left base, which is what a PR

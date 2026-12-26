@@ -2371,24 +2371,30 @@ size_comment_once() {  # size_comment_once <body>
 }
 size_door() {
   [ "$REPLAY" = "1" ] && return 0
-  case "$_light_why" in "LIGHT:sync carry"*|"a carry, but "*) return 0 ;; esac
   [ "$PRIOR_ROUNDS" -gt 0 ] && return 0
   local f
   for f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR") \
            $(review_md_glob "$VERDICT_DIR" "$REVIEW_SLUG" "$PR"); do
     [ ! -f "$f" ] || return 0
   done
-  local bn base out answer lines why files
-  bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
-  base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${bn:-main}^{commit}" 2>/dev/null || true)"
+  local meta base out answer lines why files why_sum
+  meta="$(carry_meta)"
+  if [ -z "$meta" ]; then
+    echo "  WARN: size door: GitHub did not name this PR's branch; the review goes on"
+    return 0
+  fi
+  is_carry "$meta" && return 0
+  base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${meta##* }^{commit}" 2>/dev/null || true)"
   gh pr view "$PR" $KIPI_GH_REPO_ARGS --json createdAt,body,headRefName > "$PR_CONTEXT_DIR/size.json" 2>/dev/null || true
   out="$(python3 "$SCRIPT_DIR/change-size.py" --base "$base" --repo-root "$REVIEW_ROOT" \
       --pr-door "$PR_CONTEXT_DIR/size.json" --ledger "$VERDICT_DIR/size-door.jsonl" \
       --pr "$REVIEW_SLUG#$PR" --head "${HEAD_SHA:-}" || true)"
   [ -n "$out" ] || out=$'unknown\t0\tchange-size.py gave no answer\t-'
   IFS=$'\t' read -r answer lines why files <<<"$out"
-  # The answer is in the name: an exception written at a refused head still gets its own comment.
-  SIZE_MARK="$ENGINE_DIR/.size-door-${REVIEW_SLUG//\//_}-pr-$PR-$answer-${HEAD_SHA:0:12}"
+  # The answer, head and reason checksum are in the name: a new reason at the same head
+  # gets its own comment, and the same call twice does not.
+  why_sum="$(printf '%s' "$why" | cksum | cut -d' ' -f1)"
+  SIZE_MARK="$ENGINE_DIR/.size-door-${REVIEW_SLUG//\//_}-pr-$PR-$answer-${HEAD_SHA:0:12}-$why_sum"
   case "$answer" in
     fits|old) ;;
     worker)
@@ -2407,7 +2413,7 @@ size_door() {
 
 The agent that opened this PR cuts it now. For each part: a new branch from main, \`git checkout ${HEAD_SHA:-} -- <the files of that part>\`, its tests in the same part, its own PR under the limit, and each part works when it lands alone. Close this PR when the first part is open.
 
-Not counted: .prd-os records, lock, generated and vendored files, deleted or moved files. A change that truly cannot be cut: add a line \`Size-exception: <why it cannot be cut>\` to this PR's text and run \`kipi review $PR\` again. Every exception is counted."
+Not counted: .prd-os records, lock, generated and vendored files, deleted or moved files. A change that truly cannot be cut: add a line \`Size-exception: <why it cannot be cut>\` to this PR's text and run \`kipi review $PR\` again. The reason needs 30 characters or more. Every exception is counted."
       command rm -rf -- "$PR_CONTEXT_DIR"
       exit "$REVIEW_REFUSED" ;;
     *) echo "  WARN: size door: $why; the review goes on" ;;

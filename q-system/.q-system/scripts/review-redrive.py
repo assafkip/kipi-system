@@ -674,7 +674,7 @@ def candidates(repo_dir, records_dir):
         if refusal:
             sys.stderr.write("%s\n" % refusal)
             sys.stderr.write("review-redrive: PR #%s %s -- not offered; "
-                             "cap-ladder.py is the next actor.\n" % (pr, refusal))
+                             "the next step is in the refusal record.\n" % (pr, refusal))
             continue
         record = read_record(records_dir, pr, slug)
         if not slots:
