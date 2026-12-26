@@ -2371,24 +2371,30 @@ size_comment_once() {  # size_comment_once <body>
 }
 size_door() {
   [ "$REPLAY" = "1" ] && return 0
-  case "$_light_why" in "LIGHT:sync carry"*|"a carry, but "*) return 0 ;; esac
   [ "$PRIOR_ROUNDS" -gt 0 ] && return 0
   local f
   for f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR") \
            $(review_md_glob "$VERDICT_DIR" "$REVIEW_SLUG" "$PR"); do
     [ ! -f "$f" ] || return 0
   done
-  local bn base out answer lines why files
-  bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
-  base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${bn:-main}^{commit}" 2>/dev/null || true)"
+  local meta base out answer lines why files why_sum
+  meta="$(carry_meta)"
+  if [ -z "$meta" ]; then
+    echo "  WARN: size door: GitHub did not name this PR's branch; the review goes on"
+    return 0
+  fi
+  is_carry "$meta" && return 0
+  base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${meta##* }^{commit}" 2>/dev/null || true)"
   gh pr view "$PR" $KIPI_GH_REPO_ARGS --json createdAt,body,headRefName > "$PR_CONTEXT_DIR/size.json" 2>/dev/null || true
   out="$(python3 "$SCRIPT_DIR/change-size.py" --base "$base" --repo-root "$REVIEW_ROOT" \
       --pr-door "$PR_CONTEXT_DIR/size.json" --ledger "$VERDICT_DIR/size-door.jsonl" \
       --pr "$REVIEW_SLUG#$PR" --head "${HEAD_SHA:-}" || true)"
   [ -n "$out" ] || out=$'unknown\t0\tchange-size.py gave no answer\t-'
   IFS=$'\t' read -r answer lines why files <<<"$out"
-  # The answer is in the name: an exception written at a refused head still gets its own comment.
-  SIZE_MARK="$ENGINE_DIR/.size-door-${REVIEW_SLUG//\//_}-pr-$PR-$answer-${HEAD_SHA:0:12}"
+  # The answer, head and reason checksum are in the name: a new reason at the same head
+  # gets its own comment, and the same call twice does not.
+  why_sum="$(printf '%s' "$why" | cksum | cut -d' ' -f1)"
+  SIZE_MARK="$ENGINE_DIR/.size-door-${REVIEW_SLUG//\//_}-pr-$PR-$answer-${HEAD_SHA:0:12}-$why_sum"
   case "$answer" in
     fits|old) ;;
     worker)
@@ -2407,7 +2413,7 @@ size_door() {
 
 The agent that opened this PR cuts it now. For each part: a new branch from main, \`git checkout ${HEAD_SHA:-} -- <the files of that part>\`, its tests in the same part, its own PR under the limit, and each part works when it lands alone. Close this PR when the first part is open.
 
-Not counted: .prd-os records, lock, generated and vendored files, deleted or moved files. A change that truly cannot be cut: add a line \`Size-exception: <why it cannot be cut>\` to this PR's text and run \`kipi review $PR\` again. Every exception is counted."
+Not counted: .prd-os records, lock, generated and vendored files, deleted or moved files. A change that truly cannot be cut: add a line \`Size-exception: <why it cannot be cut>\` to this PR's text and run \`kipi review $PR\` again. The reason needs 30 characters or more. Every exception is counted."
       command rm -rf -- "$PR_CONTEXT_DIR"
       exit "$REVIEW_REFUSED" ;;
     *) echo "  WARN: size door: $why; the review goes on" ;;
@@ -2502,6 +2508,16 @@ $(findings_block "$_f")
     done
     [ -z "$_EARLIER" ] || printf '\n\n--- Earlier rounds of this review, from the review files on this machine. The repository is public, so they are not in the PR comments above. ---\n%s' \
       "$_EARLIER" >> "$PR_CONTEXT_DIR/comments.txt"
+  fi
+  # ASK-4617: a later round that reads the whole change again finds the same fault one function
+  # further, so it gets the author's own list of places. A list that is missing is said, here and
+  # in this log: in silence it looks like an author with nothing to say. The review goes on.
+  if [ "$REPLAY" != "1" ]; then
+    _AUTHOR_LIST="$(python3 "$SCRIPT_DIR/author-places.py" "$ISSUE" "$REVIEW_ROOT" "$REVIEW_REPO" "$HEAD_SHA" \
+      2>>"$PR_CONTEXT_DIR/err")" || _AUTHOR_LIST="NOTE: author-places.py failed, so the author's list was not looked up."
+    printf '\n%s\n' "$_AUTHOR_LIST" >> "$PR_CONTEXT_DIR/comments.txt"
+    echo "  author's list: $(printf '%s\n' "$_AUTHOR_LIST" | grep -c '^    searched: ') finding(s) with a search"
+    printf '%s\n' "$_AUTHOR_LIST" | sed -n 's/^NOTE: /  author list note: /p'
   fi
 fi
 
@@ -2599,7 +2615,8 @@ Two jobs, in this order, then the verdict:
 
 1. Earlier findings. comments.txt lists them. For each earlier blocker or major,
    say FIXED or STILL LIVE, settled by one check: the fix site at the head, or the
-   one test that covers it. One line each for earlier minors.
+   one test that covers it. One line each for earlier minors. When a finding or the
+   author's list names several places, check each of those places.
 2. New problems in the delta. Read every hunk of pr.diff. For each function the
    delta changes, grep once for its callers and read the ones whose behaviour the
    change alters. Code outside the delta is in scope only when a delta line
@@ -2728,6 +2745,11 @@ packages it lacks, say so in one line and review by reading.
 
 For each finding: severity, a one-sentence claim, the exact file:line, the
 reproducer command and its real output.
+
+Before you write a finding, look for the same fault in the rest of the code the PR
+touches or calls: one git grep -n -P for its shape. One fault is one finding, however
+many places it has. End its claim with \"Same fault at: path:line, path:line\", or
+with \"One place, searched: <pattern>\". Never put a | into the claim.
 
 Then:
 - **What is sound**: the attacks you tried that the code survived.
