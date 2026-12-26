@@ -1,18 +1,31 @@
 ---
 id: ASK-4617-size-door
 title: One PR size counter, and the last door before the first review
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
   - q-system/.q-system/scripts/change-size.py
   - q-system/.q-system/scripts/pr-review-agent.sh
+  - q-system/.q-system/scripts/review-risk-lib.sh
+  - q-system/.q-system/scripts/review-rounds.py
+  - q-system/.q-system/scripts/review-redrive.py
+  - q-system/.q-system/scripts/pr-owner.py
+  - q-system/.q-system/scripts/linear-alert-triage.py
+  - q-system/.q-system/scripts/lessons-daily.sh
   - q-system/.q-system/scripts/test_change_size.py
   - q-system/.q-system/scripts/test/test-pr-review-light-lane.sh
+  - q-system/.q-system/scripts/test/test-review-redrive-absent.py
+  - q-system/.q-system/scripts/test/test-pr-owner-contract.py
+  - q-system/.q-system/scripts/test/test_linear_alert_triage.py
+  - q-system/.q-system/scripts/test/test-review-reopen-refusal.sh
+  - q-system/.q-system/scripts/test/test-review-round-cap.sh
 disallowed_files: []
 required_checks:
-  - python3 -m pytest -q q-system/.q-system/scripts/test_change_size.py -k "pr_size or pr_door"
+  - python3 -m pytest -q q-system/.q-system/scripts/test_change_size.py -k "pr_size or pr_door or pr_rule"
   - bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh
+  - python3 q-system/.q-system/scripts/test/test-review-redrive-absent.py
+  - python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py
 required_reviews: []
 work_order: stated
 run_step: "bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh"
@@ -48,3 +61,35 @@ Live check: bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh
 
 <!-- Check each box when it ships. -->
 - [ ] One PR size counter, and the last door before the first review
+
+## Amendments
+
+### 2026-12-26T11:16:58Z
+Reason: second reader refused b8a4200b: the carry fact, the refusal's next actor and the merge time live in review-risk-lib.sh, review-rounds.py and their readers
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test_change_size.py', 'q-system/.q-system/scripts/test/test-pr-review-light-lane.sh']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/scripts/test_change_size.py -k "pr_size or pr_door"', 'bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh']
+- disallowed_files: []
+- run_step: bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review-redrive.py', 'q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/test_change_size.py', 'q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'q-system/.q-system/scripts/test/test-review-redrive-absent.py', 'q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'q-system/.q-system/scripts/test/test-review-reopen-refusal.sh', 'q-system/.q-system/scripts/test/test-review-round-cap.sh']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/scripts/test_change_size.py -k "pr_size or pr_door or pr_rule"', 'bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'python3 q-system/.q-system/scripts/test/test-review-redrive-absent.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py']
+- disallowed_files: []
+- run_step: bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh
+
+### 2026-12-26T11:25:16Z
+Reason: same fault in two more readers of a refusal: linear-alert-triage.py and lessons-daily.sh
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review-redrive.py', 'q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/test_change_size.py', 'q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'q-system/.q-system/scripts/test/test-review-redrive-absent.py', 'q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'q-system/.q-system/scripts/test/test-review-reopen-refusal.sh', 'q-system/.q-system/scripts/test/test-review-round-cap.sh']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/scripts/test_change_size.py -k "pr_size or pr_door or pr_rule"', 'bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'python3 q-system/.q-system/scripts/test/test-review-redrive-absent.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py']
+- disallowed_files: []
+- run_step: bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/review-rounds.py', 'q-system/.q-system/scripts/review-redrive.py', 'q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/linear-alert-triage.py', 'q-system/.q-system/scripts/lessons-daily.sh', 'q-system/.q-system/scripts/test_change_size.py', 'q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'q-system/.q-system/scripts/test/test-review-redrive-absent.py', 'q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'q-system/.q-system/scripts/test/test_linear_alert_triage.py', 'q-system/.q-system/scripts/test/test-review-reopen-refusal.sh', 'q-system/.q-system/scripts/test/test-review-round-cap.sh']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/scripts/test_change_size.py -k "pr_size or pr_door or pr_rule"', 'bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'python3 q-system/.q-system/scripts/test/test-review-redrive-absent.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py']
+- disallowed_files: []
+- run_step: bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh

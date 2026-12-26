@@ -1580,11 +1580,14 @@ class TestB2PrepassClosesOnlyEndedSubjects(DedupScratch):
                  "converge ASK-50: APPROVE WITH NITS after 1 round(s), PR #7 approved",
                  "converge ASK-50: review produced no verdict on round 2",
                  "converge ASK-50: stalled at 'REQUEST CHANGES', no code change in round 2",
-                 "converge ASK-50: hit 3-round cap, still REQUEST CHANGES. Parked"]
+                 "converge ASK-50: hit 3-round cap, still REQUEST CHANGES. Parked",
+                 "converge ASK-50: refused: review cap reached (3); next step: cap-ladder.py",
+                 "converge ASK-50: refused: too big: 400 changed lines, the limit is 300 "
+                 "(tests count); next step: the agent that opened PR #7"]
         b = Board([work("ASK-50", "completed", "Done")]
                   + [state_alert(f"ASK-{n}", m) for n, m in enumerate(pages, 1)])
         lane(b)
-        self.assertEqual(sorted(closes(b)), ["ASK-1", "ASK-2", "ASK-3", "ASK-4", "ASK-5"])
+        self.assertEqual(sorted(closes(b)), [f"ASK-{n}" for n in range(1, 8)])
 
     def test_every_converge_page_is_classified(self):
         src = (REPO / "q-system/.q-system/scripts/converge.sh").read_text(encoding="utf-8")
