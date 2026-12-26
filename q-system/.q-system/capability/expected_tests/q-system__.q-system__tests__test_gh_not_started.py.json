@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/tests/test_gh_not_started.py",
+ "runner": "pytest"
+}

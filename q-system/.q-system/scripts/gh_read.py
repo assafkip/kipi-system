@@ -3,6 +3,7 @@
 
     gh_read.py <gh arguments...>    same output and exit code as gh, except on a refusal
     gh_read.py --report             one line: points left and the biggest callers of the last hour
+    gh_read.py --rerun              runs again what GitHub did not start, once it starts jobs again
 
 GitHub gives one login 5,000 GraphQL points an hour. On 2026-12-23 the fleet used them up, gh
 exited 1 like it does for "no such PR", and callers wrote "no PR", "nothing ready" and "bad
@@ -18,6 +19,12 @@ GitHub kept two counters for the one login that evening and rate_limit showed th
 For the same reason nothing here holds later calls back until the reset: the next call may be
 served from the counter with room, and a refused call costs no points.
 
+A JOB GITHUB DID NOT START IS NOT A FAILED CHECK. On 2026-12-24 from 2:37 AM PT GitHub started no
+job in the private repos ("recent account payments have failed or your spending limit needs to be
+increased") and reported each one as a FAILURE after 7 seconds. Read as red, that costs a ticket an
+attempt and an approved PR a rung, and no push can mend it. So such a check is handed on as QUEUED,
+which is what it is: it has not run. Never as green, and GitHub itself still refuses the merge.
+
 ghbin/gh is this file under the name gh. A launcher that puts ghbin first on PATH gives every
 script under it the same answer and counts their calls.
 """
@@ -31,6 +38,7 @@ import time
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
@@ -41,6 +49,8 @@ REFUSED = re.compile(r"API rate limit (already )?exceeded|secondary rate limit|\
 READS = {"pr": {"view", "list", "checks", "diff", "status"}, "run": {"list", "view"},
          "issue": {"view", "list", "status"}, "repo": {"view", "list"}, "search": None}
 KEEP_HOURS = 48
+JOB_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/actions/runs/(\d+)/job/(\d+)")
+NOT_STARTED = re.compile(r"job was not started because", re.I)
 
 
 def real_gh() -> str:
@@ -147,6 +157,162 @@ def cached_api(gh: str, args: list):
     return rc, body, err
 
 
+def ask(gh: str, *args):
+    """One JSON answer, None when GitHub has no answer, SystemExit(75) when it refused the read."""
+    rc, out, err = call(gh, list(args))
+    if refused(rc, err):
+        sys.stderr.write("could not read GitHub: whether a failed job ever started\n")
+        raise SystemExit(COULD_NOT_READ)
+    if b"No commit found" in err:   # the branch is gone: an answer, and the wait on it is over
+        return {"sha": "gone"}
+    try:
+        # `gh pr checks` has an exit code for a failed check; `gh api` prints a body for a 404 too.
+        return json.loads(out) if rc == 0 or args[0] == "pr" else None
+    except ValueError:
+        return None
+
+
+def save_wait(f: Path, row: dict) -> None:
+    """Whole or not at all: a half record is one that nobody can use."""
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(f".{os.getpid()}")
+    tmp.write_text(json.dumps(row))
+    tmp.replace(f)
+
+
+def not_started(gh: str, url: str) -> str:
+    """GitHub's own words when it never started this failed job, else "". A finished job's answer
+    never changes, so it is asked once and kept."""
+    m = JOB_URL.search(url or "")
+    if not m:
+        return ""
+    repo, run, job = m.groups()
+    saved = STATE / "jobs" / job
+    if keeps(gh) and saved.exists():
+        return saved.read_text()
+    row, why = ask(gh, "api", f"repos/{repo}/actions/jobs/{job}"), ""
+    if not isinstance(row, dict):
+        return ""
+    if row.get("conclusion") == "failure" and not row.get("steps"):
+        notes = ask(gh, "api", f"repos/{repo}/check-runs/{job}/annotations") or []
+        why = next((n["message"] for n in notes if NOT_STARTED.search(n.get("message") or "")), "")
+    if keeps(gh):
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        # One record an attempt: a rerun that GitHub does not start either waits again. Which run and
+        # attempt it is stands in the name and nowhere else.
+        waits = STATE / "not-started" / f"{run}-{row.get('run_attempt')}.json"
+        if why and not waits.exists():
+            save_wait(waits, {"repo": repo, "head": row.get("head_sha"), "why": why,
+                              "branch": row.get("head_branch"), "at": row.get("completed_at")})
+        saved.write_text(why)
+    return why
+
+
+def unstart(gh: str, node) -> bool:
+    """Every failed check in this answer that never started becomes QUEUED. True when one did."""
+    if isinstance(node, list):
+        return any([unstart(gh, n) for n in node])
+    if not isinstance(node, dict):
+        return False
+    hit = any([unstart(gh, v) for v in node.values()])
+    url = node.get("detailsUrl") or node.get("link")
+    if "FAILURE" in (node.get("conclusion"), node.get("state")) or node.get("bucket") == "fail":
+        why = not_started(gh, url) if isinstance(url, str) else ""
+        if why:
+            node.update({k: v for k, v in {"conclusion": "", "status": "QUEUED", "state": "QUEUED",
+                                           "bucket": "pending"}.items() if k in node}, notStarted=why)
+            return True
+    return hit
+
+
+def settle(gh: str, args: list, out: bytes) -> bytes:
+    """The answer with GitHub's unstarted jobs called what they are. Any other answer is untouched."""
+    if b"FAILURE" not in out and b'"fail"' not in out:
+        return out
+    try:
+        d = json.loads(out)
+        if args[:2] == ["pr", "checks"] and "link" not in d[0]:
+            # The caller asked for no link, and only the link names the job.
+            at = args.index("--json") + 1
+            d = ask(gh, *args[:at], args[at] + ",link", *args[at + 1:])
+            hit = unstart(gh, d)
+            for row in d:
+                row.pop("link")
+        else:
+            hit = unstart(gh, d)
+    except (ValueError, LookupError, TypeError):
+        return out
+    return json.dumps(d).encode() + b"\n" if hit else out
+
+
+def say_once(repo: str, about: str, line: str) -> None:
+    """One line a repo and day."""
+    mark = STATE / "not-started" / f"{about}-{repo.replace('/', '_')}-{time.strftime('%Y%m%d')}"
+    if not mark.exists():
+        mark.touch()
+        print(line)
+
+
+def rerun() -> int:
+    """Run again what GitHub did not start, after it started a newer job of that owner.
+
+    A wait ends when GitHub counts a newer attempt of the run, or when the branch moved on and the
+    checks are not on the PR any more. Nothing else ends it, no number of tries, no age and no guess:
+    each of the three was once a rerun that nobody sent and nobody missed.
+    """
+    gh, evidence, waiting, rows, unread = real_gh(), {}, Counter(), [], []
+    for f in sorted((STATE / "not-started").glob("*.json")):
+        try:
+            run, attempt = map(int, f.stem.split("-"))
+            r = json.loads(f.read_text())
+            tries = r.get("tries", 0)
+            if not all(isinstance(r[k], str) and r[k] for k in ("repo", "branch", "head", "at")):
+                raise ValueError("a field is empty")
+            # Three ticks in a row, then once an hour. Every try writes the record, so its age is the pause.
+            if tries < 3 or f.stat().st_mtime < time.time() - 3600:
+                rows.append((f, {**r, "run": str(run), "attempt": attempt, "tries": tries}))
+        except (OSError, ValueError, LookupError, TypeError, AttributeError):
+            unread.append(f.name)
+    if unread:
+        say_once("", "unread", f"github: could not read {len(unread)} waiting records in {STATE}/not-started, so their "
+                 f"runs are not run again; left in place: {', '.join(unread)}")
+    for repo in sorted({r["repo"] for _, r in rows}):
+        since = min(r["at"] for _, r in rows if r["repo"] == repo)
+        runs = (ask(gh, "api", f"repos/{repo}/actions/runs?per_page=30&created=%3E{since}") or {}).get("workflow_runs") or []
+        for run in [r for r in runs if r.get("status") == "completed"][:5]:
+            jobs = (ask(gh, "api", f"repos/{repo}/actions/runs/{run['id']}/jobs") or {}).get("jobs") or []
+            if any(j.get("steps") for j in jobs):
+                owner = repo.split("/")[0]
+                evidence[owner] = max(evidence.get(owner, ""), run["created_at"])
+                break
+    for f, r in rows:
+        repo, branch = r["repo"], r["branch"]
+        if not evidence.get(repo.split("/")[0], "") > r["at"]:
+            waiting[repo] += 1
+            continue
+        attempt = (ask(gh, "api", f"repos/{repo}/actions/runs/{r['run']}") or {}).get("run_attempt")
+        head = (ask(gh, "api", f"repos/{repo}/commits/{quote(branch)}") or {}).get("sha")
+        if (attempt and attempt > r["attempt"]) or (head and head != r["head"]):
+            f.unlink()
+            continue
+        if not (attempt and head):   # no answer is not "the branch moved on"
+            waiting[repo] += 1
+            continue
+        # Counted before it is sent. Whether it worked is read from GitHub at the next tick, so a tick
+        # that dies here, or an error on a rerun that GitHub did take, changes nothing.
+        save_wait(f, {**{k: v for k, v in r.items() if k not in ("run", "attempt")}, "tries": r["tries"] + 1})
+        rc, _, err = call(gh, ["run", "rerun", r["run"], "-R", repo])
+        if rc:
+            say_once(repo, "refused", f"github: starts jobs again, but did not take the rerun of {repo} run {r['run']} on {branch}: "
+                     f"{err.decode('utf-8', 'replace').strip()[:200]}; tried again three ticks in a row, then every hour")
+        else:
+            print(f"github: starts jobs again; rerun of {repo} run {r['run']} on {branch}")
+    for repo, n in waiting.items():
+        say_once(repo, "said", f"github: did not start the jobs of {n} runs in {repo}; their checks read as not run yet, "
+                 "nothing is spent on them, and they run again when GitHub starts jobs there")
+    return 0
+
+
 def read(args: list) -> int:
     gh, resource = real_gh(), kind(args)
     if resource == "other":
@@ -173,6 +339,8 @@ def read(args: list) -> int:
             return COULD_NOT_READ
         err = b"" if rc == 0 else err
     note(gh, resource, "ok" if rc == 0 else f"rc{rc}")
+    if resource == "graphql":   # whatever the exit code: `gh pr checks` has one for a failed check
+        out = settle(gh, args, out)
     sys.stdout.buffer.write(out)
     sys.stdout.flush()
     sys.stderr.buffer.write(err)
@@ -182,8 +350,11 @@ def read(args: list) -> int:
 def report() -> int:
     since, calls, no = time.time() - 3600, Counter(), 0
     # The folder a call ran in is part of a saved answer's name, so every worktree adds its own.
-    for f in [*STATE.glob("calls-*.tsv"), *STATE.glob("etag/*")]:
+    # A wait (*.json there) has no age at which it ends: only GitHub's answer ends it, in rerun().
+    for f in [*STATE.glob("calls-*.tsv"), *(f for d in ("etag", "jobs", "not-started") for f in STATE.glob(d + "/*"))]:
         try:
+            if f.match("not-started/*.json"):
+                continue
             if f.stat().st_mtime < time.time() - KEEP_HOURS * 3600:
                 f.unlink()
         except FileNotFoundError:
@@ -203,4 +374,5 @@ def report() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(report() if sys.argv[1:] == ["--report"] else read(sys.argv[1:]))
+    own = {"--report": report, "--rerun": rerun}.get(sys.argv[1] if len(sys.argv) == 2 else "")
+    sys.exit(own() if own else read(sys.argv[1:]))

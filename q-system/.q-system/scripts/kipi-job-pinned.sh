@@ -142,6 +142,15 @@ if [ "${KIPI_JOB_READS_PRIMARY:-}" = 1 ]; then
   fi
 fi
 
+# EVERY gh UNDER A JOB GOES THROUGH gh_read.py (ASK-7444), as under a dispatcher tick, so a job GitHub
+# never started is no red check that costs an approved PR a rung. Set inside the job's own command:
+# a login shell runs the profile, and that puts Homebrew's gh first again. Not by CAP_LADDER_GH: with
+# that set, cap-ladder.py takes the gh for a test's stand-in and arms no PR (PR #1648 round 1).
+if [ -x "$TREE/q-system/.q-system/scripts/ghbin/gh" ] && [ "${2:-}" = "-lc" ] && [ $# -ge 3 ]; then
+  export KIPI_GHBIN="$TREE/q-system/.q-system/scripts/ghbin"
+  set -- "$1" "$2" 'command -v gh >/dev/null 2>&1 && PATH="$KIPI_GHBIN:$PATH"; '"$3" "${@:4}"
+fi
+
 cd "$TREE" || { say "cannot cd into $TREE"; exit 1; }
 # -e is deliberately off in this block: a failed fetch or a refused advance must
 # still run the job, on the head it has. exec does not return; if it cannot start the
