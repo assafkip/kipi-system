@@ -173,7 +173,7 @@ pre-push:
     approved-head:
       run: python3 q-system/.q-system/scripts/prepush-approved-head.py
       use_stdin: true
-      fail_text: "This PR is approved and waits for its merge. The REFUSED line above says what may still be pushed."
+      fail_text: "The REFUSED line above says why this push waits and what to do."
     # The capability gate's structure checks on each pushed branch TIP (not
     # every commit under it, the same as CI), scoped to the branch
     # (--check-only --diff-base <merge-base>). On a PR branch `validate` grades it
