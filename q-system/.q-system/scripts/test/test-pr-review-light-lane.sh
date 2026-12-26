@@ -33,7 +33,7 @@ STUB="$W/bin"; mkdir -p "$STUB"
 # The home repo carries the control code; the target is the repo under review.
 mkdir -p "$W/skel/q-system/.q-system/scripts"
 for f in pr-review-agent.sh pr-verdict-lib.sh repo-slug-lib.sh env-failure-lib.sh \
-         reviewer-token-lib.sh review-lean-lib.sh change-size.py capability_manifest.py review-tier.py skeleton_bytes.py review-risk-lib.sh; do
+         reviewer-token-lib.sh review-lean-lib.sh change-size.py capability_manifest.py review-tier.py skeleton_bytes.py review-risk-lib.sh review-rounds.py; do
   cp "$SRC/$f" "$W/skel/q-system/.q-system/scripts/" || { echo "FAIL: missing $f"; exit 1; }
 done
 cp "$ROOT/kipi-update-shipped-blobs.py" "$W/skel/"
@@ -63,6 +63,7 @@ cat > "$STUB/gh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "\$FX/gh.log"
 case "\$*" in
+  *"pr view"*"createdAt"*) [ ! -f "\$FX/pr.json" ] || cat "\$FX/pr.json" ;;
   *"pr view"*"headRefName,body"*) printf 'sana/ask-1\n\n' ;;
   *"pr view"*"isCrossRepository,baseRefName"*) printf '%s\n' "\${CARRY:-sana/ask-1 false main}" ;;
   *"pr view"*"headRefOid"*)       printf '%s\t%s\n' "\$("$REAL_GIT" -C "\$FX" rev-parse HEAD)" "the change (ASK-1)" ;;
@@ -294,6 +295,61 @@ if ! light_status "$T" >/dev/null && [ "$(cat "$T/rc")" = 9 ]; then
 else
   bad "a repo with a workflow was read as having no checks: rc $(cat "$T/rc")"
 fi
+
+# The fixture's head never moves, so the fixed three-second settle wait is dead time.
+printf '%s\n' '#!/usr/bin/env bash' '[ "${1:-}" = 3 ] || exec /bin/sleep "$@"' > "$STUB/sleep"
+chmod +x "$STUB/sleep"
+size_meta() { printf '%s\n' "$2" > "$W/$1/pr.json"; }
+size_not_refused() { local t="$1"; [ "$(cat "$t/rc")" != 14 ] && ! grep -q 'REFUSING: PR' "$t/run.out"; }
+size_case() {  # size_case <name> <label> [ledger answer] [text in run.out]
+  run "$1" "$GREEN"; T="$W/$1"; local log="$W/home-$1/.config/kipi/pr-reviews/size-door.jsonl"
+  if size_not_refused "$T" && [ -f "$T/model-ran" ] \
+     && { [ -z "${3:-}" ] || { [ "$(grep -c . "$log")" = 1 ] && grep -q "\"answer\": \"$3\"" "$log"; }; } \
+     && { [ -z "${4:-}" ] || grep -q "$4" "$T/run.out"; }; then
+    ok "$2"
+  else
+    bad "$2: $(tail -4 "$T/run.out")"
+  fi
+}
+NEW='{"createdAt":"2099-01-01T00:00:00Z","body":"","headRefName":"sana/ask-1-x"}'
+mk_target sized app/tool.py 400 >/dev/null; size_meta sized "$NEW"
+run sized "$GREEN"; T="$W/sized"
+if [ "$(cat "$T/rc")" = 14 ] && [ ! -f "$T/model-ran" ] \
+   && ls "$W"/home-sized/.config/kipi/pr-reviews/*.refused.json >/dev/null 2>&1 \
+   && [ "$(grep -c 'pr comment' "$T/gh.log")" = 1 ] && grep -q 'too big' "$T/run.out"; then
+  ok "a 400-line new PR is refused before the model"
+else
+  bad "the size door did not refuse (rc=$(cat "$T/rc")): $(tail -4 "$T/run.out")"
+fi
+run sized "$GREEN"
+if [ "$(cat "$T/rc")" = 14 ] && ! grep -q 'pr comment' "$T/gh.log"; then
+  ok "the same head is refused once, with no second comment"
+else
+  bad "the second call on one head was not quiet (rc=$(cat "$T/rc"))"
+fi
+size_meta sized '{"createdAt":"2099-01-01T00:00:00Z","body":"Size-exception: this generated migration cannot be split safely","headRefName":"sana/ask-1-x"}'
+run sized "$GREEN"
+if size_not_refused "$T" && grep -q "pr comment.*over the size limit" "$T/gh.log"; then
+  ok "a Size-exception at the same refused head is never silent"
+else
+  bad "the exception at the same head was not posted (rc=$(cat "$T/rc")): $(tail -4 "$T/run.out")"
+fi
+mk_target sizeold app/tool.py 400 >/dev/null
+size_meta sizeold '{"createdAt":"2001-01-01T00:00:00Z","body":"","headRefName":"sana/ask-1-x"}'
+size_case sizeold "a PR opened before the rule still gets its review"
+mk_target sizeexc app/tool.py 400 >/dev/null
+size_meta sizeexc '{"createdAt":"2099-01-01T00:00:00Z","body":"Size-exception: this generated migration cannot be split safely","headRefName":"sana/ask-1-x"}'
+size_case sizeexc "a written size exception is let through and recorded" exception
+mk_target sizenone app/tool.py 400 >/dev/null
+size_case sizenone "unreadable PR metadata warns and the review goes on" unknown "size door"
+mk_target sizeprior app/tool.py 400 >/dev/null
+mkdir -p "$W/home-sizeprior/.config/kipi/pr-reviews"
+printf 'earlier round\n' > "$W/home-sizeprior/.config/kipi/pr-reviews/assafkip_sizeprior__pr-1-20260101-000000.md"
+size_meta sizeprior "$NEW"
+size_case sizeprior "a PR with an earlier review round is never size-refused"
+mk_target sizeworker app/tool.py 400 >/dev/null
+size_meta sizeworker '{"createdAt":"2099-01-01T00:00:00Z","body":"","headRefName":"sana/ask-1"}'
+size_case sizeworker "the fleet worker is let through and recorded" worker
 
 echo "PASS: $PASS  FAIL: $FAILS"
 [ "$FAILS" -eq 0 ]

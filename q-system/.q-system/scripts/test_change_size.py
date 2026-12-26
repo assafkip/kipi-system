@@ -662,7 +662,7 @@ def test_gate_mutants_are_killed(label, old, new, case, tmp_path, repo):
 
 
 # ------------------------------------------- instance vs skeleton (ASK-4648)
-def _repo(tmp: Path, skeleton: bool, files: dict[str, str]) -> Path:
+def _repo(tmp: Path, skeleton: bool, files: dict[str, str], base_files=None) -> Path:
     """A real throwaway git repo: base commit on `main`, then `files` on a branch."""
     tmp.mkdir(parents=True, exist_ok=True)
 
@@ -673,6 +673,8 @@ def _repo(tmp: Path, skeleton: bool, files: dict[str, str]) -> Path:
     (tmp / "README.md").write_text("x\n")
     if skeleton:
         (tmp / "instance-registry.json").write_text("{}\n")
+    for rel, text in (base_files or {}).items():
+        (tmp / rel).write_text(text)
     git("add", "-A"); git("commit", "-qm", "base"); git("checkout", "-qb", "feat")
     for rel, text in files.items():
         f = tmp / rel
@@ -901,3 +903,69 @@ def test_speed_mutants_are_killed(label, old, new, case, tmp_path):
     mutant = load(CS_SRC.replace(old, new, 1), "cs_speed_mutant", tmp_path)
     with pytest.raises(AssertionError):
         case(mutant)
+
+
+# ------------------------------------------------------- PR size door (ASK-4617)
+
+
+def _pr_meta(created="2099-01-01T00:00:00Z", body="", head="sana/ask-1-x"):
+    return {"createdAt": created, "body": body, "headRefName": head}
+
+
+def _pr_case(cs, tmp_path, files, meta=None, base="main", skeleton=True, rule=1):
+    root = _repo(tmp_path, skeleton, files)
+    return cs.pr_door(root, base, _pr_meta() if meta is None else meta,
+                      now_rule=lambda: rule)
+
+
+@pytest.mark.parametrize("app,meta,want,lines,files", [
+    (200, None, "too-big", 350, [["app/x.py", 200], ["tests/test_x.py", 150]]),
+    (150, {}, "fits", 300, [["app/x.py", 150], ["tests/test_x.py", 150]]),
+    (151, None, "too-big", 301, [["app/x.py", 151], ["tests/test_x.py", 150]]),
+])
+def test_pr_door_limit_boundaries(cs, tmp_path, app, meta, want, lines, files):
+    v = _pr_case(cs, tmp_path, {"app/x.py": "x = 1\n" * app,
+                                "tests/test_x.py": "x = 1\n" * 150}, meta)
+    assert (v["lines"], v["files"]) == (lines, files)
+    assert v["answer"] == want
+
+
+def test_pr_size_skips_uncounted_deleted_and_moved_files(cs, tmp_path):
+    uncounted = {rel: "x\n" * 500 for rel in (
+        ".prd-os/x.json", "lesson-candidates/x.md", "q-system/lessons/x.md",
+        "package-lock.json", "vendor/v.js", "node_modules/n.js", "vendored/v.js",
+        "third_party/t.js", "a.min.js", "b.min.css", "c.map",
+        "q-system/.q-system/test-seconds.json")}
+    root = _repo(tmp_path, True, {"keep.txt": "k\n", **uncounted},
+                 {"old.txt": "o\n" * 500, "gone.txt": "g\n" * 500})
+    git(root, "mv", "old.txt", "moved.txt")
+    git(root, "rm", "-q", "gone.txt")
+    assert cs.pr_size(root, "main") == {"lines": 1, "limit": 300, "files": [["keep.txt", 1]]}
+    with (root / "moved.txt").open("a") as fh:
+        fh.write("one\ntwo\nthree\n")
+    git(root, "commit", "-qam", "edit moved")
+    v = cs.pr_size(root, "main")
+    assert v["lines"] == 4 and v["files"][0] == ["moved.txt", 3], v
+
+
+@pytest.mark.parametrize("skeleton,want", [(True, 10), (False, 0)])
+def test_pr_size_q_system_depends_on_the_registry(cs, tmp_path, skeleton, want):
+    root = _repo(tmp_path, skeleton, {"q-system/own.py": "x = 1\n" * 10})
+    assert cs.pr_size(root, "main")["lines"] == want
+
+
+@pytest.mark.parametrize("name,meta,rule,base,want,why", [
+    ("old", _pr_meta(created="2001-01-01T00:00:00Z"), 2_000_000_000, "main", "old", ""),
+    ("bad_date", _pr_meta(created="not-a-date"), 1, "main", "unknown", "createdAt"),
+    ("no_rule", _pr_meta(created="2001-01-01T00:00:00Z"), None, "main", "unknown", "rule"),
+    ("bad_base", _pr_meta(), 1, "no-such-ref", "unknown", "could not count"),
+    ("no_base", _pr_meta(), 1, "", "unknown", "could not count"),
+    ("worker", _pr_meta(head="sana/ask-1"), 1, "main", "worker", "fleet worker"),
+    ("exception", _pr_meta(body="text\r\nSize-exception: this generated migration cannot be split safely\r\n"),
+     1, "main", "exception", "this generated migration cannot be split safely"),
+    ("short", _pr_meta(body="Size-exception: too short"), 1, "main", "too-big", ""),
+    ("placeholder", _pr_meta(body="Size-exception: <why it cannot be cut>"), 1, "main", "too-big", ""),
+])
+def test_pr_door_decisions(cs, tmp_path, name, meta, rule, base, want, why):
+    v = _pr_case(cs, tmp_path / name, {"app/tool.py": "x = 1\n" * 400}, meta, base, rule=rule)
+    assert v["answer"] == want and (not why or why in v["why"])
