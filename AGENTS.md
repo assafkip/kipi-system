@@ -18,7 +18,7 @@
 - A prompt or skill alone cannot enforce behavior. Enforcement requires a hook, script, test, validator, required check, or executable code. The `prompt-only-enforcement-guard.py` PostToolUse hook blocks prompt-only enforcement claims.
 - For any task involving more than a single file edit, state the planned approach and wait for OK
 - When fixing identified issues, fix what was flagged and the same fault everywhere else, and answer each place. No other scope expansion.
-- Keep each PR under 300 changed lines, tests counted. Cut a bigger ticket into parts that each work alone before you build.
+- Keep each PR under 300 changed lines, tests counted. Cut a bigger ticket into parts that each work alone before you build. Write the parts as `- [ ] Part 1: <outcome; its files; its check>` lines under `**Parts:**` in the ticket's Definition of Ready, never under "Not doing".
 - Never read or search files outside the current project directory without stating which directory and why
 - All product/system changes use the PRD template at `q-system/marketing/templates/prd.md`
 

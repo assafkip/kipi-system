@@ -4757,7 +4757,9 @@ that will outlast the time left. Time spent waiting on background work after you
    \`gh\`-style inspection. The issue carries a Definition of Ready: Outcome, Files, Check, Blast radius, Not doing.
 2. Work ONLY what the DoR scopes. The 'Not doing' line is binding.
    Keep a new PR under 300 changed lines, tests counted. If the DoR cannot be done in that, refuse it with
-   file (a) of step 7 and name the parts, each working alone; the drafter cuts it to the first one.
+   file (a) of step 7 and name the parts in it, each working alone, one line per part in build order:
+   \`- [ ] Part 1: <outcome; its files; its check>\`. The drafter writes them into the DoR under
+   **Parts:**, never under 'Not doing'.
    A PR that is already open is finished as it is, whatever its size.
    When a review or a test names a fault, look for the same fault everywhere and answer each place.
 3. Follow this repo's discipline: reproducer first and observed RED before green, then the real command output.

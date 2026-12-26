@@ -13,7 +13,7 @@ Rule-ID: RULE-2026-12-25-SMALL-CONV
 Enforced by: q-system/.q-system/tests/test_small_change_rule.py
 - No filler phrases ("leverage," "innovative," "cutting-edge," "game-changing"). When something fails because an LLM misinterpreted instructions, the fix must be a deterministic script or code change
 - For any task involving more than a single file edit, state the planned approach and wait for OK. When fixing identified issues, fix what was flagged and the same fault everywhere else, and answer each place. No other scope expansion.
-- Keep each PR under 300 changed lines, tests counted; a bigger ticket lands in parts (`.claude/rules/small-changes.md`). Never read or search files outside the current project directory without stating which directory and why
+- Keep each PR under 300 changed lines, tests counted; a bigger ticket lands in parts (`.claude/rules/small-changes.md`), written as `- [ ] Part 1: <outcome; its files; its check>` lines under `**Parts:**` in the ticket's Definition of Ready, never under "Not doing". Never read or search files outside the current project directory without stating which directory and why
 - All product/system changes use the PRD template at `q-system/marketing/templates/prd.md`
 
 ## Commands

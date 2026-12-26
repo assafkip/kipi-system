@@ -20,7 +20,7 @@ Execute the following, in order:
    - The full `allowed_files` list exactly as loaded. State explicitly: "all edits must target one of these paths."
    - The full `required_checks` list. State: "these must all exit 0 before `/issue-verify` will record the verified receipt."
    - The full `required_reviews` list.
-   - The size: the PR stays under 300 changed lines, tests counted. If the plan needs more, name the parts, each working alone, and build only the first under this issue.
+   - The size: the PR stays under 300 changed lines, tests counted. If the plan needs more, write the parts into the ticket's Definition of Ready, each working alone, in build order, under a `**Parts:**` bullet and never under "Not doing", one line per part: `- [ ] Part 1: <outcome; its files; its check>`. Build only the first under this issue.
    - The first concrete change you plan to make, in one sentence.
 
 4. Decide whether to wait for advisor approval or self-progress, per the issue-approve autonomy contract:

@@ -96,8 +96,8 @@ read by TWO consumers and every entry must satisfy both:
   - the approval gate proves every ACCEPTED finding is covered by an entry (needs
     `finding_id` + a `bypass_check`). One entry per accepted finding.
 
-One entry is one PR under 300 changed lines, tests counted: cut a bigger one into parts that each
-work alone. An entry that repairs a fault covers the same fault everywhere.
+One entry is one PR under 300 changed lines, tests counted: cut a bigger one into more entries that each work alone; a Linear ticket that is too big gets `- [ ] Part 1: <outcome; its files; its check>` lines under `**Parts:**` in its Definition of Ready, never under "Not doing".
+An entry that repairs a fault covers the same fault everywhere.
 
 Required keys per entry (spine-native -- both consumers):
   - id (kebab-case, unique across the repo)            -- prd_split.py
