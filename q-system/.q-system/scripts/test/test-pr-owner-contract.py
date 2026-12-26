@@ -237,9 +237,10 @@ promise("P61", "a fleet PR whose restack already answered at the same two heads,
         'outcome == "refused" and int(prior.get("refusals") or 0) >= RESTACK_MAX_REFUSED',
         "restacks a moved PR head or main", "the same two heads go to the 48h",
         "which closes the PR, and lessons-daily.sh")
-promise("P63", "the reviewer's exit 14 is a refusal (cap or reopen), not a failed review: no alert, not asked again at that "
-        "head; cap-ladder.py owns the next step",
-        "REVIEW_REFUSED_RC", "the reviewer refused this head (cap or reopen)")
+promise("P63", "the reviewer's exit 14 is a refusal (cap, reopen or size), not a failed review: no alert, not asked again at that "
+        "head; the refusal record names the next actor, and an unreadable record says so",
+        "REVIEW_REFUSED_RC", "the reviewer refused this head (", "its refusal record could not be read",
+        "review-rounds.py")
 
 promise("P62", "the live record is read and written only by the job's own run: a program that loads pr-owner.py is refused "
         "until it names a file in KIPI_PR_OWNER_STATE",
@@ -388,6 +389,9 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
     # spec-merge-gate.py (ASK-4947) has its own suite; here it allows unless SPEC_RC says otherwise.
     if len(argv) > 2 and argv[1].endswith("spec-merge-gate.py"):
         return SPEC_RC[0], ("spec-merge-gate: REFUSED PR #" + argv[2] + " at x: stand-in") if SPEC_RC[0] else "", ""
+    # The refusal reader is real: it runs on this test's worker state dir.
+    if len(argv) > 1 and argv[1].endswith("review-rounds.py"):
+        return REAL_RUN(argv, timeout, env, cwd)
     if argv[:2] == ["gh", "pr"] and len(argv) > 2 and argv[2] in WRITE_VERBS:
         WRITE_ENVS.append(env)
     ok = lambda obj: (0, json.dumps(obj), "")  # noqa: E731
@@ -1512,6 +1516,32 @@ holds("P63", "the reviewer's exit 14: recorded as asked, no alert, exit 0, and n
       (["1"], 0, True, 0, [], 0))
 holds("P63", "... and 14 is the code pr-review-agent.sh itself exits with on a refusal",
       (po.REVIEW_REFUSED_RC, "REVIEW_REFUSED=14" in (SCRIPTS / "pr-review-agent.sh").read_text()), (14, True))
+holds("P63", "no refusal record: the line says its next step is in the log",
+      "its refusal record could not be read" in OUT["G6c"], True)
+
+
+def _write_refusal(slug, n, head, actor):
+    key = re.sub(r"[^A-Za-z0-9._-]", "_", slug.replace("/", "_"))
+    (REVIEWS_DIR / f"{key}__pr-{n}.refused.json").write_text(json.dumps({
+        "pr": n, "slug": slug, "head_sha": head,
+        "reason": "too big: 400 changed lines", "next_actor": actor,
+        "at": po.iso(NOW)}))
+
+
+for _tag, _slug, _actor in (
+        ("G6ra", "o/grefusedcap", "cap-ladder.py"),
+        ("G6rb", "o/grefusedagent", "the agent that opened PR #1")):
+    REPOS.clear()
+    fresh_state(_tag)
+    _gr = repo(_slug, _slug.rsplit("/", 1)[1])
+    add(_gr, 1, "feat/a")
+    _write_refusal(_slug, 1, head_of(_slug, 1), _actor)
+    REVIEW_RC[0] = 14
+    _rc, _sent = run_main(_tag, ["--apply"], NOW)
+    REVIEW_RC[0] = 0
+    holds("P63", "the refusal's actor is read from the record: " + _actor,
+          (_rc, "the reviewer refused this head (refused: too big: 400 changed lines; "
+                f"next step: {_actor})" in OUT[_tag]), (0, True))
 
 REPOS.clear()
 fresh_state("G7")
