@@ -1,7 +1,7 @@
 ---
 id: ASK-7790-reaper-ends
 title: Low-disk alarms are dropped as "no consumer": worktree-reaper and dispatch disk-floor alerts never reach Sana's queue
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7790
 allowed_files:
@@ -50,3 +50,50 @@ Live check: python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_g
 
 <!-- Check each box when it ships. -->
 - [ ] Low-disk alarms are dropped as "no consumer": worktree-reaper and dispatch disk-floor alerts never reach Sana's queue
+
+## Amendments
+
+### 2026-12-26T21:12:59Z
+Reason: verify refused: one pass of the three full test files takes 290 s, five do not fit its 1200 s. The checks are narrowed to the tests this change adds or touches; the full files run once here and on GitHub.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/worktree-reaper.py', 'q-system/.q-system/worktree-reaper.json', 'q-system/.q-system/tests/test_worktree_reaper.py', 'q-system/.q-system/tests/test_worktree_reaper_census.py', 'q-system/.q-system/tests/test_worktree_reaper_ends.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worktree_reaper_ends.py.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_ends.py q-system/.q-system/tests/test_worktree_reaper.py q-system/.q-system/tests/test_worktree_reaper_census.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_ends.py
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/worktree-reaper.py', 'q-system/.q-system/worktree-reaper.json', 'q-system/.q-system/tests/test_worktree_reaper.py', 'q-system/.q-system/tests/test_worktree_reaper_census.py', 'q-system/.q-system/tests/test_worktree_reaper_ends.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worktree_reaper_ends.py.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_ends.py', 'python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper.py -k "lock or keep or lane_mark"', 'python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_census.py -k "unknown_name or conflict or closed or from_home"']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_ends.py
+
+### 2026-12-26T21:41:56Z
+Reason: GitHub was red: the new time constant had no row in hold-label-consumers.json. That file and its test join the order. The trees that hold work GitHub does not have are now held until the founder decides, not until a date.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/worktree-reaper.py', 'q-system/.q-system/worktree-reaper.json', 'q-system/.q-system/tests/test_worktree_reaper.py', 'q-system/.q-system/tests/test_worktree_reaper_census.py', 'q-system/.q-system/tests/test_worktree_reaper_ends.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worktree_reaper_ends.py.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_ends.py', 'python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper.py -k "lock or keep or lane_mark"', 'python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_census.py -k "unknown_name or conflict or closed or from_home"']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_ends.py
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/worktree-reaper.py', 'q-system/.q-system/worktree-reaper.json', 'q-system/.q-system/tests/test_worktree_reaper.py', 'q-system/.q-system/tests/test_worktree_reaper_census.py', 'q-system/.q-system/tests/test_worktree_reaper_ends.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worktree_reaper_ends.py.json', 'q-system/.q-system/hold-label-consumers.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_ends.py', 'python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper.py -k "lock or keep or lane_mark"', 'python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_census.py -k "unknown_name or conflict or closed or from_home"', 'python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_ends.py
+
+### 2026-12-26T22:27:13Z
+Reason: The review of 1778 found an autostash that was not saved, and decisions that read the reason text. With the repair the change passes 300 lines, so locks, the shorter wait and the held trees move to part 2.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/worktree-reaper.py', 'q-system/.q-system/worktree-reaper.json', 'q-system/.q-system/tests/test_worktree_reaper.py', 'q-system/.q-system/tests/test_worktree_reaper_census.py', 'q-system/.q-system/tests/test_worktree_reaper_ends.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worktree_reaper_ends.py.json', 'q-system/.q-system/hold-label-consumers.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_ends.py', 'python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper.py -k "lock or keep or lane_mark"', 'python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_census.py -k "unknown_name or conflict or closed or from_home"', 'python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_ends.py
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/worktree-reaper.py', 'q-system/.q-system/hold-label-consumers.json', 'q-system/.q-system/tests/test_worktree_reaper.py', 'q-system/.q-system/tests/test_worktree_reaper_census.py', 'q-system/.q-system/tests/test_worktree_reaper_git_state.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worktree_reaper_git_state.py.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_git_state.py', 'python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper.py -k "lock or keep or lane_mark or orphan"', 'python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_census.py -k "unknown_name or conflict or autostash or moved or merged"', 'python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_worktree_reaper_git_state.py
