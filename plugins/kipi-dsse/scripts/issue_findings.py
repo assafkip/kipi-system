@@ -26,6 +26,7 @@ Subcommands:
       Prints the findings file as a JSON array.
 
   set-disposition <issue-id> <finding-id> <disposition> [--rationale <text>] [--followup-issue-id <id>]
+      [--search <pattern>] [--place <where=answer>] [--place ...]
       Updates one record. rejected and deferred require --rationale. Stamps
       resolved_at when leaving pending; clears it when returning.
 
@@ -54,6 +55,7 @@ from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import review_discipline as rd  # noqa: E402
+import same_fault  # noqa: E402
 
 CONFIG_RELPATH = ".prd-os/config.json"
 DEFAULT_ISSUES_DIR = "issues"
@@ -382,6 +384,9 @@ def cmd_add(args: argparse.Namespace) -> int:
             "out_of_scope": out_of_scope,
             "created_at": _now_iso(),
         }
+        # Only new rows carry the duty, so an open order is not turned red.
+        if severity in ("blocker", "major", "minor") and not out_of_scope:
+            rec["places_due"] = True
         try:
             _validate(rec, f"input #{i}")
         except ValueError as exc:
@@ -714,6 +719,19 @@ def cmd_set_disposition(args: argparse.Namespace) -> int:
                                  "branch's diff, so the finding is accepted and fixed "
                                  "here, or rejected with --rationale.\n")
                 return 2
+            places = None
+            if args.disposition == "accepted" and rec.get("places_due"):
+                if not (getattr(args, "search", "") or "").strip():
+                    sys.stderr.write(
+                        "--search takes a pattern that finds this fault, git grep -P; "
+                        "the exact text of the line is enough when it stands in one place\n")
+                    return 2
+                try:
+                    places = same_fault.answer_places(
+                        repo_root, rec, args.search.strip(), getattr(args, "place", []))
+                except ValueError as exc:
+                    sys.stderr.write(f"{exc}\n")
+                    return 2
             target = rec
             found = True
             old = rec.get("disposition")
@@ -722,6 +740,10 @@ def cmd_set_disposition(args: argparse.Namespace) -> int:
                 rec["rationale"] = args.rationale.strip()
             elif args.disposition == "accepted":
                 rec.pop("rationale", None)
+                if places is not None:
+                    rec["places"] = places
+            if args.disposition != "accepted":
+                rec.pop("places", None)
             if args.followup_issue_id:
                 rec["followup_issue_id"] = args.followup_issue_id.strip()
             if args.disposition == "pending":
@@ -801,6 +823,8 @@ def main(argv: list[str] | None = None) -> int:
     p_set.add_argument("disposition")
     p_set.add_argument("--rationale", default="")
     p_set.add_argument("--followup-issue-id", default="")
+    p_set.add_argument("--search", default="")
+    p_set.add_argument("--place", action="append", default=[])
     p_set.set_defaults(func=cmd_set_disposition)
 
     p_count = sub.add_parser("count")

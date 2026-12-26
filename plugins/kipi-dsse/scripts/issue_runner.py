@@ -91,6 +91,7 @@ import review_cap_grants  # noqa: E402
 import review_discipline  # noqa: E402
 import tree_copy  # noqa: E402
 import issue_findings  # noqa: E402
+import same_fault  # noqa: E402
 
 
 RECEIPT_FIELDS = ("verified", "reviewed", "findings_triaged")
@@ -346,6 +347,10 @@ def _count_in_scope_pending(paths: Paths, issue_id: str) -> tuple[int, list[str]
             disp = rec.get("disposition")
             if disp == "pending":
                 pending += 1
+            elif disp == "accepted":
+                message = same_fault.unanswered(paths.repo_root, rec)
+                if message:
+                    bad.append(f"{rec.get('id', '?')}: {message}")
             elif disp in ("rejected", "deferred"):
                 rationale = rec.get("rationale")
                 if not isinstance(rationale, str) or not rationale.strip():

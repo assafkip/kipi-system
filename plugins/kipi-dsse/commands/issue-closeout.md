@@ -31,8 +31,13 @@ Close the active DSSE issue. Execute in order:
    - **accepted** -> correctness bug introduced by this issue's diff. Patch it now in `allowed_files`. After the patch lands, mark accepted (the `resolved_at` stamp is the receipt that the patch happened):
 
      ```bash
-     python3 "${CLAUDE_PLUGIN_ROOT}/scripts/issue_findings.py" set-disposition "$ISSUE_ID" <finding-id> accepted
+     python3 "${CLAUDE_PLUGIN_ROOT}/scripts/issue_findings.py" set-disposition "$ISSUE_ID" <finding-id> accepted \
+       --search 'fault pattern' \
+       --place 'other/file.py:12=fixed'
      ```
+
+     Before recording it, look for the same fault everywhere; one place needs only `--search`.
+     Answer each other hit with a `--place`; the code runs the search again at triage, at the stop gate and at close.
 
      If the patch requires re-running checks, re-run `/issue-verify`. Do NOT auto-relaunch `/issue-review`. The runner's review-rounds cap exists to break loops; you must respect it. The founder opts in if they want another adversarial pass.
 
