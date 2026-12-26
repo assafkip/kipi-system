@@ -4889,6 +4889,10 @@ fi
 timing_mark summary
 echo "=== Summary ==="
 [ -n "$CHARS_LINE" ] && echo "  Instruction excludes: $CHARS_LINE"
+# The size door at every repo's push (ASK-4617). Reported only, it never changes this script's exit.
+if [ -z "$DRY_RUN" ]; then
+  echo "  Push size door: $(python3 "$SCRIPT_DIR/q-system/.q-system/scripts/size-push-door.py" install "$REGISTRY" 2>&1 | tail -1)"
+fi
 echo "  Updated: $PASS"
 echo "  Failed:  $FAIL"
 if [ -n "$FAILED_NAMES" ]; then
