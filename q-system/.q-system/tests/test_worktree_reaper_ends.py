@@ -84,6 +84,9 @@ def test_a_tree_held_by_name_stays_until_its_date(env):
     date = time.strftime("%Y-%m-%d", time.localtime(now + 86400)); env.cfg["held_until"] = {str(wt): date}
     why = mod.run(env.cfg, apply=True, now=now)["kept"][os.path.realpath(wt)]
     assert "held by name until" in why and mod.keep_exit(why) is not None and wt.exists()
+    env.cfg["held_until"] = {str(wt): "the founder decides"}      # words hold on any day
+    assert mod.run(env.cfg, apply=True, now=now + 400 * 86400)["removed"] == [] and wt.exists()
+    env.cfg["held_until"] = {str(wt): date}
     assert mod.run(env.cfg, apply=True, now=now + 86400)["removed"] == [os.path.realpath(wt)]
 
 

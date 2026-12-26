@@ -23,17 +23,13 @@
   "lock_stale_days": 1,
   "finished_idle_hours": 0.5,
   "held_until": {
-    "~/.local/state/kipi/wt/ask-7562-kept-for-good": "2026-12-29",
-    "~/.local/state/kipi/wt/ask-7562-disk-dips": "2026-12-29",
-    "~/.local/state/kipi/wt/ask-7562-killed-runs": "2026-12-29",
-    "~/.local/state/kipi/wt/ask-7562-vacuum": "2026-12-29",
-    "~/.local/state/kipi/wt/ask-7562-log": "2026-12-29",
-    "~/.local/state/kipi/wt/ask-3866-open": "2026-12-29",
-    "~/.local/state/kipi/wt/ask-7790-lock": "2026-12-29",
-    "~/.local/state/kipi/wt/ask-7854-shared": "2026-12-29",
-    "~/.local/state/kipi/wt/ask-7854-large": "2026-12-29"
+    "~/.local/state/kipi/wt/ask-7562-kept-for-good": "the founder decides",
+    "~/.local/state/kipi/wt/ask-7562-log": "the founder decides",
+    "~/.local/state/kipi/wt/ask-3866-open": "the founder decides",
+    "~/.local/state/kipi/wt/ask-7790-lock": "the founder decides",
+    "~/.local/state/kipi/wt/ask-7854-large": "the founder decides"
   },
-  "_held_why": "Owner unknown on 2026-12-26; the lead asks before the date. After it the normal rules apply and the work is saved first.",
+  "_held_why": "Read on 2026-12-26: each of these five holds commits or files that GitHub does not have, and its lane has ended. No date ends such a hold. The value is a date (YYYY-MM-DD), or words, which hold until the line is taken out.",
   "alarm_below_gb": 10,
   "refuse_worktree_below_gb": 5,
   "_salvage_why": "ASK-6174. A dirty tree used to be kept forever, so the 2026-12-01 sweep was one-time and 13 dirty consulting trees (5.5 GB) were back by 12-04. A tree kept only for being dirty or unmerged-with-no-PR is saved (a salvage ref with a bundle as second copy, and an archive of its files) and then removed. 72h matches the RCA's 'older than 3 days'. A save has one limit, the disk floor refuse_worktree_below_gb (founder, 2026-12-22: no made-up resource limits). The 500 MB caps on a save and on the fallback folder stopped the cleaning when the disk needed it. (The chief exclusion once cited here as a 2026-12-04 founder ruling has no ruling on record; see _salvage_exclude_why.)",

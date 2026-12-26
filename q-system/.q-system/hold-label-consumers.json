@@ -1467,8 +1467,8 @@
     },
     "worktree-reaper.py:FULL_RUN_EVERY_S": {
       "holds": false,
-      "reason": "At or above short_wait_below_gb, full runs are at most 2 hours apart. Under it, every 30-minute start is a full run. It spaces the job, not a ticket.",
-      "clears_on": "the last-run stamp is 2h old, free disk is under short_wait_below_gb, or the stamp cannot be read"
+      "reason": "At or above short_wait_below_gb, full runs start at least 25 minutes apart. Under it, every 30-minute start is a full run. It spaces the job, not a ticket.",
+      "clears_on": "the last-run stamp is 25 minutes old, free disk is under short_wait_below_gb, or the stamp cannot be read"
     },
     "worktree-reaper.py:OLD_MIN_IDLE_HOURS": {
       "holds": true,
@@ -1485,6 +1485,11 @@
       "reason": "Age before a leftover snapshot is deleted.",
       "clears_on": "not a wait"
     },
+    "worktree-reaper.py:UNFINISHED_IDLE_HOURS": {
+      "holds": true,
+      "reason": "A merge, rebase or other git step left half done keeps its tree for a day, so a lane that paused can finish it.",
+      "clears_on": "24h without a write in the tree; then the git step's files are saved and the tree goes"
+    },
     "worktree-reaper.py:age": {
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
@@ -1492,7 +1497,7 @@
     },
     "worktree-reaper.py:wait": {
       "holds": false,
-      "reason": "The idle wait chosen for one tree: open PR 2h, merged or already on main 1h, closed PR and salvage 6h, a merged PR 0 under low disk. A local result, not a clock.",
+      "reason": "The idle wait chosen for one tree: open PR 2h, already on main 1h, a closed ticket or a merged PR 30 minutes, closed PR and salvage 6h, a merged PR 0 under low disk. A local result, not a clock.",
       "clears_on": "the chosen wait passes with no write; then Proof decides whether the tree goes"
     }
   },

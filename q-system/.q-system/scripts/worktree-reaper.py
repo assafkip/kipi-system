@@ -201,7 +201,7 @@ KEEP_EXITS = (
     (CLAIM_BUSY, "next run retries"),
     ("lane marker:", "the marker expires, or its lane ends it"),
     ("locked by git worktree lock", "its ticket closes, its PR merges, or lock_stale_days"),
-    ("held by name until ", "its date in held_until"),
+    ("held by name until ", "its line in held_until: a date, or a decision"),
     ("locked or in use", "the process ends"),
     ("a process is working in it", "the process ends"),
     (LOCK_HELD, "the review run ends"),
@@ -477,7 +477,7 @@ def _stale_lock_days(gitdir: str, cfg: dict, now: float) -> float | None:
         age = (now - os.path.getmtime(os.path.join(gitdir, "locked"))) / 86400
     except OSError:
         return None
-    return age if age >= cfg.get("lock_stale_days", 1) else None
+    return age if age >= cfg.get("lock_stale_days", 14) else None
 
 
 def _orphan_gitdir(wt: str) -> str | None:
@@ -1157,10 +1157,7 @@ def _lock_hold(wt: str, why: str, closed: str | None, cfg: dict, now: float) -> 
     no end: on 2026-12-26 lanes that ended days before held 22 trees, 1.2 GB. The lane
     mark is the live record, so a lock without one ends with the ticket, the PR or a day."""
     held = "locked by git worktree lock"
-    r = _git(wt, "rev-parse", "--absolute-git-dir")
-    if r.returncode != 0:
-        return held
-    gitdir = r.stdout.strip()
+    gitdir = _git_bytes(wt, "rev-parse", "--absolute-git-dir").decode().strip()
     if not _locked(gitdir):
         return None
     marks = _lane_marks(wt)[1]
@@ -1512,13 +1509,9 @@ class Proof:
             for name in dirs + files:
                 full = os.path.join(root, name)
                 rel = os.path.relpath(full, self.gitdir)
-                if rel.split(os.sep)[0] not in wanted:
-                    continue
-                st = os.lstat(full)
-                if stat.S_ISDIR(st.st_mode) or stat.S_ISSOCK(st.st_mode):
-                    continue
-                self.git_lstat[rel] = st
-                self.git_save[rel] = _ask("content_id", full, st)
+                st = os.lstat(full) if rel.split(os.sep)[0] in wanted else None
+                if st and not (stat.S_ISDIR(st.st_mode) or stat.S_ISSOCK(st.st_mode)):
+                    self.git_lstat[rel], self.git_save[rel] = st, _ask("content_id", full, st)
         self.dirty = bool(status)
         self.deleted = [path for state, path in status if "D" in state and path not in self.seen]
         self.lost = _lost_commits(self.gitdir, self.head, repo)
@@ -2113,7 +2106,7 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
         if why:
             pinned.append((wt, why))
         elif until:
-            kept.append((wt, f"held by name until {until}, its owner is not known"))
+            kept.append((wt, f"held by name until {until}"))
         elif bad_plists:       # the one not read may name a live checkout
             kept.append((wt, PLISTS_UNREAD))
         elif not PLAIN_PATH.fullmatch(wt):
@@ -2498,8 +2491,7 @@ def salvage_only(wt: str, cfg: dict) -> int:
     return 0
 
 
-# Two hours made "gone within an hour" impossible with free disk; 25 minutes
-# only stops a second start inside one 30-minute slot (measured 2026-12-26).
+# Under the job's 30 minutes: 2 hours made "gone within an hour" impossible with free disk.
 FULL_RUN_EVERY_S = 25 * 60
 
 
