@@ -32,9 +32,8 @@ source, never a second list.
 
 SIZE DOOR (ASK-4617). The same hook also refuses a NEW pull request over the one
 limit in change-size.py, before it is opened; PR_MAX_LINES and the counting never
-live here. A PR already open is left to its review rounds, and a size that cannot be
-read is let through with a systemMessage, never silently. It counts what is committed
-before the command starts: a commit made in the same command is seen by the push door.
+live here. A PR that cannot be counted is refused, with the way to write the command.
+What the same command commits first is seen by the push door only.
 
 Exit codes (Claude Code PreToolUse contract): 0 allow, 2 block with stderr
 shown to the agent. Anything unexpected inside the hook (bad JSON, the guard
@@ -44,6 +43,7 @@ missing) exits 0 with a stderr note: this hook must never wedge every Bash call.
 from __future__ import annotations
 
 import argparse
+import glob
 import importlib.util
 import json
 import os
@@ -218,24 +218,25 @@ _ASSIGN = re.compile(r"^(?:([A-Za-z_]\w*)=(.*)|export)$", re.S)
 # Where shlex cannot read the quotes: the words at the start of a command, not inside a text.
 _CREATES = re.compile(r"(?:^|[;&|(\n])\s*(?:[A-Za-z_]\w*=\S*\s+)*gh\s+pr\s+(?:create|new)\b")
 _HEREDOC = re.compile(r"(<<-?\s*(['\"]?)([A-Za-z_]\w*)\2[^\n]*\n).*?^[ \t]*\3[ \t]*$", re.S | re.M)
+_UNREAD = re.compile(r"\$[A-Za-z_{(]|`")
+_TEXT_FLAGS = {"-m", "--message", "-b", "--body", "-t", "--title"}   # the next word is prose, never a folder
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 
 
 def _run(cwd, *argv):
     """Callers need a loud failure that names the command, never a status to parse."""
     done = subprocess.run(list(argv), cwd=cwd, capture_output=True, text=True, timeout=5)
     if done.returncode:
-        raise RuntimeError(f"{argv[0]} {argv[1]}: {(done.stderr or '')[:150]}")
+        raise RuntimeError(f"{' '.join(argv)[-90:]}: {(done.stderr or 'failed')[:100]}")
     return done.stdout.strip()
 
 
-def _create_call(command, cwd):
-    """Only a parsed gh pr create call is judged; text that mentions one stays free."""
-    text = _HEREDOC.sub(lambda m: m.group(1), (command or "").replace("\\\r\n", "").replace("\\\n", ""))
-    variables = {}
+def _read_command(command, found, first=True):
+    """Fill `found`: the create calls, every folder a word names, the first word that cannot be read.
 
-    def expand(word):
-        return os.path.expanduser(string.Template(word).safe_substitute({**os.environ, **variables}))
-
+    Which folder the shell is in is NOT worked out: `(cd other && true); gh pr create` was counted in
+    `other` (PR 1767 round 1), and the next shell form would have been the next hole."""
+    text = _HEREDOC.sub(lambda m: m.group(1), command.replace("\\\r\n", "").replace("\\\n", ""))
     # shlex reads URL="$(gh pr create ...)" as one quoted word, so the second reading opens it.
     for reading in (text, text.replace('"$(', "$(").replace(')"', ")")):
         try:
@@ -243,51 +244,71 @@ def _create_call(command, cwd):
             lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
             tokens = list(lex)
         except ValueError:
-            return (None, []) if _CREATES.search(reading) else None
-        folder, at_start = cwd or None, True
+            if _CREATES.search(reading):
+                raise ValueError("its quotes could not be read") from None
+            return
+        variables, unread, at_start = {}, "", True
+
+        def expand(word):
+            return os.path.expanduser(string.Template(word).safe_substitute({**os.environ, **variables}))
+
         for i, token in enumerate(tokens):
+            before, after, calls = tokens[i - 1] if i else "", tokens[i + 1:i + 3], len(found.calls)
             if token and set(token) <= PUNCT | {"\n"}:
-                at_start = True
-            elif at_start and (match := _ASSIGN.match(token)):
-                if match.group(1):
-                    variables[match.group(1)] = match.group(2)
-            elif at_start and token == "cd" and i + 1 < len(tokens):
-                target = expand(tokens[i + 1])
-                unread = target == "-" or any(c in target for c in "$`*")
-                folder = None if unread or not (folder or os.path.isabs(target)) else os.path.join(folder or "", target)
-                at_start = False
-            elif token == "gh" and tokens[i + 1:i + 3] in (["pr", "create"], ["pr", "new"]):
-                own = takewhile(lambda word: not word or not set(word) <= PUNCT | {"\n"}, tokens[i + 3:])
+                at_start, first = True, first and not token.strip("\n;")
+                continue
+            if before in _TEXT_FLAGS:
+                continue
+            if token.endswith("$") and "".join(after).startswith("("):
+                token += "("   # `$(` cut in two by shlex; the `$` that ends a grep pattern is no expansion
+            word, match = expand(token), at_start and _ASSIGN.match(token)
+            if match and match.group(1):
+                word = variables[match.group(1)] = expand(match.group(2))
+            elif os.path.basename(token) == "gh" and after in (["pr", "create"], ["pr", "new"]):
+                own = takewhile(lambda part: not part or not set(part) <= PUNCT | {"\n"}, tokens[i + 3:])
                 parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
                 for flags in (("-B", "--base"), ("-H", "--head"), ("-R", "--repo")):
                     parser.add_argument(*flags, default="")
-                return folder, parser.parse_known_args([expand(word) for word in own])[0]
-            else:
-                at_start = False
-    return None
+                found.calls.append(parser.parse_known_args([expand(part) for part in own])[0])
+            elif before == "eval" or (re.match(r"-\w*c$", before)
+                                      and _SHELLS & {os.path.basename(part) for part in tokens[:i]}):
+                _read_command(word, found, first=False)
+            elif _UNREAD.search(word) or (before, word) == ("cd", "-"):
+                unread = unread or word[:60]
+            found.unread = found.unread or (unread if len(found.calls) > calls else "")
+            if not match:
+                # Begun with `cd <folder> &&`, the command never runs in the start folder.
+                if (first and token == "cd" and len(after) == 2 and after[1].strip("\n") in ("&&", ";", "")
+                        and os.path.isdir(os.path.join(found.bases[0], expand(after[0])))):
+                    found.folders.clear()
+                at_start = first = False
+            for piece in {word, *re.findall(r"[^\s;&|()<>\"'=]+", word)}:
+                if 0 < len(piece) < 256:
+                    named = [path for base in found.bases for path in glob.glob(os.path.join(base, piece))]
+                    named = [path for path in dict.fromkeys(named) if os.path.isdir(path)]
+                    found.folders += named
+                    found.bases += [] if glob.has_magic(piece) else [p for p in named if p not in found.bases]
+        if found.calls:
+            return
 
 
 def _judge(command, cwd, folder, args, known):
-    """The count must use the PR branch and base, not the checkout; unreadable is unknown.
+    """The count of one call in one repo, None when the call cannot mean this repo.
     `known` is filled on the way, so that the row of an uncounted PR still names it."""
-    if folder is None or any("$" in value for value in (args.base, args.head, args.repo)):
-        raise ValueError("the command's folder or branch could not be read")
-    folder = _run(folder, "git", "rev-parse", "--show-toplevel")   # the counter looks for files at the root
+    if any(_UNREAD.search(value) or value.endswith("$") for value in (args.base, args.head, args.repo)):
+        raise ValueError("the base, head or repo of the call could not be read")
     url = _run(folder, "git", "remote", "get-url", "origin")
     repo = known["repo"] = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", url).group(1).lower()
     if args.repo and repo != args.repo.lower():
-        raise ValueError(f"this folder is not a checkout of {args.repo}")
+        return None
     branch = known["branch"] = args.head.split(":", 1)[-1] or _run(folder, "git", "branch", "--show-current")
-    head = known["head"] = _run(folder, "git", "rev-parse", "--verify", "-q", f"{branch or 'HEAD'}^{{commit}}")
-    if args.base:
-        base = f"origin/{args.base}"
-    else:
-        refs = _run(folder, "git", "for-each-ref",
-                    "--format=%(if)%(symref)%(then)%(symref:short)%(else)%(refname:short)%(end)",
-                    *(f"refs/remotes/origin/{name}" for name in ("HEAD", "main", "master")))
-        if not refs:
-            raise RuntimeError("no base branch on origin")
-        base = refs.splitlines()[0]
+    try:
+        head = known["head"] = _run(folder, "git", "rev-parse", "--verify", "-q", f"{branch or 'HEAD'}^{{commit}}")
+    except RuntimeError:
+        return None   # no such branch here
+    base = f"origin/{args.base}" if args.base else _run(
+        folder, "git", "for-each-ref", "--format=%(if)%(symref)%(then)%(symref:short)%(else)%(refname:short)%(end)",
+        *(f"refs/remotes/origin/{name}" for name in ("HEAD", "main", "master"))).partition("\n")[0]
     _run(folder, "git", "rev-parse", "--verify", "-q", base)
     spec = importlib.util.spec_from_file_location("change_size_pretool", GUARD.with_name("change-size.py"))
     counter = importlib.util.module_from_spec(spec)
@@ -295,31 +316,46 @@ def _judge(command, cwd, folder, args, known):
     found, _ = body_sources(command, cwd)
     body = "\n".join([command] + [Path(path).read_text(errors="replace") for path in found])
     meta = {"createdAt": datetime.now(timezone.utc).isoformat(), "headRefName": branch, "body": body}
-    verdict = counter.pr_door(Path(folder), base, meta, head=head)
-    if verdict.get("answer") == "too-big":
-        listed = _run(folder, "gh", "pr", "list", "--head", branch, "--state", "open", "--limit", "1",
-                      "--json", "number", "-R", repo)
-        if json.loads(listed):
-            verdict["answer"] = "open"
-    return {**verdict, "base": base}
+    return {**counter.pr_door(Path(folder), base, meta, head=head), "base": base}
+
+
+ALONE = ("Is another folder meant? Run it as a command of its own, with nothing to expand: "
+         "cd <folder> && gh pr create --base <base> --head <branch> ...")
 
 
 def check_pr_size(command, cwd):
-    """A PR that cannot be measured is let through with a note, never silently."""
+    """Refused: a new PR that is too big in one repo the command names, and one that cannot be counted."""
+    if not re.search(r"\bpr\s+(?:create|new)\b", command.replace("\\\r\n", "").replace("\\\n", "")):
+        return 0, ""
     for key in [key for key in os.environ if key.startswith("GIT_")]:
         del os.environ[key]   # from a worktree git sets GIT_DIR, and another repo would be counted
-    known = {}
+    found, verdicts = argparse.Namespace(calls=[], folders=[cwd or "."], bases=[cwd or "."], unread=""), []
     try:
-        call = _create_call(command, cwd)
-        if call is None:
-            return 0, ""
-        verdict = {**_judge(command, cwd, *call, known), **known}
-    except (Exception, SystemExit) as exc:
-        verdict = {**known, "answer": "unknown", "why": f"{type(exc).__name__}: {exc}"[:200]}
-    answer = verdict.get("answer", "unknown")
-    if answer in ("fits", "open"):
+        _read_command(command, found)
+        if found.unread:
+            raise ValueError(f"the door cannot read {found.unread!r}")
+        folders = [Path(folder).resolve() for folder in found.folders]
+        tops = dict.fromkeys(next((p for p in (f, *f.parents) if (p / ".git").exists()), None) for f in folders)
+        if len(tops) > 9:
+            raise ValueError("it names more than 9 repos")   # counting them outlasts the hook, which then lets go
+    except Exception as exc:
+        found.calls, verdicts = [], [{"answer": "unknown", "why": str(exc)[:200]}]
+    for call in found.calls:
+        counted = len(verdicts)
+        for top in filter(None, tops):
+            known = {"folder": str(top)}
+            try:
+                verdict = _judge(command, cwd, known["folder"], call, known)
+            except (Exception, SystemExit) as exc:
+                verdict = {"answer": "unknown", "why": f"{type(exc).__name__}: {exc}"[:200]}
+            verdicts += [{**verdict, **known}] if verdict else []
+        if len(verdicts) == counted:
+            verdicts.append({"answer": "unknown", "why": "no folder it names is a checkout with this branch"})
+    verdicts = [verdict for verdict in verdicts if verdict["answer"] != "fits"]
+    if not verdicts:
         return 0, ""
-    why = verdict.get("why", "")
+    verdict = min(verdicts, key=lambda v: {"too-big": 0, "unknown": 1}.get(v["answer"], 2))
+    answer, why = verdict["answer"], verdict.get("why", "")
     try:
         path = Path.home() / ".config/kipi/pr-reviews/size-door.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -333,12 +369,14 @@ def check_pr_size(command, cwd):
         largest = ", ".join(f"{path} ({n})" for path, n in (verdict.get("files") or [])[:5]) or "-"
         head, base = verdict["head"][:12], verdict["base"]
         return 2, (
-            f"BLOCKED by the size door (ASK-4617): {verdict['branch']} is too big for a new PR: {why}, counted "
-            f"against {base}. Largest: {largest}. Whoever opens it cuts it now, a draft too; the work stays in "
+            f"BLOCKED by the size door (ASK-4617): {verdict['branch']} in {verdict['folder']} is too big for a new "
+            f"PR: {why}, counted against {base}. Largest: {largest}. Whoever opens it cuts it now, a draft too; the work stays in "
             f"{head}. For each part that works alone, with its tests: git checkout -b <part> {base}; "
             f"git checkout {head} -- <its files>; commit, push, open its PR. A part that stands on another part "
             f"names it with --base. A change that cannot be cut: a line 'Size-exception: <why, 30 characters or "
-            f"more>' in the PR text; it is counted.")
+            f"more>' in the PR text; it is counted. {ALONE}")
+    if answer == "unknown":
+        return 2, f"BLOCKED by the size door (ASK-4617): this PR could not be counted: {why}. {ALONE}"
     text = f"size door (ASK-4617): this PR was let through, not refused: {answer}, {why}"
     print(json.dumps({"systemMessage": text, "hookSpecificOutput": {
         "hookEventName": "PreToolUse", "additionalContext": text}}))   # stderr of an exit 0 is shown to nobody
