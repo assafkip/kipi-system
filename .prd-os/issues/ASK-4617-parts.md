@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-parts
 title: A ticket in parts: the next part is picked up without a person
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
