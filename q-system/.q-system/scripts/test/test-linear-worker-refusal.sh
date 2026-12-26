@@ -417,15 +417,17 @@ check "a kept worktree moves to main's tree too, and the part is pushed" \
   git -C "$WORK/run4/origin.git" cat-file -e sana/ask-813:part.txt
 
 # A PR refused in an earlier run is cut by the next one, with no build.
-new_skel "$WORK/run5" >/dev/null; S5="$WORK/run5/kipi-system"
-( cd "$S5" && git checkout -qb sana/ask-814 && eval "$BIG" && git push -q origin sana/ask-814 && git checkout -q main )
-echo 78 > "$WORK/pr-number"; KIPI_STATE_DIR="$WORK/run5/state" "$STUB/door" 78
+refused_pr() {  # refused_pr <run> <branch> <pr>: an open PR with 400 lines and a refusal at its head
+  ( cd "$(new_skel "$WORK/$1")" && git checkout -qb "$2" && eval "$BIG" && git push -q origin "$2" && git checkout -q main )
+  echo "$3" > "$WORK/pr-number"; KIPI_STATE_DIR="$WORK/$1/state" "$STUB/door" "$3"
+}
+refused_pr run5 sana/ask-814 78
 size_run run5 ASK-814 "echo built > $WORK/built"
 check "a PR refused earlier is cut by the next run" is_cut run5 ASK-814
 check "without another build" test ! -e "$WORK/built"
 
 # An approved PR is never closed by a second read that was refused.
-new_skel "$WORK/run7" >/dev/null; echo 79 > "$WORK/pr-number"; KIPI_STATE_DIR="$WORK/run7/state" "$STUB/door" 79
+refused_pr run7 sana/ask-816 79
 printf '{"verdict":"APPROVE","head_sha":"%s"}' "$(cat "$WORK/pr-head")" > "$WORK/run7/state/pr-reviews/pr-79.verdict.json"
 size_run run7 ASK-816 ':'
 check "self-test: the run read the approval" grep -q "verdict is 'APPROVE'" "$WORK/run7/out"

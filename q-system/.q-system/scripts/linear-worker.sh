@@ -3097,9 +3097,9 @@ CUT_SUBJECT="Start again from main, the change was too big for one PR"
 # Label first: a failed label write must leave the PR and branch untouched.
 cut_too_big() {  # <issue> <branch> <sha> <why> [pr]
   local issue="$1" branch="$2" sha="$3" why="$4" pr="${5:-}" files note join
-  if ! git -C "$TARGET_REPO" cat-file -e "$sha^{commit}" 2>>"$LOG"; then
+  if ! git -C "$TARGET_REPO" rev-parse --verify -q "$sha^{commit}" >/dev/null 2>>"$LOG"; then
     git -C "$TARGET_REPO" fetch origin "$branch" >>"$LOG" 2>&1 </dev/null \
-      && git -C "$TARGET_REPO" cat-file -e "$sha^{commit}" 2>>"$LOG" || {
+      && git -C "$TARGET_REPO" rev-parse --verify -q "$sha^{commit}" >/dev/null 2>>"$LOG" || {
         say "WARN: $issue could not fetch $branch to read $sha; the next worker run counts again"; return 1; }
   fi
   files="$(git -C "$TARGET_REPO" diff --numstat -M --diff-filter=d "origin/$DEFAULT_BRANCH...$sha" 2>>"$LOG" </dev/null |
@@ -4540,8 +4540,8 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
   # whose push was rejected, so without this every later build starts from it again.
   HELD_BY="PR #$EXISTING_PR"
   [ -n "$EXISTING_PR" ] || HELD_BY="origin/$BRANCH (a closed PR's head)"
-  [ -z "$CUT_TIP" ] || HELD_BY="origin/$BRANCH (the cut join)"
-  if { [ -n "$EXISTING_PR" ] || [ "${NEXT_ACTOR%%|*}" = "worker-resume" ] || [ -n "$CUT_TIP" ]; } \
+  [ -z "${CUT_TIP:-}" ] || HELD_BY="origin/$BRANCH (the cut join)"
+  if { [ -n "$EXISTING_PR" ] || [ "${NEXT_ACTOR%%|*}" = "worker-resume" ] || [ -n "${CUT_TIP:-}" ]; } \
      && ! tree_holds_pr_head "$TREE" "$BRANCH"; then
     # The note is said only on the branch that just set it: RECUT_NOTE is a global,
     # and a later issue that only repositioned must not print an earlier bundle (PR #1420 r1).
@@ -5686,8 +5686,8 @@ $SCOPE_WHY
   # origin/main. A branch with no commits still yields no PR, which is a real
   # failure the driver should still see.
   AHEAD="$(cd "$TREE" && git rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)"
-  # A join is ahead by commits but has no PR diff to open or push again.
-  if [ -z "$PR_NUM" ] && git -C "$TREE" diff --quiet "origin/$DEFAULT_BRANCH...HEAD" 2>/dev/null; then AHEAD=0; fi
+  # A cut branch is ahead by its old commits; with no new change there is nothing to open.
+  if [ -n "${CUT_TIP:-}" ] && [ -z "$PR_NUM" ] && git -C "$TREE" diff --quiet "origin/$DEFAULT_BRANCH...HEAD" 2>/dev/null; then AHEAD=0; fi
 
   # PUSH BEFORE THE REVIEW, ON BOTH PATHS -- not only when this worker opens the
   # PR. The push used to live inside the `[ -z "$PR_NUM" ]` branch below, so it

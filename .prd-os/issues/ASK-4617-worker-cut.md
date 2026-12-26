@@ -7,6 +7,7 @@ parent_prd: linear:ASK-4617
 allowed_files:
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/scripts/test/test-linear-worker-refusal.sh
+  - q-system/.q-system/scripts/test/test-repo-preflight.sh
   - q-system/.q-system/terminal-states.json
 disallowed_files: []
 required_checks:
@@ -16,7 +17,7 @@ work_order: stated
 new_files: []
 run_step: "bash q-system/.q-system/scripts/test/test-linear-worker-refusal.sh"
 ---
-<!-- generated-by: prd_split.py prd=linear:ASK-4617 finding=linear-dor at=2026-12-26T21:53:31Z -->
+<!-- generated-by: prd_split.py prd=linear:ASK-4617 finding=linear-dor at=2026-12-26T22:14:57Z -->
 
 # The worker cuts a change that is built too big
 
