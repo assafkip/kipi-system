@@ -49,6 +49,7 @@
     "com.kipi.pr-owner",
     "com.kipi.queue-throughput",
     "com.kipi.review-outcome-watch",
+    "com.kipi.run-limits",
     "com.kipi.spillover-linear-check",
     "com.kipi.stall-check",
     "com.kipi.stall-sweep",

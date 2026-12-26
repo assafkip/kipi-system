@@ -393,6 +393,8 @@ def detect_failing_jobs(_ctx, verdicts=None) -> list:
             verdicts = _watchdog().load_verdict_exits()
         if _watchdog().verdict_reason(label, status, verdicts):
             continue  # a declared verdict exit (launchd-verdict-exits.json, ASK-1687)
+        if _watchdog().ended_by_limit(label):
+            continue  # the run limit ended it, the job did not fail (ASK-6847)
         out.append(launchd_finding("launchd-failing", label,
                                    launchd_exit_detail(status)))
     return out

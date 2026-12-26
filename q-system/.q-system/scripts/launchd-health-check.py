@@ -30,6 +30,7 @@ Usage:
   launchd-health-check.py             # check; ping + file Linear issues
   launchd-health-check.py --dry-run   # print findings only; no ping, no issue,
   launchd-health-check.py --dry       #   no state write (--dry / -n are aliases)
+  launchd-health-check.py --run-limits [--dry]  # only end runs past their limit
 
 Dry mode makes ONE read-only Linear query (the dedup fetch) so its preview of a
 permanent, undeletable action is the real number. It writes nothing: no issue, no
@@ -397,6 +398,17 @@ def verdict_reason(label, code, verdicts=None):
         return None
 
 
+def failing_problem(label, code):
+    """The row for a job whose last run exited `code`, or None when that exit is no failure.
+    One place, because discover_problems reads an exit too, for a job with no plist, and an
+    exemption added to one of the two was missed by the other (PR 1601 round 4)."""
+    if verdict_reason(label, code):
+        return None  # its declared verdict exit: the job ran and answered
+    if ended_by_limit(label):
+        return None  # the run limit ended it; ENDED_LOG holds the line (ASK-6847)
+    return (label, "failing", f"exit {code}")
+
+
 def status_problem(label, paused, paused_consumers=None):
     """The (label, kind, detail) for one job, or None when it is healthy.
 
@@ -407,9 +419,7 @@ def status_problem(label, paused, paused_consumers=None):
     """
     kind, code = job_status(label)
     if kind == "failing":
-        if verdict_reason(label, code):
-            return None  # its declared verdict exit: the job ran and answered
-        return (label, "failing", f"exit {code}")
+        return failing_problem(label, code)
     if kind == "ok":
         return None
     if label in paused:
@@ -486,9 +496,9 @@ def discover_problems():
     for label in sorted(paused_consumers - checked):
         kind, code = job_status(label)
         if kind == "failing":
-            if verdict_reason(label, code):
-                continue
-            problems.append((label, "failing", f"exit {code}"))
+            problem = failing_problem(label, code)
+            if problem:
+                problems.append(problem)
         elif kind == "ok":
             continue
         else:
@@ -1305,7 +1315,468 @@ def run(dry_run):
     write_state(state)
 
 
-def main(argv):
+# --- run limits: a run that never ends (ASK-6847) -----------------------------
+# WHY. launchd never starts a job while its last run is alive, so a hung run is
+# silent: no new run, and LastExitStatus still 0 from the last good one. Every
+# check above reads an exit, and a hung run has none.
+#
+# WHY A LIMIT ALONE IS NOT ENOUGH. 2026-12-23, 06:44 to 10:16 PT: the Mac was
+# starved (jobs of 1 to 3 s took up to 271 s), and the founder's brief ran 154
+# minutes against a normal 2 and then delivered. Past its limit a run is ended
+# only when it also SITS: no processor time and no new process for IDLE_S. A run
+# still working is ended at the later of HARD_S and four limits, above the longest
+# slow run that finished (mail triage, 204 minutes).
+#
+# THE ONE LOG LINE goes to ENDED_LOG, never to Linear (founder: no alert opens a
+# ticket). Its reader is problem-classes.json C22: queue-throughput-watch.py
+# refreshes it, and problem_classes.py stops a third patch on a job that returns.
+RUN_DIR = Path.home() / ".local" / "state" / "kipi" / "run-limits"
+ENDED_LOG = RUN_DIR / "ended.log"
+LAUNCHD_LOG = Path("/var/log/com.apple.xpc.launchd/launchd.log")
+# REPORT ONLY until this file says otherwise: one label per line may be ended, `*` for
+# all. No file means every line reads "would end" and nothing is ended.
+END_FILE = Path.home() / ".config" / "kipi" / "run-limits-end.txt"
+# Never ended, whatever END_FILE says: these copy, move, commit or remove in repos, and a
+# cut in the middle of a write is worse than a hang. Each gets its line and stays.
+# A LIST OF PROOFS OWED, not a final state: a hung dispatch stops every project. A label
+# leaves for MAY_END once a cut run on a copy is shown to leave no lock and no half-done
+# change, or the next run is shown to repair it. Dispatch first, lessons-daily last.
+NEVER_END = {
+    "com.kipi.lessons-daily": "copies files into every project",
+    "com.kipi.instance-mirror-push": "pushes branches in several repos",
+    "com.kipi.checkout-follow": "moves several checkouts",
+    "com.kipi.dispatch": "cuts work trees in several repos",
+    "com.kipi.fleet-health": "reinstalls jobs",
+    "com.kipi.worktree-reaper": "removes work trees",
+    "com.kipi.disk-janitor": "removes work trees and files",
+    "com.kipi.disk-janitor-floor": "removes work trees and files",
+    "com.chief.deploy": "moves three checkouts",
+    "io.askconsulting.ask-state-commit": "commits",
+    "com.chief.runs": "pushes a record branch",
+    "com.kipi.pr-owner": "merges and updates PRs",
+    "com.kipi.cap-ladder": "starts ticket runs through another script",
+    "com.kipi.sent-mail-audit": "moves its own work tree",
+    "com.kipi.voice-scope-audit": "moves its own work tree",
+}
+# Sorted by hand as safe to end although the reader below matches them: {label: why}.
+MAY_END = {
+    "com.kipi.launchd-health": "only names these commands",
+    "com.kipi.run-limits": "only names these commands",
+    "com.chief.livegate": "only names these commands",
+    "com.chief.hands": "a screen helper outside every repo; launchd starts it again",
+    "com.ask.linear-project-updates": "only names these commands",
+    "com.kipi.fleet-full-suite-scan": "changes no repo, replaces its report whole",
+    "com.kipi.linear-alert-triage": "changes no repo, only Linear and its state",
+    "com.kipi.linear-dor": "changes no repo, only Linear and its state",
+    "com.kipi.linear-not-done-reopen": "changes no repo, only Linear and its state",
+    "com.kipi.new-setup-check": "changes no repo, only its state",
+    "com.kipi.review-outcome-watch": "changes no repo, only its state",
+    "com.kipi.stall-check": "changes no repo, only its state",
+    "io.askconsulting.ask-sameness": "changes no repo, replaces its report",
+}
+# In a list the common words count only after a "git" on the same line: "add" and "checkout"
+# alone named four jobs of 129 that touch no repo (2026-12-24).
+_GIT_VERBS = (r"commit|push|pull|add|rm|mv|merge|rebase|reset|checkout|switch|restore|stash|clean|cherry-pick"
+              r"|worktree")
+_REPO_WRITE = re.compile(
+    rf"\bgit\b[^\n|;]*\s(?!worktree\s+list)({_GIT_VERBS})\b"
+    rf"|(?i:git)[^\n]*[\"']({_GIT_VERBS})[\"']"
+    r"|[\"'](commit|push|merge|worktree)[\"']\s*[,\])]|\brsync\s+-")
+_SCRIPT = re.compile(r"[\w./-]+\.(?:py|sh)\b")
+KEEP_RUNS = 50              # run lengths kept per job
+MIN_RUNS = 5                # fewer than this is no history
+NO_HISTORY_S = 4 * 3600     # the limit until a job has a history
+FLOOR_S = 30 * 60           # no job is judged before this
+HARD_S = 6 * 3600           # a busy run past max(this, 4 limits) ends too
+IDLE_S = 10 * 60            # this long with no processor time is sitting
+STALE_CHECK_S = 15 * 60     # a longer gap between checks (Mac asleep) proves nothing
+NO_ANSWER_MAX = 3           # an always-on job misses this many checks in a row
+PASS_LIMIT_S = 240          # this check's own limit
+_RAN = re.compile(r"^(\S+ \S+) \(gui/\d+/(\S+) \[(\d+)\]\) .*exited due to (.+), ran for (\d+)ms")
+
+
+class PassLimit(BaseException):
+    """This check's own limit. No Exception and no OSError on purpose: as a TimeoutError it
+    was read as one more missed answer of the job being asked (ASK-6847)."""
+
+
+def _seconds(text):
+    """ps's etime and time columns, [[dd-]hh:]mm:ss[.ss], as seconds."""
+    days, _, clock = text.rpartition("-")
+    total = 0.0
+    for part in clock.split(":"):
+        total = total * 60 + float(part)
+    return total + int(days or 0) * 86400
+
+
+def processes():
+    """{pid: {ppid, age, cpu, args}} for every process now."""
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,etime=,time=,args="],
+                         capture_output=True, text=True, errors="replace", timeout=30).stdout
+    table = {}
+    for line in out.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) >= 4:
+            table[int(parts[0])] = {"ppid": int(parts[1]), "age": _seconds(parts[2]),
+                                    "cpu": _seconds(parts[3]), "args": parts[4] if len(parts) > 4 else ""}
+    return table
+
+
+def run_tree(pid, table):
+    """`pid` and every process under it."""
+    tree, grew = {pid}, True
+    while grew:
+        more = {p for p, row in table.items() if row["ppid"] in tree} - tree
+        tree |= more
+        grew = bool(more)
+    return tree & set(table)
+
+
+def live_jobs():
+    """{label: pid} for every loaded job that is running now."""
+    out = subprocess.run(["launchctl", "list"], capture_output=True, text=True, timeout=30).stdout
+    rows = (line.split("\t") for line in out.splitlines()[1:])
+    return {r[2]: int(r[0]) for r in rows if len(r) >= 3 and r[0].isdigit()}
+
+
+def own_jobs():
+    """{label: keep_alive} for the installed jobs that are OURS, so nothing else is
+    ever ended: a watched family, or a program under this user's project or state
+    folders. Not the watched list alone: com.learned, whose hung filing step started
+    this, is in no watched family."""
+    import plistlib
+
+    watched, ignored = load_watched_prefixes(), load_ignored_prefixes()
+    roots = tuple(str(Path.home() / d) + "/" for d in ("projects", ".config", ".local"))
+    jobs = {}
+    for path in sorted(LAUNCH_AGENTS.glob("*.plist")):
+        try:
+            plist = plistlib.loads(path.read_bytes())
+        except Exception:  # noqa: BLE001 - one unreadable plist hides one job, not all
+            print(f"run limits: cannot read {path.name}", file=sys.stderr)
+            continue
+        label = str(plist.get("Label") or path.stem)
+        program = " ".join(map(str, [plist.get("Program") or "", *(plist.get("ProgramArguments") or [])]))
+        if label.startswith(watched) or (not label.startswith(ignored) and any(r in program for r in roots)):
+            jobs[label] = bool(plist.get("KeepAlive"))
+    return jobs
+
+
+def writes_repos(plist):
+    """True when this job's own program changes a git repo, False when it does not, None
+    when no program could be read. It reads the program the plist starts and what a shell
+    wrapper starts, not every script those name: that marked half the fleet (2026-12-23)."""
+    def named(text, bases):
+        text = re.sub(r"\$\w+|\$\{\w+\}", "", text)  # "$HERE/x.py" is x.py next to the wrapper
+        names = {n.lstrip("/") for n in _SCRIPT.findall(text)}
+        tries = [Path("/") / n for n in names] + [Path(b) / n for b in bases for n in names]
+        return {p for p in tries if p.is_file() and p.name != "kipi-job-pinned.sh"}
+
+    def code(path):
+        lines = path.read_text(errors="replace").splitlines()
+        return "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+
+    command = " ".join(map(str, plist.get("ProgramArguments") or []))
+    if _REPO_WRITE.search(command):
+        return True
+    command = re.sub(r"-m ([\w.]+)", lambda m: m.group(1).replace(".", "/") + ".py", command)
+    bases = [plist.get("WorkingDirectory") or "/"]
+    bases += [str(p) for n in _SCRIPT.findall(command) for p in Path(n).parents if str(p) not in (".", "/")]
+    first = named(command, bases)
+    if not first:
+        return None
+    second = {q for p in first if p.suffix == ".sh" for q in named(code(p), [str(b) for b in p.parents])}
+    return any(_REPO_WRITE.search(code(p)) for p in first | second)
+
+
+def unsorted_jobs(jobs):
+    """{label: why} for a job that writes into repos, or whose program cannot be read, and
+    is on neither list. It is not ended until Sana sorts it, and every run says so."""
+    import plistlib
+
+    found = {}
+    for path in sorted(LAUNCH_AGENTS.glob("*.plist")):
+        try:
+            plist = plistlib.loads(path.read_bytes())
+            label = str(plist.get("Label") or path.stem)
+            if label not in jobs or label in NEVER_END or label in MAY_END:
+                continue
+            writes = writes_repos(plist)
+        except Exception:  # noqa: BLE001 - unreadable is unknown, never safe
+            label, writes = path.stem, None
+        if label in jobs and writes is not False:
+            found[label] = "writes into repos" if writes else "has a program this check cannot read"
+    return found
+
+
+def harvest_runs(state, jobs):
+    """Copy finished run lengths out of launchd's log, which keeps about two hours.
+    Only a run that exited by itself teaches a normal length; a signalled one does not."""
+    seen = newest = state.get("seen", "")
+    for path in (Path(f"{LAUNCHD_LOG}.2"), Path(f"{LAUNCHD_LOG}.1"), LAUNCHD_LOG):
+        try:
+            lines = path.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if line[:26] <= seen or "ran for" not in line:
+                continue
+            m = _RAN.match(line)
+            if not m or m.group(2) not in jobs:
+                continue
+            at, label, pid, how, ms = m.groups()
+            newest = max(newest, at)
+            state["last_exit"][label] = int(pid)
+            if how.startswith("exit("):
+                runs = state["runs"].setdefault(label, [])
+                runs.append(round(int(ms) / 1000, 1))
+                del runs[:-KEEP_RUNS]
+    state["seen"] = newest
+
+
+def limit_for(runs):
+    """Five times this job's own 95th percentile run, never under FLOOR_S."""
+    if len(runs) < MIN_RUNS:
+        return NO_HISTORY_S
+    ordered = sorted(runs)
+    return max(FLOOR_S, 5 * ordered[-(-len(ordered) * 95 // 100) - 1])
+
+
+def sitting_for(watch, pid, tree, cpu, now):
+    """(seconds this run has sat, its new watch row). A new process or any
+    processor time restarts the count, and so does a gap in the checks."""
+    same = (watch and watch["pid"] == pid and watch["tree"] == sorted(tree)
+            and abs(cpu - watch["cpu"]) < 0.1 and now - watch["at"] <= STALE_CHECK_S)
+    if same:
+        return now - watch["since"], {**watch, "at": now}
+    return 0, {"pid": pid, "tree": sorted(tree), "cpu": cpu, "since": now, "at": now}
+
+
+def why_end(age, limit, sat):
+    """The reason to end a run, or None."""
+    if age <= limit:
+        return None
+    if sat >= IDLE_S:
+        return f"no processor time for {sat / 60:.0f} min"
+    if age > max(HARD_S, 4 * limit):
+        return "still busy far past its limit"
+    return None
+
+
+def _lsof(pids, *flags):
+    out = subprocess.run(["lsof", "-nP", *flags, "-a", "-p", ",".join(map(str, pids)), "-F", "n"],
+                         capture_output=True, text=True, errors="replace", timeout=20).stdout
+    return [line[1:] for line in out.splitlines() if line.startswith("n")]
+
+
+def answers(pid):
+    """An always-on job's sign of life: one empty request to its own socket gets a
+    reply. None when it has no socket to ask. Connecting proves nothing, because the
+    kernel accepts for a hung server too."""
+    import socket
+
+    paths = [n for n in _lsof([pid], "-U") if n.startswith("/")]
+    if not paths:
+        return None
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(20)
+        try:
+            s.connect(paths[0])
+            s.sendall(b"{}\n")
+            return bool(s.recv(1))
+        except OSError:
+            return False
+
+
+def waited_on(tree, table):
+    """What the run sat on, by name only: its last programs, open locks and
+    connections. Never the arguments, which can carry a token."""
+    leaves = sorted(p for p in tree if not any(table[q]["ppid"] == p for q in tree))
+    names = []
+    for pid in leaves:
+        words = table[pid]["args"].split()
+        script = next((w for w in words[1:4] if w.endswith((".py", ".sh"))), words[0] if words else "?")
+        names.append(os.path.basename(script))
+    try:
+        held = _lsof(leaves)
+    except (OSError, subprocess.TimeoutExpired):
+        held = []
+    names += [f"lock {os.path.basename(n)}" for n in held if n.endswith(".lock")]
+    names += [f"network {n.split('->')[1]}" for n in held if "->" in n and ":" in n.split("->")[1]]
+    return ", ".join(dict.fromkeys(names)) or "unknown"
+
+
+def may_end(label):
+    try:
+        lines = END_FILE.read_text().splitlines()
+    except OSError:
+        return False
+    named = {line.split("#", 1)[0].strip() for line in lines}
+    return label in named or "*" in named
+
+
+def end_mark(label):
+    """The file end_run writes a run's pid into once that run took our signal."""
+    return RUN_DIR / f"signalled-{label}"
+
+
+def marked(label):
+    """The pid of the last run of this job that we signalled, or None."""
+    try:
+        return int(end_mark(label).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def end_job(label, pid):
+    """End the whole run through the one shared helper. True when it is gone."""
+    if live_jobs().get(label) != pid:
+        return False  # it finished while we looked: never signal a reused pid
+    subprocess.run(["/bin/bash", "-c", '. "$1"; end_run "$2" 5 "$3"', "end-run",
+                    str(HERE / "env-failure-lib.sh"), str(pid), str(end_mark(label))], timeout=60)
+    return pid not in processes()
+
+
+def ended_by_limit(label):
+    """True while this job's newest finished run is one we signalled. Such an exit
+    is not a job failure, so neither detector files a ticket for it (the other reader
+    is fleet-health-daily.detect_failing_jobs). It reads launchd's log itself and saves
+    nothing, so an end that was cut short is settled here and not only at the next pass."""
+    state = load_run_state()
+    harvest_runs(state, {label})
+    pid = marked(label)
+    return pid is not None and state["last_exit"].get(label) == pid
+
+
+def load_run_state():
+    try:
+        state = json.loads((RUN_DIR / "state.json").read_text())
+    except (OSError, ValueError):
+        state = {}
+    for key in ("runs", "last_exit", "watch", "told", "sat"):
+        if not isinstance(state.get(key), dict):
+            state[key] = {}
+    return state
+
+
+def check_job(label, pid, keep_alive, state, table, now):
+    """(reason to end this run or None, its limit)."""
+    runs = state["runs"].get(label, [])
+    limit = limit_for(runs)
+    tree = run_tree(pid, table)
+    old = state["watch"].get(label)
+    sat, row = sitting_for(old, pid, tree, sum(table[p]["cpu"] for p in tree), now)
+    state["watch"][label] = row
+    # The longest any real run of this job sat: the evidence for or against IDLE_S.
+    state["sat"][label] = max(round(sat), state["sat"].get(label, 0))
+    if keep_alive:
+        # Never its age: five quick crashes would time a healthy idle server (PR 1601 round 1),
+        # and a listener that polls all day would pass the far limit (its second reader). With no
+        # socket to ask, a look is missed when the job used no processor time for IDLE_S; the 15
+        # listeners sat 304 s at most (2026-12-23). One look where lsof finds no socket is one
+        # miss at most. Misses count for one process only, and only looks that follow each other.
+        alive = answers(pid)
+        if alive is None:
+            alive = sat < IDLE_S
+        follows = old and old["pid"] == pid and now - old["at"] <= STALE_CHECK_S
+        row["missed"] = 0 if alive else (old.get("missed", 0) if follows else 0) + 1
+        return (f"no sign of life {row['missed']} times in a row" if row["missed"] >= NO_ANSWER_MAX else None), limit
+    return why_end(table[pid]["age"], limit, sat), limit
+
+
+def run_limits(dry_run, now=None):
+    """One pass over our running jobs. Returns its lines. Dry writes no file, so no lock."""
+    import fcntl
+
+    now = time.time() if now is None else now
+    if dry_run:
+        return _one_pass(True, now)
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    with open(RUN_DIR / "pass.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("run limits: another pass is running")
+            return []
+        ENDED_LOG.touch()  # its reader calls a missing file unreadable, and says so every two hours
+        return _one_pass(False, now)
+
+
+def _one_pass(dry_run, now):
+    def save():
+        if not dry_run:
+            tmp = RUN_DIR / "state.json.tmp"
+            tmp.write_text(json.dumps(state))
+            os.replace(tmp, RUN_DIR / "state.json")
+
+    def end(label, pid):
+        if not end_job(label, pid):
+            return "could not end"
+        state["last_exit"][label] = pid
+        return "ended"
+
+    jobs, state = own_jobs(), load_run_state()
+    harvest_runs(state, jobs)
+    never = {**unsorted_jobs(jobs), **NEVER_END}
+    for label in sorted(never.keys() - NEVER_END.keys()):
+        print(f"run limits: NOT SORTED {label} {never[label]} and is on neither list, so it is never ended. "
+              f"Sana adds it to NEVER_END or MAY_END")
+    live, table, lines = live_jobs(), processes(), []
+    state["watch"] = {k: v for k, v in state["watch"].items() if k in live}
+    for label in () if dry_run else jobs:  # a later run finished: its pid may come round again
+        if marked(label) not in (None, live.get(label), state["last_exit"].get(label)):
+            end_mark(label).unlink()
+    for label, pid in sorted(live.items()):
+        if label not in jobs or pid not in table or os.getpid() in run_tree(pid, table):
+            continue
+        try:
+            why, limit = check_job(label, pid, jobs[label], state, table, now)
+            if not why:
+                continue
+            held = waited_on(run_tree(pid, table), table)
+            if label in never:
+                why += f"; never ended because it {never[label]}"
+                done = "kept"
+            elif dry_run or not may_end(label):
+                done = "would end"
+            else:
+                done = end(label, pid)
+        except Exception as exc:  # noqa: BLE001 - one job never stops the rest
+            print(f"run limits: {label} not checked: {type(exc).__name__}: {exc}", file=sys.stderr)
+            continue
+        line = (f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))} {done} {label} after "
+                f"{table[pid]['age'] / 60:.0f} min (limit {limit / 60:.0f}): {why}; waited on: {held}")
+        print(line)
+        lines.append(line)
+        if done == "ended":
+            state["watch"].pop(label, None)
+        if not dry_run and state["told"].get(label) != [pid, done]:  # one line per run
+            state["told"][label] = [pid, done]
+            with open(ENDED_LOG, "a", encoding="utf-8") as log:
+                log.write(line + "\n")
+    save()
+    print(f"run limits: {len(live.keys() & jobs.keys())} running, {len(lines)} over")
+    return lines
+
+
+def bounded_run_limits(dry_run):
+    """run_limits under its own limit, so the check for hangs cannot hang."""
+    import signal
+
+    def stop(_sig, _frame):
+        raise PassLimit(f"the run-limit check passed its own {PASS_LIMIT_S}s limit")
+
+    signal.signal(signal.SIGALRM, stop)
+    signal.alarm(PASS_LIMIT_S)
+    try:
+        run_limits(dry_run)
+    except (Exception, PassLimit):  # noqa: BLE001 - a watchdog exits 0 and says why
+        traceback.print_exc()
+    finally:
+        signal.alarm(0)
+
+
+def main(argv, limits=None):
     """Always returns 0 -- a watchdog must never report itself as the failing job.
 
     Scar (ASK-181 review): this used to be `try: run(...) finally: sys.exit(0)`.
@@ -1313,10 +1784,19 @@ def main(argv):
     crash printed NOTHING and launchd recorded SUCCESS. Exiting 0 is the contract;
     exiting 0 SILENTLY is the watchdog dying the same silent death it exists to
     catch. Catch, print the traceback, then exit 0."""
-    mode, unrecognized = parse_mode(argv)
+    limits_only = argv[:1] == ["--run-limits"]
+    mode, unrecognized = parse_mode(argv[1:] if limits_only else argv)
     if mode == "refuse":
         print(f"unrecognized flag(s): {' '.join(unrecognized)} -- refusing to run. "
               f"Dry: {' / '.join(DRY_FLAGS)}. Live: no flags at all.", file=sys.stderr)
+        return 0
+    # `limits` is handed in by the command line alone: a test that imports this file and
+    # calls main([]) must never end a real job.
+    # Here too, not only in com.kipi.run-limits: a hung run of that job is ended by
+    # this one, and the detectors below then read a fresh record of what was ended.
+    if limits:
+        limits(mode == "dry")
+    if limits_only:
         return 0
     try:
         run(mode == "dry")
@@ -1326,4 +1806,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(sys.argv[1:], limits=bounded_run_limits))

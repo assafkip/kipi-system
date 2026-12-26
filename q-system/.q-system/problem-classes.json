@@ -1743,6 +1743,43 @@
    ]
   },
   {
+   "id": "C22",
+   "name": "A scheduled job hangs and nothing ends it",
+   "question": "What did this run wait on with no time limit, and why does that wait have none?",
+   "symptom": [
+    {
+     "log": ".local/state/kipi/run-limits/ended.log",
+     "re": " (would end|ended|could not end|kept) \\S+ after \\d+ min \\(limit"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "(hung|hangs?|hanging) (job|run|launchd|for ever|forever)|run that never ends",
+     "(no|without a?) ?(time ?limit|timeout)|waits? for ?ever",
+     "maximum run time|run limit"
+    ],
+    "files": [
+     "q-system/.q-system/scripts/launchd-health-check.py"
+    ],
+    "tickets": [
+     "ASK-6847"
+    ],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "chief#896",
+     "at": "2026-12-24T04:58:21Z"
+    },
+    {
+     "pr": "kipi-system#1582",
+     "at": "2026-12-24T05:41:08Z"
+    }
+   ]
+  },
+  {
    "id": "C23",
    "name": "A repo with ready work is passed over",
    "question": "Which repo has the next turn, and does every way to start a run move it?",

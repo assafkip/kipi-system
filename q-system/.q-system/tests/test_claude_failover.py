@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -39,7 +40,6 @@ case "$mode" in
   ok) echo "answer from $acct" ;;
   weekly) echo "$STUB_WEEKLY"; exit 1 ;;
   weekly0) echo "$STUB_WEEKLY"; exit 0 ;;
-  slowlimit) sleep 1.2; echo "$STUB_WEEKLY"; exit 1 ;;
   json429) echo '{"type":"result","is_error":true,"api_error_status":429,"result":"x"}' ;;
   expired) echo "Failed to authenticate: OAuth session expired" >&2; exit 1 ;;
   json401) echo '{"type":"result","is_error":true,"api_error_status":401,"result":"x"}' ;;
@@ -192,15 +192,17 @@ def test_a_later_unrelated_failure_keeps_the_first_output(rig, monkeypatch):
 def test_a_later_timeout_keeps_the_first_output_and_its_row(rig, monkeypatch):
     monkeypatch.setenv("STUB_DEFAULT", "weekly")
     monkeypatch.setenv("STUB_BOTS", "slow")
-    assert _run(rig, timeout=2).stdout.strip() == WEEKLY
+    assert _run(rig, timeout=4).stdout.strip() == WEEKLY  # under the stub's 5 s, room for a busy machine
     assert rig.rows()[0]["failover"] == "bots did not finish, first output kept"
 
 
 def test_the_walk_stays_inside_the_callers_timeout(rig, monkeypatch):
-    monkeypatch.setenv("STUB_DEFAULT", "slowlimit")
-    t0 = time.monotonic()
-    _run(rig, timeout=1.8)
-    assert rig.calls() == ["default"] and time.monotonic() - t0 < 1.8
+    # Its own clock: with a real one, 0.6 s was all a busy machine had to start the stub.
+    monkeypatch.setenv("STUB_DEFAULT", "weekly")
+    now = iter([0.0, 59.5])
+    monkeypatch.setattr(cf, "time", types.SimpleNamespace(**{**vars(time), "monotonic": lambda: next(now)}))
+    _run(rig, timeout=60)
+    assert rig.calls() == ["default"] and rig.rows()[0]["failover"] == "no time left"
 
 
 def test_check_applies_to_the_answer(rig, monkeypatch):
@@ -298,9 +300,50 @@ def test_shell_door_streams_so_a_killed_run_keeps_its_bytes(rig, monkeypatch, tm
         end = time.time() + 60
         while not out.read_text() and proc.poll() is None and time.time() < end:
             time.sleep(0.05)
+        assert proc.poll() is None, "the model ended first, so this proved nothing"
         os.killpg(proc.pid, signal.SIGTERM)
         proc.wait(timeout=10)
     assert out.read_text() == "agent line 1\n"
+
+
+def test_shell_door_ends_with_the_model_not_with_what_it_left_behind(rig, tmp_path):
+    # ASK-6847: a leftover that kept the model's output open held the front end for as long
+    # as it lived. The run ends with the model, and the leftover is neither ended nor cut off.
+    mark, stub = tmp_path / "leftover.txt", tmp_path / "leaver"
+    stub.write_text("#!/bin/bash\n(sleep 8; echo late; echo late >&2; echo alive > '%s') &\n"
+                    "echo answer; echo note >&2; exit 3\n" % mark)
+    stub.chmod(0o755)
+    # Files here too: this test must not wait on a pipe itself.
+    with open(tmp_path / "o", "wb") as out, open(tmp_path / "e", "wb") as err:
+        rc = subprocess.run(["bash", str(SCRIPTS / "claude-failover.sh"), "--caller", "t", "--",
+                             str(stub), "-p", "x"], stdout=out, stderr=err, timeout=60).returncode
+    assert not mark.exists(), "the front end waited for the leftover"
+    assert (rc, (tmp_path / "o").read_text(), (tmp_path / "e").read_text()) == (3, "answer\n", "note\n")
+    for _ in range(150):
+        if mark.exists() and mark.read_text():  # made first, written a moment later
+            break
+        time.sleep(0.2)
+    assert mark.read_text() == "alive\n"
+
+
+@pytest.mark.parametrize("how", ["ended", "reader gone"])
+def test_shell_door_takes_the_model_with_it(rig, tmp_path, how):
+    # ASK-6847: the model writes to a file, so nothing told it that its front end was gone. A
+    # signal to the front end alone, or a reader that left, kept it running and spending.
+    beat, stub = tmp_path / "beat.txt", tmp_path / "steps"
+    stub.write_text("#!/bin/bash\nfor i in $(seq 60); do echo step; echo $i > '%s'; sleep 0.5; done\n" % beat)
+    stub.chmod(0o755)
+    proc = subprocess.Popen(["bash", str(SCRIPTS / "claude-failover.sh"), "--caller", "t", "--", str(stub)],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    assert proc.stdout.readline() == b"step\n"
+    if how == "ended":
+        proc.terminate()
+    proc.stdout.close()
+    proc.wait(timeout=20)
+    time.sleep(1)
+    last = beat.read_text()
+    time.sleep(2)
+    assert beat.read_text() == last, "the model ran on without its front end"
 
 
 def test_fleet_claude_plan_branch_routes_to_the_door(rig, monkeypatch):

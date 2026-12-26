@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/tests/test_launchd_health_hung_run.py",
+ "runner": "python3"
+}
