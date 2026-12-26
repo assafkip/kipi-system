@@ -267,6 +267,18 @@ def main(hook):
                     bash(f'gh pr create --body "about {CLIENT}"'))
         record("no token list: allowed", rc == 0, f"rc={rc}")
 
+    with tempfile.TemporaryDirectory() as tmp:
+        # A passage the store lists (ASK-7012). The text is made up.
+        home, h = setup(tmp, hook)
+        d = home / "projects/consulting/q-consult/private-store/kipi-system"
+        d.mkdir(parents=True)
+        (d / "passages.txt").write_text("nine quiet green doors behind the ladder\n")
+        rc, err = run(h, home, bash('gh pr create --body "Nine quiet, green doors behind the ladder"'))
+        record("a stored passage in PR text BLOCKS, and is not repeated",
+               rc == 2 and "ladder" not in err, f"rc={rc}")
+        rc, _ = run(h, home, bash('gh pr create --body "nine quiet doors"'))
+        record("part of a stored passage in PR text passes", rc == 0, f"rc={rc}")
+
     failed = [n for n, ok in results if not ok]
     print()
     if failed:
