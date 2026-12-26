@@ -1,4 +1,4 @@
-"""ASK-4617: an accepted finding carries a search for the same fault everywhere."""
+"""ASK-4617: every current same-fault line needs an answer for the committed file."""
 import json
 import os
 import subprocess
@@ -8,215 +8,324 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).resolve().parent
-FINDINGS = HERE / "issue_findings.py"
 sys.path.insert(0, str(HERE))
+
 import issue_runner  # noqa: E402
 import same_fault  # noqa: E402
 
+FAULT = "BAD = 1\n"
+PATTERN = "BAD = 1"
+SAID = "the caller checks it"
+ANSWERS = [f"{f}:1=fixed: {SAID}" for f in ("a.py", "b.py")]
+MARKED_BODY = "(a.py:4); (a.py:12) [reviewer marked nonblocking]"
+
 
 def _git(repo, *args):
-    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
-                    "-c", "core.hooksPath=/dev/null", *args], cwd=repo, check=True,
-                   capture_output=True, env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull,
-                                                 GIT_CONFIG_SYSTEM=os.devnull))
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    command = ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "core.hooksPath=/dev/null"]
+    subprocess.run(command + list(args), cwd=repo, check=True, capture_output=True, env=env)
 
 
-def _write(repo, files):
+def write(repo, files):
     for name, text in files.items():
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        if isinstance(text, bytes):
+            path.write_bytes(text)
+        else:
+            path.write_text(text)
 
 
-def _commit(repo, message, force=False):
-    _git(repo, "add", "-A", "-f" if force else "-A")
-    _git(repo, "commit", "-q", "-m", message)
-
-
-@pytest.fixture
-def repo(tmp_path):
-    _git(tmp_path, "init", "-q", "-b", "main")
-    _write(tmp_path, {"a.py": "BAD = 1\n", "b.py": "ok = 1\n", "c.py": "ok = 1\n",
-                      ".prd-os/config.json": '{"issues_dir": "issues"}'})
-    _commit(tmp_path, "init")
-    return tmp_path
-
-
-def _answer(repo, search="BAD = 1", places=(), path="a.py:1", root=None):
-    rec = {"affected_path": path, "body": "bad"}
-    return same_fault.answer_places(root or repo, rec, search, list(places))
-
-
-def _refusal(repo, search="BAD = 1", places=(), path="a.py:1", root=None):
-    with pytest.raises(ValueError) as caught:
-        _answer(repo, search, places, path, root)
-    return str(caught.value)
-
-
-def _run(repo, *args, stdin=""):
-    return subprocess.run([sys.executable, str(FINDINGS), *args], cwd=repo, input=stdin,
-                          capture_output=True, text=True,
-                          env={**os.environ, "CLAUDE_PROJECT_DIR": str(repo)})
-
-
-def _add(repo, issue="ASK-1", severity="major", path="a.py:1"):
-    item = [{"severity": severity, "body": "bad", "affected_path": path}]
-    out = _run(repo, "add", issue, "--source", "codex-review", stdin=json.dumps(item))
-    assert out.returncode == 0, out.stderr
-
-
-def _set(repo, *args, issue="ASK-1"):
-    return _run(repo, "set-disposition", issue, "finding-1", "accepted", *args)
+def _commit(repo):
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "change")
 
 
 def _ledger(repo, issue="ASK-1"):
     return repo / "issues" / "findings" / f"{issue}-findings.jsonl"
 
 
-def _record(repo, **fields):
-    rec = {"id": "finding-1", "disposition": "accepted", "places_due": True,
-           "out_of_scope": False, **fields}
-    path = _ledger(repo)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(rec) + "\n")
+def fixed(where):
+    return f"{where}=fixed: {SAID}"
 
 
-@pytest.mark.parametrize("where", ["a.py", "sub/"])
-def test_place_without_a_line_is_refused(repo, where):
-    assert "path:line" in _refusal(repo, places=[f"{where}=fixed: caller checks it"])
-
-
-def test_one_answer_covers_one_line(repo):
-    (repo / "a.py").write_text("BAD = 1\n" + "x = 0\n" * 8 + "BAD = 1\n")
-    first = "a.py:1=fixed: caller now checks this first"
-    assert "a.py:10" in _refusal(repo, places=[first, first])
-    assert _answer(repo, places=[first, "a.py:10=not the same: another constant"])
-
-
-def test_untracked_named_file(repo):
-    (repo / "new.py").write_text("NEWBAD = 1\n")
-    assert _refusal(repo, search="OTHER = 2", path="new.py:1")
-    places = _answer(repo, "NEWBAD = 1", ["new.py:1=fixed: caller checks it"], "new.py:1")
-    _record(repo, places=places)
-    _commit(repo, "add new")
-    assert issue_runner._count_in_scope_pending(issue_runner.Paths(repo), "ASK-1") == (0, [])
-
-
-def test_uncommitted_edit_of_tracked_file(repo):
-    (repo / "a.py").write_text("BAD = 1  # reviewed edit\n")
-    assert _answer(repo, "BAD = 1  # reviewed edit", ["a.py:1=fixed: caller checks it"])
-
-
-def test_repo_without_a_commit_refuses_a_miss(tmp_path):
+@pytest.fixture
+def repo(tmp_path):
     _git(tmp_path, "init", "-q", "-b", "main")
-    (tmp_path / "a.py").write_text("ok = 1\n")
-    assert "does not find the place" in _refusal(tmp_path)
+    files = {"a.py": FAULT, "b.py": FAULT, ".prd-os/config.json": '{"issues_dir": "issues"}'}
+    write(tmp_path, files)
+    _commit(tmp_path)
+    return tmp_path
 
 
-def test_a_path_that_never_existed_needs_its_own_sentence(repo):
-    message = _refusal(repo, "GHOST = 1", path="ghost.py:1")
-    assert "--place 'ghost.py:1=fixed: <sentence>'" in message
-    places = _answer(repo, "GHOST = 1", ["ghost.py:1=fixed: about the PR text"], "ghost.py:1")
-    assert places["answers"][0]["text"] == ""
+def ask(repo, path="a.py:1", pattern=PATTERN, places=ANSWERS, said=SAID, root=None):
+    rec = {
+        "id": "finding-1", "affected_path": path, "body": "bad",
+        "disposition": "accepted", "places_due": True,
+    }
+    root = repo if root is None else repo / root
+    rec["places"] = same_fault.answer_places(root, rec, pattern, places, said, _ledger(repo))
+    return rec
 
 
-def test_fixed_without_a_current_hit_needs_history(repo):
-    for answer in ("fixed", "not the same: a different constant entirely"):
-        assert "the search finds nothing at b.py:1" in _refusal(
-            repo, places=[f"b.py:1={answer}"])
-    (repo / "a.py").write_text("GOOD = 1\n")
-    _git(repo, "commit", "-q", "-am", "repair")
-    answers = _answer(repo, places=["a.py:1=fixed"])["answers"]
-    assert answers[0]["text"] == "" and same_fault._missing([("a.py", 1, "BAD = 1")], answers)
+def answered(repo):
+    rec = ask(repo)
+    ledger = _ledger(repo)
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(json.dumps(rec) + "\n")
+    return rec
 
 
-def test_root_inside_repo_still_searches_the_whole_repo(repo):
-    _write(repo, {"sub/inner.py": "BAD = 1\n", "outside.py": "BAD = 1\n"})
-    message = _refusal(repo, places=["sub/inner.py:1=fixed: caller checks it"],
-                       path="sub/inner.py:1", root=repo / "sub")
-    assert "outside.py" in message
+def gate(repo):
+    return "\n".join(issue_runner._count_in_scope_pending(issue_runner.Paths(repo), "ASK-1")[1])
 
 
-def test_gate_sees_untracked_copy_but_not_committed_ledger(repo):
-    places = _answer(repo, places=["a.py:1=fixed: caller checks it"])
-    _record(repo, places=places)
-    _commit(repo, "ledger", force=True)
-    assert all(not p.endswith("-findings.jsonl") for p, _, _ in same_fault.search(repo, "BAD = 1"))
-    (repo / "b.py").write_text("BAD = 1\n")
-    assert "b.py" in _refusal(repo, places=["a.py:1=fixed: caller checks it"])
-    assert any("b.py" in row for row in issue_runner._count_in_scope_pending(issue_runner.Paths(repo), "ASK-1")[1])
+GATE_REFUSALS = {
+    "repaired-copy": ({"a.py": "ok = 1\n\nBAD = 1\n"}, True, [], "a.py:3"),
+    "moved": ({"a.py": "x = 0\nBAD = 1\n"}, True, [], "a.py:2"),
+    "other-edit": ({"a.py": FAULT + "x = 2\n"}, True, [], "a.py:1"),
+    "dot-directory": ({".prd-os/tool.py": FAULT}, False, [], ".prd-os/tool.py"),
+    "findings-name": ({"src/x-findings.jsonl": FAULT}, False, [], "src/x-findings"),
+    "nul": ({"nul.py": b"\0\nBAD = 1\n"}, False, [], "nul.py:2"),
+    "no-diff": ({".gitattributes": "hidden.py -diff\n", "hidden.py": FAULT}, False, [], "hidden.py"),
+    "untracked": ({"new.py": FAULT}, False, [], "new.py"),
+    "odd-name": ({"odd '=.py": FAULT}, False, [], "odd '=.py"),
+    "newline-name": ({"line\nbreak.py": FAULT}, False, [], "line\nbreak.py"),
+    "renamed": ({}, False, [["mv", "a.py", "renamed.py"]], "renamed.py"),
+    "second-line": ({"a.py": FAULT * 2}, True, [], "a.py:2"),
+    "skip-worktree": (
+        {"lean.py": FAULT}, True, [["update-index", "--skip-worktree", "lean.py"]], "lean.py:1",
+    ),
+    "repaired on disk, not committed": ({"b.py": "ok = 1\n"}, False, [], "commit the repair first"),
+    "assume-unchanged": (
+        {"b.py": "ok = 1\n"}, False, [["update-index", "--assume-unchanged", "b.py"]],
+        "commit the repair first",
+    ),
+    "deleted on disk, not committed": ({"c.py": FAULT}, True, [["rm", "-q", "c.py"]], "c.py:1"),
+    "guard edited, not committed": ({"a.py": FAULT + "x = 2\n"}, False, [], "commit the repair first"),
+}
 
 
-def test_search_and_place_apply_without_places_due(repo):
-    _add(repo, issue="ASK-NIT", severity="nit")
-    assert _set(repo, "--place", "a.py:1=fixed: caller checks it",
-                issue="ASK-NIT").returncode == 2
-    _add(repo, issue="ASK-OLD", severity="nit")
-    (repo / "a.py").write_text("GOOD = 1\n")
-    _git(repo, "commit", "-q", "-am", "repair")
-    assert _set(repo, "--search", "BAD = 1", issue="ASK-OLD").returncode == 0
-    rec = json.loads(_ledger(repo, "ASK-OLD").read_text().splitlines()[0])
-    assert rec["places"]["search"] == "BAD = 1"
+@pytest.mark.parametrize("files,commit,commands,words", GATE_REFUSALS.values(), ids=GATE_REFUSALS)
+def test_after_an_answer_the_gate_refuses(repo, files, commit, commands, words):
+    answered(repo)
+    assert gate(repo) == ""
+    write(repo, files)
+    if commit:
+        _commit(repo)
+    for args in commands:
+        _git(repo, *args)
+        if args[:2] == ["update-index", "--skip-worktree"]:
+            (repo / args[2]).unlink()
+            assert not (repo / args[2]).exists()
+    assert words in gate(repo)
 
 
-def test_unanswered_places(repo):
-    cases = [(None, "no search recorded"), ([], "no search recorded"),
-             ({"search": " "}, "no search recorded"),
-             ({"search": "BAD = 1", "answers": {}},
-              "same fault with no answer: a.py:1: BAD = 1")]
-    for places, expected in cases:
-        rec = {"disposition": "accepted", "places_due": True, "places": places}
-        assert same_fault.unanswered(repo, rec) == expected
-    assert same_fault.unanswered(repo, {"disposition": "accepted", "places_due": True}) \
-        == "no search recorded"
-    assert same_fault.unanswered(repo, {"disposition": "accepted"}) is None
+def test_after_an_answer_the_gate_refuses_unreadable(repo):
+    if os.geteuid() == 0:
+        pytest.skip("root can read mode-zero files")
+    answered(repo)
+    assert gate(repo) == ""
+    path = repo / "blocked.py"
+    path.write_text(FAULT)
+    path.chmod(0)
+    assert "could not run" in gate(repo)
 
 
-def test_search_required_broken_pattern_and_no_shell(repo):
-    _add(repo)
-    assert "--search" in _set(repo).stderr
-    _add(repo, issue="ASK-NIT", severity="nit")
-    assert _set(repo, issue="ASK-NIT").returncode == 0
-    before = _ledger(repo).read_bytes()
-    out = _set(repo, "--search", "(")
-    assert _ledger(repo).read_bytes() == before   # a refusal writes nothing
-    assert out.returncode == 2 and "missing closing parenthesis" in out.stderr
-    assert _set(repo, "--search", "$(touch pwned)").returncode == 2
-    assert not (repo / "pwned").exists()
+def test_after_an_answer_the_gate_refuses_submodule(repo):
+    answered(repo)
+    assert gate(repo) == ""
+    sub = repo / "sub"
+    sub.mkdir()
+    _git(sub, "init", "-q", "-b", "main")
+    write(sub, {"a.py": FAULT})
+    _commit(sub)
+    _commit(repo)
+    assert "could not run" in gate(repo)
 
 
-def test_a_rejected_finding_keeps_no_search(repo):
-    _add(repo)
-    assert _set(repo, "--search", "BAD = 1", "--place", "a.py:1=fixed: caller checks it").returncode == 0
-    assert "places" in _ledger(repo).read_text()
-    out = _run(repo, "set-disposition", "ASK-1", "finding-1", "rejected", "--rationale", "the review misread it")
-    assert out.returncode == 0 and '"places":' not in _ledger(repo).read_text()
+SET_REFUSALS = {
+    "no-line": ({}, {"places": [fixed("a.py")]}, "path:line"),
+    "folder-place": ({}, {"places": [fixed("sub/")]}, "path:line"),
+    "bare-fixed": ({}, {"places": ["a.py:1=fixed"]}, "open: a.py:1"),
+    "equal-lines": ({"a.py": FAULT + "x = 0\n" * 8 + FAULT}, {"places": [ANSWERS[0]] * 2}, "a.py:10"),
+    "no-hit": (
+        {"b.py": "ok = 1\n"}, {"places": ["b.py:1=not the same: unrelated"]}, "finds nothing at b.py:1",
+    ),
+    "miss": ({}, {"pattern": "OTHER", "places": []}, "does not find the place"),
+    "untracked-miss": (
+        {"new.py": "NEW = 1\n"}, {"path": "new.py:1", "pattern": "OTHER", "places": []}, "does not find",
+    ),
+    "bare-name": (
+        {"sub/inner.py": "\n" * 8 + "INNER = 1\n"},
+        {"path": "inner.py:9", "pattern": "OTHER", "places": []}, "inner.py:9",
+    ),
+    "bad-pattern": ({}, {"pattern": "(", "places": []}, "missing closing parenthesis"),
+    "no-path": ({}, {"path": ""}, "names no path"),
+    "no-sentence": ({}, {"said": ""}, "--rationale"),
+    "short-sentence": ({}, {"said": "short"}, "--rationale"),
+    "nested": (
+        {"sub/inner.py": FAULT, "outside.py": FAULT},
+        {"path": "sub/inner.py:1", "places": [fixed("sub/inner.py:1")], "root": "sub"}, "outside.py",
+    ),
+    "uncommitted repair": ({"a.py": "ok = 1\n"}, {}, "commit the repair first"),
+}
 
 
-def test_a_finding_that_names_a_folder(repo):
-    _write(repo, {"sub/inner.py": "BAD = 2\n"})
-    _commit(repo, "sub")
-    assert "does not find the place" in _refusal(repo, "GHOST", path="sub/")
-    assert _answer(repo, "BAD = 2", ["sub/inner.py:1=fixed: caller checks it"], "sub/")
+@pytest.mark.parametrize("files,changes,words", SET_REFUSALS.values(), ids=SET_REFUSALS)
+def test_set_disposition_refuses(repo, files, changes, words, request):
+    write(repo, files)
+    ident = request.node.callspec.id
+    if files and ident not in {"untracked-miss", "uncommitted repair"}:
+        _commit(repo)
+    with pytest.raises(ValueError) as caught:
+        ask(repo, **changes)
+    message = str(caught.value)
+    assert words in message
+    if ident == "bare-fixed":
+        assert message.endswith(same_fault._PLACE_HELP)
+        assert message.count(same_fault._PLACE_HELP) == 1
 
 
-def test_a_named_place_the_wide_search_leaves_out(repo):
-    _write(repo, {".prd-os/tool.py": "GOOD\nBAD = 3\n"})
-    _commit(repo, "tool")
-    assert ".prd-os/tool.py:2" in _refusal(repo, "BAD = 3", path=".prd-os/tool.py:2")
-    places = _answer(repo, "BAD = 3", [".prd-os/tool.py:2=fixed: caller checks it"], ".prd-os/tool.py:2")
-    rec = {"disposition": "accepted", "places": places, "affected_path": ".prd-os/tool.py:2"}
-    assert same_fault.unanswered(repo, rec) is None
-    assert ".prd-os/tool.py:2" in same_fault.unanswered(repo, {**rec, "places": {"search": "BAD = 3"}})
+ACCEPTED = {
+    "repaired": ({"a.py": "ok = 1\n"}, {"places": [ANSWERS[1]]}),
+    "ghost": ({}, {"path": "ghost.py:1", "pattern": "GHOST", "places": []}),
+    "equals": (
+        {"odd=.py": "BAD = 4\n"},
+        {"path": "odd=.py:1", "pattern": "BAD = 4", "places": [fixed("odd=.py:1")]},
+    ),
+    "folder": (
+        {"sub/inner.py": "BAD = 2\n"},
+        {"path": "sub/", "pattern": "BAD = 2", "places": [fixed("sub/inner.py:1")]},
+    ),
+    "dot-dir": (
+        {".prd-os/tool.py": "ok\nBAD = 3\n"},
+        {"path": ".prd-os/tool.py:2", "pattern": "BAD = 3", "places": [fixed(".prd-os/tool.py:2")]},
+    ),
+    "dot-prefix": (
+        {}, {"path": "./a.py:1", "places": ["./a.py:1=not the same, because " + SAID, ANSWERS[1]]},
+    ),
+    "bare-name": (
+        {"sub/inner.py": "\n" * 8 + FAULT},
+        {"path": "inner.py:9", "places": ANSWERS + [fixed("sub/inner.py:9")]},
+    ),
+}
 
 
-def test_a_finding_without_a_path_is_refused(repo):
-    assert "names no path" in _refusal(repo, path="")
+@pytest.mark.parametrize("files,changes", ACCEPTED.values(), ids=ACCEPTED)
+def test_accepted(repo, files, changes):
+    write(repo, files)
+    if files:
+        _commit(repo)
+    rec = ask(repo, **changes)
+    assert same_fault.unanswered(repo, rec, _ledger(repo)) is None
 
 
-def test_git_that_cannot_answer_is_not_an_unknown_path(repo, monkeypatch):
+DAMAGED = {
+    "none": (lambda r: r.update(places=None), "no search"),
+    "list": (lambda r: r.update(places=[]), "no search"),
+    "blank": (lambda r: r.update(places={"search": " "}), "no search"),
+    "answers-dict": (lambda r: r["places"].update(answers={}), "--rationale"),
+    "no-sha": (lambda r: r["places"]["answers"][0].pop("sha"), "--rationale"),
+    "bare-fixed": (lambda r: r["places"]["answers"][0].update(answer="fixed"), "--rationale"),
+}
+
+
+@pytest.mark.parametrize("change,words", DAMAGED.values(), ids=DAMAGED)
+def test_damaged_records(repo, change, words):
+    rec = answered(repo)
+    change(rec)
+    message = same_fault.unanswered(repo, rec, _ledger(repo))
+    assert words in message
+    if words == "--rationale":
+        assert "open:" not in message
+    assert same_fault.unanswered(repo, {"disposition": "accepted"}, _ledger(repo)) is None
+
+
+def test_caller_environment(repo, monkeypatch):
+    monkeypatch.setenv("GIT_LITERAL_PATHSPECS", "1")
+    answered(repo)
+    write(repo, {"new.py": FAULT})
+    assert "new.py" in gate(repo)
+
+
+def test_git_that_fails_is_a_refusal(repo, monkeypatch):
     real = same_fault._git
-    broken = subprocess.CompletedProcess([], 128, "", "fatal: broken")
-    monkeypatch.setattr(same_fault, "_git", lambda root, args, timeout=20:
-                        broken if args[0] == "rev-list" else real(root, args, timeout))
-    assert "cannot say" in _refusal(repo, "GHOST", ["ghost.py:1=fixed: about the PR text"], "ghost.py:1")
+
+    def broken(root, *args):
+        if args[0] == "rev-list":
+            raise ValueError("rev-list broke")
+        return real(root, *args)
+
+    monkeypatch.setattr(same_fault, "_git", broken)
+    write(repo, {"a.py": "ok = 1\n"})
+    _commit(repo)
+    with pytest.raises(ValueError, match="rev-list broke"):
+        ask(repo, places=[])
+
+
+def test_own_findings_file_is_not_a_place(repo):
+    answered(repo)
+    _git(repo, "add", "-f", "issues/findings/ASK-1-findings.jsonl")
+    _git(repo, "commit", "-q", "-m", "ledger")
+    assert gate(repo) == ""
+    write(repo, {"issues/findings/ASK-2-findings.jsonl": json.dumps({"body": PATTERN}) + "\n"})
+    assert "ASK-2-findings" in gate(repo)
+
+
+def _run(repo, *args, stdin=""):
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(repo)}
+    command = [sys.executable, str(HERE / "issue_findings.py"), *args]
+    return subprocess.run(command, cwd=repo, input=stdin, capture_output=True, text=True, env=env)
+
+
+def _add(repo, issue="ASK-1", severity="major"):
+    item = [{"severity": severity, "body": "bad", "affected_path": "a.py:1"}]
+    out = _run(repo, "add", issue, "--source", "codex-review", stdin=json.dumps(item))
+    assert out.returncode == 0, out.stderr
+
+
+def set_to(repo, issue, *args):
+    return _run(repo, "set-disposition", issue, "finding-1", *args)
+
+
+def test_command_line(repo):
+    _add(repo)
+    before = _ledger(repo).read_bytes()
+    out = set_to(repo, "ASK-1", "accepted")
+    assert out.returncode == 2 and _ledger(repo).read_bytes() == before
+    out = set_to(repo, "ASK-1", "accepted", "--search", "$(touch pwned)", "--rationale", SAID)
+    assert out.returncode == 2
+    assert not (repo / "pwned").exists()
+    out = set_to(
+        repo, "ASK-1", "accepted", "--search", PATTERN,
+        "--place", ANSWERS[0], "--place", ANSWERS[1], "--rationale", SAID,
+    )
+    assert out.returncode == 0, out.stderr
+    assert "2 line(s), 2 answered" in out.stderr
+    rec = json.loads(_ledger(repo).read_text())
+    assert set(rec["places"]["answers"][1]) == {"path", "text", "answer", "sha"}
+    assert "rationale" not in rec
+    out = set_to(repo, "ASK-1", "rejected", "--rationale", "misread")
+    assert out.returncode == 0
+    assert "places" not in json.loads(_ledger(repo).read_text())
+    _add(repo, "ASK-NIT", "nit")
+    assert set_to(repo, "ASK-NIT", "accepted").returncode == 0
+    out = set_to(repo, "ASK-NIT", "accepted", "--place", ANSWERS[0])
+    assert out.returncode == 2
+
+
+@pytest.mark.parametrize(
+    "rec,expected",
+    [
+        ({"affected_path": "a.py:12"}, ("a.py", 12)),
+        ({"affected_path": "a.py:12-15"}, ("a.py", 12)),
+        ({"affected_path": "./a.py:12,15"}, ("a.py", 12)),
+        ({"affected_path": "a.py", "body": "see (a.py:12)"}, ("a.py", 12)),
+        ({"affected_path": "a.py", "body": "see (a.py:12-15).  "}, ("a.py", 12)),
+        ({"affected_path": "a.py", "body": MARKED_BODY}, ("a.py", 12)),
+        ({"affected_path": "a.py", "body": "none"}, ("a.py", None)),
+    ],
+)
+def test_named_place(rec, expected):
+    assert same_fault.named_place(rec) == expected

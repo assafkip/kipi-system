@@ -348,7 +348,7 @@ def _count_in_scope_pending(paths: Paths, issue_id: str) -> tuple[int, list[str]
             if disp == "pending":
                 pending += 1
             elif disp == "accepted":
-                message = same_fault.unanswered(paths.repo_root, rec)
+                message = same_fault.unanswered(paths.repo_root, rec, path)
                 if message:
                     bad.append(f"{rec.get('id', '?')}: {message}")
             elif disp in ("rejected", "deferred"):

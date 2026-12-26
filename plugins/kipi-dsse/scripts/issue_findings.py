@@ -729,7 +729,8 @@ def cmd_set_disposition(args: argparse.Namespace) -> int:
                     return 2
                 if search:
                     try:
-                        places = same_fault.answer_places(repo_root, rec, search, given)
+                        places = same_fault.answer_places(repo_root, rec, search, given,
+                                                    (args.rationale or "").strip(), path)
                     except ValueError as exc:
                         sys.stderr.write(f"{exc}\n")
                         return 2
