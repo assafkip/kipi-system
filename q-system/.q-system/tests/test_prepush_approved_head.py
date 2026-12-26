@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parents[3]
 SCRIPTS = "q-system/.q-system/scripts"
 NEEDED = ("prepush-approved-head.py", "approved_waits.py", "ci-redrive.py")
 SLUG = "acme/widget"
+REFUSAL = {"context": "kipi/reviewer-approved", "state": "FAILURE", "targetUrl": f"https://github.com/{SLUG}/pull/7#issuecomment-1"}
 
 
 class Lane:
@@ -81,6 +82,22 @@ class Lane:
             {"__typename": "CheckRun", "name": "validate", "status": "COMPLETED", "conclusion": test},
             {"__typename": "StatusContext", "context": "kipi/reviewer-approved", "state": gate}]) | over
         (self.tmp / "gh.json").write_text(json.dumps(d))
+
+    def order(self, rows=(), **state):
+        for rel, text in {
+            ".claude/state/active-issue.json": json.dumps({"issue_id": "ASK-1-x"} | state),
+            ".prd-os/config.json": json.dumps({"findings_dir": ".prd-os/findings"}),
+            ".prd-os/findings/issue/ASK-1-x-findings.jsonl": "".join(json.dumps(r) + "\n" for r in rows),
+        }.items():
+            path = self.tree / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        with (self.tree / ".git/info/exclude").open("a") as fh:
+            fh.write(".claude/\n.prd-os/config.json\n.prd-os/findings/\nplugins/kipi-dsse/\n")
+        shutil.copytree(REPO / "plugins/kipi-dsse/scripts", self.tree / "plugins/kipi-dsse/scripts",
+                        ignore=shutil.ignore_patterns("test*", "__pycache__"))
+        self.record(verdict="REQUEST CHANGES")
+        self.github(statusCheckRollup=[REFUSAL])
 
     def push(self):
         """(went through, what the hook said). Read from the remote, not from the exit code alone."""
@@ -214,3 +231,46 @@ def test_the_shipped_file_itself_refuses_and_lets_through(lane):
         return subprocess.run([sys.executable, str(REPO / SCRIPTS / "prepush-approved-head.py")], cwd=lane.tree, env=lane.env,
                               input=f"refs/heads/topic {head} refs/heads/topic {lane.approved}\n", capture_output=True, text=True).returncode
     assert (answer(new), answer(lane.approved)) == (1, 0)
+
+
+@pytest.mark.parametrize("verdict,read,row,through,needle", [
+    ("REQUEST CHANGES", False, None, False, "import-review --pr 7 --repo acme/widget"),
+    ("BLOCK", False, None, False, "import-review --pr 7 --repo acme/widget"),
+    ("REQUEST CHANGES", True, {"id": "finding-1", "disposition": "pending", "out_of_scope": False},
+     False, "finding-1"),
+    ("REQUEST CHANGES", True, {"id": "finding-1", "disposition": "accepted", "out_of_scope": False}, True, ""),
+    ("REQUEST CHANGES", True, {"id": "finding-1", "disposition": "pending", "out_of_scope": True}, True, ""),
+], ids=["unread", "block", "pending", "accepted", "out of scope"])
+def test_a_refusal_waits_for_its_findings_to_be_read_and_answered(lane, verdict, read, row, through, needle):
+    lane.order([] if row is None else [row], **({"refused_head": lane.approved} if read else {}))
+    lane.record(verdict=verdict)
+    lane.commit("app.py", "one\ntwo, repaired\n", "repair")
+    ok, said = lane.push()
+    assert ok is through
+    assert not needle or (needle in said and "cancels the approval" not in said)
+
+
+@pytest.mark.parametrize("over,why", [
+    ({"statusCheckRollup": [REFUSAL | {"state": "PENDING"}, REFUSAL | {"context": "kipi/codex-approved"}]},
+     "does not show the reviewer's refusal"),
+    ({"statusCheckRollup": [REFUSAL | {"targetUrl": ""}]}, "does not link the refusal's comment"),
+    ({"state": "CLOSED"}, "the PR is not open"), ({"headRefOid": "a" * 40}, "moved off the refused head"),
+    (None, "GitHub gave no answer"),
+], ids=["gate pending", "no comment link", "closed", "moved on", "no github"])
+def test_a_refusal_github_cannot_show_is_not_waited_on(lane, over, why):
+    lane.order()
+    lane.github(**({"statusCheckRollup": [REFUSAL]} | (over or {})))
+    if over is None:
+        (lane.tmp / "gh.json").write_text("no JSON")
+    lane.commit("app.py", "one\ntwo, repaired\n", "repair")
+    ok, said = lane.push()
+    assert ok and "not checked" in said and why in said
+
+
+@pytest.mark.parametrize("has_order,rel", [(False, "app.py"), (True, ".prd-os/issues/ASK-1.md")],
+                         ids=["no order", "order records"])
+def test_a_push_that_cannot_wait_goes_through(lane, has_order, rel):
+    lane.order() if has_order else lane.record(verdict="REQUEST CHANGES")
+    lane.commit(rel, "one\n", "repair")
+    ok, said = lane.push()
+    assert ok and (has_order or "findings not checked" in said)
