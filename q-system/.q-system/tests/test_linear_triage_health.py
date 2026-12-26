@@ -273,6 +273,38 @@ def test_what_the_router_left_where_it_is_reaches_the_daily_run(monkeypatch):
     assert line.startswith("1 ticket(s) belong in kipi-system") and "ASK-60" not in line
 
 
+def test_unlanded_work_reaches_the_report_and_only_a_failure_is_a_breach(monkeypatch):
+    """ASK-7405. Exit 1 still carries rows, and a report-only health run stays report-only."""
+    seen = []
+
+    class Res:
+        returncode = 1
+        stdout = json.dumps({"rows": [
+            {"what": "refused", "ticket": "ASK-1", "commit": "c", "why": "w", "repo": "client", "files": ["f"]}],
+            "unread": [{"repo": "client", "why": "w"}]})
+
+    monkeypatch.setattr(health.subprocess, "run", lambda argv, **k: seen.append(argv) or Res())
+    out = health.unlanded_work()
+    assert out == {"ran": True, "unread": 1, "rows": [
+        {"what": "refused", "ticket": "ASK-1", "commit": "c", "why": "w"}]}      # no project name goes on
+    health.unlanded_work(apply_writes=True)
+    assert ["--apply" in argv for argv in seen] == [False, True]
+    base = {"unrouted": 0, "needs_triage": 0, "oldest_triage_days": 0.0, "oldest_triage_id": ""}
+    assert health.breaches(dict(base, unlanded_rows=[dict(out["rows"][0], what="reopened")])) == []
+    assert len(health.breaches(dict(base, unlanded_rows=out["rows"]))) == 1
+    assert len(health.breaches(dict(base, unlanded_rows=[dict(out["rows"][0], what="unnamed")]))) == 1
+    assert len(health.breaches(dict(base, unlanded_unread=1))) == 1
+
+
+def test_unlanded_work_that_did_not_run_is_not_a_clean_answer(monkeypatch):
+    monkeypatch.setattr(health.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": ""})())
+    assert health.unlanded_work() == {"ran": False}
+    base = {"unrouted": 0, "needs_triage": 0, "oldest_triage_days": 0.0, "oldest_triage_id": ""}
+    assert health.breaches(dict(base, unlanded_ran=True)) == []
+    line, = health.breaches(dict(base, unlanded_ran=False))      # GREEN here said "nothing unlanded"
+    assert "gave no answer" in line
+
+
 def test_a_route_to_a_project_not_on_the_board_raises_a_named_breach():
     """PR #679 review, major: the refusal removed the no-such-project write failure
     that used to raise this. Without a breach the only consumer was a log line."""
@@ -616,6 +648,8 @@ def _stage_health_copy(tmp_path, fake_sync=FAKE_LINEAR_SYNC):
     shutil.copy(os.path.join(SCRIPTS, "linear-triage-health.py"),
                 tmp_path / "linear-triage-health.py")
     (tmp_path / "linear-sync.py").write_text(fake_sync)
+    # A clean answer: the job is red when this neighbour gives none (ASK-7405).
+    (tmp_path / "unlanded-work.py").write_text('import json\nprint(json.dumps({"rows": [], "unread": []}))\n')
     notify = tmp_path / "slack-notify.sh"
     notify.write_text(FAKE_NOTIFY)
     notify.chmod(0o755)
@@ -1624,6 +1658,7 @@ HUMAN_REPORT = [
     "  dormant (>=30d)      : 3",
     "  DoR tickets nothing can pick up: NOT MEASURED "
     "(router did not run or the registry was unreadable)",
+    "  shared-file work only in a project: 0 commit(s), 0 project(s) not read",
     "",
     "DORMANT (report only, writes nothing):",
     "  ASK-0         <N>d  work 0",

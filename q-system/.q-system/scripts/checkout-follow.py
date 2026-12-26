@@ -169,8 +169,8 @@ NEXT_STEP = {
     "diverged": ". Next: a merge by hand under ASK-7405; this row only moves forward." + _AGAIN,
     "refused": ". Next: ASK-7405 reads why git refused." + _AGAIN,
     "rewritten": ". Next: ASK-7405 compares the two histories; nothing is dropped.",
-    "unlanded": ". Next: Sana lands these files in kipi-system by a PR under ASK-7405; no job does that "
-                "yet. Then this job merges by itself.",
+    "unlanded": ". Next: unlanded-work.py (every 2 h, in linear-triage-health.py) reopens the ticket "
+                "behind each file, and the worker lands it in kipi-system. Then this job merges by itself.",
 }
 
 
@@ -1449,10 +1449,10 @@ def follow(target: dict, live_labels) -> str:
         if behind > 0 and rewritten(path, ref):
             return outcome(target, "rewritten", f"{ref} was force-moved after this checkout took it; not merged")
     if behind > 0 and target.get("hold_unlanded"):
-        wait = unlanded(path, hs[0], ref)
-        if wait:
+        lacks = unlanded(path, hs[0], ref)
+        if lacks:
             return outcome(target, "unlanded", f"not merged: {ref} holds shared files that kipi-system's "
-                                               f"main never had: {', '.join(wait)}")
+                                               f"main never had: {', '.join(lacks)}")
     if behind == 0:
         stopped = put_back(target, path, hs[0], ref) if mode == "merge" else ""
         return stopped or outcome(target, "ok", f"0 behind {ref} (ahead only)")
