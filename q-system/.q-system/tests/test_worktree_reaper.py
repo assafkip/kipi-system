@@ -108,6 +108,7 @@ def env(tmp_path, monkeypatch, base_repos):
     monkeypatch.setitem(mod.DEFAULTS, "kept_report", str(tmp_path / "kept-default.txt"))
     monkeypatch.setitem(mod.DEFAULTS, "orphan_manifest", str(tmp_path / "orphans.jsonl"))
     monkeypatch.setitem(mod.DEFAULTS, "last_run_stamp", str(tmp_path / "last-run"))
+    mod._NAMED.clear()     # pytest gives a passed test's folder name to the next one
     # One home for repos and lost folders, all under tmp; no live plist is read.
     cfg = {"repo_homes": [str(tmp_path)], "lost_homes": [str(tmp_path)], "pinned": [],
            "launch_agents": str(tmp_path / "LaunchAgents"), "min_idle_hours": 6, "alarm_below_gb": 0,
@@ -1944,7 +1945,7 @@ UNBOUNDED = [
     "its worker tree claim is not valid JSON",
     "worker tree claim could not be read (RuntimeError)",
     "not salvaged: bundle not verified (x)", "remove failed: git refused",
-    f"PR #9 merged; {mod.INNER_REPO}: a/.git", f"PR #9 merged; {mod.UNFINISHED}: rebase-merge",
+    f"PR #9 merged; {mod.INNER_REPO}: a/.git", f"PR #9 merged; {mod.UNFINISHED}: modules",
     f"{mod.MOVED} (orphaned: its git dir /x is gone)",
     "PR #9 merged; .env is a secret file no remote holds; it is never archived",
 ]
