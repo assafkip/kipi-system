@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-door-all
 title: No PR over 300 lines is read, at any age or round
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:

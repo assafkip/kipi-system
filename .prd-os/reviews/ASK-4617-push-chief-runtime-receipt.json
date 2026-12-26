@@ -1,0 +1,6 @@
+{
+  "command": "sh -c 'b=refs/heads/sana/ask-4617-push-door; echo \"$b 17b6363094ff987328506cfd8515857d43fb8156 $b 0000000000000000000000000000000000000000\" | python3 q-system/.q-system/scripts/size-push-door.py origin github.com/assafkip/kipi-system'",
+  "output": "size door: sana/ask-4617-push-door has 594 changed lines from origin/main, over 300: q-system/.q-system/scripts/size-push-door.py (131), q-system/.q-system/scripts/test_size_push_door.py (121), q-system/.q-system/scripts/change-size.py (108)\nsize door: whoever pushes cuts it now, the work stays in 17b6363094ff. For each part that works alone, with its tests:\nsize door:   git checkout -b <part> origin/main; git checkout 17b6363094ff -- <its files>; commit, push, open its PR\nsize door: a part that stands on another part: push that one first\n",
+  "exit_code": 1,
+  "ran_at": "2026-12-26T21:23:42+00:00"
+}

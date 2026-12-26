@@ -31,6 +31,7 @@ usage() {
   echo "  kipi cluster sync    Re-run all bridge writers (push latest state to all instances)"
   echo "  kipi install-jobs    Install every committed launchd job on this machine"
   echo "                       (run once per machine; without it nothing is scheduled)"
+  echo "  kipi size-door <repo>...  Refuse a push that makes a PR over the size limit, in these repos"
   echo "  kipi list            Show all registered projects"
   echo ""
   echo "  kipi linear issue \"<title>\"   Open a Linear issue for work you are ABOUT to start"
@@ -139,6 +140,10 @@ case "${1:-help}" in
     # It opens a PR and stops: it cannot merge and cannot close an issue.
     shift || true
     bash "$KIPI_HOME/q-system/.q-system/scripts/linear-worker.sh" "$@"
+    ;;
+  size-door)
+    shift
+    python3 "$KIPI_HOME/q-system/.q-system/scripts/size-push-door.py" install "$@"
     ;;
   install-jobs)
     # Install every committed launchd template so this machine actually runs the
