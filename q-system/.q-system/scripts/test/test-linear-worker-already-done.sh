@@ -190,6 +190,8 @@ SH
 cat > "$STUB/gh" <<'SH'
 #!/usr/bin/env bash
 # No PRs exist in this world: `pr create` is a no-op, `pr list` answers nothing.
+# Run 14 sets LANDED_OID: the merge commit of the part that landed.
+case "$*" in *"--state merged"*) [ -z "${LANDED_OID:-}" ] || echo "$LANDED_OID" ;; esac
 # Runs 9 to 13 set CLOSED_HEAD: one closed PR sits at that head of the ticket's branch.
 if [ -n "${CLOSED_HEAD:-}" ]; then
   case "$*" in
@@ -611,8 +613,18 @@ cat > "$BOARD_FILE" <<'JSON'
 "state":{"name":"Backlog","type":"backlog"},"project":{"name":"kipi-system"},
 "labels":{"nodes":[{"name":"owner:sana"}]}}]
 JSON
-run_worker "$(new_skel "$WORK/run14")" "$WORK/state14" "$WORK/run14.out"
+# The kept tree and the old remote branch still stand on part one, as in a repo that keeps merged branches.
+SKEL14="$(new_skel "$WORK/run14")"
+echo one > "$SKEL14/part1.txt"; git -C "$SKEL14" add part1.txt; git -C "$SKEL14" commit --quiet -m "Part 1"
+git -C "$SKEL14" push --quiet origin HEAD:refs/heads/sana/ask-832
+git -C "$SKEL14" worktree add --quiet -b sana/ask-832 "$WORK/state14/worktrees/ask-832" 2>/dev/null
+git -C "$SKEL14" commit --quiet --amend -m "Part 1, squashed"; git -C "$SKEL14" push --quiet origin HEAD:main
+mkdir "$WORK/salvage"
+printf '{"salvage_dir":"%s/none","salvage_fallback_dir":"%s/salvage","refuse_worktree_below_gb":0}' "$WORK" "$WORK" > "$WORK/reaper.json"
+KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json" LANDED_OID="$(git -C "$SKEL14" rev-parse HEAD)" \
+  run_worker "$SKEL14" "$WORK/state14" "$WORK/run14.out"
 if grep -q "This run's only work: Part 2: two" "$WORK/prompt-832.txt" \
+  && ! grep -q "ASK-832: .* pushed but no PR; opening it" "$WORK/run14.out" \
   && grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-832' | grep 'sid-backlog' \
     | grep -q '\[x\] Part 2' \
   && ! grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-832' | grep -q 'sid-done' \

@@ -126,3 +126,64 @@ def test_a_landed_part_passes_step0(monkeypatch):
     landed = step0.check("ASK-1", "Build linear-sync.py\n\n- [x] Part 1: build the script")
     opened = step0.check("ASK-1", "Build linear-sync.py\n\n- [ ] Part 1: build the script")
     assert (landed["decision"], landed["checked"], opened["decision"]) == ("pass", False, "stop")
+
+
+def test_start_next_part_runs_in_real_git(tmp_path):
+    helper = SCRIPTS / "test" / "test-worker-recut-diverged.sh"
+    script = r"""set -eo pipefail
+WORK="$1"
+SCRIPTS="$2"
+HELPER="$3"
+cat > "$WORK/gh" <<'GH'
+#!/bin/sh
+printf '%s\n' "$STUB_MERGE_OID"
+GH
+chmod +x "$WORK/gh"
+export PATH="$WORK:/usr/bin:/bin:/usr/local/bin"
+export HOME="$WORK" KIPI_STATE_DIR="$WORK" TMPDIR="$WORK"
+# The worker commits as the user of the machine. An empty HOME has none; only a Mac guesses one.
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
+printf '%s\n' "{\"salvage_dir\":\"$WORK/no-volume\",\
+\"salvage_fallback_dir\":\"$WORK/salvage\",\"refuse_worktree_below_gb\":0}" \
+  > "$KIPI_WORKTREE_REAPER_CONFIG"
+eval "$(sed -n '/^g() /,/^}/p; /^build() /,/^}/p' "$HELPER")"
+D="$(build case)"
+repo="$D/repo"
+tree="$D/tree"
+branch=sana/ask-9001
+part1="$(g -C "$repo" rev-parse origin/sana/ask-9001)"
+export STUB_MERGE_OID="$(g -C "$repo" rev-parse origin/main)"
+LOG="$WORK/part.log"
+SCRIPT_DIR="$SCRIPTS"
+DEFAULT_BRANCH=main
+RUNNER_SENTINEL_EXCLUDES=()
+eval "$(awk 'index($0,"start_next_part() {")==1{p=1} p{print} p&&$0=="}"{exit}' \
+  "$SCRIPTS/linear-worker.sh")"
+g -C "$repo" worktree add -q -b "$branch" "$tree" "$part1"
+build_part() {
+  g -C "$tree" checkout -q -B "$branch" "$1"
+  start_next_part "$tree" "$branch" ASK-9001
+  [ -z "$(g -C "$tree" diff --name-only origin/main...HEAD)" ]
+  printf 'two\n' > "$tree/part2.txt"
+  g -C "$tree" add part2.txt
+  g -C "$tree" commit -qm "Part 2"
+  g -C "$tree" push -q origin "$branch"
+  [ "$(g -C "$tree" diff --name-only origin/main...HEAD)" = part2.txt ]
+}
+build_part "$part1"
+g -C "$repo" push -q origin ":$branch"
+build_part "$part1"
+g -C "$tree" checkout -q -B "$branch" origin/main
+before="$(g -C "$tree" rev-parse HEAD)"
+start_next_part "$tree" "$branch" ASK-9001
+[ "$(g -C "$tree" rev-parse HEAD)" = "$before" ]
+g -C "$tree" checkout -q -B "$branch" "$part1"
+printf 'dirty\n' > "$tree/dirty.txt"
+rc=0
+start_next_part "$tree" "$branch" ASK-9001 || rc=$?
+[ "$rc" = 1 ]
+case "$PART_WHY" in *worktree-reaper.py*) ;; *) exit 1 ;; esac"""
+    done = subprocess.run(["bash", "-c", script, "_", str(tmp_path), str(SCRIPTS), str(helper)],
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr + "".join(f.read_text() for f in tmp_path.glob("part.log"))
