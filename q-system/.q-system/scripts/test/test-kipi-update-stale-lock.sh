@@ -12,6 +12,7 @@
 # instance checkout is touched. The live holder is a real `git commit` blocked
 # in a sleeping pre-commit hook, which is the consulting shape exactly.
 set -euo pipefail
+[ "${KIPI_OWN_TMP:-}" = "$PPID" ] || exec python3 "$(dirname "$0")/own_tmp.py" "$BASH" "$0" "$@"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 fail() { echo "FAIL: $1" >&2; exit 1; }
 G() { git -c user.email=t@t.t -c user.name=test -c commit.gpgsign=false "$@"; }

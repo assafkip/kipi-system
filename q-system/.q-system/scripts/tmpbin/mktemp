@@ -1,0 +1,20 @@
+#!/bin/sh
+# mktemp that follows TMPDIR (ASK-7444). On macOS `mktemp -d` and `mktemp -t name` ignore it and
+# use the user's own temp folder. ../mktemp-in-tmpdir.sh puts this folder first on PATH.
+real=/usr/bin/mktemp
+flags="" prefix="tmp" want=""
+for arg in "$@"; do
+  if [ -n "$want" ]; then prefix="$arg"; want=""; continue; fi
+  case "$arg" in
+    -d|-q|-u|-dq|-qd|-du|-ud) flags="$flags $arg" ;;
+    --directory) flags="$flags -d" ;;
+    --quiet) flags="$flags -q" ;;
+    -t) want=1 ;;
+    -dt) flags="$flags -d"; want=1 ;;
+    # Any other form names its own path. It is not ours to move.
+    *) exec "$real" "$@" ;;
+  esac
+done
+if [ -n "$want" ] || [ ! -d "${TMPDIR:-}" ]; then exec "$real" "$@"; fi
+# shellcheck disable=SC2086
+exec "$real" $flags "${TMPDIR%/}/$prefix.XXXXXXXXXX"

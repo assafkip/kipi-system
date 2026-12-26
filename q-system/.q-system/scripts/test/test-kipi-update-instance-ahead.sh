@@ -14,6 +14,7 @@
 # is part of the fixture: a file whose instance copy equals the skeleton's
 # OLDER version must stay quiet, or the report is a diff wearing a better name.
 set -euo pipefail
+[ "${KIPI_OWN_TMP:-}" = "$PPID" ] || exec python3 "$(dirname "$0")/own_tmp.py" "$BASH" "$0" "$@"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 fail() { echo "FAIL: $1" >&2; exit 1; }
 G() { git -c user.email=t@t.t -c user.name=test -c commit.gpgsign=false "$@"; }

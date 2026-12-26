@@ -309,6 +309,8 @@ own_build_tmp() {
   build_tmp="$(mktemp -d "$base/build-$$.XXXXXX")" || return 1
   trap 'drop_build_tmp "$build_tmp"' EXIT  # bash runs it on TERM too
   export TMPDIR="$build_tmp"
+  # macOS mktemp ignores TMPDIR, so the shell tests a build runs left their folders outside.
+  [ ! -f "$HERE/mktemp-in-tmpdir.sh" ] || export BASH_ENV="$HERE/mktemp-in-tmpdir.sh"
 }
 
 # A BUILD ONLY EDITS; IT DOES NOT MOVE THE BRANCH IT BUILDS ON (ASK-3817). A git
