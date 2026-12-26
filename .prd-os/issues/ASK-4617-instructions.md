@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-instructions
 title: The small-change rule in the instructions of all ticket work
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
@@ -76,3 +76,33 @@ Live check: python3 -m pytest -q q-system/.q-system/tests/test_small_change_rule
 
 <!-- Check each box when it ships. -->
 - [ ] The small-change rule in the instructions of all ticket work
+
+## Amendments
+
+### 2026-12-26T20:06:51Z
+Reason: reopened from 5cf39c39915a: Review of PR 1762 on 559d4605f: the drafter and issue-start told an agent to name later parts where ticket_parts cannot read them. The texts now give the Part line and the test asks the real reader.
+
+Before:
+- allowed_files: ['.claude/rules/small-changes.md', 'AGENTS.md', 'CLAUDE.md', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'plugins/kipi-dsse/commands/issue-start.md', 'plugins/prd-os/.claude-plugin/plugin.json', 'plugins/prd-os/commands/prd-split.md', 'plugins/prd-os/skills/prd-os/SKILL.md', 'plugins/prd-os/templates/issue.md', 'plugins/prd-os/tests/test_prd_split_from_linear.py', 'plugins/prd-os/templates/prd.md', 'plugins/prd-os/templates/review-rubric.md', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_small_change_rule.py.json', 'q-system/.q-system/capability/skeleton_only/q-system__.q-system__tests__test_small_change_rule.py.json', 'q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/linear-dor-drafter.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_claude_md_commands_resolve.py', 'q-system/.q-system/tests/test_rule_files_pass_the_gate_ask_6093.py', 'q-system/.q-system/tests/test_rule_path_scope.py', 'q-system/.q-system/tests/test_small_change_rule.py', 'q-system/CLAUDE.md', 'q-system/canonical/decisions.md']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_small_change_rule.py q-system/.q-system/tests/test_rule_path_scope.py q-system/.q-system/tests/test_rule_files_pass_the_gate_ask_6093.py q-system/.q-system/tests/test_claude_md_commands_resolve.py', 'python3 q-system/.q-system/scripts/test/test-dor-files-line.py', 'bash q-system/.q-system/scripts/test/test-worker-rework-prompt.sh']
+- disallowed_files: []
+
+After:
+- allowed_files: ['.claude/rules/small-changes.md', 'AGENTS.md', 'CLAUDE.md', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'plugins/kipi-dsse/commands/issue-start.md', 'plugins/prd-os/.claude-plugin/plugin.json', 'plugins/prd-os/commands/prd-split.md', 'plugins/prd-os/skills/prd-os/SKILL.md', 'plugins/prd-os/templates/issue.md', 'plugins/prd-os/tests/test_prd_split_from_linear.py', 'plugins/prd-os/templates/prd.md', 'plugins/prd-os/templates/review-rubric.md', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_small_change_rule.py.json', 'q-system/.q-system/capability/skeleton_only/q-system__.q-system__tests__test_small_change_rule.py.json', 'q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/linear-dor-drafter.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_claude_md_commands_resolve.py', 'q-system/.q-system/tests/test_rule_files_pass_the_gate_ask_6093.py', 'q-system/.q-system/tests/test_rule_path_scope.py', 'q-system/.q-system/tests/test_small_change_rule.py', 'q-system/CLAUDE.md', 'q-system/canonical/decisions.md']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_small_change_rule.py q-system/.q-system/tests/test_rule_path_scope.py q-system/.q-system/tests/test_rule_files_pass_the_gate_ask_6093.py q-system/.q-system/tests/test_claude_md_commands_resolve.py', 'python3 q-system/.q-system/scripts/test/test-dor-files-line.py', 'bash q-system/.q-system/scripts/test/test-worker-rework-prompt.sh']
+- disallowed_files: []
+
+### 2026-12-26T20:25:13Z
+Reason: GitHub went red on test_ban_override_in_place.py, which reads a text this order changes and was not in its checks. Added with the other plugin tests that read the changed texts.
+
+Before:
+- allowed_files: ['.claude/rules/small-changes.md', 'AGENTS.md', 'CLAUDE.md', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'plugins/kipi-dsse/commands/issue-start.md', 'plugins/prd-os/.claude-plugin/plugin.json', 'plugins/prd-os/commands/prd-split.md', 'plugins/prd-os/skills/prd-os/SKILL.md', 'plugins/prd-os/templates/issue.md', 'plugins/prd-os/tests/test_prd_split_from_linear.py', 'plugins/prd-os/templates/prd.md', 'plugins/prd-os/templates/review-rubric.md', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_small_change_rule.py.json', 'q-system/.q-system/capability/skeleton_only/q-system__.q-system__tests__test_small_change_rule.py.json', 'q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/linear-dor-drafter.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_claude_md_commands_resolve.py', 'q-system/.q-system/tests/test_rule_files_pass_the_gate_ask_6093.py', 'q-system/.q-system/tests/test_rule_path_scope.py', 'q-system/.q-system/tests/test_small_change_rule.py', 'q-system/CLAUDE.md', 'q-system/canonical/decisions.md']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_small_change_rule.py q-system/.q-system/tests/test_rule_path_scope.py q-system/.q-system/tests/test_rule_files_pass_the_gate_ask_6093.py q-system/.q-system/tests/test_claude_md_commands_resolve.py', 'python3 q-system/.q-system/scripts/test/test-dor-files-line.py', 'bash q-system/.q-system/scripts/test/test-worker-rework-prompt.sh']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_small_change_rule.py
+
+After:
+- allowed_files: ['.claude/rules/small-changes.md', 'AGENTS.md', 'CLAUDE.md', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'plugins/kipi-dsse/commands/issue-start.md', 'plugins/prd-os/.claude-plugin/plugin.json', 'plugins/prd-os/commands/prd-split.md', 'plugins/prd-os/skills/prd-os/SKILL.md', 'plugins/prd-os/templates/issue.md', 'plugins/prd-os/tests/test_prd_split_from_linear.py', 'plugins/prd-os/templates/prd.md', 'plugins/prd-os/templates/review-rubric.md', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_small_change_rule.py.json', 'q-system/.q-system/capability/skeleton_only/q-system__.q-system__tests__test_small_change_rule.py.json', 'q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/linear-dor-drafter.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_claude_md_commands_resolve.py', 'q-system/.q-system/tests/test_rule_files_pass_the_gate_ask_6093.py', 'q-system/.q-system/tests/test_rule_path_scope.py', 'q-system/.q-system/tests/test_small_change_rule.py', 'q-system/CLAUDE.md', 'q-system/canonical/decisions.md']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_small_change_rule.py q-system/.q-system/tests/test_rule_path_scope.py q-system/.q-system/tests/test_rule_files_pass_the_gate_ask_6093.py q-system/.q-system/tests/test_claude_md_commands_resolve.py', 'python3 -m pytest -q plugins/prd-os/tests/test_ban_override_in_place.py plugins/prd-os/tests/test_commands.py plugins/prd-os/tests/test_execution_discipline_wiring.py plugins/prd-os/tests/test_prd_template_runner_contract.py plugins/prd-os/tests/test_reviewer_five_rules.py plugins/prd-os/tests/test_prd_split_from_linear.py', 'python3 q-system/.q-system/scripts/test/test-dor-files-line.py', 'bash q-system/.q-system/scripts/test/test-worker-rework-prompt.sh']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_small_change_rule.py
