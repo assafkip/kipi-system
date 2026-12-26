@@ -27,9 +27,9 @@ SID = f"defer-{ISSUE_ID}-finding-9"
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     r = tmp_path / "repo"
-    (r / "issues" / "findings").mkdir(parents=True)
+    (r / ".prd-os" / "issues" / "findings").mkdir(parents=True)
     (r / ".git").mkdir()
-    (r / "issues" / "findings" / f"{ISSUE_ID}-findings.jsonl").write_text(json.dumps({
+    (r / ".prd-os" / "issues" / "findings" / f"{ISSUE_ID}-findings.jsonl").write_text(json.dumps({
         "id": "finding-9", "issue_id": ISSUE_ID, "source": "codex-adversarial",
         "severity": "major", "disposition": "pending",
         "body": "exporter drops non-ascii slugs", "out_of_scope": False,
@@ -88,7 +88,7 @@ def test_dsse_filer_failure_keeps_the_row(repo, tmp_path):
 @pytest.mark.parametrize("severity", ["minor", "low"])
 def test_dsse_deferring_a_minor_is_refused(repo, tmp_path, severity):
     """Founder 2026-09-12: "New minor findings: fix or reject, never queue"."""
-    fpath = repo / "issues" / "findings" / f"{ISSUE_ID}-findings.jsonl"
+    fpath = repo / ".prd-os" / "issues" / "findings" / f"{ISSUE_ID}-findings.jsonl"
     rec = json.loads(fpath.read_text().splitlines()[0])
     rec["severity"] = severity
     fpath.write_text(json.dumps(rec) + "\n")

@@ -12,7 +12,7 @@ import pytest
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "author-places.py"
 WRITER = HERE.parents[2] / "plugins/kipi-dsse/scripts/issue_findings.py"
-LAYOUTS = {"default": (None, "issues/findings"),
+LAYOUTS = {"default": (None, ".prd-os/issues/findings"),
            "findings_dir": ({"findings_dir": "shared/found"}, "shared/found/issue"),
            "issues_dir": ({"issues_dir": "tickets"}, "tickets/findings"),
            "prd-os": ({"findings_dir": ".prd-os/findings"}, ".prd-os/findings/issue")}
@@ -38,7 +38,7 @@ def _row(body="FOUND", answers=(("a.py:3", "x = 1", "not the same: other unit"),
         "search": "SEARCHED", "answers": [dict(zip(("path", "text", "answer"), a)) for a in answers]}}
 
 
-def _put(root, *rows, folder="issues/findings", name="ASK-1-part-findings.jsonl"):
+def _put(root, *rows, folder=".prd-os/issues/findings", name="ASK-1-part-findings.jsonl"):
     path = root / folder / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join((r if isinstance(r, str) else json.dumps(r)) + "\n" for r in rows))
@@ -82,7 +82,7 @@ def test_only_this_ticket_and_a_tree_at_the_reviewed_commit_count(repo, tmp_path
     _git(repo, "commit", "-q", "--allow-empty", "-m", "next")
     out = _run(repo)
     assert "FOUND" not in out
-    assert "NOTE: No list from the author for ASK-1. Looked in: issues/findings of 1 tree(s)" in out
+    assert "NOTE: No list from the author for ASK-1. Looked in: .prd-os/issues/findings of 1 tree(s)" in out
 
 
 @pytest.mark.parametrize("row, said", [
@@ -116,7 +116,7 @@ def test_what_the_real_writer_stored_is_never_called_gone(repo):
 
 
 def test_an_unreadable_file_config_or_ticket_is_said(repo):
-    (repo / "issues/findings/ASK-1-findings.jsonl").mkdir(parents=True)
+    (repo / ".prd-os/issues/findings/ASK-1-findings.jsonl").mkdir(parents=True)
     _put(repo, "{not json", folder=".prd-os", name="config.json")
     out = _run(repo)
     assert "NOTE: 1 row(s) or file(s) could not be read" in out
