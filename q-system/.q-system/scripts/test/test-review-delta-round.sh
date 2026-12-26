@@ -176,7 +176,7 @@ echo "$SHA2" > "$WORK/head"
 LEDGER="$WORK/author/.prd-os/findings/issue"
 git -C "$WORK/skel" worktree add -q --detach "$WORK/author" "$SHA2" && mkdir -p "$LEDGER"
 printf '%s\n' 'not json' '{"severity":"minor","body":"NO_PLACES_ROW_MARKER"}' \
-  '{"severity":"major","body":"AUTHOR_BODY","places":{"search":"PLACE_PATTERN","answers":[{"path":"a.py","text":null,"answer":"not the same: other unit"}]}}' \
+  '{"severity":"major","body":"AUTHOR_BODY","places":{"search":"PLACE_PATTERN","answers":[{"path":"a.py","text":null,"answer":"not the same: other unit"},{"path":"b.py:7","text":"","answer":"fixed"}]}}' \
   > "$LEDGER/ASK-1-part-findings.jsonl"
 printf '%s\n' '{"severity":"major","body":"OTHER_TICKET","places":{"search":"x","answers":[]}}' > "$LEDGER/ASK-11-findings.jsonl"
 
@@ -213,7 +213,7 @@ ok "round 2 receipt records head $SHA2 and review_base $SHA1"
 C2="$SEEN/call-2.comments.txt"
 [ -f "$C2" ] || fail "round 2 did not capture comments.txt"
 grep -qF 'PLACE_PATTERN' "$C2" || fail "round 2 comments lost the author's search pattern"
-grep -qF 'a.py: every hit -> not the same: other unit' "$C2" || fail "round 2 comments lost the author's place answer"
+grep -qF 'a.py: every hit -> not the same: other unit' "$C2" && grep -qF 'b.py:7: no longer found -> fixed' "$C2" || fail "round 2 comments lost the author's place answer"
 [ "$(grep -c -- '--- The author' "$C2")" = "1" ] || fail "round 2 comments must carry the author header once"
 grep -qE 'NO_PLACES_ROW_MARKER|OTHER_TICKET' "$C2" && fail "a row without places, or another ticket's, is in the author's list"
 ok "round 2 hands the reviewer the author's place list, and only rows that carry places"

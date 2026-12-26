@@ -2465,7 +2465,7 @@ for root in [tree] + re.findall("^worktree (.+)\nHEAD " + re.escape(sha) + "$", 
             try:
                 row = json.loads(raw); places = row["places"]
                 text = ["  - %s %s" % (flat(row["severity"]), flat(row["body"], 160)), "    searched: " + flat(places["search"])]
-                text += ["    %s: %s -> %s" % (flat(a["path"]), flat(a["text"] or "every hit"), flat(a["answer"])) for a in places["answers"]]
+                text += ["    %s: %s -> %s" % (flat(a["path"]), flat("every hit" if a["text"] is None else a["text"] or "no longer found"), flat(a["answer"])) for a in places["answers"]]
             except (ValueError, KeyError, TypeError): continue
             if text not in out: out.append(text)
 if out:
