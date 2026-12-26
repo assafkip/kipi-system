@@ -174,7 +174,7 @@ G -C "$WORK/skel" commit -q -am "round 2 fix"
 SHA2="$(git -C "$WORK/skel" rev-parse HEAD)"
 echo "$SHA2" > "$WORK/head"
 # The author's ledger, untracked, in the tree the author worked in. ASK-11 is another ticket.
-LEDGER="$WORK/author/issues/findings"
+LEDGER="$WORK/author/.prd-os/issues/findings"
 git -C "$WORK/skel" worktree add -q --detach "$WORK/author" "$SHA2" && mkdir -p "$LEDGER"
 printf '%s\n' 'not json' '{"severity":"minor","body":"NO_PLACES_ROW_MARKER"}' \
   '{"severity":"major","body":"AUTHOR_BODY","places":{"search":"PLACE_PATTERN","answers":[{"path":"a.py:3","text":"x = 1","answer":"not the same: other unit"},{"path":"b.py:7","text":"","answer":"fixed"}]}}' \

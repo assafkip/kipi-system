@@ -42,7 +42,7 @@ def _commit(repo):
 
 
 def _ledger(repo, issue="ASK-1"):
-    return repo / "issues" / "findings" / f"{issue}-findings.jsonl"
+    return repo / ".prd-os" / "issues" / "findings" / f"{issue}-findings.jsonl"
 
 
 def fixed(where):
@@ -266,10 +266,10 @@ def test_git_that_fails_is_a_refusal(repo, monkeypatch):
 
 def test_own_findings_file_is_not_a_place(repo):
     answered(repo)
-    _git(repo, "add", "-f", "issues/findings/ASK-1-findings.jsonl")
+    _git(repo, "add", "-f", ".prd-os/issues/findings/ASK-1-findings.jsonl")
     _git(repo, "commit", "-q", "-m", "ledger")
     assert gate(repo) == ""
-    write(repo, {"issues/findings/ASK-2-findings.jsonl": json.dumps({"body": PATTERN}) + "\n"})
+    write(repo, {".prd-os/issues/findings/ASK-2-findings.jsonl": json.dumps({"body": PATTERN}) + "\n"})
     assert "ASK-2-findings" in gate(repo)
 
 
