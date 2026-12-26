@@ -5383,15 +5383,18 @@ def _leftover_run(*args):
     return r.stdout if r.returncode == 0 else None
 
 
-def _leftover_start(pid):
+def _leftover_state(pid, start):
+    if not _pid_alive(pid):
+        return "gone"
     out = _leftover_run("ps", "-p", str(pid), "-o", "stat=,lstart=")
     try:
         words = out.split()
         if words[0].startswith("Z"):
-            return None
-        return calendar.timegm(time.strptime(" ".join(words[1:6]), "%a %b %d %H:%M:%S %Y"))
+            return "gone"
+        born = calendar.timegm(time.strptime(" ".join(words[1:6]), "%a %b %d %H:%M:%S %Y"))
     except (AttributeError, IndexError, ValueError):
-        return None
+        return "unknown" if _pid_alive(pid) else "gone"
+    return "same" if born == start else "gone"
 
 
 def _leftover_rows():
@@ -5572,23 +5575,35 @@ def stop_leftovers(items, wait_s=LEFTOVER_WAIT_S):
         return "SIGTERM" if sig == signal.SIGTERM else "SIGKILL"
 
     for item in items:
-        pid = item["pid"]
-        if pid <= 0 or item["start"] is None or _leftover_start(pid) != item["start"]:
-            answer[pid] = "gone"
+        pid, start = item["pid"], item["start"]
+        state = "unknown" if start is None else _leftover_state(pid, start)
+        if state != "same":
+            answer[pid] = "gone" if state == "gone" else "unknown: its start cannot be read"
             continue
         answer[pid] = send(pid, signal.SIGTERM)
         if answer[pid] == "SIGTERM":
-            waiting[pid] = item["start"]
+            waiting[pid] = start
     deadline = time.monotonic() + max(0.0, wait_s)
     while waiting and time.monotonic() < deadline:
         time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
         for pid, start in list(waiting.items()):
-            if _leftover_start(pid) != start:
+            if _leftover_state(pid, start) == "gone":
                 del waiting[pid]
     for pid, start in waiting.items():
-        if _leftover_start(pid) == start:
-            last = send(pid, signal.SIGKILL)
-            answer[pid] = "SIGTERM" if last == "gone" else last
+        state = _leftover_state(pid, start)
+        if state != "same":
+            answer[pid] = "SIGTERM" if state == "gone" else "unknown: not read after SIGTERM"
+            continue
+        last = send(pid, signal.SIGKILL)
+        if last == "SIGKILL":
+            deadline = time.monotonic() + 2
+            while True:
+                state = _leftover_state(pid, start)
+                if state == "gone" or time.monotonic() >= deadline:
+                    last = "SIGKILL" if state == "gone" else "unknown: still there after SIGKILL"
+                    break
+                time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+        answer[pid] = "SIGTERM" if last == "gone" else last
     return answer
 
 
@@ -5606,13 +5621,14 @@ def clear_leftovers(home, wait_s=LEFTOVER_WAIT_S):
         _append_json(listed, dict(ts=_iso(_now()), rule="leftover-program", action="unknown"))
         return
     targets = [x for x in items if x["stop"] and (allowed is None or x["pid"] in allowed)]
-    enabled = load_config(home)[0].get("leftovers_apply") is not False
+    config, switch = load_config(home)
+    enabled = config.get("leftovers_apply") is not False and (bool(config) or not os.path.lexists(switch))
     results = stop_leftovers(targets, wait_s) if targets and enabled else {}
     for item in targets:
         result = results.get(item["pid"], "gone")
         if result == "gone":
             continue
-        action = "stopped" if result in ("SIGTERM", "SIGKILL") else "error"
+        action = "stopped" if result in ("SIGTERM", "SIGKILL") else "unknown" if result[:7] == "unknown" else "error"
         rec = dict(ts=_iso(_now()), rule="leftover-program", action=action, path=item["what"],
                    pid=item["pid"], age_h=item["age_h"], mb=item["mb"], reason=item["why"], signal=result)
         _append_json(_log_path(home), rec)

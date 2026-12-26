@@ -19,6 +19,10 @@ CODE = ("import signal, sys, time\n"
 KILL = os.kill      # conftest.py sets monkeypatch up first, so a replaced os.kill is still there at the clean-up
 
 
+def born(pid):
+    return next((x["start"] for x in m._leftover_rows() or [] if x["pid"] == pid), None)
+
+
 @pytest.fixture
 def program(tmp_path):
     children = []
@@ -30,8 +34,8 @@ def program(tmp_path):
         while not ready.exists():
             assert time.monotonic() < deadline and child.poll() is None
             time.sleep(0.02)
-        assert isinstance(born := m._leftover_start(child.pid), int)
-        return child, born
+        assert isinstance(start := born(child.pid), int)
+        return child, start
     yield start
     for child in children:
         if child.poll() is None:
@@ -54,20 +58,22 @@ def test_stop_leftovers_signals_and_rechecks_start(program, monkeypatch):
     assert m.stop_leftovers(items, wait_s=1) == {plain.pid: "SIGTERM", stubborn.pid: "SIGKILL"}
     child, start = program(True)
     assert m.stop_leftovers([item(child.pid, start - 60)], wait_s=0) == {child.pid: "gone"}
-    assert m._leftover_start(child.pid) == start
-    monkeypatch.setattr(m, "_leftover_start", mock.Mock(side_effect=[start, start + 60]))
+    assert born(child.pid) == start
+    monkeypatch.setattr(m, "_leftover_state", mock.Mock(side_effect=["same", "gone"]))
     monkeypatch.setattr(m.os, "kill", kill := mock.Mock())
-    m.stop_leftovers([item(child.pid, start)], wait_s=0)
-    kill.assert_called_once_with(child.pid, signal.SIGTERM)
-    monkeypatch.setattr(m, "_leftover_start", mock.Mock(return_value=start))
-    kill.side_effect = [None, ProcessLookupError()]
     assert m.stop_leftovers([item(child.pid, start)], wait_s=0) == {child.pid: "SIGTERM"}
+    kill.assert_called_once_with(child.pid, signal.SIGTERM)
+    monkeypatch.setattr(m, "_leftover_state", mock.Mock(return_value="same"))
+    kill.side_effect = [None, ProcessLookupError(), None, None]
+    assert m.stop_leftovers([item(child.pid, start)], wait_s=0) == {child.pid: "SIGTERM"}
+    assert m.stop_leftovers([item(child.pid, start)], wait_s=0)[child.pid] == "unknown: still there after SIGKILL"
+    assert m.stop_leftovers([item(child.pid, None)], wait_s=0) == {child.pid: "unknown: its start cannot be read"}
 
 
 @pytest.mark.parametrize("error,wanted", [(ProcessLookupError(), "gone"), (PermissionError(), "error:")])
 def test_stop_leftovers_signal_errors(program, monkeypatch, error, wanted):
     child, start = program()
-    monkeypatch.setattr(m, "_leftover_start", mock.Mock(return_value=start))
+    monkeypatch.setattr(m, "_leftover_state", mock.Mock(return_value="same"))
     monkeypatch.setattr(m.os, "kill", kill := mock.Mock(side_effect=error))
     got = m.stop_leftovers([item(child.pid, start)], wait_s=0)[child.pid]
     assert (got == wanted or wanted == "error:" and got.startswith(wanted)) and kill.call_count == 1
@@ -79,7 +85,7 @@ def test_clear_leftovers_end_to_end(program, tmp_path, monkeypatch):
     monkeypatch.setenv("JANITOR_LEFTOVER_PIDS", str(child.pid))
     monkeypatch.setattr(m, "leftover_programs", mock.Mock(side_effect=[[item(child.pid, start), kept], [kept]]))
     m.clear_leftovers(home, wait_s=1)
-    assert m._leftover_start(child.pid) is None
+    assert born(child.pid) is None
     log = rows(m._log_path(home))
     assert len(log) == 1 and {k: log[0][k] for k in ("rule", "action", "path", "pid", "signal", "reason")} == dict(
         rule="leftover-program", action="stopped", path=kept["what"], pid=child.pid, signal="SIGTERM",
@@ -101,13 +107,13 @@ def test_clear_leftovers_guard_returns_before_reading(tmp_path, monkeypatch, rea
     assert found.call_count == written.call_count == 0
 
 
-@pytest.mark.parametrize("case", ["keep", "off", "unknown", "gone", "other"])
+@pytest.mark.parametrize("case", ["keep", "off", "broken", "unknown", "gone", "other"])
 def test_clear_leftovers_never_signals(program, tmp_path, monkeypatch, case):
     (child, start), home = program(), str(tmp_path)
-    if case == "off":
+    if case in ("off", "broken"):
         config = tmp_path / ".config" / "kipi"
         config.mkdir(parents=True)
-        (config / "disk-janitor.json").write_text('{"leftovers_apply": false}')
+        (config / "disk-janitor.json").write_text("{" if case == "broken" else '{"leftovers_apply": false}')
     found = None if case == "unknown" else [item(child.pid, start - 60 if case == "gone" else start, case != "keep")]
     monkeypatch.setenv("JANITOR_LEFTOVER_PIDS", "99999999" if case == "other" else str(child.pid))
     monkeypatch.setattr(m, "leftover_programs", mock.Mock(return_value=found))
@@ -117,6 +123,30 @@ def test_clear_leftovers_never_signals(program, tmp_path, monkeypatch, case):
     assert rows(m._log_path(home)) == []
     listed = rows(os.path.join(m._kipi_dir(home), "disk-janitor-last-leftovers.log"))
     assert [x["action"] for x in listed] == ["unknown" if case == "unknown" else "listed"]
+
+
+@pytest.mark.parametrize("out,alive,wanted", [(None, [True, True], "unknown"), (None, [False], "gone"),
+                                              (None, [True, False], "gone"), ("Z ...", [True], "gone"),
+                                              ("garbage", [True, True], "unknown")])
+def test_leftover_state_rows(monkeypatch, out, alive, wanted):
+    monkeypatch.setattr(m, "_pid_alive", mock.Mock(side_effect=alive))
+    monkeypatch.setattr(m, "_leftover_run", mock.Mock(return_value=out))
+    assert m._leftover_state(123, 1) == wanted
+
+
+@pytest.mark.parametrize("reads", [0, 1])
+def test_clear_leftovers_failed_ps(program, tmp_path, monkeypatch, capsys, reads):
+    child, start, home = *program(True), str(tmp_path)
+    monkeypatch.setenv("JANITOR_LEFTOVER_PIDS", str(child.pid))
+    monkeypatch.setattr(m, "leftover_programs", mock.Mock(return_value=[item(child.pid, start)]))
+    out = m._leftover_run("ps", "-p", str(child.pid), "-o", "stat=,lstart=")
+    monkeypatch.setattr(m, "_leftover_run", mock.Mock(side_effect=([out] if reads else []) + [None, None]))
+    monkeypatch.setattr(m.os, "kill", kill := mock.Mock(wraps=KILL))
+    m.clear_leftovers(home, wait_s=0.01)
+    wanted = "unknown: not read after SIGTERM" if reads else "unknown: its start cannot be read"
+    assert [(x["action"], x["signal"]) for x in rows(m._log_path(home))] == [("unknown", wanted)]
+    assert [c.args[1] for c in kill.call_args_list if c.args[1]] == [signal.SIGTERM] * reads
+    assert child.poll() is None and "stopped" not in capsys.readouterr().out
 
 
 def test_floor_check_contains_leftover_faults(tmp_path, monkeypatch):
