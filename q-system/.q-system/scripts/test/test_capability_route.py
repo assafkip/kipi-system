@@ -346,7 +346,7 @@ def review_round2(td: Path) -> None:
     got = m.answered("ASK-66", ask, start)
     check("finding 1: answered() does not read cap-ladder's own moot resolution as the founder's answer",
           got is None, got)
-    # The ticket was reopened and is still parked: the moot row must not unblock
+    # The ticket was reopened and is still parked: the moot ask must not unblock
     # it, and must not sign the founder's name to a permanent comment.
     calls.clear()
     (td / "ladder.log").write_text("")
@@ -453,6 +453,7 @@ SITES = (
     ("route_unprobeable", ("progress", "requeue"), "flag", "route-claude", 2),
     ("route_unprobeable", ("progress", "requeue"), "", "route-cred", 2),
     ("route_unprobeable", (), "", "route-capout", 0),
+    ("route_merged", ("done", "progress"), "", "merged", 2),
 )
 # What the module may touch on the linear-sync module object: reads only.
 LS_READS = ("graphql", "LinearAPIError", "EXIT_NOOP")
@@ -512,6 +513,8 @@ class LoopLinear:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         self.lock = threading.Lock()
         self.issues, self.comments, self.removals = {}, {}, {}
+        self.fail_done_move = False
+        self.fail_label_restore = False
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -534,9 +537,15 @@ class LoopLinear:
     def issue(self, ident):
         with self.lock:
             i = self.issues.setdefault(ident, {"labels": {"owner:sana", BLOCK}, "state": "started"})
-            return {"id": ident, "identifier": ident, "title": "t", "team": {"id": "t"},
+            return {"id": ident, "identifier": ident, "title": "t", "description": "",
+                    "team": {"id": "t", "states": {"nodes": [
+                        {"id": "s-backlog", "name": "backlog", "type": "backlog", "position": 0},
+                        {"id": "s-completed", "name": "Done", "type": "completed", "position": 1}]}},
                     "state": {"id": "s-" + i["state"], "name": i["state"], "type": i["state"]},
-                    "labels": {"nodes": [{"id": "l-" + n, "name": n} for n in sorted(i["labels"])]}}
+                    "labels": {"nodes": [{"id": "l-" + n, "name": n} for n in sorted(i["labels"])]},
+                    "comments": {"nodes": [
+                        {"id": f"c{n}", "createdAt": f"2026-12-0{n + 1}T00:00:00Z", "body": b}
+                        for n, b in enumerate(self.comments.get(ident, []))]}}
 
     def answer(self, q, v):
         import time
@@ -551,11 +560,33 @@ class LoopLinear:
             return {"commentCreate": {"success": True, "comment": {"id": "c"}}}
         if "issueUpdate" in q:
             with self.lock:
-                self.issues[v["id"]]["state"] = "backlog"
+                change = v.get("input") or {}
+                if "labelIds" in change:
+                    if self.fail_label_restore:
+                        return {"issueUpdate": {"success": False,
+                                                "issue": {"id": v["id"], "identifier": v["id"]}}}
+                    self.issues[v["id"]]["labels"] = {lid[2:] for lid in change["labelIds"]}
+                else:
+                    if self.fail_done_move:
+                        return {"issueUpdate": {"success": False,
+                                                "issue": {"id": v["id"], "identifier": v["id"]}}}
+                    self.issues[v["id"]]["state"] = change.get("stateId", "s-backlog")[2:]
             return {"issueUpdate": {"success": True, "issue": {"id": v["id"], "identifier": v["id"]}}}
+        if "issueLabelCreate" in q:
+            name = v["input"]["name"]
+            return {"issueLabelCreate": {"success": True,
+                                         "issueLabel": {"id": "l-" + name, "name": name}}}
+        if "team(id:" in q and "labels(first" in q:
+            with self.lock:
+                names = {"owner:sana", BLOCK}
+                for issue in self.issues.values():
+                    names |= set(issue["labels"])
+            return {"team": {"labels": {"nodes": [
+                {"id": "l-" + n, "name": n} for n in sorted(names)]}}}
         if "states(" in q:
-            return {"team": {"states": {"nodes": [{"id": "s-backlog", "name": "backlog", "type": "backlog",
-                                                   "position": 0}]}}}
+            return {"team": {"states": {"nodes": [
+                {"id": "s-backlog", "name": "backlog", "type": "backlog", "position": 0},
+                {"id": "s-completed", "name": "Done", "type": "completed", "position": 1}]}}}
         if "issue(" in q:
             if "labels" in q:
                 time.sleep(0.5)
@@ -574,6 +605,8 @@ t = mod("trt3", os.environ["ROUTE_TEST"])
 m = mod("cbe_r3", os.environ["ROUTE_MODULE"])
 if op == "clear":
     print(m.clear_block(ident, "path:/fixture", "fixture evidence"))
+elif op == "merged":
+    print(m.route_merged(ident, "https://github.com/o/r/pull/1", True))
 else:
     print(m.route_unprobeable(t.FakeLinear({ident: [t.RACE_PARKS[op]]}), ident, t.OLD, True, t.NOW))
 '''
@@ -730,6 +763,138 @@ def review_round3(td: Path) -> None:
                       any(c[0] == "unblock" for c in c3), c3)
 
 
+def _load_live(td: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, str(td / "capability_block_expiry.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_only_a_merged_linked_pr_is_cleared_and_moved_to_done():
+    """ASK-7322: only a merged PR linked AFTER this park clears the block."""
+    import contextlib
+    import io
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    park = (now - timedelta(days=4)).isoformat()
+    linked = (now - timedelta(days=3)).isoformat()
+    merged = (now - timedelta(days=2)).isoformat()
+
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        load(td)
+        loop = LoopLinear()
+        try:
+            os.environ.update(KIPI_LINEAR_API_URL=loop.url, KIPI_LINEAR_API_KEY="fixture-key-not-a-secret",
+                              KIPI_LOCK_DIR=str(td / "locks"))
+            mod = _load_live(td, "cbe_merged_live")
+            for ident in ("ASK-M", "ASK-O", "ASK-N", "ASK-C"):
+                loop.issues[ident] = {"labels": {"owner:sana", BLOCK}, "state": "started"}
+            attachments = {
+                "ASK-M": [{"url": "https://github.com/o/r/pull/1", "createdAt": linked,
+                           "metadata": {"status": "merged", "mergedAt": merged}}],
+                "ASK-O": [{"url": "https://github.com/o/r/pull/2", "createdAt": linked,
+                           "metadata": {"status": "open"}}],
+                "ASK-N": [],
+                "ASK-C": [{"url": "https://github.com/o/r/pull/3", "createdAt": linked,
+                           "metadata": {"status": "merged", "mergedAt": merged}}],
+            }
+
+            class LS:
+                class LinearAPIError(Exception):
+                    pass
+
+                EXIT_NOOP = 4
+
+                def graphql(self, query, variables):
+                    if "attachments" in query:
+                        return {"issue": {"attachments": {"nodes": attachments.get(variables["id"], [])}}}
+                    if "history(" in query:
+                        return {"issue": {"history": {"nodes": [
+                            {"createdAt": park, "addedLabelIds": ["l-b"]}]}}}
+                    if "comments(" in query:
+                        return {"issue": {"comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}
+                    if "teams(" in query:
+                        return {"teams": {"nodes": [{"id": "t"}]}}
+                    return {}
+
+            mod._load_linear_sync = lambda: LS()
+            board = [{"id": ident, "identifier": ident, "title": "t",
+                      "state": {"name": "In Progress", "type": "started"},
+                      "project": {"name": "kipi-system"},
+                      "labels": {"nodes": [{"id": "l-b", "name": BLOCK}]}}
+                     for ident in ("ASK-M", "ASK-O", "ASK-N")]
+            mod.blocked_issues = lambda ls, team, proj: board
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = mod.main(["--repo-project", "kipi-system", "--apply"])
+            out = buf.getvalue()
+            assert rc == 0, out
+            assert loop.removals.get("ASK-M") == 1, (out, loop.removals)
+            assert loop.issues["ASK-M"]["state"] == "completed", (out, loop.issues)
+            assert BLOCK not in loop.issues["ASK-M"]["labels"], loop.issues
+            assert any("Moving to Done" in c for c in loop.comments.get("ASK-M", [])), loop.comments
+            assert any("The linked PR merged" in c for c in loop.comments.get("ASK-M", [])), loop.comments
+            assert not any("so there is no PR" in c for c in loop.comments.get("ASK-M", [])), loop.comments
+            for ident in ("ASK-O", "ASK-N"):
+                assert loop.removals.get(ident, 0) == 0, (ident, out, loop.removals)
+                assert loop.issues[ident]["state"] == "started", (ident, loop.issues[ident])
+                assert BLOCK in loop.issues[ident]["labels"], (ident, loop.issues[ident])
+                assert not loop.comments.get(ident), (ident, loop.comments.get(ident))
+        finally:
+            loop.srv.shutdown()
+
+
+def test_merged_route_dry_run_writes_nothing():
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        load(td)
+        loop = LoopLinear()
+        try:
+            mod = _load_live(td, "cbe_merged_dry")
+            loop.issues["ASK-D"] = {"labels": {"owner:sana", BLOCK}, "state": "started"}
+            line, outcome = mod.route_merged("ASK-D", "https://github.com/o/r/pull/9", False)
+            assert outcome == "dry", (line, outcome)
+            assert "WOULD" in line, line
+            assert not loop.removals and not loop.comments, (loop.removals, loop.comments)
+            assert loop.issues["ASK-D"]["state"] == "started", loop.issues
+            assert BLOCK in loop.issues["ASK-D"]["labels"], loop.issues
+        finally:
+            loop.srv.shutdown()
+
+
+def test_a_failed_done_restores_the_block():
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        mod, _calls = load(td)
+        calls = []
+
+        def sync(verb, ident, *args):
+            calls.append((verb, ident, *args))
+            if verb == "unblock":
+                return 0, "removed"
+            if verb == "done":
+                return 1, "REFUSED: closeout gate"
+            if verb == "label":
+                return 0, "restored"
+            return 0, "ok"
+
+        mod._sync = sync
+
+        class Started:
+            def graphql(self, query, variables):
+                if "state" in query:
+                    return {"issue": {"state": {"type": "started"}}}
+                return {}
+
+        line, outcome = mod.route_merged("ASK-F", "https://github.com/o/r/pull/3", True,
+                                         ls=Started())
+        assert outcome == "failed", (line, outcome)
+        assert "restored" in line, line
+        assert [c[0] for c in calls] == ["unblock", "done", "label"], calls
+
+
 def main() -> int:
     print("test_capability_route.py")
     if not SRC.exists():
@@ -808,6 +973,13 @@ def main() -> int:
         review_round2(Path(t))
     with tempfile.TemporaryDirectory() as t:
         review_round3(Path(t))
+    try:
+        test_only_a_merged_linked_pr_is_cleared_and_moved_to_done()
+        test_merged_route_dry_run_writes_nothing()
+        test_a_failed_done_restores_the_block()
+        check("ASK-7322: merged PR route, dry run, and Done-failure restore", True)
+    except Exception as exc:
+        check("ASK-7322: merged PR route, dry run, and Done-failure restore", False, repr(exc))
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")
     return 1 if FAILS else 0
 
