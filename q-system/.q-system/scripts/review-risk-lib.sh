@@ -72,11 +72,17 @@ risk_seat_carried_from() {
 # HERE, AND WITH ITS OWN FETCH: risk_hold also runs for --gate-only, a carried approval and
 # the cap, before the reviewer has a review tree or the PR's head. The proof was missing
 # there, so cap-ladder.py's sweep went on holding every exact carry (PR #1634 round 2).
+carry_meta() {   # <branch> <isCrossRepository> <base>, empty when gh failed
+  gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,isCrossRepository,baseRefName \
+    -q '.headRefName + " " + (.isCrossRepository|tostring) + " " + .baseRefName' 2>/dev/null || true
+}
+is_carry() {   # is_carry <carry_meta>
+  case "$1" in kipi-sync/*" false "*) return 0 ;; *) return 1 ;; esac
+}
 carry_lane_why() {   # prints LIGHT:<note> when the carry is exact, else the reason
   local meta base out root="${REVIEW_ROOT:-$REVIEW_REPO}"
-  meta="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,isCrossRepository,baseRefName \
-          -q '.headRefName + " " + (.isCrossRepository|tostring) + " " + .baseRefName' 2>/dev/null || true)"
-  case "$meta" in kipi-sync/*" false "*) ;; *) echo "not a carry"; return ;; esac
+  meta="$(carry_meta)"
+  is_carry "$meta" || { echo "not a carry"; return; }
   if [ -z "${REVIEW_ROOT:-}" ] && [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" != 1 ]; then
     # The PR's head first: rev-parse FETCH_HEAD reads the first line. A PR that moved after
     # this run read its head is another PR, though the old head's files are here too.

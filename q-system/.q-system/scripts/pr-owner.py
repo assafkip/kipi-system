@@ -1683,11 +1683,17 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
             return False, (f"the reviewer exited {rc}, its code for a machine condition (no review ran, no status "
                            f"posted); not recorded as asked, so the next run asks again (log {log}){detail}"), "review", False
         if rc == REVIEW_REFUSED_RC:
-            # A cap or reopen refusal is a decision, not a failed review. The
-            # record is written and cap-ladder.py owns the next move, so this
-            # PR is not asked again at the same head and nothing is alerted.
-            detail = f": {tail}" if tail else ""
-            return True, f"the reviewer refused this head (cap or reopen); cap-ladder.py owns it (log {log}){detail}", "", True
+            # A cap, reopen or size refusal is a decision, not a failed review.
+            # The record names the next actor and is read back, so this PR is
+            # not asked again at the same head and nothing is alerted.
+            _ref = run([sys.executable, str(SCRIPTS / "review-rounds.py"), "refused",
+                        "--dir", str(worker_state_dir() / "pr-reviews"),
+                        "--slug", slug, "--pr", str(n), "--head", head], timeout=30)
+            _line = (_ref[1] or "").strip() if _ref[0] == 0 else ""
+            if _line:
+                return True, f"the reviewer refused this head ({_line}) (log {log})", "", True
+            return True, ("the reviewer refused this head; its refusal record could not be read, "
+                          f"the log names the next step (log {log})"), "", True
         if rc == 0:
             return True, "review posted", "", True
         if rc >= 128 or rc < 0:

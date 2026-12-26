@@ -599,7 +599,8 @@ def main(argv: list) -> int:
         rec = read_refusal(a.dir, a.slug, a.pr, a.head)
         if rec is None:
             return 1
-        print(f"refused: {rec['reason']}")
+        actor = rec.get("next_actor") or "not named in the record"
+        print(f"refused: {rec['reason']}; next step: {actor}")
     else:
         print(write_raise(a.dir, a.slug, a.pr, a.at, a.ladder_log))
     return 0
