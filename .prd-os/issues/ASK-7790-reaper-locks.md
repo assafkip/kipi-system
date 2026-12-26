@@ -1,7 +1,7 @@
 ---
 id: ASK-7790-reaper-locks
 title: Low-disk alarms are dropped as "no consumer": worktree-reaper and dispatch disk-floor alerts never reach Sana's queue
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7790
 allowed_files:
