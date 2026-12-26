@@ -189,6 +189,7 @@ cat > "$STUB/claude" <<SH
 #!/usr/bin/env bash
 # ASK-810 blocks on CAPABILITY. ASK-811 does nothing at all -- it is the control
 # that proves the picker still dispatches an unrefused issue.
+[ ! -s "$WORK/build.sh" ] || . "$WORK/build.sh"
 if grep -q 'ASK-810' <<<"\$*"; then
   printf '%s' "$BLOCK_REASON" > .sana-blocked-capability
 fi
@@ -196,8 +197,13 @@ exit 0
 SH
 cat > "$STUB/gh" <<'SH'
 #!/usr/bin/env bash
-# No PRs exist in this world. The refusal path is the whole subject here; the
-# PR/review fall-through has its own coverage in test-worker-refusal.sh.
+# No PR exists until a run writes pr-number (the size runs below); every call is recorded.
+W="$(dirname "$(dirname "$0")")"; echo "$*" >> "$W/gh.calls"
+case "$*" in
+  "pr close"*) : > "$W/pr-number" ;;
+  "pr view"*headRefOid*) cat "$W/pr-head" 2>/dev/null ;;
+  "pr list"*"--json number"*) cat "$W/pr-number" 2>/dev/null ;;
+esac
 exit 0
 SH
 chmod +x "$STUB/claude" "$STUB/gh"
@@ -230,7 +236,7 @@ run_worker() {  # run_worker <skel> <state-dir> <out-file> [limit]
     KIPI_SKEL="$1" KIPI_STATE_DIR="$2" \
     KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" \
     KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" \
-    KIPI_PR_REVIEWER="/usr/bin/true" \
+    KIPI_PR_REVIEWER="${REVIEWER:-/usr/bin/true}" KIPI_DOR_DRAFTER="$STUB/drafter" \
     KIPI_CODEX_RUNNER="bash $WORK/fake-codex.sh" \
     KIPI_NOTIFY="/usr/bin/true" \
     bash "$WORKER" --apply --limit "${4:-1}" > "$3" 2>&1
@@ -358,6 +364,77 @@ if find "$STATE2" -name '.sana-blocked-capability' 2>/dev/null | grep -q .; then
 else
   ok "no agent run is spent on a blocked:capability issue (no sentinel was written)"
 fi
+
+# ============================================================================
+# RUNS 3 to 7 -- a change built over 300 lines is cut, not opened or left (ASK-4617)
+# ============================================================================
+printf '#!/bin/sh\necho "$*" >> "%s/drafter.calls"\n' "$WORK" > "$STUB/drafter"
+cat > "$STUB/door" <<SH
+#!/bin/sh
+python3 "$REPO_SCRIPTS/review-rounds.py" refuse --dir "\$KIPI_STATE_DIR/pr-reviews" --slug "" --pr "\$1" \
+  --head "\$(cat "$WORK/pr-head")" --reason "too big: 400 changed lines, the limit is 300 (tests count)" --next-actor "agent sana"
+exit 14
+SH
+chmod +x "$STUB/drafter" "$STUB/door"
+size_run() {  # size_run <run> <issue> <build script>: one worker run, OUT3 is all it said
+  : > "$OPS"; : > "$WORK/gh.calls"; : > "$WORK/drafter.calls"
+  write_board "[$(issue_json "$2")]"; printf '%s\n' "$3" > "$WORK/build.sh"
+  run_worker "$WORK/$1/kipi-system" "$WORK/$1/state" "$WORK/$1/out"
+  OUT3="$(cat "$WORK/$1/out")"
+}
+BIG='seq 400 > big.txt; git add big.txt; git commit -qm "big build"; git rev-parse HEAD > "'"$WORK"'/pr-head"'
+is_cut() {  # is_cut <run> <issue>: label, note, drafter, and main's tree on top of the kept commits
+  local o="$WORK/$1/origin.git" b sha; b="sana/$(tr 'A-Z' 'a-z' <<<"$2")"; sha="$(cat "$WORK/pr-head")"
+  grep '"op": "issueUpdate"' "$OPS" | grep "$2" | grep -q lid-needs-scope || { WHY="no needs-scope label"; return 1; }
+  grep commentCreate "$OPS" | grep 'Refused as unexecutable' | grep "$sha" | grep '400 changed lines' \
+    | grep -q 'big.txt (400)' || { WHY="the note lacks the sha, the count or the largest file"; return 1; }
+  grep -q -- "--issue $2 .*--apply" "$WORK/drafter.calls" || { WHY="the drafter was not started"; return 1; }
+  git -C "$o" merge-base --is-ancestor "$sha" "$b" || { WHY="the commits left the branch"; return 1; }
+  git -C "$o" diff --quiet main "$b" || { WHY="the branch still holds the big change"; return 1; }
+  [ "$(python3 "$REPO_SCRIPTS/attempts-ledger.py" "$WORK/$1/state/linear-worker-attempts.json" get "$2" count 0)" = 0 ] \
+    || { WHY="an attempt was charged"; return 1; }
+}
+check() { WHY=""; if "${@:2}"; then ok "$1"; else bad "$1" "$WHY $(tr '\n' '|' <<<"$OUT3" | tail -c 900)"; fi; }
+said() { grep -q "$1" "$WORK/gh.calls"; }
+unsaid() { ! said "$1"; }
+
+new_skel "$WORK/run3" >/dev/null
+size_run run3 ASK-812 "$BIG"
+check "a built change of 400 lines is cut before it has a PR" is_cut run3 ASK-812
+check "no PR is opened for it" unsaid "pr create"
+# The tree may be gone by the time the parts are written: the reaper takes it.
+git -C "$WORK/run3/kipi-system" worktree remove --force "$WORK/run3/state/worktrees/ask-812"
+size_run run3 ASK-812 '[ ! -e big.txt ] && seq 9 > part.txt; git add -A; git commit -qm "part one"'
+check "the next run starts from main's tree and its part gets a PR" said "pr create"
+check "the part is pushed on top, without force" git -C "$WORK/run3/origin.git" cat-file -e sana/ask-812:part.txt
+
+new_skel "$WORK/run4" >/dev/null
+REVIEWER="$STUB/door" size_run run4 ASK-813 "$BIG; echo 77 > $WORK/pr-number"
+check "a PR the review door refuses as too big is cut in the same run" is_cut run4 ASK-813
+check "its PR is closed" said "pr close 77"
+size_run run4 ASK-813 '[ ! -e big.txt ] && seq 9 > part.txt; git add -A; git commit -qm "part one"'
+check "a kept worktree moves to main's tree too, and the part is pushed" \
+  git -C "$WORK/run4/origin.git" cat-file -e sana/ask-813:part.txt
+
+# A PR refused in an earlier run is cut by the next one, with no build.
+new_skel "$WORK/run5" >/dev/null; S5="$WORK/run5/kipi-system"
+( cd "$S5" && git checkout -qb sana/ask-814 && eval "$BIG" && git push -q origin sana/ask-814 && git checkout -q main )
+echo 78 > "$WORK/pr-number"; KIPI_STATE_DIR="$WORK/run5/state" "$STUB/door" 78
+size_run run5 ASK-814 "echo built > $WORK/built"
+check "a PR refused earlier is cut by the next run" is_cut run5 ASK-814
+check "without another build" test ! -e "$WORK/built"
+
+# An approved PR is never closed by a second read that was refused.
+new_skel "$WORK/run7" >/dev/null; echo 79 > "$WORK/pr-number"; KIPI_STATE_DIR="$WORK/run7/state" "$STUB/door" 79
+printf '{"verdict":"APPROVE","head_sha":"%s"}' "$(cat "$WORK/pr-head")" > "$WORK/run7/state/pr-reviews/pr-79.verdict.json"
+size_run run7 ASK-816 ':'
+check "self-test: the run read the approval" grep -q "verdict is 'APPROVE'" "$WORK/run7/out"
+check "an approved PR with a refused second read stays open" unsaid "pr close"
+
+new_skel "$WORK/run6" >/dev/null; : > "$WORK/pr-number"
+size_run run6 ASK-815 'seq 9 > small.txt; git add small.txt; git commit -qm small'
+check "control: a small change gets its PR" said "pr create"
+check "control: a small change is not cut" test ! -s "$WORK/drafter.calls"
 
 echo
 echo "  $PASS passed, $FAIL failed"
