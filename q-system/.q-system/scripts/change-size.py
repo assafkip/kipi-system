@@ -13,6 +13,7 @@ one day. A written rule about this is one people drift from, so this is a script
 WHAT IT DECIDES, from the diff alone. Never from a description, a commit body or
 an agent's opinion of its own change:
 
+  size  one PR stays under PR_MAX_LINES (RULE-2026-12-25-SMALL)
   tier  S   at most 20 changed lines of app code
         M   at most 150
         L   anything larger, or ANY escalator below

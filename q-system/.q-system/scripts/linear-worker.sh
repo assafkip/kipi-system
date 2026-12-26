@@ -4743,6 +4743,8 @@ THE REVIEW IS THE SPEC FOR THIS PASS. Do not restart the task and do not
 re-litigate the design. For EACH finding, either:
   - fix it, and add a test that FAILS without the fix (observed red, then green), or
   - answer it with the file:line that already handles it.
+A finding names one place. Before you fix it, look for the same fault everywhere with one
+git grep for its shape, and fix or answer each place in this same pass.
 
 A minor is fixed only when a review round remains. With no round left, reject it on
 the PR with the reason; it is never queued, never a ticket, never a spillover row.
@@ -4842,6 +4844,12 @@ that will outlast the time left. Time spent waiting on background work after you
 1. Read the issue: \`python3 $SYNC progress $ISSUE\` is for REPORTING; to read it use the Linear MCP or
    \`gh\`-style inspection. The issue carries a Definition of Ready: Outcome, Files, Check, Blast radius, Not doing.
 2. Work ONLY what the DoR scopes. The 'Not doing' line is binding.
+   Keep a new PR under 300 changed lines, tests counted. If the DoR (with parts: only this run's part) cannot be done in that, refuse it with
+   file (a) of step 7 and name the parts in it, each working alone, one line per part in build order:
+   \`- [ ] Part 1: <outcome; its files; its check>\`. The drafter writes them into the DoR under
+   **Parts:**, never under 'Not doing'.
+   A PR over that gets no review, in any round, old or new: it is cut into parts.
+   When a review or a test names a fault, look for the same fault everywhere and answer each place.
 3. Follow this repo's discipline: reproducer first and observed RED before green, then the real command output.
 4. Commit on branch $BRANCH with the issue id $ISSUE in the message (the commit-msg gate requires it).
 5. Post progress with: bash $SKEL/kipi linear progress $ISSUE \"<what happened>\" --agent sana --evidence \"<command and its real output>\"
@@ -5427,6 +5435,8 @@ So the question is only: can YOU finish what she could not?
    you are continuing it, not restarting it.
 2. Work ONLY the part she was blocked on, and only what the DoR scopes. The
    'Not doing' line is binding on you exactly as it was on her.
+   Keep a new PR under 300 changed lines, tests counted, her commits included. Look for the same
+   fault everywhere when you fix one, and answer each place.
 3. Reproducer first: observe it RED, then make it green, then paste the real
    command output. A fix with no check that could have caught the bug is a patch.
 4. Leave your edits in the tree. The worker commits them on $BRANCH, with $ISSUE

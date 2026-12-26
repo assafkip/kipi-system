@@ -593,7 +593,7 @@ fan_out() {
     0) PROP="propagated to fleet" ;;
     3) PROP="propagated PARTIALLY"
        n="$(tail -c +"$(( ${PROP_LOG_OFFSET:-0} + 1 ))" "$LOG" | sed -n 's/^  PARTIAL: \([0-9]* of [0-9]*\) .*/\1/p' | tail -1)"
-       PARTIAL_WHY="${PARTIAL_WHY:+$PARTIAL_WHY; }${n:-not all} instance(s) on the fleet list were reached, the rest are named in $LOG" ;;
+       PARTIAL_WHY="${PARTIAL_WHY:+$PARTIAL_WHY; }${n:-not all} instance(s) on the fleet list were reached; what is missing, an instance or a push size door, is named in $LOG" ;;
     *) PROP="propagate FAILED" ;;
   esac
 }
