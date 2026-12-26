@@ -624,6 +624,7 @@ printf '{"salvage_dir":"%s/none","salvage_fallback_dir":"%s/salvage","refuse_wor
 KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json" LANDED_OID="$(git -C "$SKEL14" rev-parse HEAD)" \
   run_worker "$SKEL14" "$WORK/state14" "$WORK/run14.out"
 if grep -q "This run's only work: Part 2: two" "$WORK/prompt-832.txt" \
+  && ! grep -q "ASK-832: .* pushed but no PR; opening it" "$WORK/run14.out" \
   && grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-832' | grep 'sid-backlog' \
     | grep -q '\[x\] Part 2' \
   && ! grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-832' | grep -q 'sid-done' \
