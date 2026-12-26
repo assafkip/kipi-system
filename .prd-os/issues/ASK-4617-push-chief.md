@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-push-chief
 title: Small changes in every repo: a new PR over the line limit is refused before its first review, and big jobs land in parts
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
@@ -46,3 +46,20 @@ Live check: python3 q-system/.q-system/scripts/size-push-door.py install chief
 
 <!-- Check each box when it ships. -->
 - [ ] Small changes in every repo: a new PR over the line limit is refused before its first review, and big jobs land in parts
+
+## Amendments
+
+### 2026-12-26T21:22:14Z
+Reason: Closed a second time on the same commit: the ledger check refused the first receipt, its command held a web address. The first load had two amendments: kipi came into the scope at 20:54Z, because the capability gate wants a call site, and at 20:58Z a loop without effect went out and the named break became one the tests catch.
+
+Before:
+- allowed_files: ['q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test_size_push_door.py.json', 'q-system/.q-system/scripts/size-push-door.py', 'q-system/.q-system/scripts/test_size_push_door.py', 'kipi']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/scripts/test_size_push_door.py']
+- disallowed_files: []
+- run_step: python3 q-system/.q-system/scripts/size-push-door.py install chief
+
+After:
+- allowed_files: ['q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test_size_push_door.py.json', 'q-system/.q-system/scripts/size-push-door.py', 'q-system/.q-system/scripts/test_size_push_door.py', 'kipi']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/scripts/test_size_push_door.py']
+- disallowed_files: []
+- run_step: python3 q-system/.q-system/scripts/size-push-door.py install chief
