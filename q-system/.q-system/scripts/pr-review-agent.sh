@@ -2359,9 +2359,9 @@ else:
   echo "$state"
 }
 _light_why="$(light_lane_why)"
-# ASK-4617: the first review of a new PR over PR_MAX_LINES is refused before the
-# model. A later round that grew through repairs, a carry, and an unreadable
-# count all keep the review moving.
+# ASK-4617: every PR at every round is measured (founder 2026-12-26:
+# "We cannot have giant reviews anymore, anywhere"). A count that fails still warns and goes
+# on: the next part of ASK-4617 stops it, with the 15 test fixtures that ship no counter.
 size_comment_once() {  # size_comment_once <body>
   [ "$POST" = "1" ] || return 0
   [ ! -f "$SIZE_MARK" ] || return 0
@@ -2371,23 +2371,17 @@ size_comment_once() {  # size_comment_once <body>
 }
 size_door() {
   [ "$REPLAY" = "1" ] && return 0
-  [ "$PRIOR_ROUNDS" -gt 0 ] && return 0
-  local f
-  for f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR") \
-           $(review_md_glob "$VERDICT_DIR" "$REVIEW_SLUG" "$PR"); do
-    [ ! -f "$f" ] || return 0
+  # These bytes are proven to be the skeleton's, and no model reads them.
+  [[ "$_light_why" == LIGHT:sync\ carry* ]] && return 0
+  local try bn base out answer lines why files why_sum
+  for try in 1 2 3; do
+    bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
+    [ -z "$bn" ] && [ "$try" -lt 3 ] || break
+    sleep 3
   done
-  local meta base out answer lines why files why_sum
-  meta="$(carry_meta)"
-  if [ -z "$meta" ]; then
-    echo "  WARN: size door: GitHub did not name this PR's branch; the review goes on"
-    return 0
-  fi
-  is_carry "$meta" && return 0
-  base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${meta##* }^{commit}" 2>/dev/null || true)"
-  gh pr view "$PR" $KIPI_GH_REPO_ARGS --json createdAt,body,headRefName > "$PR_CONTEXT_DIR/size.json" 2>/dev/null || true
+  base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${bn}^{commit}" 2>/dev/null || true)"
   out="$(python3 "$SCRIPT_DIR/change-size.py" --base "$base" --repo-root "$REVIEW_ROOT" \
-      --pr-door "$PR_CONTEXT_DIR/size.json" --ledger "$VERDICT_DIR/size-door.jsonl" \
+      --pr-door --ledger "$VERDICT_DIR/size-door.jsonl" \
       --pr "$REVIEW_SLUG#$PR" --head "${HEAD_SHA:-}" || true)"
   [ -n "$out" ] || out=$'unknown\t0\tchange-size.py gave no answer\t-'
   IFS=$'\t' read -r answer lines why files <<<"$out"
@@ -2396,24 +2390,19 @@ size_door() {
   why_sum="$(printf '%s' "$why" | cksum | cut -d' ' -f1)"
   SIZE_MARK="$ENGINE_DIR/.size-door-${REVIEW_SLUG//\//_}-pr-$PR-$answer-${HEAD_SHA:0:12}-$why_sum"
   case "$answer" in
-    fits|old) ;;
-    worker)
-      echo "  size door: over the limit ($lines lines) but let through: $why" ;;
-    exception)
-      echo "  size door: over the limit, let through by a written reason: $why"
-      size_comment_once "This PR is over the size limit ($lines changed lines) and goes to review because of its written reason. Exceptions are counted in the size report (ASK-4617)." ;;
+    fits) ;;
     too-big)
       if ! python3 "$SCRIPT_DIR/review-rounds.py" refuse --dir "$VERDICT_DIR" \
            --slug "$REVIEW_SLUG" --pr "$PR" --head "${HEAD_SHA:-}" \
-           --reason "too big: $why" --next-actor "the agent that opened PR #$PR"; then
+           --reason "too big: $why" --next-actor "agent sana"; then
         echo "  WARN: could not write the refusal record for PR #$PR; still refused" >&2
       fi
-      echo "  REFUSING: PR #$PR is too big for a first review: $why. Largest: $files. The agent that opened it cuts it into parts. No model call made."
-      size_comment_once "This PR is too big for a first review: $why. Largest files: $files. No review was spent and nothing is lost: ${HEAD_SHA:-} keeps the finished work.
+      echo "  REFUSING: PR #$PR is too big for a review: $why. Largest: $files. agent sana cuts it into parts. No model call made."
+      size_comment_once "This PR is too big for a review at any round: $why. Largest files: $files. No review was spent and nothing is lost: ${HEAD_SHA:-} keeps the finished work.
 
-The agent that opened this PR cuts it now. For each part: a new branch from main, \`git checkout ${HEAD_SHA:-} -- <the files of that part>\`, its tests in the same part, its own PR under the limit, and each part works when it lands alone. Close this PR when the first part is open.
+agent sana cuts it now. For each part: a new branch from main, \`git checkout ${HEAD_SHA:-} -- <the files of that part>\`, its tests in the same part, its own PR under the limit, and each part works when it lands alone. Close this PR when the last part is open; its branch stays.
 
-Not counted: .prd-os records, lock, generated and vendored files, deleted or moved files. A change that truly cannot be cut: add a line \`Size-exception: <why it cannot be cut>\` to this PR's text and run \`kipi review $PR\` again. The reason needs 30 characters or more. Every exception is counted."
+Not counted: .prd-os records, lock, generated and vendored files, deleted or moved files."
       command rm -rf -- "$PR_CONTEXT_DIR"
       exit "$REVIEW_REFUSED" ;;
     *) echo "  WARN: size door: $why; the review goes on" ;;
