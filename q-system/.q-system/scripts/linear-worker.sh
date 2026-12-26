@@ -820,18 +820,15 @@ record_bedrock_run() {  # <requested link> <run output> <rc> -> sets BUILT_NAME
   local requested="$1" out="$2" rc="$3" actual
   actual="$(bedrock_answer_link "$out")"
   [ -n "$actual" ] || actual="$requested"
-  # fleet-run.sh can answer with Kimi while the caller asked for Ergo. Both links
-  # were asked, and the hand-over must not ask either one again.
+  # fleet-run.sh can answer with the other Bedrock link. A fall asked both links,
+  # while an answer on the asked link leaves the other one for the second runner.
   mark_runner_asked "$requested"
   mark_runner_asked "$actual"
   case "$actual" in *kimi*) BUILT_NAME="Kimi" ;; *) BUILT_NAME="Ergo" ;; esac
   if [ "$rc" = "75" ] || [ "${BEDROCK_ASKED:-}" = "all" ]; then
     BEDROCK_ASKED="all"
   else
-    case "$requested" in
-      *kimi*) BEDROCK_ASKED="all" ;;
-      *) if [ "$actual" != "$requested" ]; then BEDROCK_ASKED="all"; else BEDROCK_ASKED="$requested"; fi ;;
-    esac
+    if [ "$actual" != "$requested" ]; then BEDROCK_ASKED="all"; else BEDROCK_ASKED="$requested"; fi
   fi
 }
 second_seat_run() {
@@ -850,7 +847,8 @@ second_seat_run() {
       if [ "${BEDROCK_ASKED:-}" = "all" ] || [ "${BEDROCK_ASKED:-}" = "$link" ]; then
         continue
       fi
-      cmd="KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model '$link' --dir '$TREE' --"
+      # The door falls to the row's other links by itself: it is told which ones this pass asked.
+      cmd="KIPI_LINKS_ASKED='$SECOND_RUNNER_ASKED' KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model '$link' --dir '$TREE' --"
       settings=""; run_prompt="$prompt$(door_build_note)"
     elif [ "${link#codex:}" != "$link" ]; then
       # Only a Claude seat takes --settings: the guard set of Sana's own run, read again for
@@ -4932,12 +4930,12 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
     SEAT_DOWN=""
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
     # A finish runs on the Claude seat with tools. This guard is before both the
-    # Ergo and Codex arms, so no later line can re-pick another runner for it.
+    # Bedrock and Codex arms, so no later line can re-pick another runner for it.
     if [ -n "$FINISH_BRANCH" ]; then
       claude_seat_run; return $?
     fi
     if [ "$(ladder_runner_for "$ISSUE")" != "codex" ] && [ "${WORK_MODEL#bedrock:}" != "$WORK_MODEL" ]; then
-      # THE BUILD SEAT IS ERGO ON BEDROCK (RULE-2026-12-19-ROUTE, ASK-7393). Through
+      # THE BUILD SEAT IS KIMI ON BEDROCK, THEN ERGO (RULE-2026-12-19-ROUTE, ASK-7393). Through
       # fleet-run.sh, never `claude -p`. Shaped like the Codex arm below: the runner
       # only edits, the worker commits, and the push/PR block further down opens the
       # PR. The OpenCode safety bridge (ASK-7392) refuses git push, merge and .claude/
@@ -4977,7 +4975,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
         fi
       fi
       # EVERY BEDROCK LINK REFUSED: THE CHAIN'S LAST LINK IS THE CLAUDE SEAT (founder
-      # 2026-12-21, ASK-7844). fleet-run.sh already walked Ergo and Kimi and logged each
+      # 2026-12-21, ASK-7844). fleet-run.sh already walked Kimi and Ergo and logged each
       # fall. A pause file means the dispatcher let this run in under the pacer's usage
       # pause because the route starts off Claude, so the Claude link would spend the plan
       # that pause guards; the hold stands (PR #1345 review, major). Not after a refused

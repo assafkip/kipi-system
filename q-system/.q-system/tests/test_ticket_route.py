@@ -77,8 +77,9 @@ def route_violations(root: Path, table: dict, sites: dict) -> list[str]:
 
 
 class Table(unittest.TestCase):
-    def test_build_seats_are_ergo(self):
-        self.assertEqual(cli("pick", "--job", "worker", "--issue", "ASK-1"), ERGO)
+    def test_kimi_builds_first(self):
+        # Founder 2026-12-26: "let kimi build like you suggested".
+        self.assertEqual(cli("pick", "--job", "worker", "--issue", "ASK-1"), KIMI)
 
     def test_second_runner_is_codex_ergo_kimi_opus(self):
         # RULE-2026-11-06-C, founder 2026-12-24: every ticket works with Kimi and
@@ -418,7 +419,7 @@ class BuildFallbackChain(unittest.TestCase):
             "        self.sandbox_check = type('F', (), {'__call__': lambda s, *a: 1})()\n"
             "ctypes.CDLL = lambda n, *a, **k: Lib() if 'libsandbox' in str(n) else real(n, *a, **k)\n")
 
-    def build(self, probe="true", **more):
+    def build(self, probe="true", model=ERGO, **more):
         env = dict(os.environ, HOME=str(self.tmp), KIPI_STATE_DIR=str(self.state),
                    KIPI_OPENCODE_BIN=str(self.opencode), KIPI_BEDROCK_PROBE=probe, TMPDIR=str(self.tmp),
                    KIPI_AWS_BIN=str(self.tmp / "aws"), KIPI_SANDBOX_BIN=str(self.tmp / "sandbox"),
@@ -427,7 +428,7 @@ class BuildFallbackChain(unittest.TestCase):
         env.update(more)
         env.pop("KIPI_ROUTE_SEAT", None)
         env.pop("OPENCODE_CONFIG_CONTENT", None)
-        return subprocess.run(["bash", str(SCRIPTS / DOOR), "build", "--model", ERGO, "--dir", str(self.tree),
+        return subprocess.run(["bash", str(SCRIPTS / DOOR), "build", "--model", model, "--dir", str(self.tree),
                                "--", "work the ticket"], capture_output=True, text=True, env=env, timeout=30)
 
     def falls(self):
@@ -437,10 +438,27 @@ class BuildFallbackChain(unittest.TestCase):
     def models(self):
         return self.calls.read_text().split() if self.calls.exists() else []
 
-    def test_the_table_names_kimi_then_the_claude_seat(self):
+    def test_the_table_names_ergo_then_the_claude_seat(self):
         r = subprocess.run([sys.executable, str(SCRIPTS / "model_route.py"), "fallback", "--job", "worker"],
                            capture_output=True, text=True)
-        self.assertEqual(r.stdout.split(), [KIMI, "claude:seat"], r.stdout + r.stderr)
+        self.assertEqual(r.stdout.split(), [ERGO, "claude:seat"], r.stdout + r.stderr)
+
+    def test_a_refused_kimi_build_runs_on_ergo_in_the_same_run(self):
+        self.stub(ergo="build", kimi="refuse")
+        r = self.build(model=KIMI)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.models()[-1], "amazon-bedrock/us.amazon.ergo-1.0")
+        self.assertIn("fleet-run: built on " + ERGO, r.stdout)
+
+    def test_each_finished_build_is_one_line_that_can_be_counted(self):
+        for ergo, kimi, link, rc, edited in (("build", "build", KIMI, 0, 1), ("build", "refuse", ERGO, 0, 0),
+                                             ("build", "edit-then-refuse", KIMI, 1, 1)):
+            self.setUp()
+            self.stub(ergo=ergo, kimi=kimi)
+            self.build(model=KIMI)
+            rows = [x for x in (self.state / "fleet-run.log").read_text().splitlines() if " seconds=" in x]
+            self.assertEqual(len(rows), 1, rows)
+            self.assertRegex(rows[0], rf"Z build model={link} seconds=\d+ rc={rc} edited={edited} ticket=")
 
     def test_a_refused_ergo_build_runs_on_kimi_in_the_same_run(self):
         self.stub(ergo="refuse", kimi="build")

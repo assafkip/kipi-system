@@ -252,7 +252,7 @@ start bedrock_scenario ladder-credits-ergo-no credits credits up refuse down cla
 start bedrock_scenario ladder-ergo-fall-kimi-no credits credits up down refuse-sana claude '{"ASK-811": {"ladder_runner_codex": true}}'
 start bedrock_scenario ergo-down-kimi-up down down up down up
 start bedrock_scenario ergo-refuses down down up refuse down
-start bedrock_scenario ergo-built-first down down up up up ""
+start bedrock_scenario kimi-built-first down down up up refuse-sana ""
 # Every runner down: said once, nothing charged or filed, and the next pass offers the
 # other ticket first. ASK-811 is still offered after it: never held.
 start scenario all-down          down  down  down

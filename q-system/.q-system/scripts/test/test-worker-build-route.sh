@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The worker builds a ticket on Ergo through fleet-run.sh, never `claude -p`
+# The worker builds a ticket on Kimi, then Ergo, through fleet-run.sh, never `claude -p`
 # (RULE-2026-12-19-ROUTE, ASK-7393).
 #
 # WHAT IT PROVES, through the REAL linear-worker.sh, fleet-run.sh and model_route.py
@@ -100,6 +100,7 @@ exit 0
 SH
 chmod +x "$STUB"/* "$WORK"/*.sh
 
+export KIPI_AWS_BIN=/usr/bin/false   # Kimi gives no answer, and no test asks the real one
 make_skel() {  # make_skel <parent-dir> -> echoes the skeleton path (basename is load-bearing)
   local parent="$1" skel="$1/kipi-system"
   mkdir -p "$parent"
@@ -179,8 +180,7 @@ fi
 grep -aq "every Bedrock link refused (fleet-run.log has each reason); building on the Claude seat (claude-" "$WORK/state-u3/linear-worker.log" 2>/dev/null \
   && ok "U3b: the fall is said in the log, never silent" || bad "U3b: the fall is said in the log"
 
-# K1. A build Ergo refused and Kimi made is committed under Kimi's name.
-echo 1 > "$WORK/ergo-refuses"
+# K1. KIMI BUILDS FIRST (founder 2026-12-26). In every other case here Kimi gives no answer.
 # Kimi builds in the closed shell of bedrock_review.py: its aws, its box and the Mac library are
 # the stand-ins of test_ticket_route.py, so there is one copy of them.
 mkdir -p "$WORK/kimi"
@@ -191,10 +191,10 @@ d = pathlib.Path(sys.argv[2])
 case = next(c for c in vars(t).values() if hasattr(c, "kimi_stub"))
 case.kimi_stub(types.SimpleNamespace(tmp=d, calls=d / "calls"), "build")' "$REPO_SCRIPTS/../tests" "$WORK/kimi"
 SKEL_K="$(KIPI_AWS_BIN="$WORK/kimi/aws" KIPI_SANDBOX_BIN="$WORK/kimi/sandbox" PYTHONPATH="$WORK/kimi/py" run_worker k true)"
-rm "$WORK/ergo-refuses"
+[ ! -s "$WORK/opencode.calls" ] && ok "K0: Kimi's build is used, Ergo is not asked" || bad "K0: Ergo was asked too"
 case "$(git -C "$SKEL_K" log --all --format=%s 2>/dev/null)" in
-  *"Kimi build edits"*) ok "K1: a build that fell to Kimi is committed as Kimi's" ;;
-  *) bad "K1: a build that fell to Kimi is committed as Kimi's" "$(git -C "$SKEL_K" log --all --oneline 2>/dev/null | head -3); $(grep -a 'fleet-run' "$WORK/state-k/linear-worker.log" 2>/dev/null | tail -3)" ;;
+  *"Kimi build edits"*) ok "K1: a Kimi build is committed as Kimi's" ;;
+  *) bad "K1: a Kimi build is committed as Kimi's" "$(git -C "$SKEL_K" log --all --oneline 2>/dev/null | head -3); $(grep -a 'fleet-run' "$WORK/state-k/linear-worker.log" 2>/dev/null | tail -3)" ;;
 esac
 
 # F. A REFUSED COMMIT REACHES THE BUILDER ONCE (ASK-7806). The hook's lines are the
