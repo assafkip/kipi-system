@@ -1,4 +1,5 @@
 """ASK-4617: the size door at the push. Real git, real pushes, the installed hook, a stub gh."""
+import json
 import os
 import subprocess
 import sys
@@ -133,3 +134,25 @@ def test_h_install_is_idempotent_and_names_every_uncovered_path(w):
     before = (fresh / ".git/config").read_bytes()
     assert "the hook's script is missing" in w.install(fresh, rc=1) and (fresh / ".git/config").read_bytes() == before
     assert "at least one repo" in w.install(rc=1)
+
+
+def test_i_the_fleet_install_covers_each_repo_once(w):
+    for name in ("plain", "other", "home/.config/kipi"):
+        (w.tmp / name).mkdir(parents=True)
+    w.git("init", "-q", at=w.tmp / "other")
+    registry = w.tmp / "home/registry.json"
+    registry.write_text(json.dumps({"instances": [
+        {"name": "named", "path": str(w.repo)}, {"name": "plain", "path": str(w.tmp / "plain")},
+        {"name": "old", "path": str(w.tmp / "gone"), "status": "merged into named"}]}))
+    assert "2 repos" not in w.install("--fleet", registry, rc=1)   # no list on this machine
+    (w.tmp / "home/.config/kipi/size-door-repos.txt").write_text(f"{w.repo}  # twice\n{w.tmp / 'other'}\n")
+    said = w.install("--fleet", registry)
+    assert said.endswith("\n2 repos covered, no git: plain\n") and "covered: named\n" in said
+    assert w.install("--fleet", registry, "plain") == "0 repos covered, no git: plain\n"
+    outside = w.tmp / "registry.json"   # a test's registry: the live repos of the list stay as they are
+    outside.write_text(json.dumps({"instances": [{"name": "named", "path": str(w.repo)}]}))
+    w.git("config", "--remove-section", "hook.kipi-size-door", at=w.tmp / "other")
+    assert w.install("--fleet", outside) == "covered: named\n1 repos covered\n"
+    assert "kipi-size-door" not in (w.tmp / "other/.git/config").read_text()
+    registry.write_text("{")
+    assert "2 repos covered, NOT covered: the registry (" in w.install("--fleet", registry, rc=1)

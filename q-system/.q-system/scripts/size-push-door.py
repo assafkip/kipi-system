@@ -6,6 +6,7 @@ may be pushed as long as it does not grow: closing records, a merge of main and 
 What cannot be counted goes on and says so; the review's own door counts it again.
 `install REPO...` sets it as a git config hook: beside the repo's own hooks, in every worktree, no file added.
 REPO is a path, or the folder name of a line in ~/.config/kipi/size-door-repos.txt.
+`install --fleet REGISTRY [ONLY]` is kipi-update.sh's call: every repo of the registry and of that list.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import sys
 from pathlib import Path
 
 HOOK_SCRIPT = ".local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/size-push-door.py"
+LIST = ".config/kipi/size-door-repos.txt"
 HOOK = {"hook.kipi-size-door.event": "pre-push", "hook.kipi-size-door.command":
         # Git puts the remote's name and address behind the last word, so the script call has to stand last.
         f'f="$HOME/{HOOK_SCRIPT}"; [ -f "$f" ] || {{ echo "size door: its script is missing, '
@@ -94,34 +96,65 @@ def hook(remote: str, url: str) -> int:
     return refused
 
 
-def install(paths) -> int:
-    failed = not paths
-    if not paths:
-        print("install needs at least one repo", file=sys.stderr)
-    listing = Path.home() / ".config/kipi/size-door-repos.txt"
-    lines = listing.read_text().split("\n") if listing.is_file() else []
-    listed = {Path(line).name: line for line in map(str.strip, lines) if line and not line.startswith("#")}
-    for name in paths:
-        path = Path(listed.get(name, name)).expanduser().resolve()
+def cover(path: Path) -> str:
+    """Set the hook in one repo. The answer is empty, or why git does not run it there."""
+    try:
+        if Path(git(path, "rev-parse", "--show-toplevel")).resolve() != path:
+            return "a folder inside another repo"
+        for key, value in HOOK.items():
+            git(path, "config", "--local", "--replace-all", key, value)
+        runs = "kipi-size-door" in git(path, "hook", "list", "pre-push").splitlines()
+        return "" if runs else "git does not run the hook here"
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        return str(exc)
+
+
+def install(names, registry: str = "", only: str = "") -> int:
+    """`names`, or with a registry each of its repos and, without `only`, this machine's list."""
+    covered, no_git, missing, listed, repos = 0, [], [], [], []
+    # A registry outside the home folder is a test's. 18 updater suites run with the real HOME, and
+    # without this line their runs would set the hook in the live repos of the list.
+    ours = not registry or Path(registry).resolve().is_relative_to(Path.home().resolve())
+    try:
+        lines = [line.split("  #")[0].strip() for line in (Path.home() / LIST).read_text().splitlines()]
+        listed = [(Path(line).name, line) for line in lines if line and not line.startswith("#")]
+    except OSError as exc:
+        if registry and ours and not only:
+            missing.append(f"this machine's list ({exc})")
+    if registry:
         try:
-            if not (Path.home() / HOOK_SCRIPT).is_file():
-                raise RuntimeError("the hook's script is missing")
-            if Path(git(path, "rev-parse", "--show-toplevel")).resolve() != path:
-                raise RuntimeError("a folder inside another repo")
-            for key, value in HOOK.items():
-                git(path, "config", "--local", "--replace-all", key, value)
-            if "kipi-size-door" not in git(path, "hook", "list", "pre-push").splitlines():
-                raise RuntimeError("git does not run the hook here")
-        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            failed = True
-            print(f"NOT covered: {name} ({exc})")
+            repos = [(row["name"], row["path"]) for row in json.loads(Path(registry).read_text())["instances"]
+                     if not str(row.get("status", "")).startswith("merged") and only in ("", row["name"])]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            missing.append(f"the registry ({type(exc).__name__}: {exc})")
+        repos += listed if ours and not only else []
+    else:
+        repos = [(name, dict(listed).get(name, name)) for name in names]
+        missing += [] if repos else ["install needs at least one repo"]
+    if ours and not (Path.home() / HOOK_SCRIPT).is_file():
+        # The hook would let every push go, so it is set nowhere.
+        repos, missing = [], missing + ["any repo (the hook's script is missing)"]
+    for path, name in {Path(path).expanduser().resolve(): name for name, path in reversed(repos)}.items():
+        why = cover(path)
+        if registry and why and path.is_dir() and not any((up / ".git").exists() for up in (path, *path.parents)):
+            no_git.append(name)   # it cannot push
+        elif why:
+            missing.append(f"{name} ({why})")
         else:
+            covered += 1
             print(f"covered: {name}")
-    return int(failed)
+    for text in missing:
+        print(f"NOT covered: {text}")
+    if registry:
+        print(f"{covered} repos covered" + (f", no git: {', '.join(no_git)}" if no_git else "")
+              + (f", NOT covered: {'; '.join(missing)}" if missing else ""))
+    return int(bool(missing))
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["install"]:
+        if sys.argv[2:3] == ["--fleet"]:
+            sys.exit(install([], *sys.argv[3:5]))
         sys.exit(install(sys.argv[2:]))
     try:
         sys.exit(hook(*(sys.argv[1:] + ["origin", ""])[:2]))
