@@ -58,8 +58,8 @@ def main_and_worktree(tmp_path: Path):
            "severity": "major", "disposition": "pending", "body": "a real bug",
            "affected_path": "q-consult/pipeline/exporters.py",
            "out_of_scope": False, "created_at": "2026-08-24T00:00:00Z"}
-    (wt / "issues" / "findings").mkdir(parents=True)
-    (wt / "issues" / "findings" / f"{ISSUE_ID}-findings.jsonl").write_text(json.dumps(rec) + "\n")
+    (wt / ".prd-os" / "issues" / "findings").mkdir(parents=True)
+    (wt / ".prd-os" / "issues" / "findings" / f"{ISSUE_ID}-findings.jsonl").write_text(json.dumps(rec) + "\n")
     return main, wt
 
 
