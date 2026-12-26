@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """A repaired finding carries the search for the same fault everywhere."""
+from __future__ import annotations
+
 import re
 import subprocess
 from collections import Counter
