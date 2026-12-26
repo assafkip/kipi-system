@@ -1,0 +1,6 @@
+{
+  "command": "sh -c 'ls plugins/kipi-dsse/scripts/issue_findings.py; S=\"$PWD/plugins/kipi-dsse/scripts\"; cd \"$PROBE\" && test ! -e .prd-os/config.json && python3 \"$S/issue_runner.py\" load probe-1 >/dev/null 2>&1 && python3 \"$S/issue_findings.py\" add probe-1 --source codex-review < row.json && find .prd-os -name \"*-findings.jsonl\" && python3 \"$S/issue_runner.py\" triage'",
+  "output": "plugins/kipi-dsse/scripts/issue_findings.py\n{\"dropped\": 0, \"added\": 1, \"ids\": [\"finding-1\"], \"out_of_scope_count\": 0}\n.prd-os/issues/findings/probe-1-findings.jsonl\ncannot record findings_triaged for probe-1: 1 in-scope finding(s) still pending.\n",
+  "exit_code": 2,
+  "ran_at": "2026-12-26T18:24:47+00:00"
+}
