@@ -9,6 +9,7 @@ allowed_files:
   - q-system/.q-system/tests/test_ticket_parts.py
   - q-system/.q-system/scripts/test/test-linear-worker-already-done.sh
   - q-system/.q-system/terminal-states.json
+  - q-system/.q-system/scripts/converge.sh
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py
@@ -28,11 +29,11 @@ Parent PRD: `https://linear.app/ask-consulting/issue/ASK-4617`
 
 ## Acceptance
 
-When a part of a ticket has merged, the fleet worker starts the next part from main without a person. 1. linear-worker.sh asks gh for the newest merged PR of the ticket's branch; when the kept tree does not hold that merge commit, the tree is cut again from main. 2. An old branch that is still on the remote, as in a repo that keeps merged branches, is joined with -s ours, so the push needs no force. 3. That join is not counted as work: no empty PR is opened. 4. A tree with uncommitted work, or an answer of gh or git that cannot be read, stops the start: the claim is released and the ticket goes back with the reason. Not in this change: the drafter's part lines on a redraft, the merged PR with only plan files, and the cut of a change that is already built too big.
+When a part of a ticket has merged, the fleet worker starts the next part from main without a person. 1. linear-worker.sh asks gh for the newest merged PR of the ticket's branch; when the kept tree does not hold that merge commit, the tree is cut again from main. 2. An old branch that is still on the remote, as in a repo that keeps merged branches, is joined with -s ours, so the push needs no force. 3. That join is not counted as work: no empty PR is opened. 4. The tree is read first on every path: uncommitted work is kept on a ref and the start goes on. An answer of gh or git that cannot be read stops the start: the claim is released, no attempt is charged, converge.sh names the reason, and the ticket goes back. Not in this change: the drafter's part lines on a redraft, the merged PR with only plan files, and the cut of a change that is already built too big.
 
 ## Work order
 
-Outcome: When a part of a ticket has merged, the fleet worker starts the next part from main without a person. 1. linear-worker.sh asks gh for the newest merged PR of the ticket's branch; when the kept tree does not hold that merge commit, the tree is cut again from main. 2. An old branch that is still on the remote, as in a repo that keeps merged branches, is joined with -s ours, so the push needs no force. 3. That join is not counted as work: no empty PR is opened. 4. A tree with uncommitted work, or an answer of gh or git that cannot be read, stops the start: the claim is released and the ticket goes back with the reason. Not in this change: the drafter's part lines on a redraft, the merged PR with only plan files, and the cut of a change that is already built too big.
+Outcome: When a part of a ticket has merged, the fleet worker starts the next part from main without a person. 1. linear-worker.sh asks gh for the newest merged PR of the ticket's branch; when the kept tree does not hold that merge commit, the tree is cut again from main. 2. An old branch that is still on the remote, as in a repo that keeps merged branches, is joined with -s ours, so the push needs no force. 3. That join is not counted as work: no empty PR is opened. 4. The tree is read first on every path: uncommitted work is kept on a ref and the start goes on. An answer of gh or git that cannot be read stops the start: the claim is released, no attempt is charged, converge.sh names the reason, and the ticket goes back. Not in this change: the drafter's part lines on a redraft, the merged PR with only plan files, and the cut of a change that is already built too big.
 Readers: the claimed run of linear-worker.sh builds on the tree that start_next_part leaves, exec_ticket_gate.part_note says if the ticket has parts
 Writers: linear-worker.sh is the one writer of the ticket's worktree while it holds the claim, worktree-reaper.py --salvage-only saves the old commits first
 Callers: kipi-dispatch.sh and converge.sh run the worker
