@@ -1,7 +1,7 @@
 ---
 id: ASK-7424-launchers
 title: Detect and stop orphaned processes that spin CPU for hours (two `while True: pass` loops ran 3.5 days)
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7424
 allowed_files:
@@ -42,3 +42,20 @@ Live check: python3 -c "import sys; sys.path.insert(0, 'q-system/.q-system/scrip
 
 <!-- Check each box when it ships. -->
 - [ ] Detect and stop orphaned processes that spin CPU for hours (two `while True: pass` loops ran 3.5 days)
+
+## Amendments
+
+### 2026-12-26T22:52:01Z
+Reason: Cut onto main: the box alone, no print
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/disk_janitor.py', 'q-system/.q-system/tests/test_disk_janitor_leftovers.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_disk_janitor_leftovers.py', 'python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py']
+- disallowed_files: []
+- run_step: python3 -c "import sys; sys.path.insert(0, 'q-system/.q-system/scripts'); import disk_janitor as m; f = m._leftover_facts(m._home()); print(len(f['rows']), [m._leftover_verdict(r, f, m._home())[2] for r in f['rows'] if r['ppid'] == 1 and r['uid'] == m.os.getuid()][:5])"
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/disk_janitor.py', 'q-system/.q-system/tests/test_disk_janitor_leftovers.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_disk_janitor_leftovers.py', 'python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py']
+- disallowed_files: []
+- run_step: python3 -c "import sys; sys.path.insert(0, 'q-system/.q-system/scripts'); import disk_janitor as m; f = m._leftover_facts(m._home()); print(len(f['rows']), [m._leftover_verdict(r, f, m._home())[2] for r in f['rows'] if r['ppid'] == 1 and r['uid'] == m.os.getuid()][:5])"
