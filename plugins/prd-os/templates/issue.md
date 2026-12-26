@@ -19,3 +19,6 @@ Parent PRD: `{{parent_prd_path}}`
 ## Acceptance
 
 {{acceptance}}
+
+The PR stays under 300 changed lines, tests counted. When a review names a fault, look for the same fault
+everywhere and answer each place.

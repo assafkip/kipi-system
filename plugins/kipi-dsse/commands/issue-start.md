@@ -20,6 +20,7 @@ Execute the following, in order:
    - The full `allowed_files` list exactly as loaded. State explicitly: "all edits must target one of these paths."
    - The full `required_checks` list. State: "these must all exit 0 before `/issue-verify` will record the verified receipt."
    - The full `required_reviews` list.
+   - The size: the PR stays under 300 changed lines, tests counted. If the plan needs more, name the parts, each working alone, and build only the first under this issue.
    - The first concrete change you plan to make, in one sentence.
 
 4. Decide whether to wait for advisor approval or self-progress, per the issue-approve autonomy contract:
@@ -50,6 +51,7 @@ Execute the following, in order:
 - Codex finding triage and disposition during /issue-closeout
 
 Rules while the issue is loaded:
+- When a review names a fault, look for the same fault everywhere and answer each place: fixed, or not the same and why.
 - Every edit you make must target a path that matches `allowed_files`.
 - The PreToolUse scope hook will block out-of-scope edits automatically.
 - Do not mark the issue verified, reviewed, or closed yourself. Use `/issue-verify`, `/issue-review`, `/issue-closeout`.

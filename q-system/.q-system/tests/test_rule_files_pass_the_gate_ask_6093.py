@@ -121,7 +121,7 @@ def test_NEGATIVE_the_PR_1036_change_is_refused(gate):
     text = "\n".join(l for l in gate.read_text(str(f)).splitlines()
                      if not l.startswith(("Rule-ID:", "Enforced by:")))
     bad = judge(gate, f, text, json.loads(DEBT.read_text())["sections"])
-    assert bad == [("## Project Structure", "no 'Rule-ID:' line"), ("## Commands", "no 'Rule-ID:' line")]
+    assert bad == [(h, "no 'Rule-ID:' line") for h in ("## Project Structure", "## Conventions", "## Commands")]
 
 
 def test_NEGATIVE_an_enforcer_that_does_not_exist_is_refused(gate):

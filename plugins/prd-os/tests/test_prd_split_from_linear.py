@@ -408,6 +408,9 @@ Parent PRD: `.prd-os/prds/prd-legacy.md`
 
 <!-- fill in -->
 
+The PR stays under 300 changed lines, tests counted. When a review names a fault, look for the same fault
+everywhere and answer each place.
+
 ## Deliverables
 
 <!-- Check each box when it ships; close refuses until checked count equals \

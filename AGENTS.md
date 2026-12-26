@@ -17,7 +17,8 @@
 - When something fails because an LLM misinterpreted instructions, the fix must be a deterministic script or code change
 - A prompt or skill alone cannot enforce behavior. Enforcement requires a hook, script, test, validator, required check, or executable code. The `prompt-only-enforcement-guard.py` PostToolUse hook blocks prompt-only enforcement claims.
 - For any task involving more than a single file edit, state the planned approach and wait for OK
-- When fixing identified issues, fix exactly what was flagged. No scope expansion.
+- When fixing identified issues, fix what was flagged and the same fault everywhere else, and answer each place. No other scope expansion.
+- Keep each PR under 300 changed lines, tests counted. Cut a bigger ticket into parts that each work alone before you build.
 - Never read or search files outside the current project directory without stating which directory and why
 - All product/system changes use the PRD template at `q-system/marketing/templates/prd.md`
 
