@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-every-place
 title: An accepted finding carries the search for the same fault everywhere
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
@@ -55,3 +55,35 @@ Live check: python3 -m pytest -q plugins/kipi-dsse/scripts/test_same_fault.py
 
 <!-- Check each box when it ships. -->
 - [ ] An accepted finding carries the search for the same fault everywhere
+
+## Amendments
+
+### 2026-12-26T07:10:47Z
+Reason: Coordinator decision: the bare word fixed is refused while the line still matches
+
+Before:
+- allowed_files: ['plugins/kipi-dsse/scripts/issue_findings.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/commands/issue-closeout.md', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'plugins/kipi-dsse/scripts/same_fault.py', 'plugins/kipi-dsse/scripts/test_same_fault.py', 'q-system/.q-system/capability/expected_tests/plugins__kipi-dsse__scripts__test_same_fault.py.json']
+- required_checks: ['python3 -m pytest -q plugins/kipi-dsse/scripts/test_same_fault.py', 'python3 -m pytest -q plugins/kipi-dsse/scripts/test_import_review.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q plugins/kipi-dsse/scripts/test_same_fault.py
+
+After:
+- allowed_files: ['plugins/kipi-dsse/scripts/issue_findings.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/commands/issue-closeout.md', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'plugins/kipi-dsse/scripts/same_fault.py', 'plugins/kipi-dsse/scripts/test_same_fault.py', 'q-system/.q-system/capability/expected_tests/plugins__kipi-dsse__scripts__test_same_fault.py.json']
+- required_checks: ['python3 -m pytest -q plugins/kipi-dsse/scripts/test_same_fault.py', 'python3 -m pytest -q plugins/kipi-dsse/scripts/test_import_review.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q plugins/kipi-dsse/scripts/test_same_fault.py
+
+### 2026-12-26T09:12:57Z
+Reason: Third round: one function decides, an answer is bound to one line of the committed file; acceptance 3 and 4 say so
+
+Before:
+- allowed_files: ['plugins/kipi-dsse/scripts/issue_findings.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/commands/issue-closeout.md', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'plugins/kipi-dsse/scripts/same_fault.py', 'plugins/kipi-dsse/scripts/test_same_fault.py', 'q-system/.q-system/capability/expected_tests/plugins__kipi-dsse__scripts__test_same_fault.py.json']
+- required_checks: ['python3 -m pytest -q plugins/kipi-dsse/scripts/test_same_fault.py', 'python3 -m pytest -q plugins/kipi-dsse/scripts/test_import_review.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q plugins/kipi-dsse/scripts/test_same_fault.py
+
+After:
+- allowed_files: ['plugins/kipi-dsse/scripts/issue_findings.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/commands/issue-closeout.md', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'plugins/kipi-dsse/scripts/same_fault.py', 'plugins/kipi-dsse/scripts/test_same_fault.py', 'q-system/.q-system/capability/expected_tests/plugins__kipi-dsse__scripts__test_same_fault.py.json']
+- required_checks: ['python3 -m pytest -q plugins/kipi-dsse/scripts/test_same_fault.py', 'python3 -m pytest -q plugins/kipi-dsse/scripts/test_import_review.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q plugins/kipi-dsse/scripts/test_same_fault.py
