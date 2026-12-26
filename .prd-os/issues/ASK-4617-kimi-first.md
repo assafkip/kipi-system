@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-kimi-first
 title: Kimi builds first, and every build is counted
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
