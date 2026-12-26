@@ -297,8 +297,8 @@ else
 fi
 
 # The fixture's head never moves, so the fixed three-second settle wait is dead time.
-printf '%s\n' '#!/usr/bin/env bash' '[ "${1:-}" = 3 ] || exec /bin/sleep "$@"' > "$STUB/sleep"
-chmod +x "$STUB/sleep"
+printf '%s\n' '#!/usr/bin/env bash' '[ "${1:-}" = 3 ] || exec /bin/sleep "$@"' > "$STUB/sleep"; chmod +x "$STUB/sleep"
+export KIPI_FLEET_API_KEYS=0  # the stubbed claude, not the API door this fixture lacks (rc 127 in CI)
 size_meta() { printf '%s\n' "$2" > "$W/$1/pr.json"; }
 size_not_refused() { local t="$1"; [ "$(cat "$t/rc")" != 14 ] && ! grep -q 'REFUSING: PR' "$t/run.out"; }
 size_case() {  # size_case <name> <label> [ledger answer] [text in run.out]
@@ -340,8 +340,7 @@ size_case sizeold "a PR opened before the rule still gets its review"
 mk_target sizeexc app/tool.py 400 >/dev/null
 size_meta sizeexc '{"createdAt":"2099-01-01T00:00:00Z","body":"Size-exception: this generated migration cannot be split safely","headRefName":"sana/ask-1-x"}'
 size_case sizeexc "a written size exception is let through and recorded" exception
-mk_target sizenone app/tool.py 400 >/dev/null
-size_case sizenone "unreadable PR metadata warns and the review goes on" unknown "size door"
+mk_target sizenone app/tool.py 400 >/dev/null; size_case sizenone "unreadable PR metadata warns and the review goes on" unknown "size door"
 mk_target sizeprior app/tool.py 400 >/dev/null
 mkdir -p "$W/home-sizeprior/.config/kipi/pr-reviews"
 printf 'earlier round\n' > "$W/home-sizeprior/.config/kipi/pr-reviews/assafkip_sizeprior__pr-1-20260101-000000.md"
