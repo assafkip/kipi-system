@@ -798,6 +798,32 @@ def land_part(desc):
     return desc, "", 0
 
 
+def _part_line(line):
+    return _PART_LINE.match((line or "").rstrip("\r\n"))
+
+
+def carry_parts(old, body):
+    """ASK-4617: a redraft must never lose a part that already merged."""
+    landed = [line for line in (old or "").splitlines()
+              if _part_line(line) and _part_line(line).group("box").lower() == "x"]
+    if not landed:
+        return body
+    kept = []
+    for line in (body or "").splitlines(keepends=True):
+        match = _part_line(line)
+        if match and match.group("box").lower() == "x":
+            continue
+        kept.append(line)
+    newline = "\r\n" if "\r\n" in (body or "") else "\n"
+    block = "".join(f"{line}{newline}" for line in landed)
+    for at, line in enumerate(kept):
+        match = _part_line(line)
+        if match and match.group("box") == " ":
+            kept[at:at] = [block]
+            return "".join(kept)
+    return "".join(kept) + f"{newline}- **Parts:**{newline}" + block
+
+
 def part_note(desc) -> str:
     rows = ticket_parts(desc)
     if not rows:

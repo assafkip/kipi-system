@@ -128,7 +128,8 @@ NEXT = {
                 "Done-when items are the work, and the code they name is what closes it "
                 "(RULE-2026-12-11-EXECTICKET).",
 }
-NEXT[PARTS] = "the fleet worker (linear-worker.sh) takes the first open part from Backlog."
+NEXT[PARTS] = ("the fleet worker takes the first open part from Backlog; a missing tick is "
+               "repaired by linear-sync.py done, a wrong tick skips a part in silence.")
 
 TEAM_QUERY = 'query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}'
 LABELLED_QUERY = """query($t:ID!,$s:DateTimeOrDuration!,$a:String){issues(filter:{team:{id:{eq:$t}},
@@ -248,6 +249,12 @@ def decide(issue: dict, log: dict, acted=None, pr_files=None) -> dict:
         # Another branch's merge proves work landed, not which part it was. Ticking
         # the first open line could skip a part, so only the worker's branch ticks.
         if merge.get("branch") == "sana/" + (issue.get("identifier") or "").lower():
+            changed = (pr_files or {}).get(merge["url"])
+            if not changed or exec_gate().doc_only(changed):
+                out.update(reopen=True, label=PARTS, tick=False,
+                           why="the merged PR changed no code file, or its files could "
+                               f"not be read; {len(open_parts)} part(s) are still open")
+                return out
             _new, part_text, open_left = exec_gate().land_part(issue.get("description") or "")
             if open_left == 0:
                 out["why"] = "the last part landed"

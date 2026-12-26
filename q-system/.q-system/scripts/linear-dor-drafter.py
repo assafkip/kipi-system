@@ -339,6 +339,19 @@ Then one final line exactly like:
 Be concrete and short. Never invent a file path or a command you cannot see evidence for."""
 
 
+PARTS_RULE = """
+One more bullet after "Not doing", only when the change does not fit one PR. One line per
+part, in build order, at least two, exactly like this:
+
+- **Parts:**
+  - [ ] Part 1: <outcome; its files; its check>
+
+Each part works alone and has its tests. Outcome is the whole ticket's; Files names the paths
+of all parts. A line already [x] has merged: keep it word for word and number on after it."""
+PROMPT += PARTS_RULE
+REDRAFT_PROMPT += PARTS_RULE
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -952,6 +965,11 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
         reason = files_bad + ", not written" + missing
         print(f"  {issue['identifier']}: {reason}", file=sys.stderr)
         return None, reason
+    parts_bad = parts_problem(out)
+    if parts_bad:
+        reason = parts_bad + ", not written" + missing
+        print(f"  {issue['identifier']}: {reason}", file=sys.stderr)
+        return None, reason
     return out, ""
 
 
@@ -1004,6 +1022,15 @@ def files_line_problem(body: str) -> str:
     if note == "DoR Files line says unknown":
         return ""
     return f"draft Files line unreadable by the parallel gate: {note}"
+
+
+def parts_problem(body: str) -> str:
+    """'' unless a Parts bullet has no open part line (ASK-4617)."""
+    if "**Parts" not in (body or ""):
+        return ""
+    if any(not landed for landed, _label in _exec_gate().ticket_parts(body)):
+        return ""
+    return "draft Parts bullet has no '- [ ] Part 1: ...' line"
 
 
 def _exec_gate():
@@ -1148,7 +1175,7 @@ def existing_dor(desc: str) -> str:
 
 
 def rebuild_description(desc: str, body: str, count: int,
-                        terminal: bool = False) -> str:
+                        terminal: bool = False, cause: str = "") -> str:
     """Founder text + counter marker + a fresh DoR section + whatever followed it.
 
     Only the DoR section itself is replaced. Text above it AND text below it are
@@ -1168,6 +1195,11 @@ def rebuild_description(desc: str, body: str, count: int,
     out = f"{prefix}\n\n{marker}\n{heading or DOR_HEADING}\n\n{body.strip()}\n"
     if terminal:
         out += f"\n{TERMINAL_NOTE}\n"
+        folded = " ".join(str(cause or "").split())[:600]
+        out += f"> **Cause:** {folded}\n"
+        out += ("> **Next step:** agent sana (owner:sana) cuts this ticket in a session: "
+                "write `- [ ] Part 1: ...` lines that each fit one PR into the section above, "
+                "delete the kipi-dor line, remove needs-scope.\n")
     if after.strip():
         out += f"\n{after.lstrip()}"
     return out
@@ -1318,7 +1350,8 @@ def apply_write(ls, issue: dict, mode: str, body: str,
         # while this redraft was drafting survives. That is the label half of
         # round 1 finding 2, and it needs no version check because the server-side
         # semantics already give the atomicity.
-        payload = {"description": rebuild_description(fresh_desc, body, attempt),
+        payload = {"description": rebuild_description(
+            fresh_desc, _exec_gate().carry_parts(dor_section(fresh_desc), body), attempt),
                    "removedLabelIds": needs_scope_label_ids(fresh)}
     elif mode == "terminal":
         # The needs-scope label is deliberately NOT removed: the issue really is
@@ -1331,7 +1364,7 @@ def apply_write(ls, issue: dict, mode: str, body: str,
         # prompt's character budget must not touch it.
         payload = {"description": rebuild_description(
             fresh_desc, dor_section(fresh_desc) or NO_SECTION_NOTE,
-            REDRAFT_CAP, terminal=True)}
+            REDRAFT_CAP, terminal=True, cause=body)}
     else:
         # A first draft appends. If the issue gained a DoR since selection then
         # somebody else drafted it, and appending now would give it two.
@@ -1585,7 +1618,7 @@ def main() -> int:
         # The cap is spent. One write, no model call, and the label stays on.
         if mode == "terminal":
             try:
-                skipped = apply_write(ls, issue, "terminal", "")
+                skipped = apply_write(ls, issue, "terminal", refusal_reason(ls, issue))
             except Exception as exc:  # noqa: BLE001
                 failed.append(f"{issue['identifier']}: terminal write failed: {str(exc)[:120]}")
                 continue

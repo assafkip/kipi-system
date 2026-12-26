@@ -3070,6 +3070,58 @@ recut_diverged_tree() {
   fi
 }
 
+# start_next_part (ASK-4617): re-cut after a merged part, join -s ours so the push is a fast-forward.
+start_next_part() {
+  local tree="$1" branch="$2" issue="$3" landed dirty rc
+  if ! landed="$(gh pr list $KIPI_GH_REPO_ARGS --head "$branch" --state merged \
+       --limit 1 --json mergeCommit -q '.[0].mergeCommit.oid // empty' 2>>"$LOG")"; then
+    PART_WHY="gh could not read the newest merged PR of $branch (see $LOG)"
+    return 1
+  fi
+  if [ -z "$landed" ]; then
+    return 0
+  fi
+  if git -C "$tree" merge-base --is-ancestor "$landed" HEAD 2>>"$LOG"; then
+    return 0
+  else
+    rc="$?"
+  fi
+  if [ "$rc" != "1" ]; then
+    PART_WHY="git could not compare $landed with the tree's HEAD (see $LOG)"
+    return 1
+  fi
+  if ! dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>>"$LOG")" \
+     || [ -n "$dirty" ]; then
+    PART_WHY="uncommitted work, or git status failed, in $tree; worktree-reaper.py is the one that saves and removes the tree"
+    return 1
+  fi
+  if ! python3 "$SCRIPT_DIR/worktree-reaper.py" --salvage-only "$tree" >>"$LOG" 2>&1; then
+    PART_WHY="worktree-reaper.py --salvage-only failed (see $LOG)"
+    return 1
+  fi
+  if ! git -C "$tree" checkout -q -B "$branch" "origin/$DEFAULT_BRANCH" 2>>"$LOG"; then
+    PART_WHY="could not check out $branch from origin/$DEFAULT_BRANCH (see $LOG)"
+    return 1
+  fi
+  rc=0
+  git -C "$tree" ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>>"$LOG" || rc="$?"
+  if [ "$rc" = "0" ]; then
+    if ! git -C "$tree" fetch -q origin "$branch" 2>>"$LOG"; then
+      PART_WHY="could not fetch origin/$branch (see $LOG)"
+      return 1
+    fi
+    if ! git -C "$tree" merge -q -s ours --no-edit \
+         -m "Start the next part from $DEFAULT_BRANCH ($issue)" FETCH_HEAD 2>>"$LOG"; then
+      PART_WHY="could not join origin/$branch with -s ours (see $LOG)"
+      return 1
+    fi
+  elif [ "$rc" != "2" ]; then
+    PART_WHY="git ls-remote failed for $branch (rc $rc; see $LOG)"
+    return 1
+  fi
+  return 0
+}
+
 # --- BACK TO BACKLOG ON A NON-SUCCESS EXIT (ASK-3825, RULE-2026-11-06-B) -----
 # A ticket that went In Progress (Linear moves it there when the branch or PR
 # appears) stayed there after its run failed, capped or parked, and every drain
@@ -3110,6 +3162,10 @@ already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
     return 1
   fi
   ahead="$(git -C "$tree" rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)"
+  # ASK-4617: a -s ours join is ahead by commits and has no diff.
+  if [ -n "${PART_NOTE:-}" ] && git -C "$tree" diff --quiet "origin/$DEFAULT_BRANCH...HEAD" 2>/dev/null; then
+    ahead=0
+  fi
   # Through the one sentinel list: a sentinel the dispatch clear deleted is the
   # worker talking to itself, even where a repo still tracks it (ASK-7806).
   dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)"
@@ -4497,6 +4553,16 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
     fi
   fi
 
+  # ASK-4617: after a part merged, the kept tree still stands on that part.
+  if [ -z "$EXISTING_PR" ] && [ -n "${PART_NOTE:-}" ] \
+     && ! start_next_part "$TREE" "$BRANCH" "$ISSUE"; then
+    say "skip $ISSUE: the next part cannot start: $PART_WHY"
+    ( cd "$TREE" && python3 "$CLAIM" release "$ISSUE" --agent "$AGENT" \
+        --session "$SESSION" ) >/dev/null 2>&1 || true
+    requeue_issue "$ISSUE" park "the next part cannot start: $PART_WHY"
+    continue
+  fi
+
   # Every round, because a kept tree may just have moved onto a pull request
   # that adds a picture.
   _lean_out="$(bash "$SCRIPT_DIR/lean-tree.sh" "$TREE" 2>&1)" || true
@@ -5618,6 +5684,10 @@ $SCOPE_WHY
   # origin/main. A branch with no commits still yields no PR, which is a real
   # failure the driver should still see.
   AHEAD="$(cd "$TREE" && git rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)"
+  # ASK-4617: a -s ours join is ahead by commits and has no diff.
+  if [ -n "${PART_NOTE:-}" ] && git -C "$TREE" diff --quiet "origin/$DEFAULT_BRANCH...HEAD" 2>/dev/null; then
+    AHEAD=0
+  fi
 
   # PUSH BEFORE THE REVIEW, ON BOTH PATHS -- not only when this worker opens the
   # PR. The push used to live inside the `[ -z "$PR_NUM" ]` branch below, so it
