@@ -46,7 +46,8 @@ class FakeLinear:
         if "issueUpdate" in query:
             update = variables.get("input") or {}
             self.issue["description"] = update.get("description", self.issue["description"])
-            self.issue["state"] = {"id": update["stateId"]}
+            if "stateId" in update:
+                self.issue["state"] = {"id": update["stateId"]}
             return {"issueUpdate": {"success": True}}
         if "commentCreate" in query:
             return {"commentCreate": {"success": True}}
@@ -84,9 +85,11 @@ def test_parts_walk_one_at_a_time(tmp_path, monkeypatch):
     fake.issue["attachments"]["nodes"].append(_merged(
         "https://github.com/o/r/pull/3", "sana/ask-9001", 3))
     decision = reopen.decide(fake.issue, {})
-    assert not decision["reopen"] and decision["why"] == "the last part landed"
-    note = gate.part_note(fake.issue["description"].replace("[ ] Part 3", "[x] Part 3"))
-    assert "every listed part has merged" in note
+    assert not decision["reopen"] and decision["why"] == "Part 3: three landed, 0 still open"
+    plan, _capped = reopen.split_plan([fake.issue], [decision])
+    assert reopen.apply_one(sync, *plan[0], "sid-backlog", tmp_path / "p", tmp_path / "a") == "ticked"
+    assert fake.issue["state"] == {"type": "completed"}
+    assert "every listed part has merged" in gate.part_note(fake.issue["description"])
 
 
 def test_another_branch_reopens_without_a_tick():

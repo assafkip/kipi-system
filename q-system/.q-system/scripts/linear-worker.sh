@@ -1214,14 +1214,12 @@ only = (sys.argv[1] or "").strip()
 state_dir = sys.argv[2] if len(sys.argv) > 2 else ""
 now = datetime.now(timezone.utc)
 
-
 # ASK-4617: keep a landed part inside the 4000 characters step 0 reads.
 def step0_text(issue):
     description = issue.get("description") or ""
     landed = [label for done, label in gate.ticket_parts(description) if done]
     lead = f"- [x] {landed[0]}\n\n" if landed else ""
     return f"{issue.get('title') or ''}\n\n{lead}{description}"[:4000]
-
 
 Q = """query($t:ID!,$a:String){issues(filter:{team:{id:{eq:$t}}},first:250,after:$a){
  nodes{id identifier title description state{name type} startedAt project{name}

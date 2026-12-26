@@ -240,21 +240,17 @@ def decide(issue: dict, log: dict, acted=None, pr_files=None) -> dict:
     if (comments.get("pageInfo") or {}).get("hasNextPage"):
         out["why"] = "over 100 comments and no marker on page one; the marker may be later, so no action"
         return out
-    # PARTS (ASK-4617): only the worker's own branch proves a part landed.
+    # PARTS (ASK-4617). Another branch's merge proves work landed, not which part it was.
+    # Ticking the first open line could skip a part, so only the worker's branch ticks.
     open_parts = [label for landed, label in exec_gate().ticket_parts(
         issue.get("description") or "") if not landed]
     present = {(n.get("name") or ""): n.get("id") for n in ((issue.get("labels") or {}).get("nodes") or [])}
     if open_parts and not any(h in present for h in HOLD_LABELS):
-        # Another branch's merge proves work landed, not which part it was. Ticking
-        # the first open line could skip a part, so only the worker's branch ticks.
-        if merge.get("branch") == "sana/" + (issue.get("identifier") or "").lower():
-            _new, part_text, open_left = exec_gate().land_part(issue.get("description") or "")
-            if open_left == 0:
-                out["why"] = "the last part landed"
-                return out
-            out.update(reopen=True, label=PARTS, tick=True, why=f"{part_text} landed, {open_left} still open")
-        else:
-            out.update(reopen=True, label=PARTS, tick=False, why=f"{len(open_parts)} part(s) are still open")
+        ours = merge.get("branch") == "sana/" + (issue.get("identifier") or "").lower()
+        left = len(open_parts) - ours
+        why = f"{open_parts[0]} landed, {left} still open" if ours else f"{left} part(s) are still open"
+        # The last part is ticked too, and the ticket stays Done (PR #1766 review).
+        out.update(reopen=left > 0, label=PARTS, tick=ours, why=why)
         return out
     # PLAN MERGE (ASK-6861). The hold-label rule below exists so a reopen never
     # puts merged WORK back in the pool. When every merged PR changed only plan
@@ -471,7 +467,7 @@ REOPENED_TYPES = ("backlog", "unstarted", "triage")
 
 def split_plan(issues: list, decisions: list) -> tuple:
     """(the reopens this run makes, the identifiers past MAX_REOPENS, left for next run)."""
-    want = [(i, d) for i, d in zip(issues, decisions) if d["reopen"]]
+    want = [(i, d) for i, d in zip(issues, decisions) if d["reopen"] or d.get("tick")]
     return want[:MAX_REOPENS], [d["identifier"] for _, d in want[MAX_REOPENS:]]
 
 
@@ -522,7 +518,7 @@ def apply_one(sync, issue: dict, d: dict, backlog_id: str, pending_path: pathlib
     never moved would make every later run skip it, so nothing is recorded before the
     move lands; the record lands before the comment is tried, so a refused comment
     cannot lose it. A comment that fails is kept in pending_path for the next run."""
-    update = {"stateId": backlog_id}
+    update = {"stateId": backlog_id} if d["reopen"] else {}
     if d.get("tick"):
         fresh = (sync.graphql(ISSUE_QUERY, {"id": issue.get("identifier") or issue["id"]}) or {}).get("issue")
         if not fresh:
@@ -531,6 +527,8 @@ def apply_one(sync, issue: dict, d: dict, backlog_id: str, pending_path: pathlib
     res = sync.graphql(ISSUE_UPDATE, {"id": issue["id"], "input": update}) or {}
     if not (res.get("issueUpdate") or {}).get("success"):
         raise RuntimeError(f"{d['identifier']}: issueUpdate(stateId) refused; still Done")
+    if not d["reopen"]:
+        return "ticked"
     if d.get("label") == PARTS:
         sync.fresh_attempts(d["identifier"])
     record_acted(acted_path, d["identifier"], d["merge"]["url"])
@@ -631,7 +629,7 @@ def main(argv: list) -> int:
     result = {"ts": now.isoformat(timespec="seconds"), "applied": bool(args.apply),
               "candidates": len(issues),
               "reopen": [{"id": d["identifier"], "why": d["why"], "merge": d["merge"]["url"]}
-                         for _, d in plan],
+                         for _, d in plan if d["reopen"]],
               "stays_done": [{"id": d["identifier"], "why": d["why"]} for d in decisions if not d["reopen"]],
               "capped": capped,
               "done": done, "failed": failed,
@@ -644,7 +642,7 @@ def main(argv: list) -> int:
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True, default=str))
     else:
-        print(f"linear-not-done-reopen: {len(issues)} candidate(s); {len(plan)} to reopen.")
+        print(f"linear-not-done-reopen: {len(issues)} candidate(s); {len(result['reopen'])} to reopen.")
         for r in result["reopen"]:
             print(f"  REOPEN {r['id']}: {r['why']} ({r['merge']})")
         if capped:

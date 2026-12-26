@@ -813,9 +813,8 @@ def part_note(desc) -> str:
     if not open_parts:
         return "\n".join(out + ["No part is open: every listed part has merged; "
                                 "build only what the Definition of Ready still scopes beyond them."])
-    which = f"part {len(rows) - len(open_parts) + 1} of {len(rows)}"
     work = [f"This run's only work: {open_parts[0]}", "Open one new PR within the PR size limit.",
-            f'Write "{which}" in the PR title.']
+            f'Write "part {len(rows) - len(open_parts) + 1} of {len(rows)}" in the PR title.']
     if len(open_parts) == 1:
         work.append("This is the last part.")
     else:

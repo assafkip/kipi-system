@@ -911,14 +911,10 @@ def fresh_attempts(ident):
     ledger = os.path.join(os.path.dirname(os.path.abspath(__file__)), "attempts-ledger.py")
     if not os.path.isfile(path):
         return
-    try:
-        out = subprocess.run([sys.executable, ledger, path, "clear-flag", ident, "count"],
-                             capture_output=True, text=True)
-        if out.returncode != 0:
-            detail = (out.stderr or out.stdout).strip()[:200]
-            print(f"linear-sync: attempts not cleared for {ident}: {detail}", file=sys.stderr)
-    except Exception as exc:  # noqa: BLE001 - the state move must not depend on this
-        print(f"linear-sync: attempts not cleared for {ident}: {exc}", file=sys.stderr)
+    out = subprocess.run([sys.executable, ledger, path, "clear-flag", ident, "count"],
+                         capture_output=True, text=True)
+    if out.returncode != 0:   # said, not raised: the state move has already landed
+        print(f"linear-sync: attempts not cleared for {ident}: {out.stderr.strip()[:200]}", file=sys.stderr)
 
 
 def worker_history(state_dir: str, identifier: str) -> str:
