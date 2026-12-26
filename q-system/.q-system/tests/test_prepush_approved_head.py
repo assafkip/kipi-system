@@ -4,6 +4,7 @@ Real pushes: a bare repo is the remote, the hook is this repo's own `pre-push` s
 lefthook.yml run by the real lefthook, and the script is the one the hook names. Only GitHub is
 stood in for, by a `gh` on PATH that prints one JSON file. Records, ledger and HOME are temporary.
 """
+# mac_only: the cases push through the real lefthook, which a GitHub runner does not have
 import json
 import os
 import re

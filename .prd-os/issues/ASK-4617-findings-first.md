@@ -14,7 +14,8 @@ allowed_files:
   - q-system/.q-system/tests/test_prepush_approved_head.py
 disallowed_files: []
 required_checks:
-  - python3 -m pytest -q plugins/kipi-dsse/scripts/test_import_review.py q-system/.q-system/tests/test_prepush_approved_head.py
+  - python3 -m pytest -q plugins/kipi-dsse/scripts/test_import_review.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_prepush_approved_head.py
 required_reviews: []
 work_order: stated
 new_files: []
