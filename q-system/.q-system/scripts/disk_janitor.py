@@ -5450,11 +5450,7 @@ def _leftover_file(row, cwd):
 def _leftover_sessions(home):
     folder = os.path.join(home, ".claude", "sessions")
     sessions = set()
-    try:
-        names = [n for n in os.listdir(folder) if n.endswith(".json")]
-    except OSError:
-        return None
-    for name in names:
+    for name in (n for n in os.listdir(folder) if n.endswith(".json")):
         try:
             data = json.loads(Path(os.path.join(folder, name)).read_text())
             if _pid_alive(int(data["pid"])):
@@ -5462,7 +5458,7 @@ def _leftover_sessions(home):
                 sessions.update((sid, short_session_id(sid)))
         except (OSError, ValueError, KeyError, TypeError):
             if not name[:-5].isdigit() or _pid_alive(int(name[:-5])):
-                return None     # it could name any open session
+                raise OSError("%s could name any open session" % name)
     return sessions
 
 
@@ -5483,11 +5479,12 @@ def _leftover_lanes(home):
 
 
 def _leftover_facts(home):
-    rows, launch, sessions = _leftover_rows(), _leftover_run("launchctl", "list"), _leftover_sessions(home)
-    if rows is None or launch is None or sessions is None:
+    rows, launch = _leftover_rows(), _leftover_run("launchctl", "list")
+    if rows is None or launch is None:
         return None
     jobs = set(int(w[0]) for w in (line.split() for line in launch.splitlines()) if w and w[0].isdigit())
     try:
+        sessions = _leftover_sessions(home)
         plists = [Path(path).read_text(errors="replace")
                   for path in glob.glob(os.path.join(home, "Library", "LaunchAgents", "*.plist"))]
     except OSError:
