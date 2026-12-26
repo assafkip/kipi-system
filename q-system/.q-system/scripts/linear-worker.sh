@@ -3094,7 +3094,10 @@ requeue_issue() {  # requeue_issue <issue> <exit> <why>
 # no PR over 300 lines, so without this step such a change ends as a printed refusal.
 CUT_SUBJECT="Start again from main, the change was too big for one PR"
 
-# Label first: a failed label write must leave the PR and branch untouched.
+# THE PUSHED JOIN IS THE CUT (PR #1781 round 1, major): a failed push closed the PR and told the
+# drafter to go on while the branch still held the big change. So the label, the note and the
+# drafter come after it, and of two workers only the one whose push went in does them.
+# The process number keeps two joins of the same second from being one commit, which both could push.
 cut_too_big() {  # <issue> <branch> <sha> <why> [pr]
   local issue="$1" branch="$2" sha="$3" why="$4" pr="${5:-}" files note join
   if ! git -C "$TARGET_REPO" rev-parse --verify -q "$sha^{commit}" >/dev/null 2>>"$LOG"; then
@@ -3107,25 +3110,30 @@ cut_too_big() {  # <issue> <branch> <sha> <why> [pr]
     sort -k1,1nr | awk 'BEGIN{ORS=""} NR<=5{if (NR>1) printf ", "; sub(/^[0-9]+ /,""); print}')" || {
       say "WARN: $issue could not measure $sha; the next worker run counts again"; return 1; }
   say "$issue: cutting too-big change $sha on $branch: $why; largest files: ${files:-none}"
-  if ! python3 "$SYNC" label "$issue" needs-scope >>"$LOG" 2>&1 </dev/null; then
-    say "WARN: $issue could not be labelled needs-scope; nothing was cut and the next worker run counts again"
+  # The join keeps every old commit reachable but gives the next run main's tree without a force push.
+  if ! join="$(git -C "$TARGET_REPO" commit-tree "origin/$DEFAULT_BRANCH^{tree}" -p "$sha" -p "origin/$DEFAULT_BRANCH" -m "$CUT_SUBJECT ($issue)" -m "Cut by worker process $$." 2>>"$LOG" </dev/null)"; then
+    say "WARN: $issue could not make the cut join; nothing was cut and the next worker run counts again"
     return 1
   fi
+  # Closed before the push: a closed PR that had the join as its head would refuse the next PR (closed_head_why).
+  if [ -n "$pr" ] && ! gh pr close $KIPI_GH_REPO_ARGS "$pr" --comment "Head $sha was too big for one PR; the ticket is being cut into parts." >>"$LOG" 2>&1 </dev/null; then
+    say "WARN: $issue could not close PR #$pr; nothing was cut and the next worker run counts again"
+    return 1
+  fi
+  if ! git -C "$TARGET_REPO" push origin "$join:refs/heads/$branch" >>"$LOG" 2>&1 </dev/null; then
+    git -C "$TARGET_REPO" fetch origin "+refs/heads/$branch:refs/remotes/origin/$branch" >>"$LOG" 2>&1 </dev/null || true
+    case "$(git -C "$TARGET_REPO" log -1 --format=%s "origin/$branch" 2>>"$LOG")" in
+      "$CUT_SUBJECT"*) say "$issue: another worker run cut $branch meanwhile"; return 0 ;;
+    esac
+    [ -z "$pr" ] || gh pr reopen $KIPI_GH_REPO_ARGS "$pr" >>"$LOG" 2>&1 </dev/null \
+      || say "WARN: $issue could not open PR #$pr again; the next worker run builds on $branch and counts it"
+    say "WARN: $issue could not push the cut join; nothing was cut and the next worker run counts again"
+    return 1
+  fi
+  python3 "$SYNC" label "$issue" needs-scope >>"$LOG" 2>&1 </dev/null \
+    || say "WARN: $issue could not be labelled needs-scope; the next worker run builds it again from main"
   note="**Refused as unexecutable by the autonomous worker: the built change is too big for one PR.** Label: needs-scope. Sha: $sha. Branch: $branch. Why: $why. Largest files: ${files:-none}. The commits stay in the branch's history; a part may take files from them with \`git show <sha>:<path>\`. Next: linear-dor-drafter.py cuts the ticket into parts that each fit one PR, now or in its 03:00 run; no action from the founder."
   python3 "$SYNC" progress "$issue" "$note" --agent "$AGENT" >>"$LOG" 2>&1 </dev/null || true
-  if [ -n "$pr" ]; then
-    if ! gh pr close $KIPI_GH_REPO_ARGS "$pr" --comment "Head $sha was too big for one PR; the ticket is being cut into parts." >>"$LOG" 2>&1 </dev/null; then
-      say "WARN: $issue could not close PR #$pr; the branch was not joined and the next worker run counts again"
-      return 1
-    fi
-  fi
-  # The join keeps every old commit reachable but gives the next run main's tree without a force push.
-  if join="$(git -C "$TARGET_REPO" commit-tree "origin/$DEFAULT_BRANCH^{tree}" -p "$sha" -p "origin/$DEFAULT_BRANCH" -m "$CUT_SUBJECT ($issue)" 2>>"$LOG" </dev/null)"; then
-    git -C "$TARGET_REPO" push origin "$join:refs/heads/$branch" >>"$LOG" 2>&1 </dev/null || \
-      say "WARN: $issue could not push the cut join; the next worker run counts the same commits again"
-  else
-    say "WARN: $issue could not make the cut join; the next worker run counts the same commits again"
-  fi
   python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" refused_no_pr >>"$LOG" 2>&1 </dev/null || true
   requeue_issue "$issue" park "$why"
   if ! ${KIPI_DOR_DRAFTER:-python3 $SCRIPT_DIR/linear-dor-drafter.py} --issue "$issue" --limit 1 --apply </dev/null >>"$LOG" 2>&1; then

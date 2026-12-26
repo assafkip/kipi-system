@@ -200,7 +200,8 @@ cat > "$STUB/gh" <<'SH'
 # No PR exists until a run writes pr-number (the size runs below); every call is recorded.
 W="$(dirname "$(dirname "$0")")"; echo "$*" >> "$W/gh.calls"
 case "$*" in
-  "pr close"*) : > "$W/pr-number" ;;
+  "pr close"*) cp "$W/pr-number" "$W/pr-was"; : > "$W/pr-number"; [ ! -s "$W/on-close.sh" ] || . "$W/on-close.sh" ;;
+  "pr reopen"*) cp "$W/pr-was" "$W/pr-number" ;;
   "pr view"*headRefOid*) cat "$W/pr-head" 2>/dev/null ;;
   "pr list"*"--json number"*) cat "$W/pr-number" 2>/dev/null ;;
 esac
@@ -425,6 +426,32 @@ refused_pr run5 sana/ask-814 78
 size_run run5 ASK-814 "echo built > $WORK/built"
 check "a PR refused earlier is cut by the next run" is_cut run5 ASK-814
 check "without another build" test ! -e "$WORK/built"
+
+# No join on the branch, no cut (PR #1781 round 1, major): the PR was closed and the ticket went to
+# the drafter while the branch still held the big change.
+refused_pr run8 sana/ask-817 80
+printf '#!/bin/sh\nexit 1\n' > "$WORK/run8/origin.git/hooks/pre-receive"; chmod +x "$WORK/run8/origin.git/hooks/pre-receive"
+size_run run8 ASK-817 ':'
+check "a join that cannot be pushed: the PR is opened again" said "pr reopen 80"
+check "no drafter is started and nothing says the cut is finished" \
+  sh -c '! grep -q "cut finished" "$1" && [ ! -s "$2" ] && ! grep -q "Refused as unexecutable" "$3"' _ "$WORK/run8/out" "$WORK/drafter.calls" "$OPS"
+printf '#!/bin/sh\nexit 0\n' > "$WORK/run8/origin.git/hooks/pre-receive"
+size_run run8 ASK-817 ':'
+check "the next run cuts it" is_cut run8 ASK-817
+
+# Two workers at one PR: the push has one winner, the other says nothing twice.
+refused_pr run9 sana/ask-818 81
+cat > "$WORK/on-close.sh" <<'SH'
+O="$W/run9/origin.git"; B=sana/ask-818
+git -C "$O" update-ref "refs/heads/$B" "$(git -C "$O" -c user.name=t -c user.email=t@t commit-tree 'main^{tree}' -p "$B" -p main \
+  -m "Start again from main, the change was too big for one PR (ASK-818)")"
+SH
+size_run run9 ASK-818 ':'
+: > "$WORK/on-close.sh"
+check "self-test: this run reached the close" said "pr close 81"
+check "a PR another worker cut meanwhile stays closed" unsaid "pr reopen"
+check "and gets no second note and no second drafter" \
+  sh -c '[ ! -s "$1" ] && ! grep -q "Refused as unexecutable" "$2"' _ "$WORK/drafter.calls" "$OPS"
 
 # An approved PR is never closed by a second read that was refused.
 refused_pr run7 sana/ask-816 79
