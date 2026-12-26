@@ -697,9 +697,9 @@ def pr_rule_start(script=None) -> int | None:
         return None
 
 
-def pr_door(root: Path, base: str, meta, now_rule=pr_rule_start) -> dict:
+def pr_door(root: Path, base: str, meta, now_rule=pr_rule_start, head: str = "HEAD") -> dict:
     try:
-        size = pr_size(root, base)
+        size = pr_size(root, base, head)
     except (RuntimeError, ValueError, OSError) as exc:
         return {"answer": "unknown", "why": f"could not count the PR ({exc})",
                 "lines": 0, "files": []}
