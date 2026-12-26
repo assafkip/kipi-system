@@ -3236,7 +3236,13 @@ export KIPI_SEATS_FAILED=""   # set here, so a seat this run starts begins with 
 seat_failed() {  # seat_failed <link> <rc> <its output>
   local why log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/review-seats-health.log" day
   # The LAST such line: Codex prints a failed Canva login first and its own cause at the end.
-  why="$(grep -aiE 'error|limit|credit|did not answer|refused|denied' "$3" 2>/dev/null | tail -1)"
+  # At the start of a line: a seat that stops half way leaves the code it read, and "except
+  # ReceiptError as exc:" was logged as the reason of PR 1154 (2026-12-24). rmcp is the Canva login.
+  why="$(grep -aiE '^([0-9TZ:.-]+ )?error|^(bedrock_review|fleet-run): ' "$3" 2>/dev/null | grep -v rmcp | tail -1)"
+  if [ -z "$why" ] && [ "$2" = 0 ]; then
+    why="it ended without a complete FINDINGS block"
+    has_complete_findings_block "$3" && why="it answered, but with no review: no verdict, or it waited for an OK"
+  fi
   [ -n "$why" ] || why="$(grep -av '^[[:space:]]*$' "$3" 2>/dev/null | tail -1)"
   why="$(printf '%s' "${why:-no output}" | tr -d '\000-\037' | cut -c1-240)"
   KIPI_SEATS_FAILED="$KIPI_SEATS_FAILED$1 rc=$2: $why
