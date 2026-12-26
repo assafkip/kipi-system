@@ -31,6 +31,7 @@ allowed_files:
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_small_change_rule.py q-system/.q-system/tests/test_rule_path_scope.py q-system/.q-system/tests/test_rule_files_pass_the_gate_ask_6093.py q-system/.q-system/tests/test_claude_md_commands_resolve.py
+  - python3 -m pytest -q plugins/prd-os/tests/test_ban_override_in_place.py plugins/prd-os/tests/test_commands.py plugins/prd-os/tests/test_execution_discipline_wiring.py plugins/prd-os/tests/test_prd_template_runner_contract.py plugins/prd-os/tests/test_reviewer_five_rules.py plugins/prd-os/tests/test_prd_split_from_linear.py
   - python3 q-system/.q-system/scripts/test/test-dor-files-line.py
   - bash q-system/.q-system/scripts/test/test-worker-rework-prompt.sh
 required_reviews: []
