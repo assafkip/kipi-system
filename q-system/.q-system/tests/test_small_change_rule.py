@@ -1,6 +1,8 @@
 """Hold the small-change rule to one number and one same-fault sentence.
 
 Holds RULE-2026-12-25-SMALL, RULE-2026-12-25-SMALL-CORE and RULE-2026-12-25-SMALL-CONV (ASK-4617).
+Named by RULE-2026-12-25-SMALL-GLOBAL, the same text in this Mac's global CLAUDE.md. That file is
+outside the repo, so this test does not read it.
 """
 import importlib.util
 import re
