@@ -687,9 +687,9 @@ def pr_rule_start() -> int | None:
         return None
 
 
-def pr_door(root: Path, base: str, meta, now_rule=pr_rule_start) -> dict:
+def pr_door(root: Path, base: str, meta, now_rule=pr_rule_start, head: str = "HEAD") -> dict:
     try:
-        size = pr_size(root, base)
+        size = pr_size(root, base, head)
     except (RuntimeError, ValueError, OSError) as exc:
         return {"answer": "unknown", "why": f"could not count the PR ({exc})",
                 "lines": 0, "files": []}
@@ -717,6 +717,7 @@ def pr_door(root: Path, base: str, meta, now_rule=pr_rule_start) -> dict:
         return result("worker", "the fleet worker has no step that cuts a PR yet")
     body = meta.get("body")
     body = body.replace("\r\n", "\n").replace("\r", "\n") if isinstance(body, str) else ""
+    body += "\n" + _git(Path(root), "log", "--format=%B", f"{base}..{head}")   # at a push there is no PR text yet
     match = re.search(r"^Size-exception:[ \t]*(?!<)(\S.{29,})$", body, re.M)
     if match:
         return result("exception", " ".join(match.group(1).split())[:300])

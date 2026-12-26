@@ -114,4 +114,30 @@ case "$out" in *"UNDECLARED NON-PROPAGATING"*) ;; *) fail "the undeclared instan
 python3 -c "import json,sys; r=json.loads(open(sys.argv[1]).read().splitlines()[-1]); assert 'orphan' in r['failed_names'], r" "$hist" \
   || fail "the undeclared failure is counted but not named: $(tail -1 "$hist")"
 echo "PASS: an undeclared instance is named in the row"
+# ------------------------------------------------------------------ property 5
+# ASK-4617: a repo without the push size door is not everyone (3), in the exit and in the row. No git, a merged row,
+# another repo under --only and a dry run are no failure. HOME holds the registry, so the machine's list counts.
+cp "$ROOT/q-system/.q-system/scripts/size-push-door.py" "$work/skel/q-system/.q-system/scripts/size-push-door.py"
+printf 'raise SystemExit(0)\n' > "$work/skel/q-system/.q-system/scripts/capability-gate.py"
+G -C "$work/skel" add -A && G -C "$work/skel" commit -qm gate
+perl -pi -e 's/^MODEL_FREE_FLOOR_KB=.*/MODEL_FREE_FLOOR_KB=0/' "$work/skel/kipi-update.sh"
+G -C "$work/inst" checkout -q . && mkdir -p "$work/plain" && G init -q "$work/other"
+printf '%s%s%s\n' '{"instances":[{"name":"testinst","path":"'"$work/inst"'","subtree_prefix":"q-system","type":"subtree"},' \
+  '{"name":"plain","path":"'"$work/plain"'","skeleton_managed":false},' \
+  '{"name":"old","path":"'"$work/gone"'","status":"merged into testinst"}]}' > "$work/skel/instance-registry.json"
+hook=.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/size-push-door.py
+door() {
+  local want="$1" text="$2" rc=0
+  out="$(HOME="$work" KIPI_FLEET_SWEEP_HISTORY="$hist" bash "$work/skel/kipi-update.sh" "${@:3}" 2>&1)" || rc=$?
+  [ "$rc" = "$want" ] && grep -qF "Push size door: $text" <<<"$out" || fail "exit $rc, wanted $want and '$text': $out"
+  grep -qE "\"failed\": 0.*\"outcome\": $want" <<<"$(tail -n 1 "$hist")" || fail "history mismatch: $(tail -n 1 "$hist")"
+}
+door 3 "1 repos covered, no git: plain, ERROR, NOT covered: the hook's script (~/$hook); this machine's list ("
+door 0 "not set: a dry run" --dry-run
+mkdir -p "$work/.config/kipi" && printf '%s\n' "$work/other  # by hand" > "$work/.config/kipi/size-door-repos.txt"
+mkdir -p "$(dirname "$work/$hook")" && : > "$work/$hook"
+door 0 "2 repos covered, no git: plain"
+G -C "$work/inst" config hook.kipi-size-door.enabled false
+door 3 "1 repos covered, no git: plain, ERROR, NOT covered: inst (git does not run the hook here)"
+door 0 "0 repos covered, no git: plain" --only plain && echo "PASS: the push size door is installed and changes the run outcome"
 echo "PASS: every sweep leaves a history row (ASK-776)"
