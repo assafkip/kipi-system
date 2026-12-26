@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-ledger-default
 title: The findings ledger and the runner use the same default folder
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
