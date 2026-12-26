@@ -13,6 +13,7 @@ one day. A written rule about this is one people drift from, so this is a script
 WHAT IT DECIDES, from the diff alone. Never from a description, a commit body or
 an agent's opinion of its own change:
 
+  size  one PR stays under PR_MAX_LINES (RULE-2026-12-25-SMALL)
   tier  S   at most 20 changed lines of app code
         M   at most 150
         L   anything larger, or ANY escalator below
@@ -88,7 +89,7 @@ import capability_manifest  # noqa: E402
 
 S_MAX_LINES = 20
 M_MAX_LINES = 150
-PR_MAX_LINES = 300      # the one PR limit (founder 2026-12-25, ASK-4617). Tests count. RULE-2026-12-25-SMALL
+PR_MAX_LINES = 300      # the one PR limit (founder 2026-12-25, ASK-4617). Tests count.
 REASON_CHARS = 30       # a Size-exception reason shorter than this is not a reason.
 CAPABILITY_DIR = "q-system/.q-system/capability/"
 EXPECTED_TESTS_DIR = CAPABILITY_DIR + "expected_tests/"

@@ -4760,7 +4760,7 @@ that will outlast the time left. Time spent waiting on background work after you
    file (a) of step 7 and name the parts in it, each working alone, one line per part in build order:
    \`- [ ] Part 1: <outcome; its files; its check>\`. The drafter writes them into the DoR under
    **Parts:**, never under 'Not doing'.
-   A PR that is already open is finished as it is, whatever its size.
+   A PR over that gets no review, in any round, old or new: it is cut into parts.
    When a review or a test names a fault, look for the same fault everywhere and answer each place.
 3. Follow this repo's discipline: reproducer first and observed RED before green, then the real command output.
 4. Commit on branch $BRANCH with the issue id $ISSUE in the message (the commit-msg gate requires it).

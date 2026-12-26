@@ -26,5 +26,5 @@ Founder, 2026-12-25: "bulid this into the instructions for all ticket work for a
 - A bigger ticket lands in parts, one after the other. Each part has its own tests and works alone. Cut it before you build. Write them into the ticket's Definition of Ready under `**Parts:**`, never under "Not doing", one line per part in build order: `- [ ] Part 1: <outcome; its files; its check>`. The script `exec_ticket_gate.py` reads these lines, and the ticket stays open until the last one is ticked.
 - When a review names a fault, look for the same fault everywhere and answer each place: fixed, or not the same and why.
 - Judged per ticket: all review rounds and hours until it is live, not per PR.
-- The script `pr-review-agent.sh` refuses the first review of a bigger PR and tells the agent that opened it how to cut it. A PR opened before the rule, and a later round, go on.
-- A change that truly cannot be cut: one line `Size-exception: <why, 30 characters or more>` in the PR text. Every exception is counted.
+- A PR over the limit gets no review, in any round, old or new: it is cut into parts. No written reason lets it through.
+- The script `pr-review-agent.sh` refuses it before a model reads it, and says how to cut it.

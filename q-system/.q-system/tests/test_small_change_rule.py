@@ -105,9 +105,7 @@ def test_check_can_fail():
     assert problems(good, LIMIT) == []
     for bad in (fault_sentence, size_sentence, good.replace(str(LIMIT), "9"), f"{good} under 9 changed lines"):
         assert problems(bad, LIMIT), bad
-    wrapped = (f"Keep the whole change under {LIMIT} changed\nlines, tests counted. "
-               "If it is a fault, cover the same\nfault everywhere.")
-    assert problems(wrapped, LIMIT) == []
+    assert problems(good.replace(" ", "\n"), LIMIT) == []
 GATE = _load("exec_ticket_gate_small_rule", REPO / "q-system/.q-system/scripts/exec_ticket_gate.py")
 SPLIT = _load("prd_split_small_rule", REPO / "plugins/prd-os/scripts/prd_split.py")
 CUT_PLACES = [p for p in PLACES if not p.endswith(("/issue.md", "/review-rubric.md"))]
@@ -136,6 +134,7 @@ def cut_problems(text):
               "src/two.py under Not doing": "src/two.py" not in fields["not doing"],
               "no never under Not doing": re.search(r"never under (\"Not doing\"|'Not doing')", flat) is not None,
               "under Not doing without never": not re.search(r'(?<!never )under ["\']?Not doing', flat),
+              "a way past the limit": not re.search("Size-exception|opened before the rule|already open is", flat),
               **{f"{said} WITHOUT {beside}": said not in flat or beside in flat for said, beside in CLASHES}}
     return [message for message, ok in checks.items() if not ok]
 @pytest.mark.parametrize("name", CUT_PLACES + ["q-system/canonical/decisions.md", "drafter", "redrafter", "worker"])
@@ -149,6 +148,7 @@ def test_cut_check_can_fail():
     for text, why in (
             ("name the other parts under Not doing.", "ticket_parts: []"),
             ("name the parts, each working alone, and build only the first.", "ticket_parts: []"),
+            (good + " A PR opened before the rule goes on.", "a way past the limit"),
             (good.replace("**Parts:**", "parts"), "src/two.py under Not doing"),
             (good.replace("never under", "under"), "under Not doing without never")):
         assert why in cut_problems(text), text[:60]
