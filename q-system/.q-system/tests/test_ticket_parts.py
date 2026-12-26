@@ -95,6 +95,8 @@ def test_another_branch_reopens_without_a_tick():
         "https://github.com/o/r/pull/9", "session/ask-9001", 1))
     d = reopen.decide(session.issue, {})
     assert d["reopen"] and not d["tick"]
+    held = dict(session.issue, labels={"nodes": [{"name": "needs-scope"}]})
+    assert "still open" not in reopen.decide(held, {})["why"]
 
 
 def test_done_lands_one_part_and_closes_at_the_last(tmp_path, monkeypatch):
