@@ -473,6 +473,26 @@
       }
     },
     {
+      "id": "next-part-not-started",
+      "source": "linear-worker",
+      "class": "infra-retry",
+      "marker": "the next part cannot start",
+      "sites": 1,
+      "what": "A part of the ticket has merged, but the tree could not be cut again from main: gh or git gave no readable answer, or the tree holds uncommitted work. No model is called, the claim is released and the ticket goes back to Backlog with the reason.",
+      "consumer": "com.kipi.dispatch -- the next worker run tries the same start again. Uncommitted work in the tree is saved and the tree removed by worktree-reaper.py, after that the start gets a new tree.",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The part line is still open and the ticket is in Backlog, so the next dispatch launch selects it again."
+      }
+    },
+    {
       "id": "tree-position-refused",
       "source": "linear-worker",
       "class": "exhausted-counter",

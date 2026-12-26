@@ -8,6 +8,7 @@ allowed_files:
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/tests/test_ticket_parts.py
   - q-system/.q-system/scripts/test/test-linear-worker-already-done.sh
+  - q-system/.q-system/terminal-states.json
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py
