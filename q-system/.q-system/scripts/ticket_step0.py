@@ -87,6 +87,8 @@ LABELLED_FLAG = "step0_labelled"
 COMMENT_FLAG = "step0_comment_posted"
 # A ticket body can be long; the verdict only needs what the ticket asks for.
 MAX_TEXT = 4000
+# ASK-4617: part one merged, so the file the title asks for is expected to exist.
+_LANDED_PART = re.compile(r"^[ \t]*[-*][ \t]+\[[xX]\][ \t]+Part[ \t]+\d+:", re.M)
 
 
 def _ground_path() -> Path:
@@ -177,6 +179,8 @@ def check(issue: str, text: str) -> dict:
         # PR #903 round 1, minor 3: the worker's WIP rework rows carry no text,
         # and a "checked" pass on nothing cleared the step-0 flags.
         return _not_checked(issue, "no ticket text to check")
+    if _LANDED_PART.search(text):
+        return _not_checked(issue, "a part of this ticket has merged, so its file is expected to exist")
     verdict, err = run_ground((text or "")[:MAX_TEXT])
     if verdict is None:
         return _not_checked(issue, err)

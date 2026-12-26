@@ -113,6 +113,7 @@ ACTED_PATH = EVIDENCE_PATH.with_name("acted.json")
 # Merged PRs never change their file list, so one read per PR is kept (ASK-6861).
 PR_FILES_PATH = EVIDENCE_PATH.with_name("pr-files.json")
 PLAN_MERGE = "plan-merge"
+PARTS = "parts"
 
 # "is NOT done: held at <label>." names the hold; "is NOT done and is NOT held" does not.
 NOT_DONE = re.compile(r"^(\S+Z) (ASK-\d+) is NOT done(?:: held at ([a-z:-]+))?")
@@ -127,6 +128,7 @@ NEXT = {
                 "Done-when items are the work, and the code they name is what closes it "
                 "(RULE-2026-12-11-EXECTICKET).",
 }
+NEXT[PARTS] = "the fleet worker (linear-worker.sh) takes the first open part from Backlog."
 
 TEAM_QUERY = 'query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}'
 LABELLED_QUERY = """query($t:ID!,$s:DateTimeOrDuration!,$a:String){issues(filter:{team:{id:{eq:$t}},
@@ -188,7 +190,8 @@ def last_merge(issue: dict):
         if "/pull/" in (a.get("url") or "") and str(m.get("status") or "").lower() == "merged":
             at, opened = _ts(m.get("mergedAt")), _ts(a.get("createdAt"))
             if at and opened:
-                merged.append({"url": a["url"], "merged_at": at, "opened_at": opened})
+                merged.append({"url": a["url"], "merged_at": at, "opened_at": opened,
+                               "branch": str(m.get("branch") or "")})
     return max(merged, key=lambda r: r["merged_at"]) if merged else None
 
 
@@ -237,6 +240,22 @@ def decide(issue: dict, log: dict, acted=None, pr_files=None) -> dict:
     if (comments.get("pageInfo") or {}).get("hasNextPage"):
         out["why"] = "over 100 comments and no marker on page one; the marker may be later, so no action"
         return out
+    # PARTS (ASK-4617): only the worker's own branch proves a part landed.
+    open_parts = [label for landed, label in exec_gate().ticket_parts(
+        issue.get("description") or "") if not landed]
+    present = {(n.get("name") or ""): n.get("id") for n in ((issue.get("labels") or {}).get("nodes") or [])}
+    if open_parts and not any(h in present for h in HOLD_LABELS):
+        # Another branch's merge proves work landed, not which part it was. Ticking
+        # the first open line could skip a part, so only the worker's branch ticks.
+        if merge.get("branch") == "sana/" + (issue.get("identifier") or "").lower():
+            _new, part_text, open_left = exec_gate().land_part(issue.get("description") or "")
+            if open_left == 0:
+                out["why"] = "the last part landed"
+                return out
+            out.update(reopen=True, label=PARTS, tick=True, why=f"{part_text} landed, {open_left} still open")
+        else:
+            out.update(reopen=True, label=PARTS, tick=False, why=f"{len(open_parts)} part(s) are still open")
+        return out
     # PLAN MERGE (ASK-6861). The hold-label rule below exists so a reopen never
     # puts merged WORK back in the pool. When every merged PR changed only plan
     # or doc files, no work merged: what is left is the code its own Done-when
@@ -247,7 +266,6 @@ def decide(issue: dict, log: dict, acted=None, pr_files=None) -> dict:
         if why:
             out.update(reopen=True, label=PLAN_MERGE, why=why)
             return out
-    present = {(n.get("name") or ""): n.get("id") for n in ((issue.get("labels") or {}).get("nodes") or [])}
     held = [h for h in HOLD_LABELS if h in present]
     if not held:
         out["why"] = ("no hold label on it, so nothing shows the merge left work open; a reopen "
@@ -504,9 +522,17 @@ def apply_one(sync, issue: dict, d: dict, backlog_id: str, pending_path: pathlib
     never moved would make every later run skip it, so nothing is recorded before the
     move lands; the record lands before the comment is tried, so a refused comment
     cannot lose it. A comment that fails is kept in pending_path for the next run."""
-    res = sync.graphql(ISSUE_UPDATE, {"id": issue["id"], "input": {"stateId": backlog_id}}) or {}
+    update = {"stateId": backlog_id}
+    if d.get("tick"):
+        fresh = (sync.graphql(ISSUE_QUERY, {"id": issue.get("identifier") or issue["id"]}) or {}).get("issue")
+        if not fresh:
+            raise RuntimeError(f"{d['identifier']}: could not re-read to tick its part")
+        update["description"] = exec_gate().land_part(fresh.get("description") or "")[0]
+    res = sync.graphql(ISSUE_UPDATE, {"id": issue["id"], "input": update}) or {}
     if not (res.get("issueUpdate") or {}).get("success"):
         raise RuntimeError(f"{d['identifier']}: issueUpdate(stateId) refused; still Done")
+    if d.get("label") == PARTS:
+        sync.fresh_attempts(d["identifier"])
     record_acted(acted_path, d["identifier"], d["merge"]["url"])
     body = reopen_comment(d)
     try:

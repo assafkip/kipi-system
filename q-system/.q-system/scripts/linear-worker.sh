@@ -1209,9 +1209,19 @@ from datetime import datetime, timezone
 here = pathlib.Path(os.environ["SCRIPT_DIR"])
 spec = importlib.util.spec_from_file_location("ls", here / "linear-sync.py")
 ls = importlib.util.module_from_spec(spec); spec.loader.exec_module(ls)
+gate = ls._exec_ticket_gate()
 only = (sys.argv[1] or "").strip()
 state_dir = sys.argv[2] if len(sys.argv) > 2 else ""
 now = datetime.now(timezone.utc)
+
+
+# ASK-4617: keep a landed part inside step 0's 4000-character cut.
+def step0_text(issue):
+    description = issue.get("description") or ""
+    landed = [label for done, label in gate.ticket_parts(description) if done]
+    lead = f"- [x] {landed[0]}\n\n" if landed else ""
+    return f"{issue.get('title') or ''}\n\n{lead}{description}"[:4000]
+
 
 Q = """query($t:ID!,$a:String){issues(filter:{team:{id:{eq:$t}}},first:250,after:$a){
  nodes{id identifier title description state{name type} startedAt project{name}
@@ -2097,7 +2107,8 @@ print(json.dumps({
                "expired_park": expired_park(i),
                "why": pick_why(i),
                # Step 0 reads what the ticket asks for (ticket_step0.py, ASK-5802).
-               "text": (f"{i.get('title') or ''}\n\n{i.get('description') or ''}")[:4000]}
+               "text": step0_text(i),
+               "part_note": gate.part_note(i.get("description") or "")}
               for i in pool],
     "started_held": started_held,
     "total_open": len(issues),
@@ -4117,7 +4128,14 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   EXISTING_PR="$(gh pr list $KIPI_GH_REPO_ARGS --head "$BRANCH" --json number -q '.[0].number' 2>/dev/null)"
   RUN_HEAD_BEFORE=""
   [ -z "$EXISTING_PR" ] || RUN_HEAD_BEFORE="$(pr_head_sha "$EXISTING_PR")"
-  REWORK=""
+  # ASK-4617: the part this run builds. An open PR's rework block below replaces it.
+  PART_NOTE="$(printf '%s' "$PICKED" | python3 -c 'import json, sys
+print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", [])
+            if i.get("id") == sys.argv[1]), ""))
+' "$ISSUE" 2>/dev/null)"
+  REWORK="$PART_NOTE"
+  # The ticket report reads a planned cut from these words in the PR title.
+  PART_TAG="$(sed -n 's/^Write "\(part [0-9]* of [0-9]*\)" in the PR title\.$/\1/p' <<<"$PART_NOTE")"
   CONFLICT_ROUND=""
   DRIFT_ROUND=""
   if [ -n "$EXISTING_PR" ]; then
@@ -5305,7 +5323,7 @@ print(cbe.validate_recorded_probe(sys.stdin.read()))
       # refusal and opened a PR on abandoned half-work (PR #912 round 2).
       CODEX_HEAD_BEFORE="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"
       say "$ISSUE handing to the second runner before parking (${SECOND_RUNNER_CHAIN% }; one pass, never a loop)"
-      CODEX_PROMPT="You are the SECOND runner on Linear issue $ISSUE.
+      CODEX_PROMPT="You are the SECOND runner on Linear issue $ISSUE.${PART_NOTE:-}
 
 Sana (Claude Code) already worked this issue in the git worktree $TREE, on branch
 $BRANCH, and stopped. She did NOT judge the spec unworkable -- she judged her own
@@ -5652,7 +5670,7 @@ $SCOPE_WHY
     elif [ "${AHEAD:-0}" -gt 0 ]; then
       say "$ISSUE: $AHEAD commit(s) pushed but no PR; opening it (the agent left it unopened)"
       (cd "$TREE" && gh pr create --head "$BRANCH" --base "$DEFAULT_BRANCH" \
-         --title "$(git log -1 --pretty=%s)" \
+         --title "$(git log -1 --pretty=%s)${PART_TAG:+ ($PART_TAG)}" \
          --body "Autonomous worker (Sana) on $ISSUE. Opened by the worker because the run ended without opening it.
 
 Commits on this branch:
