@@ -444,6 +444,11 @@
       "reason": "Age before a program without a parent counts as left behind.",
       "clears_on": "not a wait"
     },
+    "disk_janitor.py:LEFTOVER_WAIT_S": {
+      "holds": false,
+      "reason": "Seconds a leftover program gets to end after SIGTERM.",
+      "clears_on": "the program ends, or SIGKILL ends it"
+    },
     "disk_janitor.py:LOW_DISK_IDLE_DAYS": {
       "holds": false,
       "reason": "Idle age before scratch is deleted when the disk is low.",
@@ -498,6 +503,11 @@
       "holds": false,
       "reason": "A local time baseline for one cleanup pass.",
       "clears_on": "not a wait; the named age rules hold it"
+    },
+    "disk_janitor.py:deadline": {
+      "holds": false,
+      "reason": "When LEFTOVER_WAIT_S is over: the seconds a leftover program gets to end after SIGTERM.",
+      "clears_on": "the program ends, or SIGKILL ends it"
     },
     "env-failure-lib.sh:ENV_SHAPE_WINDOW_S": {
       "holds": true,

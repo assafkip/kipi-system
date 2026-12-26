@@ -82,7 +82,8 @@ def test_clear_leftovers_end_to_end(program, tmp_path, monkeypatch):
     assert m._leftover_start(child.pid) is None
     log = rows(m._log_path(home))
     assert len(log) == 1 and {k: log[0][k] for k in ("rule", "action", "path", "pid", "signal", "reason")} == dict(
-        rule="leftover-program", action="stopped", path=kept["what"], pid=child.pid, signal="SIGTERM", reason="orphaned")
+        rule="leftover-program", action="stopped", path=kept["what"], pid=child.pid, signal="SIGTERM",
+        reason="orphaned")
     listed = os.path.join(m._kipi_dir(home), "disk-janitor-last-leftovers.log")
     assert [(x["pid"], x["action"]) for x in rows(listed)] == [(kept["pid"], "listed")]
     m.clear_leftovers(home, wait_s=0)
@@ -100,14 +101,14 @@ def test_clear_leftovers_guard_returns_before_reading(tmp_path, monkeypatch, rea
     assert found.call_count == written.call_count == 0
 
 
-@pytest.mark.parametrize("case", ["off", "unknown", "gone", "other"])
+@pytest.mark.parametrize("case", ["keep", "off", "unknown", "gone", "other"])
 def test_clear_leftovers_never_signals(program, tmp_path, monkeypatch, case):
     (child, start), home = program(), str(tmp_path)
     if case == "off":
         config = tmp_path / ".config" / "kipi"
         config.mkdir(parents=True)
         (config / "disk-janitor.json").write_text('{"leftovers_apply": false}')
-    found = None if case == "unknown" else [item(child.pid, start - 60 if case == "gone" else start)]
+    found = None if case == "unknown" else [item(child.pid, start - 60 if case == "gone" else start, case != "keep")]
     monkeypatch.setenv("JANITOR_LEFTOVER_PIDS", "99999999" if case == "other" else str(child.pid))
     monkeypatch.setattr(m, "leftover_programs", mock.Mock(return_value=found))
     monkeypatch.setattr(m.os, "kill", kill := mock.Mock())

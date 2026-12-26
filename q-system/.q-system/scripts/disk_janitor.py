@@ -5626,7 +5626,8 @@ def clear_leftovers(home, wait_s=LEFTOVER_WAIT_S):
 
 
 def floor_check(args, rules):
-    """The floor trigger. First it stops leftover programs. Cheap when there is room: one statvfs, a lock and a look for
+    """The floor trigger. First it stops leftover programs (clear_leftovers).
+    Cheap when there is room: one statvfs, a lock and a look for
     released folders (take_released), no census, no log line. Under low_disk_gb() it runs a
     full --apply at most once per FLOOR_COOLDOWN_S; under HARD_FLOOR_GB it runs on every check. A run that started
     above the fleet's stop does not hold back the first one under it (ASK-7790)."""
