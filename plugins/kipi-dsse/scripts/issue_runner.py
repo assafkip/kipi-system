@@ -71,6 +71,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -777,6 +778,29 @@ def _snapshot_extras(state: dict, fm: dict) -> None:
     state["work_order"] = fm.get("work_order") or None
 
 
+def _order_size_note(paths: Paths, allowed: list[str]) -> str:
+    """The order's own changed lines against change-size.py's PR limit, or why uncounted."""
+    try:
+        env = os.environ.get(check_budget.CLASSIFIER_ENV, "").strip()
+        path = Path(env or paths.repo_root / check_budget.CLASSIFIER_RELPATH)
+        if not env and not path.is_file():
+            path = check_budget._skeleton_classifier()[0]
+        if path is None or (base := check_budget.resolve_base(paths.repo_root)[0]) is None:
+            raise ValueError("no change-size.py" if path is None else "no diff base resolves")
+        spec = importlib.util.spec_from_file_location("kipi_change_size_order", path)
+        spec.loader.exec_module(mod := importlib.util.module_from_spec(spec))
+        size = mod.pr_size(paths.repo_root, base)
+        files = [(p, n) for p, n in size["files"] if any(_match(a, p) for a in allowed)]
+        if (lines := sum(n for _, n in files)) <= size["limit"]:
+            return ""
+        return (f"the files of this order already hold {lines} changed lines against {base}, "
+                f"a new PR may have {size['limit']} (tests count): "
+                f"{', '.join(f'{p} ({n})' for p, n in files[:5])}. "
+                "Cut the order into parts that each work alone before you build on.")
+    except Exception as exc:
+        return f"the size of this order was not counted: {type(exc).__name__}: {exc}"[:200]
+
+
 def cmd_load(paths: Paths, args: argparse.Namespace) -> int:
     # Cross-runner concurrency: refuse to load an issue while a non-archived PRD
     # is active. Symmetric with prd-os's prd_runner, which refuses to start a
@@ -829,6 +853,9 @@ def cmd_load(paths: Paths, args: argparse.Namespace) -> int:
     }
     _snapshot_extras(state, fm)
     _write_state(paths, state)
+    note = _order_size_note(paths, allowed)
+    if note:
+        sys.stderr.write(f"size: {note}\n")
     print(json.dumps({
         "loaded": state["issue_id"],
         "spec_path": state["spec_path"],
@@ -842,6 +869,7 @@ def cmd_load(paths: Paths, args: argparse.Namespace) -> int:
         **({"session_hooks": "not gated: the scope hook and the Stop gate do not read --state-dir; "
                              "close still refuses a changed path outside allowed_files"}
            if paths.outside else {}),
+        **({"size_note": note} if note else {}),
     }, indent=2))
     return 0
 
