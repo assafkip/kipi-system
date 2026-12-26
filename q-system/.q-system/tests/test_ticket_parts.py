@@ -71,19 +71,16 @@ def test_parts_walk_one_at_a_time(tmp_path, monkeypatch):
     assert out.stdout == "part 1 of 3\n"
     for n in (1, 2):
         ledger.write_text(json.dumps({"ASK-9001": {"count": 2}}))
-        fake.issue["attachments"]["nodes"].append(
-            _merged(f"https://github.com/o/r/pull/{n}", "sana/ask-9001", n))
+        fake.issue["attachments"]["nodes"].append(_merged(f"https://github.com/o/r/pull/{n}", "sana/ask-9001", n))
         decision = reopen.decide(fake.issue, {})
-        reopen.apply_one(sync, fake.issue, decision, "sid-backlog",
-                         tmp_path / "pending.json", tmp_path / "acted.json")
+        reopen.apply_one(sync, fake.issue, decision, "sid-backlog", tmp_path / "p", tmp_path / "a")
         assert f"[x] Part {n}:" in fake.issue["description"] and fake.issue["state"]["id"] == "sid-backlog"
         assert "count" not in json.loads(ledger.read_text()).get("ASK-9001", {})
         fake.issue["state"] = {"type": "completed"}
-        again = reopen.decide(fake.issue, {}, acted=json.loads((tmp_path / "acted.json").read_text()))
+        again = reopen.decide(fake.issue, {}, acted=json.loads((tmp_path / "a").read_text()))
         assert not again["reopen"] and "record" in again["why"]
     assert "This is the last part." in gate.part_note(fake.issue["description"])
-    fake.issue["attachments"]["nodes"].append(_merged(
-        "https://github.com/o/r/pull/3", "sana/ask-9001", 3))
+    fake.issue["attachments"]["nodes"].append(_merged("https://github.com/o/r/pull/3", "sana/ask-9001", 3))
     decision = reopen.decide(fake.issue, {})
     assert not decision["reopen"] and decision["why"] == "Part 3: three landed, 0 still open"
     plan, _capped = reopen.split_plan([fake.issue], [decision])
@@ -92,7 +89,7 @@ def test_parts_walk_one_at_a_time(tmp_path, monkeypatch):
     assert "every listed part has merged" in gate.part_note(fake.issue["description"])
 
 
-def test_another_branch_reopens_without_a_tick():
+def test_another_branch_reopens_without_a_tick(tmp_path, monkeypatch):
     session = FakeLinear(_issue(state="completed"))
     session.issue["attachments"]["nodes"].append(_merged(
         "https://github.com/o/r/pull/9", "session/ask-9001", 1))
@@ -100,6 +97,9 @@ def test_another_branch_reopens_without_a_tick():
     assert d["reopen"] and not d["tick"]
     held = dict(session.issue, labels={"nodes": [{"name": "needs-scope"}]})
     assert "still open" not in reopen.decide(held, {})["why"]
+    monkeypatch.setattr(sync, "graphql", session.graphql)
+    monkeypatch.setattr(sync, "fresh_attempts", lambda _ident: 1 / 0)   # no part landed, no new attempts
+    assert reopen.apply_one(sync, session.issue, d, "sid-backlog", tmp_path / "p", tmp_path / "a") == "reopened"
 
 
 def test_done_lands_one_part_and_closes_at_the_last(tmp_path, monkeypatch):

@@ -529,7 +529,7 @@ def apply_one(sync, issue: dict, d: dict, backlog_id: str, pending_path: pathlib
         raise RuntimeError(f"{d['identifier']}: issueUpdate(stateId) refused; still Done")
     if not d["reopen"]:
         return "ticked"
-    if d.get("label") == PARTS:
+    if d.get("tick"):
         sync.fresh_attempts(d["identifier"])
     record_acted(acted_path, d["identifier"], d["merge"]["url"])
     body = reopen_comment(d)
