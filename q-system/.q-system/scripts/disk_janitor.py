@@ -117,9 +117,6 @@ TEST_REPO_SHAPES: an unknown
 name passes when every commit of every repo in it, author and committer, has a test
 address. A file with a secret name keeps the folder, also one of an installed package.
 
-ASK-7424 (2026-12-26): --leftovers lists the programs that lost their parent, and says which of them a run of ours
-left behind. It stops nothing. It prints no argument of a command line, because one can hold a key.
-
 Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
 (epoch seconds), JANITOR_LOG, JANITOR_LIVE (JSON list of paths; replaces the
 lsof census), JANITOR_NO_OPENFILES=1 (skip the per-rule lsof +D check),
@@ -5247,13 +5244,7 @@ def main(argv=None):
     ap.add_argument("--floor-gb", type=float, default=None, help="the fleet's stop (default: its config)")
     ap.add_argument("--saves", action="store_true",
                     help="only the salvage store: prove each save and drop it when it is elsewhere or temp")
-    ap.add_argument("--leftovers", action="store_true", help="list programs whose run has ended, and stop nothing")
     args = ap.parse_args(argv)
-    if args.leftovers:
-        found = leftover_programs(_home())
-        for item in found or []:
-            print("%(pid)d %(age_h).1f h %(mb).1f MB %(say)s %(what)s: %(why)s" % item)
-        return 0 if found is not None else ap.exit(1, "ps, launchctl or the open sessions cannot be read\n")
     if args.low_disk and (args.apply or args.floor_check):
         ap.error("--low-disk is a plan; it goes with --dry only")
     if args.saves and args.floor_check:
@@ -5366,6 +5357,10 @@ def grown_scratch(seconds=20):
 
 
 LEFTOVER_AGE_S = 3600.0
+# The marks of Claude, Codex and fleet-run; CODEX_COMPANION_*, CODEX_HOME and KIPI_* are in programs that are no run.
+LEFTOVER_MARKS = re.compile(
+    r"(?:^|\s)(?:CLAUDECODE|CLAUDE_CODE_SESSION_ID|CLAUDE_PID|CODEX_SANDBOX|CODEX_SANDBOX_NETWORK_DISABLED|"
+    r"CODEX_THREAD_ID|CODEX_SESSION_ID|CODEX_CI|OPENCODE|OPENCODE_PID)=")
 
 
 def _leftover_run(*args):
@@ -5382,26 +5377,28 @@ def _leftover_rows():
     if out is None:
         return None
     rows = []
-    for w in (line.split(None, 9) for line in out.splitlines()):
+    for line in filter(str.strip, out.splitlines()):
+        w = line.split(None, 9)
         try:
             start = calendar.timegm(time.strptime(" ".join(w[4:9]), "%a %b %d %H:%M:%S %Y"))
             rows.append(dict(zip(("pid", "ppid", "uid", "rss_kb"), map(int, w[:4])), start=start, command=w[9]))
         except (IndexError, ValueError):
-            continue
+            rows.append(dict(pid=0, ppid=0, uid=-1, rss_kb=0, start=0, command=line.strip()))
     return rows
 
 
 def _leftover_place(path, home):
     p = os.path.normpath(path)
-    if p.startswith(("/tmp/", "/var/folders/")):
+    if p.startswith(("/tmp/", "/var/")):
         p = "/private" + p
-    if not os.path.isabs(p) or ".app/" in p:
+    if ".app/" in p:
         return False
-    if re.match(r"^/private/(tmp/|var/folders/[^/]+/[^/]+/T/).+", p):
-        return True
     home = os.path.normpath(home).rstrip("/")
-    return p.startswith(home + "/") and re.search(
-        r"/(wt|worktrees|review-trees|kipi-lanes|_worktrees|[^/]+-worktrees)/", p[len(home):]) is not None
+    parents = (parent.replace("{HOME}", home) + "/*" for rule in RULES
+               if rule.git_gate or rule.name == "review-scratch-runs" for parent in rule.parents)
+    return bool(re.match(r"^/private/(tmp/|var/folders/[^/]+/[^/]+/T/).+", p)
+                or re.match(re.escape(home) + r"/(.+/)?(wt|worktrees|kipi-lanes|_worktrees|[^/]+-worktrees)/", p)
+                or any(fnmatch.fnmatchcase(p, parent) for parent in parents))
 
 
 def _leftover_file(row, cwd):
@@ -5410,8 +5407,10 @@ def _leftover_file(row, cwd):
     name = os.path.basename(exe).lower()
     shell = name.lstrip("-") if name.lstrip("-") in ("bash", "sh", "zsh") else ""
     python = re.fullmatch(r"python[0-9.]*", name) is not None
+
     def done(kind, path=""):
         return kind, os.path.join(cwd() or "", path) if kind == "script" and not os.path.isabs(path) else path
+
     if not python and not shell:
         return done("program", exe)
     for w in words:
@@ -5431,63 +5430,75 @@ def _leftover_file(row, cwd):
 
 
 def _leftover_sessions(home):
-    folder = os.path.join(home, ".claude", "sessions")
     sessions = set()
-    for name in (n for n in os.listdir(folder) if n.endswith(".json")):
-        try:
-            data = json.loads(Path(os.path.join(folder, name)).read_text())
-            if _pid_alive(int(data["pid"])):
-                sid = str(data["sessionId"])
-                sessions.update((sid, short_session_id(sid)))
-        except (OSError, ValueError, KeyError, TypeError):
-            if not name[:-5].isdigit() or _pid_alive(int(name[:-5])):
-                raise OSError("%s could name any open session" % name)
+    folder = os.path.join(home, ".claude", "sessions")
+    for name, text in _leftover_texts(folder, ".json"):
+        if name[:-5].isdigit() and not _pid_alive(int(name[:-5])):
+            continue
+        data = json.loads(text)
+        if _pid_alive(int(data["pid"])):
+            sid = str(data["sessionId"])
+            sessions.update((sid, short_session_id(sid)))
     return sessions
+
+
+def _leftover_texts(folder, end):
+    texts = []
+    for name in (n for n in os.listdir(folder) if n.endswith(end)):
+        try:
+            texts.append((name, Path(folder, name).read_text(errors="replace")))
+        except FileNotFoundError:
+            continue
+    return texts
 
 
 def _leftover_lanes(home):
     lanes = []
-    for path in glob.glob(os.path.join(home, ".config", "kipi", "lanes", "*.json")):
-        try:
-            lane = json.loads(Path(path).read_text())
-            until = calendar.timegm(time.strptime(lane["until"], "%Y-%m-%dT%H:%M:%SZ"))
-        except (OSError, ValueError, KeyError, TypeError):
+    for name, text in _leftover_texts(os.path.join(home, ".config", "kipi", "lanes"), ".json"):
+        lane = json.loads(text)
+        if lane.get("ended"):
             continue
-        tree = str(lane.get("worktree", ""))
+        until = calendar.timegm(time.strptime(lane["until"], "%Y-%m-%dT%H:%M:%SZ"))
+        tree = str(lane.get("worktree") or "")
         if os.path.isdir(os.path.join(tree, ".git")):
             tree = ""       # a lane marked on the shared checkout would hold every program started there
-        if not lane.get("ended") and until > _now():
+        if until > _now():
             lanes.append((str(lane.get("issue", "")), tree))
     return lanes
 
 
 def _leftover_facts(home):
-    rows, launch = _leftover_rows(), _leftover_run("launchctl", "list")
-    if rows is None or launch is None:
-        return None
-    jobs = set(int(w[0]) for w in (line.split() for line in launch.splitlines()) if w and w[0].isdigit())
     try:
-        sessions = _leftover_sessions(home)
-        plists = [Path(path).read_text(errors="replace")
-                  for path in glob.glob(os.path.join(home, "Library", "LaunchAgents", "*.plist"))]
-    except OSError:
+        rows, launch = _leftover_rows(), _leftover_run("launchctl", "list")
+        if rows is None or launch is None:
+            return None
+        jobs = {int(w[0]) for w in (line.split() for line in launch.splitlines()) if w and w[0].isdigit()}
+        plists = _leftover_texts(os.path.join(home, "Library", "LaunchAgents"), ".plist")
+        return dict(rows=rows, jobs=jobs, plists="\n".join(text for name, text in plists),
+                    sessions=_leftover_sessions(home), lanes=_leftover_lanes(home))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
-    return dict(rows=rows, jobs=jobs, plists="\n".join(plists), sessions=sessions, lanes=_leftover_lanes(home))
 
 
 # The environment holds keys, so it is searched and never printed.
 def _leftover_look(pid, command):
     out = (_leftover_run("ps", "-E", "-ww", "-p", str(pid), "-o", "command=") or "").strip()
-    env = out[len(command):].strip() if out.startswith(command) else ""
+    if not out.startswith(command):
+        return None, None
+    env = out[len(command):].strip()
     out = _leftover_run("lsof", "-a", "-p", str(pid), "-Fn") or ""
-    paths, match = re.findall(r"^n(/.*)$", out, re.M), re.search(r"(?:^|\n)fcwd\nn(/.*)", out)
-    cwd = match.group(1) if match else ""
-    return env, ([cwd] + [p for p in paths if p != cwd] if cwd else paths)
+    match = re.search(r"^fcwd\nn(/.*)", out, re.M)
+    if match is None:
+        return None, None
+    return env, [match.group(1)] + re.findall(r"^n(/.*)$", out, re.M)
 
 
 # An unanswered check keeps the program: a wrong stop ends live work and a wrong keep only costs memory.
 def _leftover_verdict(row, facts, home, look=_leftover_look):
     env, paths = look(row["pid"], row["command"])
+    readable = env is not None
+    if env is None:
+        env, paths = "", []
     kind, path = _leftover_file(row, lambda: paths[0] if paths else "")
     if kind == "module" and _leftover_place(row["command"].split()[0], home):
         kind, path = "program", row["command"].split()[0]
@@ -5499,8 +5510,7 @@ def _leftover_verdict(row, facts, home, look=_leftover_look):
     lane = next(((i, w) for i, w in facts["lanes"] if (w and w in text)
                  or (i and re.search(re.escape(i) + r"(?![0-9])", text, re.I))), ("", ""))
     named = re.compile(r"(?<![0-9])%s(?![0-9])" % row["pid"])
-    ours = (re.search(r"(?:^|\s)(?:CLAUDECODE|CLAUDE_CODE_SESSION_ID|OPENCODE)=", env)
-            or "XPC_SERVICE_NAME=com.kipi." in env
+    ours = (LEFTOVER_MARKS.search(env)
             or re.search(r"/claude-[0-9]+/", " ".join([row["command"]] + paths)))
     reason = next((why for bad, why in [
         (row["pid"] in facts["jobs"], "a launchd job"),
@@ -5515,30 +5525,10 @@ def _leftover_verdict(row, facts, home, look=_leftover_look):
                        if r["command"].split()), "a Codex session is open"),
         (any(lane), "lane %s is open" % lane[0]),
         (any(r is not row and named.search(r["command"]) for r in facts["rows"]), "another program names it"),
-        (not ours, "its owner cannot be read" if not env else "no run of ours started it"),
+        (not readable or not ours, "its owner cannot be read" if not env else "no run of ours started it"),
     ] if bad), "")
     return ((False, what, reason) if reason else
             (True, what, "its parent is gone, its run has ended, %.1f h old" % (age / 3600)))
-
-
-def leftover_programs(home):
-    facts = _leftover_facts(home)
-    if facts is None:
-        return None
-    out = []
-    for row in facts["rows"]:
-        age = _now() - row["start"]
-        if (row["ppid"] != 1 or row["uid"] != os.getuid() or row["pid"] == os.getpid()
-                or not row["command"].split() or age < LEFTOVER_AGE_S):
-            continue
-        exe = row["command"].split()[0]
-        tool = re.fullmatch(r"python[0-9.]*|-?(bash|sh|zsh)", os.path.basename(exe).lower())
-        if not tool and (exe.startswith(("/System/", "/usr/", "/sbin/", "/bin/", "/Library/")) or ".app/" in exe):
-            continue
-        stop, what, why = _leftover_verdict(row, facts, home, look=_leftover_look)
-        out.append(dict(pid=row["pid"], age_h=round(age / 3600, 1), mb=round(row["rss_kb"] / 1024.0, 1),
-                        what=what, say="stop" if stop else "keep", stop=stop, why=why))
-    return out
 
 
 def floor_check(args, rules):
