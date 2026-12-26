@@ -71,6 +71,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -777,6 +778,29 @@ def _snapshot_extras(state: dict, fm: dict) -> None:
     state["work_order"] = fm.get("work_order") or None
 
 
+def _order_size_note(paths: Paths, allowed: list[str]) -> str:
+    """The order's own changed lines against change-size.py's PR limit, or why uncounted."""
+    try:
+        env = os.environ.get(check_budget.CLASSIFIER_ENV, "").strip()
+        path = Path(env or paths.repo_root / check_budget.CLASSIFIER_RELPATH)
+        if not env and not path.is_file():
+            path = check_budget._skeleton_classifier()[0]
+        if path is None or (base := check_budget.resolve_base(paths.repo_root)[0]) is None:
+            raise ValueError("no change-size.py" if path is None else "no diff base resolves")
+        spec = importlib.util.spec_from_file_location("kipi_change_size_order", path)
+        spec.loader.exec_module(mod := importlib.util.module_from_spec(spec))
+        size = mod.pr_size(paths.repo_root, base)
+        files = [(p, n) for p, n in size["files"] if any(_match(a, p) for a in allowed)]
+        if (lines := sum(n for _, n in files)) <= size["limit"]:
+            return ""
+        return (f"the files of this order already hold {lines} changed lines against {base}, "
+                f"a new PR may have {size['limit']} (tests count): "
+                f"{', '.join(f'{p} ({n})' for p, n in files[:5])}. "
+                "Cut the order into parts that each work alone before you build on.")
+    except Exception as exc:
+        return f"the size of this order was not counted: {type(exc).__name__}: {exc}"[:200]
+
+
 def cmd_load(paths: Paths, args: argparse.Namespace) -> int:
     # Cross-runner concurrency: refuse to load an issue while a non-archived PRD
     # is active. Symmetric with prd-os's prd_runner, which refuses to start a
@@ -829,6 +853,9 @@ def cmd_load(paths: Paths, args: argparse.Namespace) -> int:
     }
     _snapshot_extras(state, fm)
     _write_state(paths, state)
+    note = _order_size_note(paths, allowed)
+    if note:
+        sys.stderr.write(f"size: {note}\n")
     print(json.dumps({
         "loaded": state["issue_id"],
         "spec_path": state["spec_path"],
@@ -842,6 +869,7 @@ def cmd_load(paths: Paths, args: argparse.Namespace) -> int:
         **({"session_hooks": "not gated: the scope hook and the Stop gate do not read --state-dir; "
                              "close still refuses a changed path outside allowed_files"}
            if paths.outside else {}),
+        **({"size_note": note} if note else {}),
     }, indent=2))
     return 0
 
@@ -3534,6 +3562,27 @@ def _read_pr_verdict(repo: str, pr: str, local: str | None) -> tuple[str, dict]:
     return head, found
 
 
+def _refused_review(repo: str, pr: str, root: Path, local: str | None):
+    """A refused head's findings are read before the repair is pushed; None if nothing refused."""
+    head = _gh_json("pr", "view", pr, "--repo", repo, "--json", "headRefOid")["headRefOid"]
+    statuses = _gh_json("api", f"repos/{repo}/commits/{head}/statuses?per_page=100")
+    ours = [st for st in statuses if st.get("context") == REVIEWER_CONTEXT]
+    if not ours or ours[0].get("state") != "failure":
+        return None
+    linked = [s for c in (REVIEWER_CONTEXT, SECOND_SEAT_CONTEXT)
+              if (s := next((x for x in statuses if x.get("context") == c), None))
+              and s.get("state") == "failure" and _COMMENT_URL.search(s.get("target_url") or "")]
+    if not linked:
+        return None
+    if local != head and subprocess.run(
+            ["git", "merge-base", "--is-ancestor", head, local or ""], cwd=root,
+            capture_output=True).returncode != 0:
+        raise ValueError(f"{repo}#{pr} head is {head[:12]} but this tree is at "
+                         f"{(local or 'no commit')[:12]}")
+    return (head, (linked[0].get("creator") or {}).get("login"),   # GitHub's own floor is another login
+            max(int(_COMMENT_URL.search(s["target_url"]).group(1)) for s in linked))
+
+
 _SEVERITY_ROW = re.compile(r"\A(blocker|major|minor|nit)\|", re.I)
 _LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?\Z")
 
@@ -3707,6 +3756,23 @@ def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
         return 2
     repo, pr = args.repo, str(args.pr)
     try:
+        if (refused := _refused_review(repo, pr, paths.repo_root, _git_head_sha(paths.repo_root))):
+            rounds = _reviewer_rounds(repo, pr, refused[1], refused[2])
+            rc, added = _import_findings(paths, state, rounds, repo, pr)
+            if rc:
+                return rc
+            state["refused_head"] = refused[0]   # prepush-approved-head.py lets no repair past an unread refusal
+            _write_state(paths, state)
+            print(json.dumps({"imported": [], "verdict": "refused", "head": refused[0],
+                              "findings_added": added, "rounds_read": len(rounds)}))
+            sys.stderr.write(
+                f"{repo}#{pr} was refused at {refused[0][:12]}. Only an approve imports, no review slot "
+                f"was claimed; its findings are in the ledger ({added} new). Before the repair is "
+                "pushed: answer each one with issue_findings.py set-disposition <issue id> "
+                "<finding id> accepted --search '<pattern of the fault>' --rationale '<what was "
+                "repaired>' (the search names every other place, each gets its own --place), or "
+                "rejected with the reason; then `issue_runner.py triage` has to exit 0.\n")
+            return 2
         head, found = _read_pr_verdict(repo, pr, _git_head_sha(paths.repo_root))
         status, comment = found["status"], found["comment"]
         # Up to the newest approving comment: a second seat's findings are this import's too.

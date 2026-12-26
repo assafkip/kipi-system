@@ -21,6 +21,10 @@ ALLOWED, each because a new read is needed anyway or is not needed at all:
   - a test is red, or another reviewer refused the commit,
   - a commit in the push names an open blocker, major or high finding: `Finding: sp-1234abcd`.
 
+A SECOND RULE (ASK-4617). A repair pushed onto a head the reviewer refused waits until
+`issue_runner.py import-review` has read the refusal's findings into the work order and each one
+has an answer. A tree with no work order (a fleet worker, a restack) is never refused by this rule.
+
 A PUSH IS NEVER REFUSED ON A GUESS. No record, no answer from GitHub, a commit that is not here:
 each one is said on stderr and the push goes through. This saves minutes; it guards no code.
 
@@ -41,6 +45,8 @@ ZERO = "0" * 40
 GH_TIMEOUT_S = 15
 GRAVE = {"blocker", "major", "high"}
 FINDING_RE = re.compile(r"^Finding:\s*(sp-[0-9a-f]{8})\s*$", re.M)
+REFUSES = ("REQUEST CHANGES", "BLOCK")
+RUNNER = "plugins/kipi-dsse/scripts/issue_runner.py"
 # What issue_runner.py writes when it closes an order. `.prd-os/prds/` is NOT here: a plan is text
 # a reviewer reads (PR #1623 pushed 164 lines of it after an approval).
 ORDER_RE = re.compile(r"^\.prd-os/(issues/[^/]+\.md|receipts\.jsonl|receipts\.d/.+|reviews/.+|gates\.d/.+)$")
@@ -156,6 +162,67 @@ def pr_state(slug: str, number: int) -> dict:
         raise Unknown(f"GitHub gave no answer for PR {number}: {type(e).__name__}") from e
 
 
+def _open_finding_ids(root: Path, issue_id: str) -> list[str]:
+    """Asked of the ledger's own command: a second copy of its path rule would fail open."""
+    p = subprocess.run([sys.executable, str((root / RUNNER).with_name("issue_findings.py")), "list", issue_id,
+                        "--only-pending", "--only-in-scope"], cwd=root, capture_output=True, text=True,
+                       env={**os.environ, "CLAUDE_PROJECT_DIR": str(root)})
+    if p.returncode != 0:
+        raise Unknown(f"the findings of {issue_id} could not be listed: {p.stderr.strip()[:120]}")
+    return re.findall(r'"id": "(finding-\d+)"', p.stdout)
+
+
+def unanswered(root, slug: str, reviews: Path, new: str, old: str) -> tuple[bool, str]:
+    """(goes through, reason). A refused head's findings are read and answered before the repair is
+    pushed (ASK-4617)."""
+    if not slug:
+        return True, ""
+    numbers = approved_records(reviews, slug, old, REFUSES)
+    if not numbers:
+        return True, ""
+    number = numbers[-1]
+    where = f"PR {number} was refused at {old[:12]}"
+    state_path = root / ".claude/state/active-issue.json"
+    if not (state_path.is_file() and (root / RUNNER).is_file()) or git(root, "rev-parse", "HEAD").strip() != new:
+        return True, f"{where}; findings not checked, this tree has no work order for the pushed commit"
+    try:
+        state = json.loads(state_path.read_text())
+    except (OSError, ValueError) as e:
+        raise Unknown(f"cannot read the work order: {e}") from e
+    if not isinstance(state, dict) or not state.get("issue_id"):
+        raise Unknown("the work order names no issue")
+    changed = changed_paths(root, "origin/main", old, new)
+    if changed is not None and all(ORDER_RE.match(p) or VERSION_RE.match(p) for p in changed):
+        return True, ""
+    if state.get("refused_head") != old:
+        waits = _load("approved_waits")
+        pr = pr_state(slug, number)
+        rollup = pr.get("statusCheckRollup") or []
+        gate = next((c for c in rollup if c.get("context") == waits.GATE), None)
+        linked = next((c for c in rollup if waits.is_reviewer_slot(c.get("context") or c.get("name") or "")
+                       and (c.get("state") or "").upper() == "FAILURE"
+                       and "issuecomment-" in (c.get("targetUrl") or "")), None)
+        if pr.get("state") != "OPEN":
+            why = "the PR is not open"
+        elif pr.get("headRefOid") != old:
+            why = "the PR has moved off the refused head"
+        elif gate is None or (gate.get("state") or "").upper() != "FAILURE":
+            why = "GitHub does not show the reviewer's refusal"
+        elif linked is None:
+            why = "GitHub does not link the refusal's comment"
+        else:
+            return False, (f"{where} and its findings are not in the work order. Run: "
+                           f"python3 {RUNNER} import-review --pr {number} --repo {slug}  "
+                           "(it exits 2 and lists what to answer)")
+        return True, f"{where}; findings not checked, {why}"
+    ids = _open_finding_ids(root, state["issue_id"])
+    if ids:
+        return False, (f"{where}, and {len(ids)} finding(s) have no answer yet: {', '.join(ids)}. "
+                       "Answer each with issue_findings.py set-disposition, accepted with --search "
+                       "or rejected with the reason, then push")
+    return True, ""
+
+
 def judge(root, slug: str, reviews: Path, branch: str, new: str, old: str) -> tuple[bool, str]:
     """(goes through, reason). The reason is "" when no approval is on record: the usual push."""
     if not slug:
@@ -185,18 +252,31 @@ def main() -> int:
         part = line.split()
         if len(part) != 4 or ZERO in (part[1], part[3]) or not part[2].startswith("refs/heads/"):
             continue
+        from_judge = True
         try:
-            ok, why = judge(root, slug_of(git(root, "config", "--get", "remote.origin.url")), reviews,
-                            part[2][len("refs/heads/"):], part[1], part[3])
+            slug = slug_of(git(root, "config", "--get", "remote.origin.url"))
+            ok, why = judge(root, slug, reviews, part[2][len("refs/heads/"):], part[1], part[3])
+            from_judge = False
+            if why:
+                print(f"approved head: {'' if ok else 'REFUSED. '}{why}", file=sys.stderr)
+            if not ok:
+                refused = True
+                print("approved head: a new push cancels the approval and costs a whole review round.\n"
+                      "  It goes through when a test is red, GitHub reports a conflict with main, or a commit "
+                      "names an open\n"
+                      "  blocker or major as `Finding: sp-1234abcd` (prd_runner.py spillover add gives the id).",
+                      file=sys.stderr)
+                continue
+            ok, why = unanswered(root, slug, reviews, part[1], part[3])
+            if why:
+                print(f"open findings: {'' if ok else 'REFUSED. '}{why}", file=sys.stderr)
+            if not ok:
+                refused = True
         except Unknown as e:
-            ok, why = True, f"not checked, {e}"
-        if why:
-            print(f"approved head: {'' if ok else 'REFUSED. '}{why}", file=sys.stderr)
-        if not ok:
-            refused = True
-            print("approved head: a new push cancels the approval and costs a whole review round.\n"
-                  "  It goes through when a test is red, GitHub reports a conflict with main, or a commit names an open\n"
-                  "  blocker or major as `Finding: sp-1234abcd` (prd_runner.py spillover add gives the id).", file=sys.stderr)
+            if from_judge:
+                print(f"approved head: not checked, {e}", file=sys.stderr)
+            else:
+                print(f"open findings: not checked, {e}", file=sys.stderr)
     return 1 if refused else 0
 
 
