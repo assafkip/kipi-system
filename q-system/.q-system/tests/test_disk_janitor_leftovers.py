@@ -25,7 +25,6 @@ def facts(**changes):
 
 
 CASES = [
-    ("python3 " + SERVER, {}, {}, BASE, True, ""),
     ('/opt/homebrew/Python.app/Contents/MacOS/Python -c "while True: pass"', {}, {}, BASE, True, ""),
     ('/opt/homebrew/bin/bash -c "sleep 9"', {}, {}, BASE, True, ""),
     ("/Users/x/.config/kipi/review-trees/a/b", {}, {}, BASE, True, ""),
@@ -56,8 +55,7 @@ def test_verdict(command, fc, rc, env, stop, why):
     look = lambda pid, text: (env, ["/Users/x/.local/state/kipi/wt/t"])  # noqa: E731
     with mock.patch.object(m, "_now", return_value=NOW), mock.patch.object(m, "_pid_alive", lambda pid: pid == 777):
         got = m._leftover_verdict(row(command, **rc), facts(**fc), "/Users/x", look)
-    assert got[0] is stop
-    assert got[2] == ("its parent is gone, its run has ended, 2.0 h old" if stop else why)
+    assert (got[0], got[2]) == (stop, why or "its parent is gone, its run has ended, 2.0 h old")
     assert command != "Python -P -m chief.telegram_in --chat x" or got[1] == "module chief.telegram_in"
     assert command != "python3 worker.py" or got[1] == "script /Users/x/.local/state/kipi/wt/t/worker.py"
     assert not command.endswith(" -m pkg") or got[1] == "program " + command.split()[0]
@@ -66,7 +64,7 @@ def test_verdict(command, fc, rc, env, stop, why):
 def test_only_a_living_session_and_an_open_lane_count(tmp_path, monkeypatch):
     live = os.getpid()
     monkeypatch.setattr(m, "_pid_alive", lambda pid: pid == live)
-    assert m._leftover_sessions(str(tmp_path)) is None
+    pytest.raises(OSError, m._leftover_sessions, str(tmp_path))
     folder = tmp_path / ".claude" / "sessions"
     folder.mkdir(parents=True)
     sid = "12345678-1234-1234-1234-123456789abc"
@@ -74,7 +72,7 @@ def test_only_a_living_session_and_an_open_lane_count(tmp_path, monkeypatch):
     (folder / "dead.json").write_text(m.json.dumps(dict(pid=999999, sessionId="dead-session")))
     assert m._leftover_sessions(str(tmp_path)) == {sid, m.short_session_id(sid)}
     (folder / ("%d.json" % live)).write_text("{")
-    assert m._leftover_sessions(str(tmp_path)) is None
+    pytest.raises(OSError, m._leftover_sessions, str(tmp_path))
     (tmp_path / ".git").mkdir()
     folder = tmp_path / ".config" / "kipi" / "lanes"
     folder.mkdir(parents=True)
@@ -105,7 +103,7 @@ def test_the_list_names_leftovers_and_no_argument(monkeypatch, capsys):
     assert [(item["pid"], item["stop"]) for item in found] == [(PID, True)]
     assert "SECRET123" not in repr(found)
     assert m.main(["--leftovers"]) == 0
-    output = capsys.readouterr().out
-    assert len(output.splitlines()) == 1 and "SECRET123" not in output
+    wanted = "%d 2.0 h 2.0 MB stop script %s: its parent is gone, its run has ended, 2.0 h old\n" % (PID, SERVER)
+    assert capsys.readouterr().out == wanted
     monkeypatch.setattr(m, "_leftover_facts", lambda home: None)
     pytest.raises(SystemExit, m.main, ["--leftovers"])
