@@ -99,9 +99,10 @@ def _tool_text(events, use, session):
     content = (results.get(use.get("id")) or {}).get("content", "")
     text = content if isinstance(content, str) else "".join(
         p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
-    match = re.search(r"Output has been saved to (.+)\.\n", text)
+    # The CLI words a saved result in two ways, by its size (both seen live 2026-12-27).
+    match = re.search(r"Output has been saved to (.+)\.\n|Full output saved to: (.+)\n", text)
     if not match: return text
-    real = Path(os.path.realpath(match.group(1)))
+    real = Path(os.path.realpath(match.group(1) or match.group(2)))
     if not session or real.parent.name != "tool-results" or real.parent.parent.name != session:
         raise ReadFailed("the result file is outside this run's folder")
     try:

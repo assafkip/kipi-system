@@ -56,15 +56,16 @@ def test_inline_answers_keep_order_and_error_entries():
     entries = [{"data": {"post": {"selftext": "invented first"}}}, {"error": {"code": "absent", "message": "invented absence"}}]
     spawn, _ = fake(dialogue(fetch, inline(entries)))
     assert h.read(CALLS, _spawn=spawn, _request_id="kipi-test") == entries
-def test_retained_reads_the_saved_pull_result_never_previews(tmp_path):
+@pytest.mark.parametrize("saved", ["Error: too long. Output has been saved to {}.\nFormat: JSON",
+                                   "<persisted-output>\nOutput too large (84.5KB). Full output saved to: {}\n\nPreview (first 2KB):\ncut"])
+def test_retained_reads_the_saved_pull_result_never_previews(tmp_path, saved):
     fetch, pull = request()
     previews = [{"data": {"post": {"selftext": "cut preview"}}} for _ in CALLS]
     rows = [{"error": None, "data": {"post": {"selftext": "full invented text"}}} for _ in CALLS]
     path = tmp_path / "s" / "tool-results" / "pull.json"
     path.parent.mkdir(parents=True); path.write_text(pulled(rows))
-    saved = f"truncated... Output has been saved to {path}.\n"
     retained = json.dumps({"delivery": "retained", "data": {"alexandria": previews}})
-    spawn, _ = fake(dialogue(fetch, retained, pull, saved))
+    spawn, _ = fake(dialogue(fetch, retained, pull, saved.format(path)))
     assert h.read(CALLS, _spawn=spawn, _request_id="kipi-test") == [{"data": r["data"]} for r in rows]
 def test_early_pull_retries_exactly_once_with_only_pull():
     fetch, pull = request()
