@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-no-real-aws
 title: No test can reach the real AWS
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
@@ -53,3 +53,50 @@ Live check: python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_te
 
 <!-- Check each box when it ships. -->
 - [ ] No test can reach the real AWS
+
+## Amendments
+
+### 2026-12-27T02:11:05Z
+Reason: The review of ff9400c7 needs the shared process walk in alert-to-linear.py to say unknown apart from no
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/model_route.py', 'q-system/.q-system/tests/test_ticket_route.py', 'q-system/.q-system/tests/test_no_real_aws_in_tests.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py', 'python3 -m pytest -q q-system/.q-system/tests/test_ticket_route.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/model_route.py', 'q-system/.q-system/scripts/alert-to-linear.py', 'q-system/.q-system/tests/test_ticket_route.py', 'q-system/.q-system/tests/test_no_real_aws_in_tests.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py', 'python3 -m pytest -q q-system/.q-system/tests/test_ticket_route.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py
+
+### 2026-12-27T02:12:20Z
+Reason: Two more fixtures held a copy of the environment, the same fault as the blocker
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/model_route.py', 'q-system/.q-system/scripts/alert-to-linear.py', 'q-system/.q-system/tests/test_ticket_route.py', 'q-system/.q-system/tests/test_no_real_aws_in_tests.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py', 'python3 -m pytest -q q-system/.q-system/tests/test_ticket_route.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/model_route.py', 'q-system/.q-system/scripts/alert-to-linear.py', 'q-system/.q-system/tests/test_ticket_route.py', 'q-system/.q-system/tests/test_no_real_aws_in_tests.py', 'q-system/.q-system/tests/test_disk_refusal_names_the_folder.py', 'q-system/.q-system/tests/test_cleanup_merged_refs.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py', 'python3 -m pytest -q q-system/.q-system/tests/test_ticket_route.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py
+
+### 2026-12-27T02:15:17Z
+Reason: Three more fixtures held a copy of the environment, found by a search of the whole repo
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/model_route.py', 'q-system/.q-system/scripts/alert-to-linear.py', 'q-system/.q-system/tests/test_ticket_route.py', 'q-system/.q-system/tests/test_no_real_aws_in_tests.py', 'q-system/.q-system/tests/test_disk_refusal_names_the_folder.py', 'q-system/.q-system/tests/test_cleanup_merged_refs.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py', 'python3 -m pytest -q q-system/.q-system/tests/test_ticket_route.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/model_route.py', 'q-system/.q-system/scripts/alert-to-linear.py', 'q-system/.q-system/tests/test_ticket_route.py', 'q-system/.q-system/tests/test_no_real_aws_in_tests.py', 'q-system/.q-system/tests/test_disk_refusal_names_the_folder.py', 'q-system/.q-system/tests/test_cleanup_merged_refs.py', 'q-system/.q-system/tests/test_checkout_follow_merge_ask_7062.py', 'q-system/.q-system/tests/test_claude_integrity_tripwire_provenance.py', 'gates/rule-gate/test_rule_gate_worktree_baseline.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py', 'python3 -m pytest -q q-system/.q-system/tests/test_ticket_route.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py
