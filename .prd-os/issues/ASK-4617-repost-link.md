@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-repost-link
 title: A repeated approval keeps its link
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
@@ -49,3 +49,35 @@ Live check: bash q-system/.q-system/scripts/test/test-review-cap-posts-recorded-
 
 <!-- Check each box when it ships. -->
 - [ ] A repeated approval keeps its link
+
+## Amendments
+
+### 2026-12-27T03:25:03Z
+Reason: The stand-in of test-review-delta-round.sh answers an empty history the way gh does
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-review-cap-posts-recorded-verdict.sh', 'plugins/kipi-dsse/scripts/test_import_review.py']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-review-cap-posts-recorded-verdict.sh', 'python3 -m pytest -q plugins/kipi-dsse/scripts/test_import_review.py']
+- disallowed_files: []
+- run_step: bash q-system/.q-system/scripts/test/test-review-cap-posts-recorded-verdict.sh
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-review-cap-posts-recorded-verdict.sh', 'plugins/kipi-dsse/scripts/test_import_review.py', 'q-system/.q-system/scripts/test/test-review-delta-round.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-review-cap-posts-recorded-verdict.sh', 'python3 -m pytest -q plugins/kipi-dsse/scripts/test_import_review.py']
+- disallowed_files: []
+- run_step: bash q-system/.q-system/scripts/test/test-review-cap-posts-recorded-verdict.sh
+
+### 2026-12-27T04:30:40Z
+Reason: CI of 2fe47df3: a hold was not posted on an unread history, and the light-lane stand-in did not answer the history question
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-review-cap-posts-recorded-verdict.sh', 'plugins/kipi-dsse/scripts/test_import_review.py', 'q-system/.q-system/scripts/test/test-review-delta-round.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-review-cap-posts-recorded-verdict.sh', 'python3 -m pytest -q plugins/kipi-dsse/scripts/test_import_review.py']
+- disallowed_files: []
+- run_step: bash q-system/.q-system/scripts/test/test-review-cap-posts-recorded-verdict.sh
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-review-cap-posts-recorded-verdict.sh', 'plugins/kipi-dsse/scripts/test_import_review.py', 'q-system/.q-system/scripts/test/test-review-delta-round.sh', 'q-system/.q-system/scripts/test/test-pr-review-light-lane.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-review-cap-posts-recorded-verdict.sh', 'python3 -m pytest -q plugins/kipi-dsse/scripts/test_import_review.py', 'bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh']
+- disallowed_files: []
+- run_step: bash q-system/.q-system/scripts/test/test-review-cap-posts-recorded-verdict.sh
