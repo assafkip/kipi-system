@@ -6,11 +6,28 @@
 # unspent ladder raise for this PR lifts the reopen, also after the commit it
 # paid for; a raise for another PR does not. No live PR, no model, no real state.
 set -uo pipefail
+# Three parts share the run: it took 44 to 51 s of its 60 s on GitHub on
+# 2026-12-26, and a sister test was cut off by the clock that day with every check ok.
+# A new check raises WANT of its part.
+PART="${1:-first}"
+case "$PART" in
+  first) WANT=5; PAIRS=("1068 1051") ;;
+  second) WANT=4; PAIRS=("1095 1048" "1096 1079") ;;
+  third) WANT=4; PAIRS=("1432 1418" "1452 1428") ;;
+  *) echo "unknown part $PART; use first, second or third" >&2; exit 2 ;;
+esac
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 SRC_DIR="$ROOT/q-system/.q-system/scripts"
 PASS=0
 fail() { echo "FAIL: $1" >&2; exit 1; }
 ok()   { PASS=$((PASS + 1)); echo "  ok: $1"; }
+
+# A missing or wrong starter file must not silently drop checks.
+for part in second third; do
+  last="$(tail -n 1 "$SRC_DIR/test/test-review-reopen-refusal-$part.sh")"
+  grep -Fqx "$last" <<< "exec bash \"\$(cd \"\$(dirname \"\${BASH_SOURCE[0]}\")\" && pwd)/test-review-reopen-refusal.sh\" $part" ||
+    fail "no file starts the part $part"
+done
 
 [ -f "$SRC_DIR/pr-review-agent.sh" ] || fail "pr-review-agent.sh missing"
 [ -f "$SRC_DIR/review-rounds.py" ] || fail "review-rounds.py missing"
@@ -108,7 +125,7 @@ calls() { wc -l < "$CASE/claude-calls.txt" | tr -d ' '; }
 new_case() { setup_case "$1" "$2"; NEW_PR="$1" OLD_PR="$2"; }
 finish_case() { rm -rf "$CASE"; }
 
-for pair in "1068 1051" "1095 1048" "1096 1079" "1432 1418" "1452 1428"; do
+for pair in "${PAIRS[@]}"; do
   set -- $pair
   new_case "$1" "$2"
   before="$(calls)"
@@ -185,6 +202,7 @@ PY
   finish_case
 done
 
+if [ "$PART" = first ]; then
 # A newer verdict at the same head retires the refusal.
 RETIRE="$(mktemp -d)"
 python3 "$SRC_DIR/review-rounds.py" refuse --dir "$RETIRE" --slug "$SLUG" --pr 99 \
@@ -200,5 +218,7 @@ python3 "$SRC_DIR/review-rounds.py" refused --dir "$RETIRE" --slug "$SLUG" --pr 
   && fail "a newer verdict at the same head did not retire the refusal"
 python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$RETIRE"
 ok "a newer verdict at the same head retires the refusal"
+fi
 
-echo "PASS ($PASS checks) test-review-reopen-refusal.sh"
+[ "$PASS" -eq "$WANT" ] || fail "part $PART ran $PASS checks, it must run $WANT"
+echo "PASS ($PASS checks) test-review-reopen-refusal.sh part $PART"
