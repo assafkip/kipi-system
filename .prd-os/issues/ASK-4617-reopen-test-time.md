@@ -5,6 +5,7 @@ status: in-progress
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
+  - q-system/output/rca/rca-ask4617-pr1788-three-rounds-2026-12-26.md
   - q-system/.q-system/scripts/test/test-review-reopen-refusal.sh
   - q-system/.q-system/scripts/test/test-review-reopen-refusal-second.sh
   - q-system/.q-system/scripts/test/test-review-reopen-refusal-third.sh
