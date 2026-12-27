@@ -1,0 +1,49 @@
+---
+id: ASK-4617-no-real-aws
+title: No test can reach the real AWS
+status: in-progress
+priority: p1
+parent_prd: linear:ASK-4617
+allowed_files:
+  - q-system/.q-system/scripts/model_route.py
+  - q-system/.q-system/tests/test_ticket_route.py
+  - q-system/.q-system/tests/test_no_real_aws_in_tests.py
+disallowed_files: []
+required_checks:
+  - python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_ticket_route.py
+required_reviews: []
+work_order: stated
+new_files:
+  - q-system/.q-system/tests/test_no_real_aws_in_tests.py
+run_step: "python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py"
+---
+<!-- generated-by: prd_split.py prd=linear:ASK-4617 finding=linear-dor at=2026-12-27T01:36:41Z -->
+
+# No test can reach the real AWS
+
+## Context
+
+Parent PRD: `https://linear.app/ask-consulting/issue/ASK-4617`
+
+## Acceptance
+
+No test can reach the real AWS, whatever stand-ins it forgets. 1. model_route.py bedrock is the one place that hands out the AWS account, to bedrock_review.py (aws, Kimi) and to fleet-run.sh (opencode, Ergo). Below a test run it hands out a profile and a region that do not exist: aws stops at the profile, opencode at the region, whose host does not exist. 2. A call outside a test gets the row of model-routing.json as before. 3. A copy of model_route.py without its neighbours counts as a test run. 4. A third place that starts a Bedrock model turns a test red. Item 5 of the follow-up order of 2026-12-26, the minor of the read of PR 1777 at 7eef98f7.
+
+The PR stays under 300 changed lines, tests counted. When a review names a fault, look for the same fault
+everywhere and answer each place.
+
+## Work order
+
+Outcome: No test can reach the real AWS, whatever stand-ins it forgets. 1. model_route.py bedrock is the one place that hands out the AWS account, to bedrock_review.py (aws, Kimi) and to fleet-run.sh (opencode, Ergo). Below a test run it hands out a profile and a region that do not exist: aws stops at the profile, opencode at the region, whose host does not exist. 2. A call outside a test gets the row of model-routing.json as before. 3. A copy of model_route.py without its neighbours counts as a test run. 4. A third place that starts a Bedrock model turns a test red. Item 5 of the follow-up order of 2026-12-26, the minor of the read of PR 1777 at 7eef98f7.
+Readers: bedrock_review.py _bedrock and fleet-run.sh bedrock_env read the answer of model_route.py bedrock
+Writers: model-routing.json routes.bedrock holds the account; nothing writes it by itself
+Callers: fleet-run.sh for every build and review on Bedrock, started by linear-worker.sh and pr-review-agent.sh
+Copies: none found
+Deliberate break: The bedrock verb hands out the real row also below a test; test_no_real_aws_in_tests.py has to go red.
+Live check: python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py
+
+## Deliverables
+
+<!-- Check each box when it ships. -->
+- [ ] No test can reach the real AWS
