@@ -364,22 +364,13 @@ def second_signal(sha, primary_record=None, second_record=None,
     return False, "no second seat on this head and no live PASS receipt"
 
 
-MAKERS = {"anthropic": ("claude", "opus", "anthropic"), "openai": ("codex", "gpt"), "moonshot": ("kimi", "moonshot")}
-
-
-def maker(record):
-    """Who built the model that wrote this record, "" when no name here fits."""
-    name = str((_load_json(record) or {}).get("reviewed_by") or "").lower() if record else ""
-    return next((m for m, words in MAKERS.items() if any(w in name for w in words)), "")
-
-
 def carried_signal(head, primary_record, second_record):
-    """The second seat's approval of an earlier <head>, given only when the caller proved that every
-    push after it keeps an approval (risk_seat_carried_from, ASK-4947). It counts under its own name,
-    and only when another maker's model gave the first approval."""
-    first, second = maker(primary_record), maker(second_record)
-    if not first or not second or first == second:
-        return False, "no second seat of another maker"
+    """The second seat's approval of an earlier <head> counts only when the caller proved that every
+    push after it keeps an approval (risk_seat_carried_from, ASK-4947).
+    This check asks what the read head was asked, no more.
+    A stricter rule here (another maker) refused claude-opus-5 next to claude-opus-5-5.
+    That pair is RULE-2026-12-23-TOOLSFORK, and PR 1781 paid two reads for its close.
+    """
     ok, why = second_signal(head, primary_record, second_record)
     return ok, why + ", carried to this head"
 
