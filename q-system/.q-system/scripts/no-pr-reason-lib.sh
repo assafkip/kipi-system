@@ -87,6 +87,8 @@ no_pr_route() {
       printf 'run-failed\tthe runner exited non-zero before a PR; cap-ladder.py takes the ticket after 3 attempts, and a route-wide failure belongs in env-failure-lib.sh so it holds instead of charging' ;;
     *"already had head"*)
       printf 'closed-head\tthe branch head on origin is one a closed PR already had (a failed push, or no commit past it); no PR opens there, the next attempt pushes again, and cap-ladder.py owns the closed head after 3 attempts' ;;
+    *"the cut failed"*)
+      printf 'cut-failed\tthe change is over the PR size and the push of its cut failed; the next attempt cuts again, and cap-ladder.py takes the ticket after 3 attempts' ;;
     *"opened no PR"*)
       printf 'no-diff\tthe run left no edits and no sentinel (already-done or needs-scope); cap-ladder.py rescopes the ticket after 3 attempts' ;;
     *)
