@@ -51,7 +51,7 @@ def _git(cwd, *args, env):
 def sandbox(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = {"PATH": os.environ["PATH"]}  # no copy of os.environ: pytest prints fixtures (PR 1787)
     env.update(HOME=str(home), GIT_CONFIG_NOSYSTEM="1",
                GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")

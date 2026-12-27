@@ -21,11 +21,10 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "q-system" / ".q-system" / "scripts" / "checkout-follow.py"
-GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
 
 
 def _env(**extra):
-    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV}
+    env = {"PATH": os.environ["PATH"]}  # no copy of os.environ: pytest prints fixtures (PR 1787)
     env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
                GIT_COMMITTER_EMAIL="t@t")
     env.update(extra)

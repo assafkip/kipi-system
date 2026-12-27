@@ -24,7 +24,8 @@ def mac(tmp_path):
     os.utime(pad / "new" / "deep" / "f", (1577836800, 1577836800))   # a copy that kept its dates
     config = tmp_path / "reaper.json"
     config.write_text(json.dumps({"refuse_worktree_below_gb": 10 ** 6}))
-    env = dict(os.environ, HOME=str(home), JANITOR_HOME=str(home), JANITOR_CLAUDETMP=str(temp),
+    # Not a copy of os.environ: pytest prints a fixture when its test fails (PR 1787).
+    env = dict(PATH=os.environ["PATH"], HOME=str(home), JANITOR_HOME=str(home), JANITOR_CLAUDETMP=str(temp),
                JANITOR_TMPBASE=str(tmp_path / "t"), JANITOR_SYSTMP=str(tmp_path / "st"), JANITOR_LIVE="[]",
                JANITOR_NO_NOTIFY="1", JANITOR_NO_OPENFILES="1", JANITOR_NO_UV="1", JANITOR_PROCS="[]",
                JANITOR_FREE_GB="5.5", KIPI_WORKTREE_REAPER_CONFIG=str(config))

@@ -78,7 +78,8 @@ def env(tmp_path):
 
     bin_ = tmp_path / "bin"; bin_.mkdir()
     (bin_ / "gh").write_text(GH_STUB); (bin_ / "gh").chmod(0o755)
-    e.env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", HOME=str(tmp_path),
+    # Not a copy of os.environ: pytest prints a fixture when its test fails (PR 1787).
+    e.env = dict(PATH=f"{bin_}:{os.environ['PATH']}", HOME=str(tmp_path),
                  KIPI_CLEANUP_RECEIPT_DIR=str(tmp_path / "receipts"),
                  STUB_PRS=str(tmp_path / "prs.json"))
     e.env.pop("STUB_GH_FAIL", None)

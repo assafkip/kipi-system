@@ -2699,28 +2699,44 @@ def _is_test_cmd(cmd: str) -> bool:
     return False
 
 
+def _proc_by_ps(pid):
+    """Read (ppid, command) with ps, or return None if ps cannot do so."""
+    try:
+        result = subprocess.run(["ps", "-o", "ppid=", "-o", "command=", "-p", str(pid)],
+                                capture_output=True, text=True, timeout=5)
+        out = result.stdout.strip()
+        if result.returncode or not out:
+            return None
+        ppid, _, command = out.partition(" ")
+        return int(ppid), command.strip()
+    except Exception:
+        return None
+
+
+def _test_above():
+    """("test", (pid, command)), ("no", None) or ("unknown", None) for the programs above us.
+    An unreadable step starts the walk again, twice: ps can fail once under load, and a
+    parent that ends in the middle gives its child a new one (PR 1787 review)."""
+    for wait in (0, 0.5, 2):
+        time.sleep(wait)
+        pid = os.getppid()
+        for _ in range(40):
+            if pid <= 1:
+                return "no", None
+            proc = _proc_by_ps(pid)
+            if proc is None:
+                break
+            if _is_test_cmd(proc[1]):
+                return "test", (pid, proc[1])
+            pid = proc[0]
+    return "unknown", None
+
+
 def _ancestor_runs_a_test():
     """(pid, command) of the first ancestor running a test, else None.
-    Fails OPEN when ps is missing, as slack-notify does: a swallowed real alert
-    is worse than the leak this closes."""
-    pid, depth = os.getppid(), 0
-    while pid > 1 and depth < 40:
-        try:
-            out = subprocess.run(["ps", "-o", "ppid=", "-o", "command=", "-p", str(pid)],
-                                 capture_output=True, text=True, timeout=5).stdout.strip()
-        except Exception:
-            return None
-        if not out:
-            return None
-        ppid, _, cmd = out.partition(" ")
-        if _is_test_cmd(cmd.strip()):
-            return pid, cmd.strip()
-        try:
-            pid = int(ppid)
-        except ValueError:
-            return None
-        depth += 1
-    return None
+    An unreadable chain is unknown, not no test: the alert is still filed because
+    swallowing a real alert is worse than the fixture leak this guard closes."""
+    return _test_above()[1]
 
 
 # --- RECOVERY (ASK-2551) -------------------------------------------------------
