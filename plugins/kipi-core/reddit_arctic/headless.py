@@ -30,12 +30,9 @@ class ReadFailed(RuntimeError): pass
 def _events(text):
     out = []
     for line in (text or "").splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict):
-            out.append(event)
+        try: event = json.loads(line)
+        except ValueError: continue
+        if isinstance(event, dict): out.append(event)
     return out
 def _result(events):
     return next((e for e in reversed(events) if e.get("type") == "result"), None)
@@ -44,13 +41,14 @@ def _meter(event, failure="no-result"):
     row = usage_ledger.row_from(event, **who) if event is not None else usage_ledger.failure_row(failure, **who)
     usage_ledger.append(row)
 def _failover():
-    for parent in Path(__file__).resolve().parents:
+    # An installed plugin has no q-system above it, so it uses the pinned checkout, like the hooks.
+    for parent in [*Path(__file__).resolve().parents, Path.home() / ".local/state/kipi/dispatch/kipi-system"]:
         folder = parent / "q-system" / ".q-system" / "scripts"
         if (folder / "claude_failover.py").is_file():
             if str(folder) not in sys.path: sys.path.insert(0, str(folder))
             import claude_failover
             return claude_failover
-    raise ReadFailed("the checkout has no q-system/.q-system/scripts/claude_failover.py")
+    raise ReadFailed("no checkout here has q-system/.q-system/scripts/claude_failover.py")
 def _spawn_with_result(spawn):
     def wrapped(argv, **kwargs):
         proc = (spawn or subprocess.run)(argv, **kwargs)
