@@ -794,6 +794,26 @@ kick_cap_ladder() {
   fi
 }
 
+prior_status() {
+  local sha="$1" context="$2" rows
+  if ! rows="$(gh api "repos/$STATUS_REPO_PATH/commits/$sha/statuses?per_page=100" 2>/dev/null)"; then
+    printf -- '-\t-\n'; return 0
+  fi
+  # PR 1781 / ASK-4617: a linkless repost hid a real approval; a refusal's link never belongs under
+  # an approval, nor the link of a hold the second seat refused after it (PR 1668: its refusal has no link).
+  printf '%s\n' "$rows" | python3 -c 'import json,sys
+try:
+    rows=json.load(sys.stdin)
+    if not isinstance(rows,list): raise ValueError("not a list")
+    mine=[r for r in rows if isinstance(r,dict) and r.get("context")==sys.argv[1]]
+    state=(mine[0].get("state") or "-") if mine else "-"
+    linked=next((r for r in mine if isinstance(r.get("target_url"),str) and r["target_url"].startswith("https://")),None)
+    no=("failure","error")
+    link=linked["target_url"] if linked is not None and linked.get("state") not in no and state not in no else "-"
+    print(state,link,sep="\t")
+except Exception: print("-\t-")' "$context" 2>/dev/null || printf -- '-\t-\n'
+}
+
 post_reviewer_status() {
   [ "$REPLAY" = "1" ] && return 0   # a replay never writes the gate
   local sha="$1" verdict="$2" target="$3"
@@ -840,6 +860,16 @@ post_reviewer_status() {
   [ -n "${LIGHT_NOTE:-}" ] && desc="light lane, ${LIGHT_NOTE}, no model review: $desc"
   [ -n "$RISK_HOLD" ] && desc="risk hold (${RISK_HOLD}): $desc"
   desc="$(printf '%.140s' "$desc")"
+  local prior prior_state prior_link
+  if [ -z "$target" ] && [ "$state" != failure ] && [ -z "${CARRY_FROM:-}" ] && [ -z "${LIGHT_NOTE:-}" ]; then
+    prior="$(prior_status "$sha" "$context")"
+    IFS=$'\t' read -r prior_state prior_link <<<"$prior"
+    if [ "$state" = success ] && [ "$context" = "kipi/reviewer-approved" ] && [ "$prior_state" = success ]; then
+      echo "  gate already open on ${sha:0:12}: $context=success stands, the recorded verdict is not posted over it"
+      return 0
+    fi
+    [ "$prior_link" = "-" ] || target="$prior_link"
+  fi
   # STATUS_REPO_PATH, not {owner}/{repo}: `gh api` resolves those placeholders
   # from the CWD repo and accepts no -R, so an unattended run posted
   # kipi/reviewer-approved onto the home repo for a review of another one.
@@ -3929,7 +3959,8 @@ if [ "$POST" = "1" ]; then
   # it looks authoritative -- the same reason ASK-216 captured the sha before
   # dispatch instead of looking it up afterwards.
   if [ -n "$HEAD_SHA" ]; then
-    post_reviewer_status "$HEAD_SHA" "$VERDICT" "$COMMENT_URL"
+    # "none", not empty: a review whose comment failed never takes over an older review's link.
+    post_reviewer_status "$HEAD_SHA" "$VERDICT" "${COMMENT_URL:-none}"
   else
     echo "  no head sha for PR #$PR: posting NO commit status (a status on a guessed sha looks authoritative)"
   fi
