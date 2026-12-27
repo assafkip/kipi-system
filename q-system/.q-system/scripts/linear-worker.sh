@@ -3168,6 +3168,59 @@ requeue_issue() {  # requeue_issue <issue> <exit> <why>
   fi
 }
 
+# A CHANGE BUILT OVER THE PR LIMIT GOES BACK TO BE CUT (ASK-4617). The review door reads
+# no PR over 300 lines, so without this step such a change ends as a printed refusal.
+CUT_SUBJECT="Start again from main, the change was too big for one PR"
+
+# THE PUSHED JOIN IS THE CUT (PR #1781 round 1, major): a failed push closed the PR and told the
+# drafter to go on while the branch still held the big change. So the label, the note and the
+# drafter come after it, and of two workers only the one whose push went in does them.
+# The process number keeps two joins of the same second from being one commit, which both could push.
+cut_too_big() {  # <issue> <branch> <sha> <why> [pr]
+  local issue="$1" branch="$2" sha="$3" why="$4" pr="${5:-}" files note join
+  if ! git -C "$TARGET_REPO" rev-parse --verify -q "$sha^{commit}" >/dev/null 2>>"$LOG"; then
+    git -C "$TARGET_REPO" fetch origin "$branch" >>"$LOG" 2>&1 </dev/null \
+      && git -C "$TARGET_REPO" rev-parse --verify -q "$sha^{commit}" >/dev/null 2>>"$LOG" || {
+        say "WARN: $issue could not fetch $branch to read $sha; the next worker run counts again"; return 1; }
+  fi
+  files="$(git -C "$TARGET_REPO" diff --numstat -M --diff-filter=d "origin/$DEFAULT_BRANCH...$sha" 2>>"$LOG" </dev/null |
+    awk -F '\t' '{a=$1; d=$2; p=$3; if (p ~ /^\.prd-os(\/|$)/) next; if (a=="-") a=0; if (d=="-") d=0; printf "%d %s (%d)\n",a+d,p,a+d}' |
+    sort -k1,1nr | awk 'BEGIN{ORS=""} NR<=5{if (NR>1) printf ", "; sub(/^[0-9]+ /,""); print}')" || {
+      say "WARN: $issue could not measure $sha; the next worker run counts again"; return 1; }
+  say "$issue: cutting too-big change $sha on $branch: $why; largest files: ${files:-none}"
+  # The join keeps every old commit reachable but gives the next run main's tree without a force push.
+  if ! join="$(git -C "$TARGET_REPO" commit-tree "origin/$DEFAULT_BRANCH^{tree}" -p "$sha" -p "origin/$DEFAULT_BRANCH" -m "$CUT_SUBJECT ($issue)" -m "Cut by worker process $$." 2>>"$LOG" </dev/null)"; then
+    say "WARN: $issue could not make the cut join; nothing was cut and the next worker run counts again"
+    return 1
+  fi
+  # Closed before the push: a closed PR that had the join as its head would refuse the next PR (closed_head_why).
+  if [ -n "$pr" ] && ! gh pr close $KIPI_GH_REPO_ARGS "$pr" --comment "Head $sha was too big for one PR; the ticket is being cut into parts." >>"$LOG" 2>&1 </dev/null; then
+    say "WARN: $issue could not close PR #$pr; nothing was cut and the next worker run counts again"
+    return 1
+  fi
+  if ! git -C "$TARGET_REPO" push origin "$join:refs/heads/$branch" >>"$LOG" 2>&1 </dev/null; then
+    git -C "$TARGET_REPO" fetch origin "+refs/heads/$branch:refs/remotes/origin/$branch" >>"$LOG" 2>&1 </dev/null || true
+    case "$(git -C "$TARGET_REPO" log -1 --format=%s "origin/$branch" 2>>"$LOG")" in
+      "$CUT_SUBJECT"*) say "$issue: another worker run cut $branch meanwhile"; return 0 ;;
+    esac
+    [ -z "$pr" ] || gh pr reopen $KIPI_GH_REPO_ARGS "$pr" >>"$LOG" 2>&1 </dev/null \
+      || say "WARN: $issue could not open PR #$pr again; the next worker run builds on $branch and counts it"
+    say "WARN: $issue could not push the cut join; nothing was cut and the next worker run counts again"
+    return 1
+  fi
+  python3 "$SYNC" label "$issue" needs-scope >>"$LOG" 2>&1 </dev/null \
+    || say "WARN: $issue could not be labelled needs-scope; the next worker run builds it again from main"
+  note="**Refused as unexecutable by the autonomous worker: the built change is too big for one PR.** Label: needs-scope. Sha: $sha. Branch: $branch. Why: $why. Largest files: ${files:-none}. The commits stay in the branch's history; a part may take files from them with \`git show <sha>:<path>\`. Next: linear-dor-drafter.py cuts the ticket into parts that each fit one PR, now or in its 03:00 run; no action from the founder."
+  python3 "$SYNC" progress "$issue" "$note" --agent "$AGENT" >>"$LOG" 2>&1 </dev/null || true
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" refused_no_pr >>"$LOG" 2>&1 </dev/null || true
+  requeue_issue "$issue" park "$why"
+  if ! ${KIPI_DOR_DRAFTER:-python3 $SCRIPT_DIR/linear-dor-drafter.py} --issue "$issue" --limit 1 --apply </dev/null >>"$LOG" 2>&1; then
+    say "WARN: $issue immediate DoR drafting failed; its 03:00 run (com.kipi.linear-dor) takes the ticket"
+  fi
+  say "$issue: too-big cut finished for $sha on $branch; linear-dor-drafter.py writes the parts"
+  return 0
+}
+
 # THE VERIFIED NO-OP EXIT (ASK-7448). Returns 0 only when the issue is now Done
 # with the evidence on it; 1 sends the caller down the ordinary no-PR bump.
 # THE DIFF WINS: commits past the default branch or uncommitted edits mean the
@@ -3280,6 +3333,15 @@ REVIEW_MAX_ROUNDS=3
 refusal_line_for() {  # <pr> <head> -> "refused: <reason>" when the record is live
   python3 "$SCRIPT_DIR/review-rounds.py" refused --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" \
     --pr "$1" --head "$2" 2>/dev/null
+}
+
+cut_refused_pr() {  # <issue> <branch> <pr>
+  local issue="$1" branch="$2" pr="$3" head line why
+  head="$(pr_head_sha "$pr")"
+  line="$(refusal_line_for "$pr" "$head")" || true
+  case "$line" in *"too big: "*) ;; *) return 1 ;; esac
+  why="${line#refused: }"; why="${why%%; next step*}"
+  cut_too_big "$issue" "$branch" "$head" "$why" "$pr"
 }
 
 # review_unreviewed_pr <pr> <issue>: start the review a PR with no verdict is
@@ -3704,6 +3766,9 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
   # An unread head on an approved PR falls back as rework_gate says (above). Past
   # here every answer names the head, so without one nobody can be named.
   if [ -z "$current" ]; then _who unknown 'the head of PR #%s could not be read' "$pr"; return 0; fi
+  case "$(refusal_line_for "$pr" "$current")" in
+    *"too big: "*) _who handoff 'PR #%s at head %s is too big: this run cuts the ticket, no build' "$pr" "$head"; return 0 ;;
+  esac
   # The review cap is wip_move_why's own answer (work-keyed, ladder raises counted).
   cap="$(wip_move_why "$issue" "$pr")"
   case "$cap" in
@@ -4218,6 +4283,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
   PART_TAG="$(sed -n 's/^Write "\(part [0-9]* of [0-9]*\)" in the PR title\.$/\1/p' <<<"$PART_NOTE")"
   CONFLICT_ROUND=""
   DRIFT_ROUND=""
+  BUILT_SIZE=""
   if [ -n "$EXISTING_PR" ]; then
     PR_VERDICT="$(verdict_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR")")"
     if [ -z "$PR_VERDICT" ]; then
@@ -4314,8 +4380,11 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
       esac
       continue
     fi
+    # Below gate 10: a second read refused as too big must not close an approved PR.
+    if [ "$GATE" != "30" ] && cut_refused_pr "$ISSUE" "$BRANCH" "$EXISTING_PR"; then continue; fi
     if [ "$GATE" = "20" ]; then
       review_unreviewed_pr "$EXISTING_PR" "$ISSUE" || true
+      cut_refused_pr "$ISSUE" "$BRANCH" "$EXISTING_PR" || true
       continue
     fi
     if [ "$GATE" = "40" ]; then
@@ -4409,14 +4478,22 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
   # only defensible start point.
   BASE="origin/$DEFAULT_BRANCH"
   RESUMED_HEAD=""   # per ticket; already_done_exit reads it
+  # A join has no closed PR at its new head, so its subject selects the same resume path.
+  CUT_TIP=""
+  [ -n "$EXISTING_PR" ] || CUT_TIP="$(git -C "$TARGET_REPO" log -1 --format=%s "origin/$BRANCH" 2>/dev/null)"
+  case "$CUT_TIP" in "$CUT_SUBJECT"*) CUT_TIP=1 ;; *) CUT_TIP="" ;; esac
   # RESUME ON THE BRANCH next_actor named (ASK-7814): no open PR, the remote branch
   # at a closed PR's head. Cut from main, the push is rejected. A tree a rejected push
   # left behind is moved onto the branch at step 3 below, its commits saved first.
-  if [ -z "$EXISTING_PR" ] && [ "${NEXT_ACTOR%%|*}" = "worker-resume" ] \
+  if [ -z "$EXISTING_PR" ] && { [ "${NEXT_ACTOR%%|*}" = "worker-resume" ] || [ -n "$CUT_TIP" ]; } \
      && git -C "$TARGET_REPO" rev-parse --verify -q "origin/$BRANCH" >/dev/null 2>&1; then
     BASE="origin/$BRANCH"
     RESUMED_HEAD="$(git -C "$TARGET_REPO" rev-parse "$BASE" 2>/dev/null)"
-    say "$ISSUE: no open PR; resuming on origin/$BRANCH (a closed PR's head), so the push is a fast-forward"
+    if [ -n "$CUT_TIP" ]; then
+      say "$ISSUE: no open PR; resuming on origin/$BRANCH (the cut join), so the push is a fast-forward"
+    else
+      say "$ISSUE: no open PR; resuming on origin/$BRANCH (a closed PR's head), so the push is a fast-forward"
+    fi
   fi
   if [ -n "$EXISTING_PR" ]; then
     if git -C "$TARGET_REPO" rev-parse --verify -q "origin/$BRANCH" >/dev/null 2>&1; then
@@ -4553,7 +4630,8 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
   # whose push was rejected, so without this every later build starts from it again.
   HELD_BY="PR #$EXISTING_PR"
   [ -n "$EXISTING_PR" ] || HELD_BY="origin/$BRANCH (a closed PR's head)"
-  if { [ -n "$EXISTING_PR" ] || [ "${NEXT_ACTOR%%|*}" = "worker-resume" ]; } \
+  [ -z "${CUT_TIP:-}" ] || HELD_BY="origin/$BRANCH (the cut join)"
+  if { [ -n "$EXISTING_PR" ] || [ "${NEXT_ACTOR%%|*}" = "worker-resume" ] || [ -n "${CUT_TIP:-}" ]; } \
      && ! tree_holds_pr_head "$TREE" "$BRANCH"; then
     # The note is said only on the branch that just set it: RECUT_NOTE is a global,
     # and a later issue that only repositioned must not print an earlier bundle (PR #1420 r1).
@@ -5721,10 +5799,9 @@ $SCOPE_WHY
   # origin/main. A branch with no commits still yields no PR, which is a real
   # failure the driver should still see.
   AHEAD="$(cd "$TREE" && git rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)"
-  # ASK-4617: a -s ours join is ahead by commits and has no diff.
-  if [ -n "${PART_NOTE:-}" ] && git -C "$TREE" diff --quiet "origin/$DEFAULT_BRANCH...HEAD" 2>/dev/null; then
-    AHEAD=0
-  fi
+  # A next part's join and a cut branch are ahead by old commits; with no new change there is nothing to open.
+  if { [ -n "${PART_NOTE:-}" ] || { [ -n "${CUT_TIP:-}" ] && [ -z "$PR_NUM" ]; }; } \
+     && git -C "$TREE" diff --quiet "origin/$DEFAULT_BRANCH...HEAD" 2>/dev/null; then AHEAD=0; fi
 
   # PUSH BEFORE THE REVIEW, ON BOTH PATHS -- not only when this worker opens the
   # PR. The push used to live inside the `[ -z "$PR_NUM" ]` branch below, so it
@@ -5767,6 +5844,12 @@ $SCOPE_WHY
   CLOSED_HEAD_WHY=""; CLOSED_HEAD_FAULT=""
   if [ -z "$PR_NUM" ] && [ -n "$RUN_WIP" ] && [ "${AHEAD:-0}" -gt 0 ]; then
     say "$ISSUE: the run timed out with a WIP commit; no PR yet, the next attempt resumes from $BRANCH"
+  elif [ -z "$PR_NUM" ] && [ "${AHEAD:-0}" -gt 0 ] \
+       && BUILT_SIZE="$(python3 "$SCRIPT_DIR/change-size.py" --pr-door --base "origin/$DEFAULT_BRANCH" --repo-root "$TREE" 2>>"$LOG" </dev/null)" \
+       && [ "${BUILT_SIZE%%$'\t'*}" = "too-big" ]; then
+    cut_too_big "$ISSUE" "$BRANCH" "$(git -C "$TREE" rev-parse HEAD 2>>"$LOG")" \
+      "$(printf '%s\n' "$BUILT_SIZE" | cut -f3)" || true
+    REFUSED="scope"; REFUSE_LABEL="needs-scope"
   elif [ -z "$PR_NUM" ]; then
     if [ "${AHEAD:-0}" -gt 0 ] && ! CLOSED_WHY="$(closed_head_why "$BRANCH")"; then
       say "$ISSUE: no PR opened: ${CLOSED_WHY:-the closed-head check gave no answer}. The work stays on $BRANCH; the next worker run pushes again and opens a PR only at a head no closed PR had"
@@ -5878,6 +5961,7 @@ print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
         REVIEW_REFUSAL="refused: the reviewer refused PR #$PR_NUM but no refusal record could be read"
         say "$ISSUE: $REVIEW_REFUSAL"
       fi
+      cut_refused_pr "$ISSUE" "$BRANCH" "$PR_NUM" || true
     elif [ "$REVIEW_RC" = "9" ]; then
       # The reviewer's RUNNER refused (PR #421 round 16, minor): the same account
       # Sana just used ran out between the two calls. env_halt makes converge exit
