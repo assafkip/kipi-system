@@ -34,6 +34,17 @@
 # "The worker said it labelled it" is the claim under test; what Linear was
 # actually asked to do is the answer.
 set -uo pipefail
+# Three parts keep each run below 60 s: on 2026-12-26, PR 1788 was red with
+# every check ok, cut off at 60.0 s; earlier runs took 42.9, 48.2 and 49.5 s.
+# Case bodies are not indented on purpose, to keep this split small. WANT makes
+# a case that no part runs fail the count; a new case raises WANT of its part.
+PART="${1:-refusal}"
+case "$PART" in
+  refusal) WANT=16 ;;
+  cut) WANT=9 ;;
+  join) WANT=8 ;;
+  *) printf 'unknown part %s; expected refusal, cut or join\n' "$PART" >&2; exit 2 ;;
+esac
 # This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
 # without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
 # the run to fleet-run.sh and Bedrock. model_route.py reads this.
@@ -46,6 +57,14 @@ export KIPI_ROUTE_SEAT=claude
 export KIPI_FLEET_API_KEYS=0
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for part in cut join; do
+  # A missing or wrong runner must not silently drop this part's checks.
+  grep -Fqx 'exec bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test-linear-worker-refusal.sh" '"$part" \
+    <<< "$(tail -n 1 "$SCRIPT_DIR/test-linear-worker-refusal-$part.sh" 2>/dev/null)" || {
+    printf '  FAIL no file starts the part %s\n' "$part"
+    exit 1
+  }
+done
 REPO_SCRIPTS="$(cd "$SCRIPT_DIR/.." && pwd)"
 WORKER="${KIPI_WORKER_UNDER_TEST:-$REPO_SCRIPTS/linear-worker.sh}"
 
@@ -248,6 +267,7 @@ echo "== blocked:capability stops re-dispatch (worker under test: $WORKER)"
 # ============================================================================
 # RUN 1 -- the refusal issues the label mutation
 # ============================================================================
+run_refusal() {
 SKEL1="$(new_skel "$WORK/run1")"
 STATE1="$WORK/state1"
 run_worker "$SKEL1" "$STATE1" "$WORK/run1.out"
@@ -366,6 +386,8 @@ else
   ok "no agent run is spent on a blocked:capability issue (no sentinel was written)"
 fi
 
+}
+
 # ============================================================================
 # RUNS 3 to 7 -- a change built over 300 lines is cut, not opened or left (ASK-4617)
 # ============================================================================
@@ -398,7 +420,13 @@ is_cut() {  # is_cut <run> <issue>: label, note, drafter, and main's tree on top
 check() { WHY=""; if "${@:2}"; then ok "$1"; else bad "$1" "$WHY $(tr '\n' '|' <<<"$OUT3" | tail -c 900)"; fi; }
 said() { grep -q "$1" "$WORK/gh.calls"; }
 unsaid() { ! said "$1"; }
+# A PR refused in an earlier run is cut by the next one, with no build.
+refused_pr() {  # refused_pr <run> <branch> <pr>: an open PR with 400 lines and a refusal at its head
+  ( cd "$(new_skel "$WORK/$1")" && git checkout -qb "$2" && eval "$BIG" && git push -q origin "$2" && git checkout -q main )
+  echo "$3" > "$WORK/pr-number"; KIPI_STATE_DIR="$WORK/$1/state" "$STUB/door" "$3"
+}
 
+run_cut() {
 new_skel "$WORK/run3" >/dev/null
 size_run run3 ASK-812 "$BIG"
 check "a built change of 400 lines is cut before it has a PR" is_cut run3 ASK-812
@@ -417,16 +445,13 @@ size_run run4 ASK-813 '[ ! -e big.txt ] && seq 9 > part.txt; git add -A; git com
 check "a kept worktree moves to main's tree too, and the part is pushed" \
   git -C "$WORK/run4/origin.git" cat-file -e sana/ask-813:part.txt
 
-# A PR refused in an earlier run is cut by the next one, with no build.
-refused_pr() {  # refused_pr <run> <branch> <pr>: an open PR with 400 lines and a refusal at its head
-  ( cd "$(new_skel "$WORK/$1")" && git checkout -qb "$2" && eval "$BIG" && git push -q origin "$2" && git checkout -q main )
-  echo "$3" > "$WORK/pr-number"; KIPI_STATE_DIR="$WORK/$1/state" "$STUB/door" "$3"
-}
 refused_pr run5 sana/ask-814 78
 size_run run5 ASK-814 "echo built > $WORK/built"
 check "a PR refused earlier is cut by the next run" is_cut run5 ASK-814
 check "without another build" test ! -e "$WORK/built"
+}
 
+run_join() {
 # No join on the branch, no cut (PR #1781 round 1, major): the PR was closed and the ticket went to
 # the drafter while the branch still held the big change.
 refused_pr run8 sana/ask-817 80
@@ -460,7 +485,9 @@ for road in "run11 ASK-821 $BIG" "run12 ASK-822 echo why > .sana-needs-scope"; d
     && grep -q "$2 is NOT done and is NOT held" "$1" && ! grep -q "$2.*: held at" "$1" && grep -q "did not apply" "$3"' _ "$WORK/$r/out" "$i" "$OPS"
 done
 rm "$BOARD_FILE.refuse"
+}
 
+run_open_pr() {
 # Two workers at one PR: the push has one winner, the other says nothing twice.
 refused_pr run9 sana/ask-818 81
 cat > "$WORK/on-close.sh" <<'SH'
@@ -486,7 +513,19 @@ new_skel "$WORK/run6" >/dev/null; : > "$WORK/pr-number"
 size_run run6 ASK-815 'seq 9 > small.txt; git add small.txt; git commit -qm small'
 check "control: a small change gets its PR" said "pr create"
 check "control: a small change is not cut" test ! -s "$WORK/drafter.calls"
+}
+
+case "$PART" in
+  refusal) run_refusal; run_open_pr ;;
+  cut) run_cut ;;
+  join) run_join ;;
+esac
 
 echo
 echo "  $PASS passed, $FAIL failed"
+N=$((PASS + FAIL))
+if [ "$N" -ne "$WANT" ]; then
+  printf '  FAIL part %s ran %s checks, it must run %s\n' "$PART" "$N" "$WANT"
+  exit 1
+fi
 [ "$FAIL" -eq 0 ]
