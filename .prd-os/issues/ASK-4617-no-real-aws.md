@@ -11,6 +11,9 @@ allowed_files:
   - q-system/.q-system/tests/test_no_real_aws_in_tests.py
   - q-system/.q-system/tests/test_disk_refusal_names_the_folder.py
   - q-system/.q-system/tests/test_cleanup_merged_refs.py
+  - q-system/.q-system/tests/test_checkout_follow_merge_ask_7062.py
+  - q-system/.q-system/tests/test_claude_integrity_tripwire_provenance.py
+  - gates/rule-gate/test_rule_gate_worktree_baseline.py
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py
