@@ -6,8 +6,11 @@ priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
   - q-system/.q-system/scripts/model_route.py
+  - q-system/.q-system/scripts/alert-to-linear.py
   - q-system/.q-system/tests/test_ticket_route.py
   - q-system/.q-system/tests/test_no_real_aws_in_tests.py
+  - q-system/.q-system/tests/test_disk_refusal_names_the_folder.py
+  - q-system/.q-system/tests/test_cleanup_merged_refs.py
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_no_real_aws_in_tests.py
