@@ -3549,7 +3549,7 @@ def _reddit_audit_module():
 
 
 def reddit_source_findings(projects, user_home=None) -> list:
-    """One finding per repo that reads Reddit from anywhere but Arctic Shift.
+    """One finding per repo that reads Reddit from anywhere but the shared Reddit module.
 
     The audit ran only in this repo's pre-commit hook, so every other repo kept
     its Reddit MCP server and its PullPush fallback for months with the check
@@ -3568,12 +3568,12 @@ def reddit_source_findings(projects, user_home=None) -> list:
         by_repo.setdefault(repo, set()).add(f"{name}: {v['reason']}")
     findings = [{
         "subject": f"reddit-source-{repo}",
-        "title": f"{Path(repo).name} reads Reddit from somewhere other than Arctic Shift",
+        "title": f"{Path(repo).name} reads Reddit outside the shared Reddit module",
         "body": (f"In `{repo}`, on the default branch:\n\n"
                  + "\n".join(f"- `{row}`" for row in sorted(rows))
-                 + "\n\n## Action\nPoint each one at the shared tool, "
-                 "`plugins/kipi-core/reddit_arctic`. It has no second source: when Arctic "
-                 "is down the read fails and says so."),
+                 + "\n\n## Action\nPoint each one at the shared Reddit module, "
+                 "`plugins/kipi-core/reddit_arctic`. If the read fails, the module "
+                 "raises and says so."),
     } for repo, rows in sorted(by_repo.items())]
     findings += [{
         "subject": f"reddit-source-unreadable-{line}",
@@ -3898,7 +3898,7 @@ DETECTORS = [
     },
     {
         "id": "reddit-source",
-        "description": "a fleet repo reads Reddit, or tells an agent to, from anywhere but Arctic Shift (ASK-7149)",
+        "description": "a fleet repo reads Reddit, or tells an agent to, from anywhere but the shared Reddit module (ASK-7149)",
         "detect": detect_reddit_source,
         "action": "file_issue",
         "lesson": "enforce-invariant-rules-in-tools-not-instructions",

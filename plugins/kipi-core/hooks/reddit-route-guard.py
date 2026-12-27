@@ -1,22 +1,20 @@
 #!/usr/bin/env python3
-"""reddit-route-guard: every Reddit read goes through the Arctic Shift transport.
+"""reddit-route-guard: every Reddit read goes through the shared reddit_arctic module.
 
-PreToolUse hook. It refuses the three side doors an agent reaches for when it
-needs Reddit data, and names the one door that works:
+PreToolUse hook. It refuses the side doors an agent reaches for when it needs
+Reddit data, and names the one door that works:
 
-  * the kipi Reddit MCP tools (kipi_reddit_listing, kipi_reddit_thread) and any
-    tool of a separate `reddit` MCP server,
-  * WebFetch on a Reddit host or on pullpush.io,
-  * Firecrawl scrape on a Reddit host, or Firecrawl search scoped to one.
+  * the kipi Reddit MCP tools and any tool of a separate `reddit` MCP server,
+  * WebFetch on a Reddit host, pullpush.io, or the direct Arctic Shift host,
+  * Firecrawl on one of those hosts, or Firecrawl search scoped to Reddit.
 
-WHY (memory notes reddit-arctic-only and feedback_reddit_use_arctic, both
-founder rulings). 2026-10-05: a research subagent used pullpush.io through
-WebFetch and the kipi_reddit_listing MCP tool; the founder: "you should have
-used the arctic tool we have for reddit. The same we always use." 2026-12-12: a
-research agent used the Reddit MCP, it failed, and the report came back with no
-Reddit data; the founder: "the Reddit mCP that needs to be gone because you
-should be using the same Reddit Arctic shift engine". Both notes lived only in
-memory, and memory reached neither agent. A hook reaches every agent.
+WHY (memory notes reddit-arctic-only and feedback_reddit_use_arctic, founder
+rulings of 2026-10-05, 2026-12-12 and 2026-12-27, "make sure that is switcheed
+eveywhere so we can query and scrape reddit"): agents took side doors and came
+back with no Reddit data; the notes lived in memory and reached neither agent. The old archive redirects every address
+to itself, and a second provider caller would bypass the module's cache, bound
+and log. The module's own headless provider call stays allowed, including a
+Reddit permalink inside its options.
 
 Blind spots: Reddit fetches inside code files (reddit-transport-audit.py scans
 those with ast) and a Bash curl (shell text is not parsed here).
@@ -32,16 +30,18 @@ import re
 import sys
 from urllib.parse import urlparse
 
-# Hosts that are Reddit or a Reddit mirror. arctic-shift hosts are the transport
-# itself and are never listed here.
-BLOCKED_HOSTS = ("reddit.com", "redd.it", "redditmedia.com", "pullpush.io")
+# The direct archive is a dead read, and every source call outside the shared
+# module bypasses its cache, bound and log.
+BLOCKED_HOSTS = ("reddit.com", "redd.it", "redditmedia.com", "pullpush.io",
+                 "arctic-shift.photon-reddit.com")
 MCP_REDDIT = re.compile(r"^mcp__(?:plugin_kipi-core_kipi__kipi_reddit_\w+|reddit__\w+)$")
 FIRECRAWL = re.compile(r"^mcp__.*firecrawl", re.I)
 SITE_SCOPE = re.compile(r"\bsite:\s*(?:[\w-]+\.)*(?:reddit\.com|redd\.it)\b", re.I)
 
 HOWTO = (
-    "reddit-route-guard: refused. Every Reddit read goes through the Arctic Shift "
-    "transport, never the Reddit MCP, WebFetch, pullpush or Firecrawl on reddit.com.\n"
+    "reddit-route-guard: refused. Every Reddit read goes through the shared "
+    "reddit_arctic module, never a direct source, Reddit MCP, WebFetch, pullpush "
+    "or Firecrawl side door.\n"
     "Use it from Python (python3 -I, the kipi-core plugin dir on sys.path):\n"
     "  from reddit_arctic import transport as t\n"
     "  t.search(subreddit, term, max_items=N); t.recent(subreddit); t.thread(link_id)\n"

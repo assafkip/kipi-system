@@ -3,11 +3,9 @@
 subprocess with the hook JSON on stdin.
 
 Holds the memory notes reddit-arctic-only and feedback_reddit_use_arctic: every
-Reddit read goes through the Arctic Shift transport. The RED rows are the three
-side doors those notes record an agent taking (the kipi Reddit MCP, WebFetch on
-pullpush.io, Firecrawl on reddit.com). The GREEN rows are what must keep working:
-the arctic-shift host itself, non-Reddit fetches, and a host that only contains
-the word reddit.
+Reddit read goes through the shared module. RED rows cover direct sources and
+side doors. GREEN rows keep the module's own provider call, non-Reddit fetches,
+and a host that only contains the word reddit working.
 
 Run: python3 test_reddit_route_guard.py   (exit 0 = all pass), or under pytest.
 No network, no live state: the hook reads only stdin.
@@ -26,18 +24,21 @@ RED = [
     ("WebFetch", {"url": "https://api.pullpush.io/reddit/search/submission/?q=x", "prompt": "p"}),
     ("WebFetch", {"url": "https://www.reddit.com/r/ClaudeAI/new.json", "prompt": "p"}),
     ("WebFetch", {"url": "https://old.reddit.com/r/x/", "prompt": "p"}),
+    ("WebFetch", {"url": "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=x", "prompt": "p"}),
     ("WebFetch", {"url": "https://redd.it/abc123", "prompt": "p"}),
     ("mcp__claude_ai_Firecrawl__firecrawl_scrape", {"url": "https://www.reddit.com/r/x/comments/1/"}),
+    ("mcp__claude_ai_Firecrawl__firecrawl_scrape", {"url": "https://arctic-shift.photon-reddit.com/api/posts/search"}),
     ("mcp__claude_ai_Firecrawl__firecrawl_search", {"query": "claude code hooks site:reddit.com"}),
     ("mcp__claude_ai_Firecrawl__firecrawl_search", {"query": "hooks", "includeDomains": ["reddit.com"]}),
 ]
 
 GREEN = [
-    ("WebFetch", {"url": "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=x", "prompt": "p"}),
     ("WebFetch", {"url": "https://docs.python.org/3/", "prompt": "p"}),
     ("WebFetch", {"url": "https://notreddit.com.example.org/page", "prompt": "p"}),
     ("mcp__claude_ai_Firecrawl__firecrawl_scrape", {"url": "https://example.com/reddit-tips"}),
     ("mcp__claude_ai_Firecrawl__firecrawl_search", {"query": "what reddit users say about hooks"}),
+    ("mcp__claude_ai_Firecrawl__alexandria_library_read",
+     {"calls": [{"options": {"url": "https://www.reddit.com/r/x/comments/1/t/"}}]}),
     ("Bash", {"command": "python3 -I -c 'from reddit_arctic import transport'"}),
     ("Read", {"file_path": "/tmp/reddit.json"}),
 ]

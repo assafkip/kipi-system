@@ -29,6 +29,7 @@ def audit():
 
 def _write(tmp_path, body, name="collector.py"):
     path = tmp_path / name
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body)
     return path
 
@@ -65,13 +66,20 @@ def test_the_whole_walk_catches_it_too(audit, tmp_path):
     assert audit.walk([tmp_path])
 
 
-# --- POSITIVE CONTROLS: these must NOT be caught --------------------------
+# --- SOURCE LOCATION CONTROLS, then links and labels that stay clean --------
 
-def test_the_sanctioned_transport_is_clean(audit, tmp_path):
+def test_the_direct_arctic_host_outside_the_module_is_caught(audit, tmp_path):
+    body = 'ARCTIC = "https://arctic-shift.photon-reddit.com"\n'
+    assert audit.violations_in(_write(tmp_path, body))
+
+
+@pytest.mark.parametrize("name", ("transport.py", "pages.py", "authors.py"))
+def test_shared_module_files_that_name_the_sources_are_clean(audit, tmp_path, name):
     body = ('ARCTIC = "https://arctic-shift.photon-reddit.com"\n'
-            'def posts(sub):\n'
-            '    return ARCTIC + "/api/posts/search?subreddit=" + sub\n')
-    assert audit.violations_in(_write(tmp_path, body)) == []
+            'SLUGS = ["reddit/subreddit-posts", "reddit/search-posts", '
+            '"reddit/post-comments"]\n')
+    _write(tmp_path, body, name="plugins/kipi-core/reddit_arctic/" + name)
+    assert audit.walk([tmp_path]) == []
 
 
 def test_a_display_link_is_clean(audit, tmp_path):
@@ -400,7 +408,7 @@ def test_this_repo_is_clean_right_now(audit):
     """
     repo = HERE.parent.parent.parent
     found = audit.walk([repo])
-    assert found == [], "non-Arctic Reddit reads in this repo: %s" % found[:5]
+    assert found == [], "Reddit reads outside the shared module: %s" % found[:5]
 
 
 def test_the_fleet_sweep_is_available_but_not_wired_into_this_suite(audit):
@@ -414,7 +422,7 @@ def test_the_fleet_sweep_is_available_but_not_wired_into_this_suite(audit):
     assert audit.walk([HERE]) == []
 
 
-# --- 2026-12-24: every source but Arctic, in every kind of file an agent reads --
+# --- Every source outside the shared module, in every file an agent reads ---
 
 def _put(root, name, body):
     path = root / name
@@ -431,6 +439,10 @@ CAUGHT = [
     ("run.sh", 'curl -s "https://www.reddit.com/r/x"\n'),
     ("a.ts", 'const u = "https://www.reddit.com/r/x/.rss"\n'),
     ("a.js", 'await fetch(`https://old.reddit.com/r/x`)\n'),
+    ("run.sh", 'curl "https://arctic-shift.photon-reddit.com/api/posts/search"\n'),
+    ("a.ts", 'const u = "https://arctic-shift.photon-reddit.com/api/posts/search"\n'),
+    (".mcp.json", '{"mcpServers": {"r": {"url": "https://arctic-shift.photon-reddit.com"}}}\n'),
+    ("agents/lead.md", "Read https://arctic-shift.photon-reddit.com directly.\n"),
     (".mcp.json", '{"mcpServers": {"r": {"args": ["reddit-no-auth-mcp-server"]}}}\n'),
     (".mcp.json", '{"mcpServers": {"reddit": {"command": "something-new"}}}\n'),
     (".codex/config.toml", '[mcp_servers.reddit]\ncommand = "uvx"\n'),
@@ -448,11 +460,26 @@ def test_each_kind_of_file_is_read(audit, tmp_path, name, body):
     assert audit.walk([tmp_path]), "%s was not caught: %s" % (name, body)
 
 
+@pytest.mark.parametrize("slug", (
+    "reddit/subreddit-posts", "reddit/search-posts", "reddit/post-comments"))
+def test_a_provider_slug_is_red_outside_and_clean_inside_the_module(audit, tmp_path, slug):
+    for name, body in (("x.py", 'SLUG = "%s"\n' % slug),
+                       ("run.sh", 'provider read "%s"\n' % slug)):
+        outside = tmp_path / ("outside-" + name)
+        _put(outside, name, body)
+        assert audit.walk([outside]), name
+
+    module = tmp_path / "module"
+    _put(module, "plugins/kipi-core/reddit_arctic/pages.py",
+         'SLUG = "%s"\n' % slug)
+    assert audit.walk([module]) == []
+
+
 CLEAN = [
     ("run.sh", '# was: curl https://api.pullpush.io/reddit\necho ok\n'),
     ("a.ts", '// the old feed was https://www.reddit.com/r/x/.rss\n'),
-    ("run.sh", 'curl "https://arctic-shift.photon-reddit.com/api/posts/search"\n'),
     (".mcp.json", '{"mcpServers": {"linear": {"url": "https://mcp.linear.app"}}}\n'),
+    ("agents/lead.md", "Arctic Shift is named in this historical explanation.\n"),
     ("agents/lead.md", "Never use PullPush. Read Reddit with the shared tool.\n"),
     ("agents/lead.md", "Post URL: https://www.reddit.com/r/x/comments/1/t/\n"),
     ("agents/lead.md", "The Reddit MCP was removed on 2026-07-10.\n"),

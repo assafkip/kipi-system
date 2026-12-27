@@ -1649,10 +1649,10 @@ def kipi_browser_fetch(profile: str, url: str) -> str:
     narrow and measured, not a default. NodeSeek is the proven member: it 403s
     plain curl AND headless Chrome, and loads only in a real headful browser.
 
-    DO NOT USE THIS FOR REDDIT. Reddit is read through the Arctic Shift
-    transport in plugins/kipi-core/reddit_arctic, which is free and needs no
-    browser. Reaching for Chrome here burns a browser launch on work an HTTP
-    GET does in a fraction of the time.
+    DO NOT USE THIS FOR REDDIT. Every Reddit read goes through the shared
+    module in plugins/kipi-core/reddit_arctic, whose provider connection needs
+    no browser. A direct source call bypasses its cache, bound and log. Reaching
+    for Chrome here burns a browser launch on work the module does faster.
 
     Returns a status, never a stack trace:
       ok     html was fetched, with its byte count

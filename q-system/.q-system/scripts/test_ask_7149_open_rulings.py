@@ -5,8 +5,8 @@ Holds the acts named by these memory notes:
   * no-full-suite-on-commit.md: verify refuses a full-suite required check;
   * feedback_repeated_narrow_fixes_mean_full_rca.md: a returning problem stops
     at the third patch and asks for the class RCA first;
-  * arctic-shift-is-the-only-reddit-transport.md: the Reddit side doors are
-    refused and the Arctic Shift transport stays open.
+  * arctic-shift-is-the-only-reddit-transport.md: the shared Reddit module is
+    the only read path and direct side doors are refused.
 
 Run: python3 test_ask_7149_open_rulings.py [--mutants]
 """
@@ -85,12 +85,12 @@ def check_reddit_side_doors_refused(root: Path) -> None:
         ("mcp__plugin_kipi-core_kipi__kipi_reddit_listing", {"subreddit": "ClaudeAI"}),
         ("WebFetch", {"url": "https://www.reddit.com/r/ClaudeAI/new.json"}),
         ("WebFetch", {"url": "https://api.pullpush.io/reddit/search/submission/?q=x"}),
+        ("WebFetch", {"url": "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=x"}),
         ("mcp__claude_ai_Firecrawl__firecrawl_scrape", {"url": "https://old.reddit.com/r/x/"}),
     )
     for tool, inp in refused:
         assert guard.verdict(tool, inp), f"side door stayed open: {tool} {inp}"
     allowed = (
-        ("WebFetch", {"url": "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=x"}),
         ("WebFetch", {"url": "https://docs.python.org/3/"}),
         ("Read", {"file_path": "/tmp/reddit.json"}),
     )

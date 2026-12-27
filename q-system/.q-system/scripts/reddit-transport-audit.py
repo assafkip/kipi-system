@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Arctic Shift is the only way this fleet scrapes Reddit. This is the check.
+"""Every Reddit read goes through the shared Reddit module. This is the check.
 
 Founder-directed 2026-09-04, verbatim: "change any reddit searches on the entire
 kipi corpus into arctic shift. Any collection from reddit that is not using
@@ -16,10 +16,15 @@ code and instructions involving reddit". Until then this read .py files only and
 listed PullPush as an allowed host, so an MCP server entry, a shell curl and a
 page telling an agent to fall back to PullPush all came back clean.
 
+Founder, 2026-12-27: "make sure that is switcheed eveywhere so we can query and
+scrape reddit". The shared module now owns the provider read through the CLI's
+scrape connection. The old direct Arctic Shift host redirects every address to
+itself, so it is a dead read and another forbidden side door.
+
 ## What it looks for
 
-A NON-ARCTIC REDDIT SOURCE in live Python, shell, JS/TS, MCP server config and
-instruction files. Python is parsed with `ast`,
+A REDDIT SOURCE OUTSIDE THE SHARED MODULE in live Python, shell, JS/TS, MCP
+server config and instruction files. Python is parsed with `ast`,
 not grepped, for a reason that cost a test rewrite the same day this was written:
 the retired hosts are NAMED in the scar comments that explain why they are
 retired, and a line-level grep forbids the file from recording its own reason.
@@ -43,6 +48,9 @@ Comments and docstrings are exempt. String literals are not.
   api.apify.com + reddit       any Apify run whose input names a subreddit
   pullpush                     a different archive; the shared tool's fallback
                                until 2026-12-24
+  arctic-shift.photon-reddit  the direct archive host, dead since 2026-12-21
+  reddit/* provider slugs      a second caller would bypass the module's cache,
+                               bound and log
   a Reddit MCP server          `reddit-no-auth-mcp-server` and mcp__reddit__*
 
 ## What it does not see
@@ -74,8 +82,6 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-
-ALLOWED_HOSTS = ("arctic-shift.photon-reddit.com",)
 
 # WHAT DECIDES A DISPLAY LINK IS THE URL, NOT THE NAME. A DISPLAY_NAMES list
 # lived here and went dead when the endpoint test moved to URL shape: still
@@ -134,6 +140,10 @@ FORBIDDEN_SUBSTRINGS = (
     "trudax/reddit-scraper-lite",
     "trudax~reddit-scraper-lite",
     "pullpush",
+    "arctic-shift.photon-reddit",
+    "reddit/subreddit-posts",
+    "reddit/search-posts",
+    "reddit/post-comments",
     "reddit-no-auth-mcp-server",
     "reddit-mcp-buddy",
     "mcp__reddit__",
@@ -196,15 +206,18 @@ RECORD_DIRS = {"investigations", "cases", "case", "evidence", "corpus", "output"
                "outputs", "memory", "canonical", "archive", "decisions", "vendor",
                "lessons", ".review-tmp", "docs"}
 
-# What a non-Arctic Reddit source looks like in text. `(?<![-\w.])` keeps the
-# mirror's own host, arctic-shift.photon-reddit.com, from matching reddit.com.
+# What a Reddit source outside the shared module looks like in text.
+# `(?<![-\w.])` keeps the retired direct host from also matching reddit.com.
 _ENDPOINT = (r"(?<![-\w.])(?:www\.)?reddit\.com/[^\s)\"'`<>|]*"
              r"(?:\.json|\.rss|/search\b|/api/)")
 _HARD = (r"(?:old|oauth|np)\.reddit\.com|(?:trudax|apify)[/~]reddit-scraper(?:-lite)?"
          r"|reddit-no-auth-mcp-server|reddit-mcp-buddy|mcp__reddit\b|mcp__reddit__")
-CODE_ROUTE = re.compile(r"pullpush\.io|%s|%s" % (_HARD, _ENDPOINT), re.I)
+_PROVIDER_ROUTE = r"reddit/(?:subreddit-posts|search-posts|post-comments)"
+CODE_ROUTE = re.compile(
+    r"pullpush\.io|arctic-shift\.photon-reddit|%s|%s|%s"
+    % (_PROVIDER_ROUTE, _HARD, _ENDPOINT), re.I)
 TEXT_ROUTE = re.compile(
-    r"pullpush|%s|%s|\breddit(?:'s)?\s+(?:mcp|rss|json)\b"
+    r"pullpush|arctic-shift\.photon-reddit|%s|%s|\breddit(?:'s)?\s+(?:mcp|rss|json)\b"
     r"|\breddit uses its own mcp\b" % (_HARD, _ENDPOINT), re.I)
 _SHELL_FETCH = re.compile(
     r"(?:\bcurl\b|\bwget\b|\bfetch\s*\(|\baxios\b|\bhttps?\.get\s*\()"
@@ -238,7 +251,14 @@ EXCEPTIONS = {
     "q-system/.q-system/scripts/reddit-transport-audit.py":
         "this file. Its allow and deny lists have to name the hosts.",
     "plugins/kipi-core/reddit_arctic/transport.py":
-        "the sanctioned transport. Its normalizer builds the display link.",
+        "the shared module's transport. It owns the provider read and its "
+        "cache, bound and log; its normalizer also builds the display link.",
+    "plugins/kipi-core/reddit_arctic/pages.py":
+        "a shared-module page reader arriving with its own PR. It uses the "
+        "same bounded, cached and logged provider path.",
+    "plugins/kipi-core/reddit_arctic/authors.py":
+        "a shared-module author reader arriving with its own PR. It uses the "
+        "same bounded, cached and logged provider path.",
     "plugins/kipi-core/hooks/reddit-route-guard.py":
         "the guard that refuses these routes at tool-call time. It has to name "
         "them.",
@@ -517,14 +537,15 @@ def scan_source(source: str, label: str) -> list[dict]:
 
 
 def _mcp_violations(source: str, label: str) -> list[dict]:
-    """An MCP server entry that is a Reddit reader. Reports the server NAME only:
-    these files hold env values, and a finding is printed and filed."""
+    """A Reddit MCP entry or direct source. Never report env values: findings
+    are printed and filed."""
     out = []
     for m in re.finditer(r"reddit-no-auth-mcp-server|reddit-mcp-buddy"
+                         r"|arctic-shift\.photon-reddit|" + _PROVIDER_ROUTE +
                          r"|\"_?reddit[\w-]*\"\s*:\s*\{"
                          r"|^\s*\[mcp_servers\.reddit[\w-]*\]", source, re.I | re.M):
         out.append({"file": label, "line": source.count("\n", 0, m.start()) + 1,
-                    "reason": "Reddit MCP server entry",
+                    "reason": "Reddit source outside the shared module",
                     "text": m.group(0).strip(' \n{:"[]')})
     return out
 
@@ -541,7 +562,7 @@ def _code_violations(source: str, label: str) -> list[dict]:
         hit = CODE_ROUTE.search(bare) or _SHELL_FETCH.search(bare)
         if hit:
             out.append({"file": label, "line": number,
-                        "reason": "non-Arctic Reddit source in code",
+                        "reason": "Reddit source outside the shared module in code",
                         "text": hit.group(0)[:120]})
     return out
 
@@ -583,7 +604,7 @@ def _text_violations(source: str, label: str) -> list[dict]:
                 continue
             out.append({"file": label,
                         "line": start + text.count("\n", 0, hit.start()),
-                        "reason": "instruction names a non-Arctic Reddit source",
+                        "reason": "instruction names a Reddit source outside the shared module",
                         "text": " ".join(clause.split())[:120]})
     seen, unique = set(), []
     for v in out:
@@ -882,9 +903,6 @@ def violations_in_source(source: str, label: str) -> list[dict]:
             continue
         if not _mentions(low):
             continue
-        if any(host in low for host in ALLOWED_HOSTS):
-            continue
-
         # THE HARD DENYLIST RUNS FIRST, BEFORE ANY NAME EXEMPTION. It used to
         # run after, so `old.reddit.com` inside a variable called `fetch_items`
         # was exempt purely because "item" is on the data list, while the same
@@ -1150,13 +1168,12 @@ def main(argv=None) -> int:
             print("  %s\n      %s" % (suffix, reason))
         # SAY WHAT WAS READ. The scope belongs in the sentence, not only in the
         # docstring, so a zero is not read as more than it is.
-        print("\n%d non-Arctic Reddit reference(s). Read: Python, shell, JS/TS, MCP "
-              "server configs and instruction files. Not read: other languages, "
-              ".claude/settings.json, logs and notes." % len(found))
-        if found:
-            print("Arctic Shift is the only sanctioned transport. It lives at "
-                  "plugins/kipi-core/reddit_arctic; import it rather than "
-                  "building a URL.")
+        print("\n%d Reddit source reference(s) outside the shared module. Read: "
+              "Python, shell, JS/TS, MCP server configs and instruction files. "
+              "Not read: other languages, .claude/settings.json, logs and notes."
+              % len(found))
+        print("Every Reddit read goes through plugins/kipi-core/reddit_arctic; "
+              "import its transport rather than calling a source directly.")
     return 1 if found or unreadable else 0
 
 
