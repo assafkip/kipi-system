@@ -66,7 +66,7 @@ def test_bedrock_probe_uses_the_dead_test_account(isolated, tmp_path):
     recorded = log.read_text()
     assert "program=aws " in recorded
     assert "--profile kipi-test-run --region kipi-test-run" in recorded
-    assert "ktlyst" not in recorded
+    assert json.loads(TABLE.read_text())["routes"]["bedrock"]["profile"] not in recorded
 
 
 def test_fleet_build_exports_the_dead_test_account(isolated, tmp_path):
