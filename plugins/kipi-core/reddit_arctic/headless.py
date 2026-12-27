@@ -14,7 +14,8 @@ import shutil
 import subprocess
 import sys
 import uuid
-from voiceloop import claude_accounts, model_gate, prompt_render, usage_ledger
+from voiceloop import claude_accounts, model_gate, usage_ledger
+from voiceloop.prompt_render import bare_cwd, subscription_env
 MODEL = "claude-haiku-4-5"
 TOOL = "mcp__claude_ai_Firecrawl__alexandria_library_read"
 COLUMNS = "jq -c '.data.alexandria[] | {error, data: {after: .data.after, more: .data.more, post: .data.post, comments: .data.comments, posts: (if .data.posts then [.data.posts[] | {id, created_utc, author, subreddit, title, selftext, score, num_comments, url}] else null end)}}' response.json"
@@ -75,7 +76,11 @@ def _check_connector(events):
 def _check_tools(events):
     for use in _uses(events):
         if use.get("name") not in (TOOL, "ToolSearch"): raise ReadFailed("the run used another tool: " + str(use.get("name")))
-def _request(claude_failover, argv, env, cwd, timeout, spawn):
+def _request(claude_failover, argv, cwd, timeout, spawn):
+    env = subscription_env()
+    env.pop("ENABLE_CLAUDEAI_MCP_SERVERS", None)
+    # Measured 2026-12-27: otherwise the first turn races connector startup and ends with "tool not found".
+    env["MCP_CONNECTION_NONBLOCKING"] = "0"
     if not model_gate.check("reddit-read")["admit"]: raise ReadFailed("the model gate refused the Reddit read")
     try:
         proc = claude_failover.run(argv, caller="reddit-read", spawn=_spawn_with_result(spawn), env=env, cwd=cwd,
@@ -150,11 +155,8 @@ def read(calls, *, timeout=150, _spawn=None, _request_id=None):
     argv = [binary, "-p", prompt, "--model", MODEL, "--setting-sources", "", "--tools", "ToolSearch",
             "--allowedTools", TOOL, "ToolSearch", "--permission-mode", "dontAsk", "--system-prompt", SYSTEM,
             "--output-format", "stream-json", "--verbose"]
-    env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ENABLE_CLAUDEAI_MCP_SERVERS")}
-    # This measured 2026-12-27: otherwise the first turn races connector startup and ends with "tool not found".
-    env["MCP_CONNECTION_NONBLOCKING"] = "0"
-    failover, cwd = _failover(), prompt_render.bare_cwd()
-    events, session = _request(failover, argv, env, cwd, timeout, _spawn)
+    failover, cwd = _failover(), bare_cwd()
+    events, session = _request(failover, argv, cwd, timeout, _spawn)
     use = next((u for u in _uses(events) if u.get("name") == TOOL and u.get("input") == fetch), None)
     if use is None: raise ReadFailed("the run did not make the call it was asked for")
     retained, answer = _fetch_entries(_tool_text(events, use, session), len(calls))
@@ -165,6 +167,6 @@ def read(calls, *, timeout=150, _spawn=None, _request_id=None):
     # A simultaneous pull can beat row storage; this retry costs no provider credit (measured 2026-12-27).
     argv[2] = (f"Tool: {TOOL}\n\nCall 1 of 1 reads the rows an earlier run saved. Here requestId belongs "
                "inside options, next to command:\n" + json.dumps(pull))
-    events, session = _request(failover, argv, env, cwd, timeout, _spawn)
+    events, session = _request(failover, argv, cwd, timeout, _spawn)
     try: return _pulled(events, pull, session, len(calls))
     except ValueError as why: raise ReadFailed("the rows of the Reddit read could not be pulled: " + str(why)) from None

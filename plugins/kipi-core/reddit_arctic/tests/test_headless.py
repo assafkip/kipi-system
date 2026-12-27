@@ -108,15 +108,13 @@ def test_model_words_holding_fake_rows_are_ignored():
 def test_argv_and_env_lock_the_tools_and_connector(monkeypatch):
     fetch, _ = request()
     monkeypatch.setenv("ANTHROPIC_API_KEY", "secret"); monkeypatch.setenv("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
-    before = []; run_request = h._request
-    monkeypatch.setattr(h, "_request", lambda *args: before.append(args[2]) or run_request(*args))
     spawn, seen = fake(dialogue(fetch, inline([{"data": {}}, {"data": {}}])))
     h.read(CALLS, _spawn=spawn, _request_id="kipi-test")
     argv, kwargs = seen[0]
     assert argv[argv.index("--tools") + 1] == "ToolSearch"
     assert argv[argv.index("--allowedTools") + 1:argv.index("--allowedTools") + 3] == [h.TOOL, "ToolSearch"]
     env = kwargs["env"]; assert env["MCP_CONNECTION_NONBLOCKING"] == "0"
-    assert "ANTHROPIC_API_KEY" not in env and "ANTHROPIC_API_KEY" not in before[0] and "ENABLE_CLAUDEAI_MCP_SERVERS" not in env
+    assert "ANTHROPIC_API_KEY" not in env and "ENABLE_CLAUDEAI_MCP_SERVERS" not in env
 def test_an_installed_plugin_finds_the_failover_in_the_pinned_checkout(tmp_path, monkeypatch):
     monkeypatch.setattr(h, "__file__", str(tmp_path / "cache/reddit_arctic/headless.py")); monkeypatch.setattr(h.Path, "home", lambda: tmp_path)
     monkeypatch.setattr(sys, "path", list(sys.path)); monkeypatch.setitem(sys.modules, "claude_failover", "the pinned one")
