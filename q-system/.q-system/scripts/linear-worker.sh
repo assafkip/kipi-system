@@ -5861,7 +5861,7 @@ $REFUSE_NOTE"
          "$(printf '%s\n' "$BUILT_SIZE" | cut -f3)"; then
       REFUSED="scope"; [ -n "$LABEL_LOST" ] || REFUSE_LABEL="needs-scope"
     else
-      CUT_FAILED="no PR opened: the change is too big and the cut failed, see the WARN line above"
+      CUT_FAILED=1; CLOSED_HEAD_WHY="no PR opened: the change is too big and the cut failed, see the WARN line above"
     fi
   elif [ -z "$PR_NUM" ]; then
     if [ "${AHEAD:-0}" -gt 0 ] && ! CLOSED_WHY="$(closed_head_why "$BRANCH")"; then
@@ -6163,10 +6163,10 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       printf '%s|%s|%s' "$ISSUE" "$DONE" "the same no-PR fault ($SHAPE_KEY) on $ENV_SHAPE_TICKETS different tickets inside an hour" > "$ENV_HALT_FILE" 2>/dev/null || true
       SHAPE_HALT=1
     else
-      if [ -n "$COMMIT_REFUSED_WHY" ]; then RUN_RESULT="commit-refused"; elif [ -n "$CLOSED_HEAD_WHY" ]; then RUN_RESULT="closed-head"; elif [ -n "$CUT_FAILED" ]; then RUN_RESULT="cut-failed"; else RUN_RESULT="no-diff"; fi
+      if [ -n "$COMMIT_REFUSED_WHY" ]; then RUN_RESULT="commit-refused"; elif [ -n "$CUT_FAILED" ]; then RUN_RESULT="cut-failed"; elif [ -n "$CLOSED_HEAD_WHY" ]; then RUN_RESULT="closed-head"; else RUN_RESULT="no-diff"; fi
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
-      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${CUT_FAILED:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}}}"
+      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}}"
       N3="$(attempts_for "$ISSUE")"
       if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"
