@@ -222,6 +222,7 @@ reset_recorded
 cat > "$WORK/statuses.json" <<EOF
 [
   {"context":"kipi/codex-approved","state":"success","target_url":"$X"},
+  {"context":"kipi/reviewer-approved","state":"pending","target_url":null},
   {"context":"kipi/reviewer-approved","state":"failure","target_url":"$L"},
   {"context":"kipi/reviewer-approved","state":"pending","target_url":"$M"}
 ]
