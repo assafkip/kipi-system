@@ -104,3 +104,5 @@ def test_a_day_the_read_never_reached_is_a_failed_room_not_a_quiet_one(monkeypat
     monkeypatch.setattr(pages, "prefetch", lambda *a, **k: None); monkeypatch.setattr(pages, "posts", lambda *a, **k: ([], "read back to 2026-12-20 only"))
     report = collector.collect(["roomx"], day="2026-12-01")
     assert report["sources"]["r/roomx"]["ok"] is False and "read back to 2026-12-20 only" in report["breaks"][0]["reason"]
+def test_lane_read_ahead_stops_above_twenty_five(fake):
+    reads = fake(lambda calls, _: [ok(c["options"]["subreddit"], []) for c in calls]); t.recent("OSINT", max_items=100); assert reads.calls and all([c["options"]["subreddit"] for c in calls] == ["OSINT"] for calls in reads.calls); start = len(reads.calls); t.recent("ClaudeCode", max_items=25); assert len(reads.calls[start]) > 1

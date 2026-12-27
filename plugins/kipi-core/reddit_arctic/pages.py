@@ -193,7 +193,7 @@ def posts(subreddit, *, limit=25, since=None, before=None, _read=None, now=None)
         fresh = _fresh(state, now) and "failed" not in state
         try:
             if not fresh or _needs(state, limit, since, before, now):
-                _prefetch(_lane(room) if not fresh and limit >= 10 else [room], limit, since, before, read, now)
+                _prefetch(_lane(room) if not fresh and 10 <= limit <= 25 else [room], limit, since, before, read, now)
         except headless.ReadFailed:
             state = _load(room)
             if not _fresh(state, now) or "failed" in state or not state.get("pages"): raise
