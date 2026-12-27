@@ -3074,12 +3074,13 @@ recut_diverged_tree() {
 # Saved next-part work already contains $landed and wins; otherwise join the old branch without its tree.
 start_next_part() {
   local tree="$1" branch="$2" issue="$3" landed dirty rc old="" base target="" out head_landed=0
-  local snap keep now op complete=1
+  local snap keep now op part_head complete=1
   PART_WHY="git status could not read $tree (see $LOG)"; dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>>"$LOG")" || return 1
   PART_WHY="gh could not read the newest merged PR of $branch (see $LOG)"
   landed="$(gh pr list $KIPI_GH_REPO_ARGS --head "$branch" --state merged --base "$DEFAULT_BRANCH" \
-    --limit 1 --json mergeCommit -q '.[0].mergeCommit.oid // empty' 2>>"$LOG")" || return 1
+    --limit 1 --json mergeCommit,headRefOid -q '.[0]|select(.mergeCommit)|.mergeCommit.oid+" "+.headRefOid' 2>>"$LOG")" || return 1
   [ -n "$landed" ] || return 0
+  part_head="${landed#* }"; landed="${landed%% *}"
   if [ -n "$dirty" ]; then
     keep="refs/kipi/next-part/$issue/$(date -u +%Y%m%dT%H%M%SZ)"
     PART_WHY="could not stage uncommitted work in $tree (see $LOG)"; stage_runner_edits "$tree" || return 1
@@ -3132,6 +3133,12 @@ start_next_part() {
     if [ -n "$old" ]; then
       PART_WHY="git rev-list could not compare origin/$branch with $base (see $LOG)"; out="$(git -C "$tree" rev-list --max-count=1 "$old" ^"$base" 2>>"$LOG")" || return 1
       if [ -n "$out" ]; then
+        # Pushed after the merge: the join leaves its content out, so it is kept and named (PR #1773).
+        if [ "$old" != "$part_head" ]; then
+          keep="refs/kipi/next-part/$issue/$(date -u +%Y%m%dT%H%M%SZ)-remote"
+          PART_WHY="git update-ref could not keep origin/$branch on $keep (see $LOG)"; git -C "$tree" update-ref -- "$keep" "$old" >>"$LOG" 2>&1 || return 1
+          say "WARN: $issue: origin/$branch moved after its PR merged; that work is not in the next part, it is kept on $keep"
+        fi
         PART_WHY="could not join origin/$branch with $base using commit-tree (see $LOG)"; target="$(git -C "$tree" commit-tree "$base^{tree}" -p "$base" -p "$old" -m "Start the next part from $DEFAULT_BRANCH ($issue)" 2>>"$LOG")" || return 1
       fi
     fi

@@ -156,7 +156,7 @@ printf '%s\n' "{\"salvage_dir\":\"$WORK/no-volume\",\"salvage_fallback_dir\":\"$
 eval "$(sed -n '/^g() /,/^}/p; /^build() /,/^}/p' "$HELPER")"
 D="$(build case)"; repo="$D/repo"; tree="$D/tree"; branch=sana/ask-9001
 part1="$(g -C "$repo" rev-parse origin/sana/ask-9001)"
-export STUB_MERGE_OID="$(g -C "$repo" rev-parse origin/main)"
+export STUB_MERGE_OID="$(g -C "$repo" rev-parse origin/main) $part1"
 LOG="$WORK/part.log"; SCRIPT_DIR="$SCRIPTS"; DEFAULT_BRANCH=main; RUNNER_SENTINEL_EXCLUDES=(":(exclude).sana-needs-scope*")
 say() { :; }
 for fn in stage_runner_edits start_next_part; do
@@ -201,7 +201,7 @@ before="$(g -C "$tree" rev-parse HEAD)"; start_next_part "$tree" "$branch" ASK-9
 reset_case; make_dirty; export STUB_MERGE_OID=""
 start_next_part "$tree" "$branch" ASK-9001
 [ -f "$tree/uncommitted.txt" ]; grep -q 'tracked edit' "$tree/app.py"
-export STUB_MERGE_OID="$(g -C "$repo" rev-parse origin/main)"
+export STUB_MERGE_OID="$(g -C "$repo" rev-parse origin/main) $part1"
 # Dirty landed part; already complete with a joined old branch; complete without one.
 reset_case; check_dirty ASK-9303
 reset_case; start_next_part "$tree" "$branch" ASK-9001; check_dirty ASK-9304 same
@@ -236,6 +236,14 @@ for point in write-tree update-ref; do
   [ "$rc" = 1 ]; [ -n "$PART_WHY" ]; [ "$(g -C "$tree" rev-parse HEAD)" = "$before" ]
   [ -f "$tree/uncommitted.txt" ]; g -C "$tree" reset --hard -q HEAD; g -C "$tree" clean -fdq
 done
+# Pushed after the merge, not on top of it: outside the join, so kept on a ref and named.
+say() { printf '%s\n' "$*" >> "$WORK/said.txt"; }
+reset_case; start_next_part "$tree" "$branch" ASK-9401; [ ! -e "$WORK/said.txt" ]
+reset_case; printf 'late\n' > "$tree/late.txt"; g -C "$tree" add late.txt; g -C "$tree" commit -qm late
+g -C "$tree" push -q origin "$branch"; g -C "$tree" checkout -q -B "$branch" "$part1"
+start_next_part "$tree" "$branch" ASK-9402
+[ ! -e "$tree/late.txt" ]; ref="$(g -C "$tree" for-each-ref --format='%(refname)' refs/kipi/next-part/ASK-9402)"
+[ "$(g -C "$tree" show "$ref:late.txt")" = late ]; grep -q "$ref" "$WORK/said.txt"
 # Saved next-part work on the remote still wins after main advances.
 reset_case; g -C "$repo" worktree remove -f "$tree"; g -C "$repo" worktree add -q -B "$branch" "$tree" origin/main
 build_part; saved="$(g -C "$tree" rev-parse HEAD)"
