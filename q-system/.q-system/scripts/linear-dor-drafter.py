@@ -237,7 +237,7 @@ REDRAFT_CAP = 3
 #     the rationale must live on the issue, so must the number behind it.
 # Single writer: this job is the only thing that writes this marker, and it
 # writes it only inside apply_write(), which is the one path to a description write.
-REDRAFT_MARKER_RE = re.compile(r"<!--\s*kipi-dor:\s*redrafts=(\d+)(\s+terminal)?\s*-->")
+REDRAFT_MARKER_RE = re.compile(r"<!--\s*kipi-dor:\s*redrafts=(\d+)(\s+terminal)?(?:\s+unwritten=(\d+): ([^>]+?))?\s*-->")
 
 # What goes on the issue when the cap is spent. Deliberately NOT a new escalation
 # tier -- the PRD rejects manufactured tiers (codex finding 5). It is an honest
@@ -246,7 +246,7 @@ REDRAFT_MARKER_RE = re.compile(r"<!--\s*kipi-dor:\s*redrafts=(\d+)(\s+terminal)?
 TERMINAL_NOTE = f"""> **Redraft cap reached ({REDRAFT_CAP} of {REDRAFT_CAP}). This is an honest terminal, not a queue.**
 >
 > `linear-dor-drafter.py` tried to rewrite this Definition of Ready {REDRAFT_CAP} times and got
-> no version that the autonomous worker could run. There is no further machine
+> no version that passed both its own check and the autonomous worker. There is no further machine
 > move here: a {REDRAFT_CAP + 1}th rewrite would produce a spec of the same quality and
 > spend another night's slot. The `needs-scope` label stays ON deliberately, so the
 > picker keeps this out of the loop instead of cycling it.
@@ -281,6 +281,10 @@ SIZE_RULE = """The whole change fits in one PR under 300 changed lines, tests co
   for word, and number new parts on after it. A part is named there, never under "Not doing". If the issue is a fault, cover the
   same fault everywhere it occurs, not only the place named."""
 
+MAY_NARROW = "Without parts, narrowing the outcome is correct and expected; do not preserve ambition you cannot bound."
+NEEDS_PARTS = """This ticket is too big for one PR, so ONE change is not enough here: the Parts bullet is required, with
+at least two part lines, landed ones counted, one or more still `- [ ]`. An answer without it is refused, a narrower one too."""
+
 PROMPT = """You are writing a Definition of Ready for one Linear issue in a software fleet.
 
 Repo/project: {project}
@@ -290,6 +294,8 @@ Existing description:
 ---
 {description}
 ---
+
+{route}
 
 Write ONLY the body of a "Definition of Ready" section. No preamble, no heading, no
 code fences. Use exactly these five bullets, in this order:
@@ -331,7 +337,7 @@ Rewrite the DoR so THAT refusal no longer applies. The usual cause is scope: the
 spec asked for an unbounded amount of work, or asked for a judgment call the agent
 cannot make from a non-interactive session. Cut it down to ONE bounded change that
 a single agent session can finish and prove, or into parts that each are one such change.
-Without parts, narrowing the outcome is correct and expected; do not preserve ambition you cannot bound.
+{route}
 
 Write ONLY the body of the section. No preamble, no heading, no code fences. Use
 exactly these five bullets, in this order:
@@ -877,6 +883,7 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
             project=(issue.get("project") or {}).get("name") or "unassigned",
             title=issue.get("title") or "",
             description=(issue.get("description") or "(empty)")[:4000],
+            route=parts_route(issue.get("description") or ""),
         )
     try:
         res = lean_call.run(
@@ -1019,6 +1026,12 @@ def files_line_problem(body: str) -> str:
     return f"draft Files line unreadable by the parallel gate: {note}"
 
 
+def parts_route(old, refusal="", otherwise=""):
+    """The one place that decides if parts are required: the prompt sends it, parts_problem asks it."""
+    parts = _exec_gate().ticket_parts
+    return NEEDS_PARTS if parts(old) or parts(refusal) or "too big for one PR" in (refusal or "") else otherwise
+
+
 def parts_problem(old, body, refusal=""):
     """'' when the draft may be written. A big ticket without open part lines would go Done
     after its first part, or be refused as too big again (ASK-4617)."""
@@ -1027,12 +1040,12 @@ def parts_problem(old, body, refusal=""):
         return problem
     rows = gate.ticket_parts(gate.carry_parts(old, body))
     if any(not landed for landed, _label in rows):
+        if len(rows) < 2 and parts_route(old, refusal):
+            return "draft names one part, and the ticket is too big for one PR"
         return ""
     if re.search(r"^[ \t]*[-*+][ \t]+\*\*Parts", body or "", re.M):
         return "draft Parts bullet has no '- [ ] Part 1: ...' line"
-    big = (bool(gate.ticket_parts(old)) or bool(gate.ticket_parts(refusal))
-           or "too big for one PR" in (refusal or ""))
-    if big:
+    if parts_route(old, refusal):
         return "draft has no Parts bullet, and the ticket is too big for one PR"
     return ""
 
@@ -1179,7 +1192,7 @@ def existing_dor(desc: str) -> str:
 
 
 def rebuild_description(desc: str, body: str, count: int,
-                        terminal: bool = False, cause="") -> str:
+                        terminal: bool = False, cause="", unwritten="") -> str:
     """Founder text + counter marker + a fresh DoR section + whatever followed it.
 
     Only the DoR section itself is replaced. Text above it AND text below it are
@@ -1193,12 +1206,18 @@ def rebuild_description(desc: str, body: str, count: int,
     """
     before, heading, _old, after = split_dor_section(desc)
     prefix = strip_owned_marker(before)
-    marker = f"<!-- kipi-dor: redrafts={count}{' terminal' if terminal else ''} -->"
+    last = REDRAFT_MARKER_RE.search((before.rstrip().splitlines() or [""])[-1])
+    refused = int(last and last.group(3) or 0) + bool(unwritten)
+    reason = unwritten or (last and last.group(4))
+    note = f" unwritten={refused}: {reason}" if refused else ""
+    marker = f"<!-- kipi-dor: redrafts={count}{' terminal' if terminal else note} -->"
     # The founder's own heading wording is theirs, not this job's. Reuse it when
     # there is one; DOR_HEADING is only the fallback for an appended section.
     out = f"{prefix}\n\n{marker}\n{heading or DOR_HEADING}\n\n{body.strip()}\n"
     if terminal:
         cause = " ".join((cause or "").split())[:600]
+        if refused:
+            cause += f"\n> **Never written:** {refused} of the {REDRAFT_CAP} drafts, refused by the drafter, last: {reason}"
         out += (f"\n{TERMINAL_NOTE}\n>\n"
                 f"> **Cause:** {cause}\n"
                 "> **Next step:** agent sana (owner:sana) cuts this ticket in a session: write "
@@ -1360,7 +1379,7 @@ def apply_write(ls, issue: dict, mode: str, body: str,
                        "removedLabelIds": needs_scope_label_ids(fresh)}
         else:
             payload = {"description": rebuild_description(
-                fresh_desc, dor_section(fresh_desc) or NO_SECTION_NOTE, attempt)}
+                fresh_desc, dor_section(fresh_desc) or NO_SECTION_NOTE, attempt, unwritten=body)}
     elif mode == "terminal":
         # The needs-scope label is deliberately NOT removed: the issue really is
         # unscoped, and dropping it would feed the issue back to a picker that has
@@ -1667,7 +1686,7 @@ def main() -> int:
                 project=(issue.get("project") or {}).get("name") or "unassigned",
                 title=issue.get("title") or "",
                 old_dor=existing_dor(desc),
-                reason=refusal,
+                reason=refusal, route=parts_route(desc, refusal, MAY_NARROW),
             ))
         else:
             body, reason = draft_one(issue, args.timeout)
@@ -1686,7 +1705,7 @@ def main() -> int:
             print(f"  {issue['identifier']}: {problem}, not written", file=sys.stderr)
             if mode == "redraft":  # counted, or one ticket costs a model call every night with no end
                 try:
-                    apply_write(ls, issue, "uncut", "", attempt)
+                    apply_write(ls, issue, "uncut", problem, attempt)
                 except Exception as exc:  # noqa: BLE001
                     print(f"  {issue['identifier']}: update failed: {str(exc)[:120]}", file=sys.stderr)
                     failed.append(f"{issue['identifier']}: Linear update failed: {str(exc)[:120]}")

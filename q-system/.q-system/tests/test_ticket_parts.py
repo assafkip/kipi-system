@@ -145,8 +145,7 @@ def test_redraft_carries_landed_parts():
     body = ("- **Parts:**\n  - [ ] Part 1: one\n"
             "  - [ ] Part 2: two\n  - [ ] Part 3: three\n  - [x] Part 9: stale")
     issue = _issue(desc=f"{dor.DOR_HEADING}\n{old}", labels=("needs-scope",))
-    fake = FakeLinear(issue)
-    assert dor.apply_write(fake, issue, "redraft", body, 1) is None
+    assert dor.apply_write(FakeLinear(issue), issue, "redraft", body, 1) is None
     written = issue["description"]
     assert written.count(landed) == 1
     assert written.index(landed) < written.index("  - [ ] Part 2: two")
@@ -163,6 +162,7 @@ def test_redraft_carries_landed_parts():
 
 
 NO_PARTS = "draft has no Parts bullet, and the ticket is too big for one PR"
+ONE_PART = "draft names one part, and the ticket is too big for one PR"
 EMPTY_PARTS = "draft Parts bullet has no '- [ ] Part 1: ...' line"
 
 
@@ -173,6 +173,7 @@ EMPTY_PARTS = "draft Parts bullet has no '- [ ] Part 1: ...' line"
     ("", "- **Outcome:** x", "- [ ] Part 1: one", NO_PARTS),
     ("", "- **Outcome:** x", "too big for one PR", NO_PARTS),
     ("", "- **Outcome:** x", "", ""),
+    ("", "- [ ] Part 1: one", "too big for one PR", ONE_PART),
     ("- [x] Part 1: one", "- **Parts:**\n- [ ] Part 1: one", "", EMPTY_PARTS),
     ("- [x] Part 1: one", "- [ ] Part 1: said anew\n- [ ] Part 2: two", "",
      "draft gives the number of landed Part 1 to another text"),
@@ -182,11 +183,12 @@ EMPTY_PARTS = "draft Parts bullet has no '- [ ] Part 1: ...' line"
 ])
 def test_parts_problem(old, body, refusal, want):
     assert dor.parts_problem(old, body, refusal) == want
+    if "Part" not in body:  # the prompt offers the narrow answer only where the guard takes it
+        assert dor.parts_route(old, refusal, "narrow") == (dor.NEEDS_PARTS if want else "narrow")
 
 
 def test_uncut_redrafts_reach_terminal(tmp_path, monkeypatch):
-    refusal = ("Refused as unexecutable by the autonomous worker: "
-               "the built change is too big for one PR.")
+    refusal = "Refused as unexecutable by the autonomous worker: the built change is too big for one PR."
     section = "- **Outcome:** keep this old scope"
     issue = _issue(desc=f"Intro\n\n{dor.DOR_HEADING}\n{section}\n",
                    labels=("needs-scope", "owner:sana"))
@@ -195,16 +197,17 @@ def test_uncut_redrafts_reach_terminal(tmp_path, monkeypatch):
     fake = FakeLinear(issue)
     calls = []
 
-    def draft(*args):
-        calls.append(args)
-        return "- **Outcome:** replacement without parts", ""
+    def model(argv, **kwargs):
+        calls.append(argv[2])
+        return subprocess.CompletedProcess(argv, 0, "- **Outcome:** replacement without parts\n"
+                                           "- **Files:** `src/a.py`\n**Energy:** Quick Win", "")
 
     monkeypatch.setattr(dor, "STATE", tmp_path / "state.json")
     monkeypatch.setattr(dor, "_linear", lambda: fake)
-    monkeypatch.setattr(dor, "draft_one", draft)
-    monkeypatch.setattr(dor, "report_failures", lambda *a, **k: "none")
-    monkeypatch.setattr(dor, "notify", lambda *a, **k: None)
-    monkeypatch.setattr(dor, "heartbeat", lambda *a, **k: None)
+    monkeypatch.setattr(dor, "claude_binary", lambda: "claude")
+    monkeypatch.setattr(dor.lean_call, "run", model)
+    for name in ("report_failures", "notify", "heartbeat"):
+        monkeypatch.setattr(dor, name, lambda *a, **k: "none")
     monkeypatch.setattr(sys, "argv", ["linear-dor-drafter.py", "--apply", "--issue", "ASK-9001"])
     for n in (1, 2, 3):
         assert dor.main() == 0
@@ -219,6 +222,12 @@ def test_uncut_redrafts_reach_terminal(tmp_path, monkeypatch):
     assert dor.TERMINAL_NOTE in written and section in written
     assert f"> **Cause:** {refusal}" in written
     assert "agent sana (owner:sana)" in written
+    assert all(dor.NEEDS_PARTS in sent and dor.MAY_NARROW not in sent for sent in calls)
+    assert f"> **Never written:** 3 of the 3 drafts, refused by the drafter, last: {NO_PARTS}" in written
+    mixed = f"<!-- kipi-dor: redrafts=2 unwritten=1: {NO_PARTS} -->\n{dor.DOR_HEADING}\n- x\n"
+    mixed = dor.rebuild_description(mixed, "y", 3)  # a later draft that was written keeps the count
+    assert "1 of the 3 drafts" in dor.rebuild_description(mixed, "y", 3, terminal=True)
+    assert "Never written" not in dor.rebuild_description("", "y", 3, terminal=True)
     assert dor.main() == 0
     assert len(calls) == 3 and len(fake.writes) == 4
     folded = dor.rebuild_description("", "x", 3, terminal=True, cause="one\n" + "x" * 700)
@@ -226,26 +235,31 @@ def test_uncut_redrafts_reach_terminal(tmp_path, monkeypatch):
     assert len(cause.removeprefix("> **Cause:** ")) == 600 and "one " in cause
     fake.issue = _issue(desc="Intro\n- [ ] Part 1: old")
     fake.issue["project"] = {"name": "project"}
-    fake.writes.clear()
     assert dor.main() == 0
-    assert not fake.writes and len(calls) == 4
+    assert len(fake.writes) == 4 and len(calls) == 4 and dor.NEEDS_PARTS in calls[-1]
 
 
-def test_plan_only_merge_lands_no_part():
-    last = gate.land_part(gate.land_part(PARTS)[0])[0]
-    for desc in (PARTS, last):
-        for files in ([], ["docs/plan.md"], None):
+def test_plan_only_merge_lands_no_part(monkeypatch, capsys):
+    url = "https://github.com/o/r/pull/9"
+    for desc in (PARTS, gate.land_part(gate.land_part(PARTS)[0])[0]):
+        for files in ([], ["docs/plan.md"]):
             issue = _issue(desc=desc, state="completed")
-            url = "https://github.com/o/r/pull/9"
             issue["attachments"]["nodes"].append(_merged(url, "sana/ask-9001", 1))
             decision = reopen.decide(issue, {}, pr_files={url: files})
             assert decision["reopen"] and not decision["tick"]
             assert "changed no code file" in decision["why"]
         issue = _issue(desc=desc, state="completed")
-        url = "https://github.com/o/r/pull/10"
         issue["attachments"]["nodes"].append(_merged(url, "sana/ask-9001", 2))
         decision = reopen.decide(issue, {}, pr_files={url: ["src/code.py"]})
         assert decision["tick"] and decision["reopen"] == (desc == PARTS)
+        unread = reopen.decide(issue, {}, pr_files={url: None})
+        assert not unread["reopen"] and not unread.get("tick") and "could not be read" in unread["why"]
+    monkeypatch.setattr(reopen, "_load_sync", lambda: argparse.Namespace(
+        graphql=FakeLinear(issue).graphql, linear_api_key=str))
+    monkeypatch.setattr(reopen, "candidates", lambda *a: ["ASK-9001"])
+    monkeypatch.setattr(reopen, "read_pr_files", lambda *a: open("/nonexistent"))
+    reopen.main(["--json", "--log", "/nonexistent"])
+    assert "could not be read" in json.loads(capsys.readouterr().out)["stays_done"][0]["why"]
 
 
 def test_part_note_names_scope_file_without_step_number():
