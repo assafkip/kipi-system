@@ -7,6 +7,8 @@ parent_prd: linear:ASK-4617
 allowed_files:
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/scripts/test/test-linear-worker-refusal.sh
+  - q-system/.q-system/scripts/no-pr-reason-lib.sh
+  - q-system/.q-system/scripts/test/test-no-pr-reason.sh
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-linear-worker-refusal.sh
