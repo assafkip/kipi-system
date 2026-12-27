@@ -213,7 +213,7 @@ cat > "$WORK/statuses.json" <<EOF
 EOF
 run_reviewer "$WORK/repost-a.out" --post
 _post="$(recorded_success)"
-printf '%s\n' "$_post" | grep -q "target_url=$L" || fail "a pending approval's link was not repeated: $(status_posts)"
+grep -q "target_url=$L" <<<"$_post" || fail "a pending approval's link was not repeated: $(status_posts)"
 if status_posts | grep -q "$X"; then fail "another context supplied the repost link"; fi
 rm -f "$WORK/statuses.json"
 ok "recorded repost repeats the newest usable link from its own context"
