@@ -190,8 +190,8 @@ SH
 cat > "$STUB/gh" <<'SH'
 #!/usr/bin/env bash
 # No PRs exist in this world: `pr create` is a no-op, `pr list` answers nothing.
-# Run 14 sets LANDED_OID: the merge commit of the part that landed.
-case "$*" in *"--state merged"*) [ -z "${LANDED_OID:-}" ] || echo "$LANDED_OID" ;; esac
+# Run 14 sets LANDED_OID: "<merge commit> <PR head>" of the part that landed, as the real query answers.
+case "$*" in *"--state merged"*mergeCommit*) [ -z "${LANDED_OID:-}" ] || echo "$LANDED_OID" ;; esac
 # Runs 9 to 13 set CLOSED_HEAD: one closed PR sits at that head of the ticket's branch.
 if [ -n "${CLOSED_HEAD:-}" ]; then
   case "$*" in
@@ -621,10 +621,11 @@ git -C "$SKEL14" worktree add --quiet -b sana/ask-832 "$WORK/state14/worktrees/a
 git -C "$SKEL14" commit --quiet --amend -m "Part 1, squashed"; git -C "$SKEL14" push --quiet origin HEAD:main
 mkdir "$WORK/salvage"
 printf '{"salvage_dir":"%s/none","salvage_fallback_dir":"%s/salvage","refuse_worktree_below_gb":0}' "$WORK" "$WORK" > "$WORK/reaper.json"
-KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json" LANDED_OID="$(git -C "$SKEL14" rev-parse HEAD)" \
+KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json" LANDED_OID="$(git -C "$SKEL14" rev-parse HEAD) $(git -C "$SKEL14" rev-parse sana/ask-832)" \
   run_worker "$SKEL14" "$WORK/state14" "$WORK/run14.out"
 if grep -q "This run's only work: Part 2: two" "$WORK/prompt-832.txt" \
   && ! grep -q "ASK-832: .* pushed but no PR; opening it" "$WORK/run14.out" \
+  && ! grep -q "moved after its PR merged" "$WORK/run14.out" \
   && grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-832' | grep 'sid-backlog' \
     | grep -q '\[x\] Part 2' \
   && ! grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-832' | grep -q 'sid-done' \
@@ -639,8 +640,8 @@ mkdir "$WORK/stub15"
 cat > "$WORK/stub15/gh" <<'SH'
 #!/usr/bin/env bash
 case "$*" in
-  *"--state merged"*mergeCommit*) [ "${LANDED_FAIL:-}" != 1 ] || exit 1 ;;
-  *"--state merged"*) [ -z "${LANDED_OID:-}" ] || echo "$LANDED_OID" ;;
+  *"--state merged"*mergeCommit*) exit 1 ;;
+  *"--state merged"*) echo '[{"number":1,"createdAt":"2026-01-01T00:00:00Z","mergedAt":"2026-01-01T01:00:00Z"}]' ;;
 esac
 SH
 chmod +x "$WORK/stub15/gh"
@@ -653,7 +654,6 @@ rm -f "$WORK/prompt-832.txt"
 PATH="$WORK/stub15:$STUB:$PATH" KIPI_SKEL="$SKEL15" KIPI_TARGET_REPO="$SKEL15" KIPI_STATE_DIR="$WORK/state15" \
   KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" \
   KIPI_PR_REVIEWER="/usr/bin/true" KIPI_CODEX_RUNNER="/usr/bin/true" KIPI_NOTIFY="/usr/bin/true" \
-  LANDED_FAIL=1 LANDED_OID="$(git -C "$SKEL15" rev-parse HEAD)" \
   bash "$REPO_SCRIPTS/converge.sh" --issue ASK-832 --max-rounds 1 > "$WORK/run15.out" 2>&1
 RC15=$?
 if [ "$RC15" = 9 ] && [ "$(att_count "$WORK/state15" ASK-832)" = 0 ] \

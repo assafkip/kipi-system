@@ -3239,7 +3239,7 @@ already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
     return 1
   fi
   ahead="$(git -C "$tree" rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)"
-  # ASK-4617: a -s ours join is ahead by commits and has no diff.
+  # ASK-4617: a -s ours join is ahead by commits, no diff. linear-sync.py cmd_done keeps open parts out of Done.
   if [ -n "${PART_NOTE:-}" ] && git -C "$tree" diff --quiet "origin/$DEFAULT_BRANCH...HEAD" 2>/dev/null; then
     ahead=0
   fi
