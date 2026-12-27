@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-drafter-parts
 title: A redraft keeps landed parts, and both PRD templates say the small-change rule
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
@@ -49,3 +49,20 @@ Live check: python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py q
 
 <!-- Check each box when it ships. -->
 - [ ] A redraft keeps landed parts, and both PRD templates say the small-change rule
+
+## Amendments
+
+### 2026-12-27T03:50:32Z
+Reason: Ruling of the lead after the second seat on 4f218df3: unreadable PR files stay unknown (no action), and prompt and guard hold one parts rule.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/exec_ticket_gate.py', 'q-system/.q-system/scripts/linear-dor-drafter.py', 'q-system/.q-system/scripts/linear-not-done-reopen.py', 'q-system/.q-system/tests/test_ticket_parts.py', 'q-system/marketing/templates/prd.md', 'q-system/.q-system/tests/test_small_change_rule.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py q-system/.q-system/tests/test_linear_not_done_reopen.py q-system/.q-system/tests/test_small_change_rule.py', 'python3 q-system/.q-system/scripts/test/test-linear-dor-failure-reporting.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py q-system/.q-system/tests/test_small_change_rule.py
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/exec_ticket_gate.py', 'q-system/.q-system/scripts/linear-dor-drafter.py', 'q-system/.q-system/scripts/linear-not-done-reopen.py', 'q-system/.q-system/tests/test_ticket_parts.py', 'q-system/marketing/templates/prd.md', 'q-system/.q-system/tests/test_small_change_rule.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py q-system/.q-system/tests/test_linear_not_done_reopen.py q-system/.q-system/tests/test_small_change_rule.py', 'python3 q-system/.q-system/scripts/test/test-linear-dor-failure-reporting.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py q-system/.q-system/tests/test_small_change_rule.py
