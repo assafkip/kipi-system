@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-refusal-test-time
 title: The worker refusal test runs as three files beside each other
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
