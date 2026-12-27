@@ -278,7 +278,7 @@ SIZE_RULE = """The whole change fits in one PR under 300 changed lines, tests co
   Files, and add the one bullet allowed beyond the five, after "Not doing": `- **Parts:**`, with one line per part in
   build order, at least two, each working alone with its tests, exactly like this:
   `- [ ] Part 1: <outcome; its files; its check>`. A line already [x] has merged: keep it word
-  for word. A part is named there, never under "Not doing". If the issue is a fault, cover the
+  for word, and number new parts on after it. A part is named there, never under "Not doing". If the issue is a fault, cover the
   same fault everywhere it occurs, not only the place named."""
 
 PROMPT = """You are writing a Definition of Ready for one Linear issue in a software fleet.
@@ -1023,6 +1023,8 @@ def parts_problem(old, body, refusal=""):
     """'' when the draft may be written. A big ticket without open part lines would go Done
     after its first part, or be refused as too big again (ASK-4617)."""
     gate = _exec_gate()
+    if problem := gate.part_numbers_problem(old, body):
+        return problem
     rows = gate.ticket_parts(gate.carry_parts(old, body))
     if any(not landed for landed, _label in rows):
         return ""

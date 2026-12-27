@@ -798,23 +798,41 @@ def land_part(desc):
     return desc, "", 0
 
 
+def part_numbers_problem(old, body):
+    """Refuse instead of dropping: a landed number under another text is either
+    the landed part reworded or new work numbered from 1 again. Kept, the first
+    is built twice; dropped, the second is never built (PR #1788)."""
+    landed = {int(m.group("num")): m.group("text").strip()
+              for m in _PART_LINE.finditer(old or "") if m.group("box").lower() == "x"}
+    opened = set()
+    for match in _PART_LINE.finditer(body or ""):
+        number = int(match.group("num"))
+        if match.group("box").lower() == "x":
+            if number not in landed:
+                return f"draft ticks Part {number}, which has not merged"
+            continue
+        if number in opened:
+            return f"draft has two open parts with the number {number}"
+        opened.add(number)
+        if number in landed and match.group("text").strip() != landed[number]:
+            return f"draft gives the number of landed Part {number} to another text"
+    return ""
+
+
 def carry_parts(old, body):
     """`body` with the landed part lines of `old`. The prompt asks a redraft to keep them, but an
     answer that drops or reopens one would have a merged part built twice (ASK-4617)."""
-    landed = [(m.group(0), f"Part {m.group('num')}: {m.group('text').strip()}")
-              for m in _PART_LINE.finditer(old or "") if m.group("box").lower() == "x"]
+    landed = [m for m in _PART_LINE.finditer(old or "") if m.group("box").lower() == "x"]
     if not landed:
         return body
-    labels = {label for _line, label in landed}
+    numbers = {int(m.group("num")) for m in landed}
     lines = []
     for line in (body or "").splitlines():
         match = _PART_LINE.match(line)
-        if match:
-            label = f"Part {match.group('num')}: {match.group('text').strip()}"
-            if match.group("box").lower() == "x" or label in labels:
-                continue
+        if match and (match.group("box").lower() == "x" or int(match.group("num")) in numbers):
+            continue
         lines.append(line)
-    rows = [line for line, _label in landed]
+    rows = [m.group(0) for m in landed]
     at = next((i for i, line in enumerate(lines)
                if (m := _PART_LINE.match(line)) and m.group("box") == " "), None)
     if at is not None:

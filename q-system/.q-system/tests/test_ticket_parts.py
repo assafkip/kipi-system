@@ -151,6 +151,10 @@ def test_redraft_carries_landed_parts():
     assert written.count(landed) == 1
     assert written.index(landed) < written.index("  - [ ] Part 2: two")
     assert "  - [ ] Part 1: one\n" not in written and "Part 9: stale" not in written
+    reworded = gate.carry_parts(old, "- **Parts:**\n- [ ] Part 01: said anew\n- [ ] Part 2: two")
+    assert gate.ticket_parts(reworded) == [(True, "Part 1: one"), (False, "Part 2: two")]
+    twice = "- [x] Part 1: one\n- [x] Part 1: more"
+    assert gate.carry_parts(twice, "- [ ] Part 2: two") == f"{twice}\n- [ ] Part 2: two"
     no_open = "- **Parts:**\n- **Check:** ok"
     assert gate.carry_parts(old, no_open).splitlines()[1] == landed
     assert gate.carry_parts(old, "- **Outcome:** x").splitlines()[-2:] == ["- **Parts:**", landed]
@@ -170,6 +174,11 @@ EMPTY_PARTS = "draft Parts bullet has no '- [ ] Part 1: ...' line"
     ("", "- **Outcome:** x", "too big for one PR", NO_PARTS),
     ("", "- **Outcome:** x", "", ""),
     ("- [x] Part 1: one", "- **Parts:**\n- [ ] Part 1: one", "", EMPTY_PARTS),
+    ("- [x] Part 1: one", "- [ ] Part 1: said anew\n- [ ] Part 2: two", "",
+     "draft gives the number of landed Part 1 to another text"),
+    ("- [ ] Part 1: one", "- [x] Part 1: one\n- [ ] Part 2: two", "", "draft ticks Part 1, which has not merged"),
+    ("", "- [ ] Part 1: one\n- [ ] Part 1: two", "", "draft has two open parts with the number 1"),
+    ("- [x] Part 1: one\n- [ ] Part 2: two", "- [x] Part 1: anew\n- [ ] Part 4: rest", "", ""),
 ])
 def test_parts_problem(old, body, refusal, want):
     assert dor.parts_problem(old, body, refusal) == want
