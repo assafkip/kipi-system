@@ -798,6 +798,55 @@ def land_part(desc):
     return desc, "", 0
 
 
+def part_numbers_problem(old, body):
+    """Refuse instead of dropping: a landed number under another text is either
+    the landed part reworded or new work numbered from 1 again. Kept, the first
+    is built twice; dropped, the second is never built (PR #1788)."""
+    landed = {int(m.group("num")): m.group("text").strip()
+              for m in _PART_LINE.finditer(old or "") if m.group("box").lower() == "x"}
+    opened = set()
+    for match in _PART_LINE.finditer(body or ""):
+        number = int(match.group("num"))
+        if match.group("box").lower() == "x":
+            if number not in landed:
+                return f"draft ticks Part {number}, which has not merged"
+            continue
+        if number in opened:
+            return f"draft has two open parts with the number {number}"
+        opened.add(number)
+        if number in landed and match.group("text").strip() != landed[number]:
+            return f"draft gives the number of landed Part {number} to another text"
+    return ""
+
+
+def carry_parts(old, body):
+    """`body` with the landed part lines of `old`. The prompt asks a redraft to keep them, but an
+    answer that drops or reopens one would have a merged part built twice (ASK-4617)."""
+    landed = [m for m in _PART_LINE.finditer(old or "") if m.group("box").lower() == "x"]
+    if not landed:
+        return body
+    numbers = {int(m.group("num")) for m in landed}
+    lines = []
+    for line in (body or "").splitlines():
+        match = _PART_LINE.match(line)
+        if match and (match.group("box").lower() == "x" or int(match.group("num")) in numbers):
+            continue
+        lines.append(line)
+    rows = [m.group(0) for m in landed]
+    at = next((i for i, line in enumerate(lines)
+               if (m := _PART_LINE.match(line)) and m.group("box") == " "), None)
+    if at is not None:
+        lines[at:at] = rows
+    else:
+        at = next((i for i, line in enumerate(lines)
+                   if re.match(r"^[ \t]*[-*+][ \t]+\*\*Parts", line)), None)
+        if at is None:
+            lines.append("- **Parts:**")
+            at = len(lines) - 1
+        lines[at + 1:at + 1] = rows
+    return "\n".join(lines) + ("\n" if body.endswith("\n") else "")
+
+
 def part_note(desc) -> str:
     rows = ticket_parts(desc)
     if not rows:
@@ -807,8 +856,8 @@ def part_note(desc) -> str:
     if any(done for done, _label in rows):
         out.append("already merged, do not build again:")
         out.extend(f"- [x] {label}" for done, label in rows if done)
-    tail = ["If this part does not fit, write .sana-needs-scope as step 7 says "
-            "and name smaller parts that each work alone.",
+    tail = ["If this part does not fit, write why into the file .sana-needs-scope at the top "
+            "of this worktree and name smaller parts that each work alone.",
             "If this part already holds on main, write .sana-already-done for this part only."]
     if not open_parts:
         return "\n".join(out + ["No part is open: every listed part has merged; "

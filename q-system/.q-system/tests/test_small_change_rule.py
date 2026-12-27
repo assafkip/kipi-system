@@ -24,6 +24,7 @@ PLACES = [
     "plugins/prd-os/skills/prd-os/SKILL.md",
     "plugins/prd-os/templates/issue.md",
     "plugins/prd-os/templates/prd.md",
+    "q-system/marketing/templates/prd.md",
     "plugins/prd-os/templates/review-rubric.md",
 ]
 PROMPT_NAMES = ["drafter", "redrafter", "worker", "second runner", "rework"]
@@ -54,11 +55,11 @@ def prompts():
     return {
         "drafter": drafter.PROMPT.format(
             files_rule=drafter.FILES_RULE, size_rule=drafter.SIZE_RULE,
-            project="p", title="t", description="d"),
+            project="p", title="t", description="d", route=""),
         "redrafter": drafter.REDRAFT_PROMPT.format(
             attempt=1, cap=2, files_rule=drafter.FILES_RULE,
             size_rule=drafter.SIZE_RULE, project="p", title="t",
-            old_dor="o", reason="r"),
+            old_dor="o", reason="r", route=drafter.MAY_NARROW),
         "worker": _block(lines, 'PROMPT="You are Sana, the kipi Systems Engineer'),
         "second runner": _block(lines, 'CODEX_PROMPT="You are the SECOND runner'),
         "rework": _block(lines, "## THIS IS A REWORK, NOT A FRESH START"),

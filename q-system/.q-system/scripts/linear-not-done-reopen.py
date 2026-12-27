@@ -247,8 +247,16 @@ def decide(issue: dict, log: dict, acted=None, pr_files=None) -> dict:
     present = {(n.get("name") or ""): n.get("id") for n in ((issue.get("labels") or {}).get("nodes") or [])}
     if open_parts and not any(h in present for h in HOLD_LABELS):
         ours = merge.get("branch") == "sana/" + (issue.get("identifier") or "").lower()
+        files = pr_files.get(url) if ours and pr_files is not None else []
+        if files is None:  # unknown, as in plan_merge_close; not cached, so the next run asks again
+            out["why"] = "the merged PR's files could not be read; no action until they are"
+            return out
+        no_part = ours and pr_files is not None and (not files or exec_gate().doc_only(files))
+        ours = ours and not no_part
         left = len(open_parts) - ours
         why = f"{open_parts[0]} landed, {left} still open" if ours else f"{left} part(s) are still open"
+        if no_part:
+            why = f"the merged PR changed no code file; {len(open_parts)} part(s) are still open"
         # The last part is ticked too, and the ticket stays Done (PR #1766 review).
         out.update(reopen=left > 0, label=PARTS, tick=ours, why=why)
         return out
@@ -606,7 +614,7 @@ def main(argv: list) -> int:
         # The cache is an optimisation; without it the plan-merge check is skipped
         # this run and the hold-label rule still runs.
         print(f"linear-not-done-reopen: PR file read skipped ({exc})", file=sys.stderr)
-        files = None
+        files = {}
     decisions = [decide(i, log, acted, files) for i in issues]
     plan, capped = plan_for_run(issues, decisions, recovered)
     done, failed = [], []
