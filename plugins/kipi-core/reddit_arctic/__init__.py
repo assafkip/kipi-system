@@ -1,4 +1,4 @@
-"""ScrapeCreators, through the CLI's Firecrawl connection, is the source for Reddit rooms and searches. Arctic Shift stays only for an author's history, which the new source cannot read, and fails with its own reason while it is down; nothing else reads Reddit. Import from here.
+"""ScrapeCreators, through the CLI's Firecrawl connection, is the source for Reddit rooms (ASK-7228). Threads by id and author histories still ask Arctic Shift until their part lands, and fail with its own reason while it is down. Import from here.
 Founder-directed 2026-12-27: "make sure that is switcheed eveywhere so we can query and scrape reddit".
 
     import sys

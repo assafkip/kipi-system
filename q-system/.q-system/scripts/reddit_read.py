@@ -671,19 +671,13 @@ def read_listing(subreddit: str, period: str = "month", transport=None,
     pacer = pacer or NullPacer()
     now = now or dt.datetime.now().astimezone()
     url = listing_url(subreddit, period)
-    # THE PACER WRAPS THE GETTER, so it covers EVERY request. It used to be a
-    # single wait() before the read, which was one request back when a thread
-    # was one request. Now `all_comments` pages, so a 6-page thread got one
-    # wait and five unpaced fetches while the class docstring still promised
-    # "at most one request per min_interval_s" (review).
     getter, seen = _as_getter(transport, timeout)
     paced = _paced(getter, pacer)
-    # One of the two seams, never both: a caller-supplied transport arrives as a
-    # getter, and the bare production path is paced at the opener.
-    getter, opener = (paced, None) if getter is not None else (None, paced)
+    seam = {} if getter is None else {"_get": paced, "_opener": None}
+    if getter is None: pacer.wait()
     try:
         posts = _ARCTIC.recent(subreddit, max_items=_ARCTIC.MAX_LIMIT,
-                               timeout=timeout, _get=getter, _opener=opener)
+                               timeout=timeout, **seam)
     except _ARCTIC.RedditFetchFailed as exc:
         out = _refusal(url, seen.get("status", "EXC:RedditFetchFailed: %s" % exc), now)
         out["threads"] = None
@@ -705,7 +699,7 @@ def read_listing(subreddit: str, period: str = "month", transport=None,
         "subreddit": subreddit, "period": period,
         "period_is_advisory": True,
         "threads": threads, "thread_count": len(threads),
-        "source": "arctic",
+        "source": posts[0].get("mirror") if posts else (_ARCTIC.pages.MIRROR if transport is None else "arctic"),
         "user_agent": USER_AGENT, "comments": None,
     }
 

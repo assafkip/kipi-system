@@ -61,33 +61,13 @@ def test_daily_bound_leaves_an_unread_room_without_a_failure(fake, monkeypatch):
     with pytest.raises(t.RedditFetchFailed, match="daily bound"): t.fetch_posts("unread")
     assert not (pages._state() / "rooms/unread.json").exists()
     monkeypatch.setenv("KIPI_REDDIT_MAX_RUNS", "2"); assert t.fetch_posts("unread")[0][0]["id"] == "one" and len(installed.calls) == 2
-def test_recent_pages_above_twenty_five_and_empty_search_is_recent(fake):
+def test_recent_pages_above_twenty_five(fake):
     def replies(calls, n):
         room = calls[0]["options"]["subreddit"]
         return [ok(room, [row(room, f"{n}-{i}", NOW - n * 25 - i) for i in range(25)], "next" if n < 4 else "")]
     reads = fake(replies); out = t.recent("room", max_items=120); assert len(out) == 120 and {r["mirror"] for r in out} == {pages.MIRROR}
     assert len(reads.calls) == 5 and reads.calls[1][0]["options"]["after"] == "next"
-    assert len(t.search("room", " ", max_items=2)) == 2 and len(reads.calls) == 5
-def test_search_filters_room_words_and_duplicates_and_pages_by_token(fake):
-    first = [row("Room", "one"), row("other", "foreign"), row("Room", "weak", title="alpha")]
-    second = [row("room", "one"), row("ROOM", "two", title="BETA", body="ALPHA")]
-    reads = fake(lambda calls, n: [ok("all", first if n == 0 else second, "next" if n == 0 else "unused")]); out = t.search("Room", "alpha beta", max_items=2)
-    assert [r["id"] for r in out] == ["one", "two"] and {r["mirror"] for r in out} == {pages.MIRROR}
-    assert reads.calls[0][0] == {"provider": "scrapecreators", "capability": "reddit/search-posts",
-        "options": {"query": "alpha beta subreddit:Room", "sort": "new", "trim": True}}
-    assert reads.calls[1][0]["options"]["after"] == "next" and len(reads.calls) == 2
-@pytest.mark.parametrize("answer", [{"error": {"message": "invented refusal"}},
-    {"data": {"posts": None}}, {"data": {"posts": [{"subreddit": "room", "title": "alpha beta"}]}}])
-def test_search_bad_answers_are_failures(answer, fake):
-    fake(lambda calls, _: [answer])
-    with pytest.raises(t.RedditFetchFailed) as error: t.search("room", "alpha beta")
-    if "error" in answer: assert "invented refusal" in str(error.value)
-@pytest.mark.parametrize("failure", [headless.ReadFailed("late outage"), {"error": {"message": "late refusal"}},
-    {"data": {"posts": None}}, {"data": {"posts": [{"subreddit": "room", "title": "alpha"}]}}])
-def test_search_returns_hits_when_a_later_page_fails(failure, fake, capsys):
-    installed = fake(lambda calls, n: [ok("all", [row("room", "kept")], "next")] if n == 0 else failure if isinstance(failure, Exception) else [failure])
-    out = t.search("room", "alpha beta", max_items=5); assert [r["id"] for r in out] == ["kept"] and len(installed.calls) == 2
-    assert capsys.readouterr().err.startswith("[reddit] r/room: search stopped early (")
+def test_search_without_a_seam_matches_new_source_rows(monkeypatch): monkeypatch.setattr(pages, "posts", lambda *a, **kw: ([row("room", "hit", title="needle"), row("room", "miss", title="other")], "")); assert [r["id"] for r in t.search("room", "needle")] == ["hit"]
 @pytest.mark.parametrize("ident,url", [("gallery", "https://www.reddit.com/gallery/gallery"),
     ("cross", "https://www.reddit.com/r/other/comments/another/thread/"),
     ("self", "https://www.reddit.com/r/room/comments/self/invented/")])
@@ -110,9 +90,6 @@ def test_collect_day_keeps_its_window_and_reports_partial(fake, monkeypatch, cap
 def test_ask_rejects_a_short_answer_and_logs_zero_credits():
     with pytest.raises(headless.ReadFailed, match="did not answer every call"): pages.ask([{"invented": "call"}], ["invented label"], _read=lambda calls: [])
     entry = json.loads(pages.log_path().read_text()); assert entry["rooms"] == ["invented label"] and entry["credits"] == 0 and not entry["ok"]
-def test_search_stops_at_three_pages_or_when_the_token_ends(fake):
-    reads = fake(lambda calls, n: [ok("all", [row("other", str(n))], "next")]); assert t.search("room", "alpha", max_items=5) == [] and len(reads.calls) == 3
-    reads = fake(lambda calls, _: [ok("all", [row("room", "one")])]); assert len(t.search("room", "alpha", max_items=5)) == 1 and len(reads.calls) == 1
 def test_prefetch_failure_is_swallowed_and_empty_real_rooms_name_the_mirror(monkeypatch):
     calls = []
     def prefetch(rooms, **kw): calls.append((rooms, kw)); raise headless.ReadFailed("invented outage")

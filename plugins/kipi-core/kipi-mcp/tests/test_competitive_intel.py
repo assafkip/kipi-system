@@ -940,3 +940,7 @@ def test_main_collect_weekly_subcommand_writes_outputs(tmp_path, monkeypatch):
     assert exit_code == 0
     assert (tmp_path / "out" / "competitive-intel" / "2026-06-30.raw.json").exists()
     assert (tmp_path / "out" / "competitive-intel" / "2026-06-30.md").exists()
+def test_reddit_archive_posts_uses_new_source_unless_fetch_is_injected(monkeypatch):
+    import kipi_mcp.competitive_intel as ci; seams = []; row = {"id": "rd-1", "title": "Launch", "subreddit": "x"}; injected = lambda url: {}
+    monkeypatch.setattr(ci._REDDIT, "fetch_posts", lambda *a, **kw: seams.append(kw) or ([row], "new")); posts = ci._reddit_archive_posts("x", "", 1, ci._fetch_json)
+    ci._reddit_archive_posts("x", "", 1, injected); assert posts[0]["id"] == "rd-1" and seams == [{"limit": 1, "after": ""}, {"limit": 1, "after": "", "_get": injected}]

@@ -1,4 +1,4 @@
-"""ScrapeCreators, through the CLI's Firecrawl connection, is the source for Reddit rooms and searches. Arctic Shift stays only for an author's history, which the new source cannot read, and fails with its own reason while it is down; nothing else reads Reddit.
+"""ScrapeCreators, through the CLI's Firecrawl connection, is the source for Reddit rooms (ASK-7228). Threads by id and author histories still ask Arctic Shift until their part lands, and fail with its own reason while it is down.
 Founder-directed 2026-12-27: "make sure that is switcheed eveywhere so we can query and scrape reddit".
 
 Founder-directed 2026-09-04: "change any reddit searches on the entire kipi
@@ -455,40 +455,6 @@ def recent(subreddit: str, *, max_items: int = 60, timeout: int = DEFAULT_TIMEOU
     return out
 
 
-def _search_page(room, term, token):
-    options = {"query": f"{term} subreddit:{room}", "sort": "new", "trim": True}
-    if token: options["after"] = token
-    call = {"provider": "scrapecreators", "capability": "reddit/search-posts", "options": options}
-    try: answer = pages.ask([call], [room])[0]
-    except headless.ReadFailed as exc:
-        raise RedditFetchFailed(f"the new source could not read r/{room}: {exc}") from None
-    error = answer.get("error") if isinstance(answer, dict) else None
-    if not isinstance(answer, dict) or "error" in answer:
-        if isinstance(error, dict): error = error.get("message") or error
-        raise RedditFetchFailed(str(error or "the new source search failed"))
-    data = answer.get("data"); rows = data.get("posts") if isinstance(data, dict) else None
-    if not isinstance(rows, list): raise RedditFetchFailed("the answer holds no posts list")
-    valid = [r for r in rows if isinstance(r, dict) and r.get("id") and r.get("created_utc") is not None]
-    if rows and not valid: raise RedditFetchFailed("no post of the answer has an id and a date")
-    return data, valid
-
-def _provider_search(subreddit, term, max_items):
-    room, words = _clean_sub(subreddit), term.lower().split()
-    hits, seen, token = [], set(), ""
-    for _ in range(3):
-        try: data, valid = _search_page(room, term, token)
-        except RedditFetchFailed as exc:
-            if not hits: raise
-            print(f"[reddit] r/{room}: search stopped early ({exc})", file=sys.stderr); return hits
-        for record in valid:
-            text = ((record.get("title") or "") + " " + (record.get("selftext") or record.get("body") or record.get("text") or "")).lower()
-            if str(record.get("subreddit", "")).lower() != room.lower() or record["id"] in seen or not all(w in text for w in words): continue
-            seen.add(record["id"]); post = normalize(record, room, term); post["mirror"] = pages.MIRROR; hits.append(post)
-            if len(hits) >= max_items: return hits
-        token = data.get("after") or ""
-        if not token: break
-    return hits
-
 def search(subreddit: str, term: str, *, max_items: int = DEFAULT_MAX_ITEMS,
            timeout: int = DEFAULT_TIMEOUT, _opener=None, _get=None,
            **_ignored) -> list[dict]:
@@ -502,8 +468,6 @@ def search(subreddit: str, term: str, *, max_items: int = DEFAULT_MAX_ITEMS,
     returned the room feed on a miss, so this is the honest version of what was
     already happening.
     """
-    if _opener is None and _get is None:
-        return _provider_search(subreddit, term, max_items) if (term or "").strip() else recent(subreddit, max_items=max_items, timeout=timeout)
     # PAGE, like `recent` does, and for the reason `recent` was fixed. The
     # matching happens HERE rather than at the mirror, so one 100-post window is
     # not "the first 100 matches", it is "the matches inside the first 100
