@@ -6120,7 +6120,8 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # issue STUCK after three, which is the founder-queue routing the whole of
     # ASK-275 removed.
     if [ -n "$REFUSED" ]; then
-      RUN_RESULT="refused-$REFUSED${LABEL_LOST:+-unlabelled}"   # stall-check.py counts an unknown result as a failure
+      RUN_RESULT="refused-$REFUSED"
+      [ -z "$LABEL_LOST" ] || RUN_RESULT="$RUN_RESULT-unlabelled"   # stall-check.py counts an unknown result as a failure
       say "$ISSUE: refused ($REFUSED) and left no PR -- nothing to review, and a refusal is not a failed attempt"
       # SAY SO WHERE converge CAN READ IT (PR #192 review round 2). converge
       # stops at exit-7 on "no PR" and charges an attempt when nothing else did.
