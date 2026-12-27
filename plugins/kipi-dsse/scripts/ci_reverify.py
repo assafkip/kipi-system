@@ -23,6 +23,10 @@ GitHub's API (ticket_passes.recheck, ASK-7719): an issue whose own checks are sl
 green passes there, whatever its receipt says, and a red run on its code refuses it. A short
 issue's repeats on the Mac are taken from its receipt, as before.
 
+If main changed a check's named test file since the merge-base, measure a short count once on
+the PR head in a detached worktree; recheck gets min(merged, head), or the old count if unmeasurable.
+Scar PR 1788: 90 on the receipt, 92 after main added two; the PR's own 90 proves its receipt.
+
 Exit 0: no closed issue, or every one holds. Exit 1: a closed issue fails, named on stderr.
 """
 from __future__ import annotations
@@ -32,6 +36,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -155,7 +160,34 @@ def recompute(paths: ir.Paths, checks: list[str], allowed: list[str]) -> tuple[l
 SLOW = 2
 
 
-def repeats_problems(root: Path, paths: ir.Paths, fm: dict, said, summary: dict, head: str) -> list[str]:
+def _main_head_count(root: Path, paths: ir.Paths, base: str, head: str, command: str):
+    """The head's measured count and main's changed files, or None: no exemption."""
+    files = ir._test_files(paths, ir._check_tokens(command), (".py", ".sh"))
+    mb = _git(root, "merge-base", base, head)
+    if not files or mb.returncode or not mb.stdout.strip():
+        return None
+    changed = _git(root, "diff", "--name-only", mb.stdout.strip(), base, "--", *files)
+    if changed.returncode or not changed.stdout.strip():
+        return None
+    with tempfile.TemporaryDirectory(prefix="kipi-head-") as tmp:
+        work = Path(tmp) / "head"
+        added = _git(root, "worktree", "add", "--detach", str(work), head)
+        if added.returncode:
+            return None
+        try:
+            result, _, _ = ir._run_observed(ir.Paths(work), command)
+            count = ir._defined_vs_ran(ir.Paths(work), command, result.stdout or "", result.stderr or "",
+                                       shell_cases=True)
+            ran = count.get("ran")
+            if result.returncode or count.get("status") == "refused" or type(ran) is not int:
+                return None
+            return ran, ", ".join(changed.stdout.splitlines())
+        finally:
+            _git(root, "worktree", "remove", "--force", str(work))
+
+
+def repeats_problems(root: Path, paths: ir.Paths, fm: dict, said, summary: dict, head: str,
+                     base: str) -> list[str]:
     """Why this issue's repeats are not proven. The rules come from the spec, the size of the
     change and this machine's own clock, never from the receipt."""
     checks, allowed = list(fm.get("required_checks") or []), list(fm.get("allowed_files") or [])
@@ -166,8 +198,21 @@ def repeats_problems(root: Path, paths: ir.Paths, fm: dict, said, summary: dict,
         repo = os.environ.get("GITHUB_REPOSITORY") or ticket_passes.slug(root)
     except ticket_passes.NoAnswer:
         return []       # a clone with no GitHub behind it
+    need = {c: summary["ran"].get(c) for c in go}
+    counts = said.get("counts") if isinstance(said, dict) else []
+    for command, row in zip(go, counts if isinstance(counts, list) else []):
+        here = need[command]
+        ran, skipped = (row.get("ran"), row.get("skipped") or 0) if isinstance(row, dict) else (None, 0)
+        if type(here) is not int or type(ran) is not int or type(skipped) is not int or here <= ran + skipped:
+            continue
+        measured = _main_head_count(root, paths, base, head, command)
+        if measured is not None:
+            head_ran, changed = measured
+            need[command] = min(here, head_ran)
+            print(f"ci_reverify: main changed {changed}; using the PR head count for {command}: "
+                  f"{here} tests here, {head_ran} tests on the PR head")
     return ticket_passes.recheck(
-        root, said, {c: summary["ran"].get(c) for c in go}, repo, floor, head,
+        root, said, need, repo, floor, head,
         lambda tree: (["(git cannot compare the two trees)"] if
                       (d := ir._allowed_drift(paths, tree, f"{head}^{{tree}}", allowed)) is None else d), slow)
 
@@ -201,7 +246,7 @@ def reverify(root: Path, base: str, now: datetime | None = None, head: str = "HE
                                                   list(fm.get("allowed_files") or []))
                     problems.extend(refusals)
                     if not refusals:
-                        bad = repeats_problems(root, paths, fm, newest_repeats(rows, issue_id), summary, head)
+                        bad = repeats_problems(root, paths, fm, newest_repeats(rows, issue_id), summary, head, base)
                         if bad:
                             problems.append(f"its repeats: {'; '.join(bad)}. New passes for a closed issue: push, "
                                             f"run `issue_runner.py repeats {issue_id}`, commit the receipt and push")

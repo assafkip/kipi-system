@@ -684,6 +684,97 @@ def test_faulty_another_tickets_merged_receipt_is_not_judged_here(tmp_path):
     assert r.returncode == 0 and "closes no issue" in r.stdout, r.stdout + r.stderr
 
 
+def _main_test(text, body="self.assertTrue(True)"):
+    return text.replace("class T(unittest.TestCase):",
+                        f"class MainAdded(unittest.TestCase):\n    def test_main(self):\n        {body}\n\n"
+                        "class T(unittest.TestCase):", 1)
+
+
+def _main_merge(t, changes):
+    """Advance main, merge the PR like GitHub, and run verify.yml's own reverify line."""
+    head = git(t.repo, "rev-parse", "HEAD")
+    old_main = git(t.repo, "rev-parse", f"{t.before}~1")
+    git(t.repo, "checkout", "-q", "--detach", old_main)
+    for rel, text in changes.items():
+        path = t.repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    t.commit("main moves on")
+    git(t.repo, "merge", "-q", "--no-ff", "-m", "refs/pull/1788/merge", head)
+    step = re.search(r"run: (python3 plugins/kipi-dsse/scripts/ci_reverify\.py.*)$",
+                     (FLOWS / "verify.yml").read_text(), re.M)[1]
+    return subprocess.run(["bash", "-c", step.replace("plugins/kipi-dsse/scripts", str(HERE))],
+                          cwd=t.repo, capture_output=True, text=True,
+                          env={**os.environ, **t.env, "BASE": old_main})
+
+
+def test_main_adding_a_test_uses_the_pr_heads_count(tmp_path):
+    t = Closed(tmp_path)
+    r = _main_merge(t, {"tests/test_tool.py": _main_test(base.REAL_TEST)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "main changed tests/test_tool.py" in r.stdout
+    assert "python3 tests/test_tool.py: 2 tests here, 1 tests on the PR head" in r.stdout
+    assert len(git(t.repo, "worktree", "list").splitlines()) == 1
+
+
+def test_main_adding_a_failing_test_still_fails(tmp_path):
+    t = Closed(tmp_path)
+    r = _main_merge(t, {"tests/test_tool.py": _main_test(base.REAL_TEST, "self.fail('main is red')")})
+    assert r.returncode == 1 and "check FAILED" in r.stderr, r.stdout + r.stderr
+
+
+def test_main_added_test_does_not_excuse_a_short_receipt(tmp_path):
+    t = Closed(tmp_path)
+    t.forge([{"command": sized.FAST_CHECK, "ran": 0, "skipped": 0}])
+    r = _main_merge(t, {"tests/test_tool.py": _main_test(base.REAL_TEST)})
+    assert r.returncode == 1 and "were asked for" in r.stderr, r.stdout + r.stderr
+
+
+def test_main_without_a_test_file_change_keeps_the_refusal(tmp_path):
+    t = Closed(tmp_path)
+    t.forge([{"command": sized.FAST_CHECK, "ran": 0, "skipped": 0}])
+    r = _main_merge(t, {"main.txt": "main moved, but did not touch the test\n"})
+    assert r.returncode == 1 and "were asked for" in r.stderr, r.stdout + r.stderr
+    assert "using the PR head count" not in r.stdout
+
+
+def test_main_no_short_count_does_not_measure_the_head(tmp_path):
+    t = Closed(tmp_path)
+    r = _main_merge(t, {"tests/test_tool.py": base.REAL_TEST + "# main changed only this comment\n"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "using the PR head count" not in r.stdout
+
+
+@pytest.mark.parametrize("change", ["add", "remove"])
+def test_main_added_test_does_not_hide_pr_drift(tmp_path, change):
+    t = Closed(tmp_path)
+    if change == "add":
+        text = base.REAL_TEST.replace("\nif __name__ == '__main__':",
+                                      "\n    def test_pr_added(self):\n        pass\n\nif __name__ == '__main__':")
+    else:
+        text = base.REAL_TEST.replace("def test_answer", "def answer_test")
+    (t.repo / "tests/test_tool.py").write_text(text)
+    t.commit(f"PR {change}s a test after its receipt")
+    r = _main_merge(t, {"tests/test_tool.py": _main_test(base.REAL_TEST)})
+    assert r.returncode == 1 and "changed after the passes" in r.stderr, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("uncountable", [False, True], ids=["red", "no readable count"])
+def test_main_head_check_that_cannot_run_is_refused(tmp_path, uncountable):
+    t = Closed(tmp_path)
+    guard = "if not (HERE / 'scripts/main_helper.py').is_file(): raise SystemExit(0)\n" if uncountable else ""
+    text = base.REAL_TEST.replace("self.assertEqual(tool.answer(), 42)",
+                                  "self.assertTrue((HERE / 'scripts/main_helper.py').is_file())").replace(
+        "s = importlib", guard + "s = importlib", 1)
+    (t.repo / "tests/test_tool.py").write_text(text)
+    t.commit("the PR head needs a file that only main has")
+    r = _main_merge(t, {"tests/test_tool.py": _main_test(base.REAL_TEST),
+                        "scripts/main_helper.py": "# present in the merge, absent on the PR head\n"})
+    assert r.returncode == 1 and "were asked for" in r.stderr, r.stdout + r.stderr
+    assert "using the PR head count" not in r.stdout
+    assert len(git(t.repo, "worktree", "list").splitlines()) == 1
+
+
 def test_faulty_a_receipt_that_looks_like_a_renamed_one_is_judged(tmp_path):
     t = Closed(tmp_path)
     path, row = t.receipt()
