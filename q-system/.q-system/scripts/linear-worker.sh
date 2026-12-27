@@ -3335,13 +3335,16 @@ refusal_line_for() {  # <pr> <head> -> "refused: <reason>" when the record is li
     --pr "$1" --head "$2" 2>/dev/null
 }
 
+# 1 means only "this PR was not refused as too big". A cut that failed answers 0 as well: read as
+# "not too big", it sent the same run on to a review and a second cut, which closed and opened
+# the PR twice (ASK-4617). cut_too_big has said why it failed; the next run tries again.
 cut_refused_pr() {  # <issue> <branch> <pr>
   local issue="$1" branch="$2" pr="$3" head line why
   head="$(pr_head_sha "$pr")"
   line="$(refusal_line_for "$pr" "$head")" || true
   case "$line" in *"too big: "*) ;; *) return 1 ;; esac
   why="${line#refused: }"; why="${why%%; next step*}"
-  cut_too_big "$issue" "$branch" "$head" "$why" "$pr"
+  cut_too_big "$issue" "$branch" "$head" "$why" "$pr" || true
 }
 
 # review_unreviewed_pr <pr> <issue>: start the review a PR with no verdict is

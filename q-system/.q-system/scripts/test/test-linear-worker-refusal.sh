@@ -433,6 +433,9 @@ refused_pr run8 sana/ask-817 80
 printf '#!/bin/sh\nexit 1\n' > "$WORK/run8/origin.git/hooks/pre-receive"; chmod +x "$WORK/run8/origin.git/hooks/pre-receive"
 size_run run8 ASK-817 ':'
 check "a join that cannot be pushed: the PR is opened again" said "pr reopen 80"
+# The failed cut was read as "not too big", so the same run asked for a review and cut once more.
+check "it is closed and opened again one time in that run" \
+  sh -c '[ "$(grep -c "pr close 80" "$1")" = 1 ] && [ "$(grep -c "pr reopen 80" "$1")" = 1 ]' _ "$WORK/gh.calls"
 check "no drafter is started and nothing says the cut is finished" \
   sh -c '! grep -q "cut finished" "$1" && [ ! -s "$2" ] && ! grep -q "Refused as unexecutable" "$3"' _ "$WORK/run8/out" "$WORK/drafter.calls" "$OPS"
 printf '#!/bin/sh\nexit 0\n' > "$WORK/run8/origin.git/hooks/pre-receive"
