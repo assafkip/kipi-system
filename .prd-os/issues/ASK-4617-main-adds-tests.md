@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-main-adds-tests
 title: A closed PR stays green when main adds tests to a file its check names
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
