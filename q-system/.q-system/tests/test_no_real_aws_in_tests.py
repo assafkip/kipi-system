@@ -7,6 +7,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,7 +15,6 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 TABLE = SCRIPTS.parent / "model-routing.json"
-SANITISED = ("PYTEST_CURRENT_TEST", "KIPI_AWS_BIN", "KIPI_OPENCODE_BIN", "KIPI_BEDROCK_PROBE")
 
 
 @pytest.fixture
@@ -35,12 +35,12 @@ def isolated(tmp_path):
         standin.chmod(0o755)
     (tmp_path / "home").mkdir()
     (tmp_path / "scratch").mkdir()
-    env = dict(os.environ)
-    for key in SANITISED:
-        env.pop(key, None)
-    env.update(HOME=str(tmp_path / "home"), TMPDIR=str(tmp_path / "scratch"),
-               KIPI_STATE_DIR=str(tmp_path / "state"),
-               PATH=str(bindir) + os.pathsep + env.get("PATH", ""))
+    env = {
+        "PATH": str(bindir) + os.pathsep + os.environ["PATH"],
+        "HOME": str(tmp_path / "home"),
+        "TMPDIR": str(tmp_path / "scratch"),
+        "KIPI_STATE_DIR": str(tmp_path / "state"),
+    }
     return env, log
 
 
@@ -85,6 +85,59 @@ def test_fleet_build_exports_the_dead_test_account(isolated, tmp_path):
     assert "AWS_PROFILE=kipi-test-run\nAWS_REGION=kipi-test-run" in recorded
 
 
+def test_fixture_holds_no_inherited_variable(request, monkeypatch):
+    """pytest prints a failing test's arguments, so the fixture must not hold a credential."""
+    monkeypatch.setenv("MADE_UP_FIXTURE_SECRET", "made-up-secret-value")
+    assert "made-up-secret-value" not in repr(request.getfixturevalue("isolated"))
+
+
+def break_ps(env, tmp_path, failures):
+    """The first `failures` calls of ps print nothing and exit 1, the later ones are real."""
+    ps = tmp_path / "bin" / "ps"
+    count = shlex.quote(str(tmp_path / "ps-calls"))
+    ps.write_text(f"#!/bin/sh\necho x >> {count}\n"
+                  f"[ $(wc -l < {count}) -gt {failures} ] && exec /bin/ps \"$@\"\nexit 1\n")
+    ps.chmod(0o755)
+
+
+def test_a_suite_gets_the_dead_account_when_ps_never_answers(isolated, tmp_path):
+    """Unknown is not no: without ps a test still gets no real account, and is told."""
+    env, _ = isolated
+    break_ps(env, tmp_path, 10_000)
+    result = run_suite(tmp_path, env, f"python3 {shlex.quote(str(SCRIPTS / 'model_route.py'))} bedrock")
+    assert result.stdout.split() == ["kipi-test-run", "kipi-test-run"], result.stderr
+    assert "cannot tell whether a test runs above" in result.stderr
+
+
+def test_a_worker_keeps_the_real_account_when_ps_fails_once(isolated, tmp_path):
+    """A real build has no test above it, and one failed ps does not take its account."""
+    if subprocess.run(["sh", "-c", "/bin/ps -p 1"], capture_output=True).returncode:
+        pytest.skip("this sandbox lets nobody run ps, so no worker can be told from a test")
+    env, _ = isolated
+    break_ps(env, tmp_path, 1)
+    worker, out = tmp_path / "worker-run.sh", tmp_path / "OUT"
+    # The starting shells end during the sleep, so nothing of pytest is above the worker.
+    worker.write_text(f"sleep 1\npython3 {shlex.quote(str(SCRIPTS / 'model_route.py'))} bedrock\necho done\n")
+    subprocess.run(["bash", "-c", f"(bash {shlex.quote(str(worker))} > {shlex.quote(str(out))} 2>&1 &)"],
+                   env=env, stdin=subprocess.DEVNULL, check=True, timeout=10)
+    deadline = time.monotonic() + 30
+    while "done" not in (out.read_text() if out.exists() else ""):
+        assert time.monotonic() < deadline, "the worker did not end"
+        time.sleep(0.1)
+    row = json.loads(TABLE.read_text())["routes"]["bedrock"]
+    assert out.read_text().split() == [row["profile"], row["region"], "done"]
+
+
+def test_an_unreadable_chain_is_unknown_and_an_alert_still_goes_out(monkeypatch):
+    """The alert guard reads the same walk and keeps its own rule: unknown files the alert."""
+    writer = load_module(SCRIPTS / "alert-to-linear.py", "alert_unknown_processes")
+    monkeypatch.setattr(writer.time, "sleep", lambda s: None)
+    monkeypatch.setattr(writer, "_proc_by_ps", lambda pid: None)
+    assert writer._test_above() == ("unknown", None) and writer._ancestor_runs_a_test() is None
+    monkeypatch.setattr(writer, "_proc_by_ps", lambda pid: (pid + 1, "worker-run.sh"))
+    assert writer._test_above() == ("unknown", None)   # a chain without an end
+
+
 def test_non_test_call_still_reads_the_real_row(monkeypatch, capsys):
     """The bedrock verb preserves the real row outside tests and the dead row inside them."""
     module = load_module(SCRIPTS / "model_route.py", "model_route_outside_test")
@@ -107,12 +160,12 @@ def test_lone_model_route_copy_fails_to_the_test_account(tmp_path, monkeypatch):
     module = load_module(scripts / "model_route.py", "model_route_lone_copy")
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     assert module._in_a_test_run() is True
-    detector = SimpleNamespace(_ancestor_runs_a_test=lambda: None)
+    detector = SimpleNamespace(_test_above=lambda: ("no", None))
     monkeypatch.setattr(module, "_load_script", lambda *_: detector)
     assert module._in_a_test_run() is False
-    detector._ancestor_runs_a_test = lambda: (1, "bash test-some-suite.sh")
+    detector._test_above = lambda: ("test", (1, "bash test-some-suite.sh"))
     assert module._in_a_test_run() is True
-    detector._ancestor_runs_a_test = lambda: None
+    detector._test_above = lambda: ("no", None)
     monkeypatch.setenv("PYTEST_CURRENT_TEST", "test_lone_copy")
     assert module._in_a_test_run() is True
 

@@ -86,7 +86,15 @@ def _in_a_test_run() -> bool:
     except Exception:
         # A copy without its neighbours is a fixture, so choose the dead account.
         return True
-    return bool(mod._ancestor_runs_a_test())
+    answer = mod._test_above()[0]
+    if answer == "test":
+        return True
+    if answer == "no":
+        return False
+    # An unknown is not a no (PR 1787 review). ps was read three times by now, so one
+    # failure does not cost a real build its account.
+    _say("cannot tell whether a test runs above; no real AWS account is handed out")
+    return True
 
 
 def dor_files(description: str) -> list:
