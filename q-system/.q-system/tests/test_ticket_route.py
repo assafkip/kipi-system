@@ -106,7 +106,9 @@ class Table(unittest.TestCase):
             self.assertIsNone(model_route.route(job), job)
 
     def test_door_reads_profile_and_logins_from_the_table(self):
-        self.assertEqual(cli("bedrock").split(), ["ktlyst", "us-east-1"])
+        self.assertEqual(cli("bedrock").split(), ["kipi-test-run", "kipi-test-run"])
+        row = json.loads(TABLE.read_text())["routes"]["bedrock"]
+        self.assertEqual((row["profile"], row["region"]), ("ktlyst", "us-east-1"))
         self.assertTrue(cli("codex-home", "secondary").endswith(".codex-alt"))
 
 

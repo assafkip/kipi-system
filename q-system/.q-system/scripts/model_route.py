@@ -53,6 +53,10 @@ TABLE = HERE.parent / "model-routing.json"
 # Last-resort id when the table itself cannot be read. It is the table's own
 # default today; test_model_routing.py pins that the two agree.
 FLOOR = "claude-opus-5"
+# ASK-4617: a worker suite with no aws stand-in ran the real Kimi 7 times a run. This is
+# both profile and region: `aws` stops at the unknown profile, `opencode` goes on without
+# one and stops at the region, whose host does not exist. Stand-ins ignore the name.
+TEST_ACCOUNT = "kipi-test-run"
 
 CODE_EXT = re.compile(r"\.(py|sh|bash|js|mjs|ts|tsx|go|rb)$")
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test[_-][^/]*$|_test\.py$")
@@ -72,6 +76,17 @@ def _load_script(name: str, filename: str):
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
+
+
+def _in_a_test_run() -> bool:
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    try:
+        mod = _load_script("alert_to_linear_test_detector", "alert-to-linear.py")
+    except Exception:
+        # A copy without its neighbours is a fixture, so choose the dead account.
+        return True
+    return bool(mod._ancestor_runs_a_test())
 
 
 def dor_files(description: str) -> list:
@@ -480,6 +495,9 @@ def main(argv=None) -> int:
             if not (b.get("profile") and b.get("region")):
                 _say("no routes.bedrock profile/region in the table")
                 return 1
+            if _in_a_test_run():
+                print(f"{TEST_ACCOUNT} {TEST_ACCOUNT}")
+                return 0
             print(f"{b['profile']} {b['region']}")
             return 0
         home = (r.get("codex_homes") or {}).get(a.name)
