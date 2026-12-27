@@ -87,6 +87,7 @@ def _usage(now):
 def _log(now, rooms, calls, credits, seconds, ok, reason):
     entry = {"ts": _iso(now), "rooms": rooms, "calls": calls, "credits": credits,
              "seconds": round(seconds, 3), "ok": ok, "reason": reason}
+    log_path().parent.mkdir(parents=True, exist_ok=True)
     with log_path().open("a") as stream: stream.write(json.dumps(entry) + "\n")
 def _fail(room, state, reason, now):
     if state and state["pages"]:
@@ -94,22 +95,30 @@ def _fail(room, state, reason, now):
         state["partial"] = f"read back to {_iso(state['oldest'])} only ({reason})"
     else: state = {"failed": reason, "read_at": now}
     _save(room, state); return state
-def _run(batch, states, read, now):
-    runs, credits = _usage(now)
+def ask(calls, label, *, _read=None, now=None):
+    now = time.time() if now is None else float(now); runs, credits = _usage(now)
     run_bound = int(os.environ.get("KIPI_REDDIT_MAX_RUNS", MAX_RUNS_A_DAY)); credit_bound = int(os.environ.get("KIPI_REDDIT_MAX_CREDITS", MAX_CREDITS_A_DAY))
     if runs >= run_bound or credits >= credit_bound:
         raise headless.ReadFailed(f"the daily bound of Reddit reads is used up: {runs} runs, {credits} credits")
-    calls = [_call(room, states[room]) for room in batch]; started = time.monotonic()
+    started = time.monotonic()
     try:
-        answers = read(calls)
+        answers = (headless.read if _read is None else _read)(calls)
         if not isinstance(answers, list) or len(answers) != len(calls):
             raise headless.ReadFailed("the read did not answer every call")
     except headless.ReadFailed as exc:
-        _log(now, batch, len(calls), 0, time.monotonic() - started, False, str(exc))
+        _log(now, label, len(calls), 0, time.monotonic() - started, False, str(exc))
+        # Only a run that started is remembered as a failure; the daily bound is not a room's fault.
+        exc._kipi_logged = True; raise
+    answered = sum(isinstance(answer, dict) and "data" in answer for answer in answers)
+    _log(now, label, len(calls), answered, time.monotonic() - started, True, "")
+    return answers
+def _run(batch, states, read, now):
+    calls = [_call(room, states[room]) for room in batch]
+    try: answers = ask(calls, batch, _read=read, now=now)
+    except headless.ReadFailed as exc:
+        if not getattr(exc, "_kipi_logged", False): raise
         for room in batch: states[room] = _fail(room, states[room], str(exc), now)
         return
-    answered = sum(isinstance(answer, dict) and "data" in answer for answer in answers)
-    _log(now, batch, len(calls), answered, time.monotonic() - started, True, "")
     for room, answer in zip(batch, answers):
         state = states[room]
         if isinstance(answer, dict) and "error" in answer:
@@ -127,6 +136,9 @@ def _run(batch, states, read, now):
         # A renamed field would drop every row, and the room would look quiet.
         if rows and not page:
             states[room] = _fail(room, state, f"r/{room}: no post of the answer has this room and a date", now); continue
+        # A trimmed row has no permalink, and its url is the picture, the article or, for a crosspost,
+        # another thread. Raw readers take the permalink first, so it is written here, once.
+        for row in page: row["permalink"] = row.get("permalink") or f"/r/{row['subreddit']}/comments/{row.get('id')}/"
         seen = {row.get("id") for row in state["rows"]}
         for row in page:
             if row.get("id") not in seen: state["rows"].append(row); seen.add(row.get("id"))
@@ -145,7 +157,11 @@ def _prefetch(rooms, limit, since, before, read, now):
         if state is None or _needs(state, limit, since, before, now): queue.append(room)
     while queue:
         batch, queue = queue[:20], queue[20:]
-        _run(batch, states, read, now)
+        try: _run(batch, states, read, now)
+        except headless.ReadFailed as exc:
+            for room in batch + queue:
+                if (states[room] or {}).get("pages"): _fail(room, states[room], str(exc), now)
+            raise
         for room in batch:
             state = states[room]
             if "failed" not in state and _needs(state, limit, since, before, now): queue.append(room)
@@ -175,10 +191,13 @@ def posts(subreddit, *, limit=25, since=None, before=None, _read=None, now=None)
     with _lock():
         state = _load(room)
         fresh = _fresh(state, now) and "failed" not in state
-        if not fresh and limit >= 10:
-            _prefetch(_lane(room), limit, since, before, read, now)
-        elif not fresh or _needs(state, limit, since, before, now):
-            _prefetch([room], limit, since, before, read, now)
+        try:
+            if not fresh or _needs(state, limit, since, before, now):
+                _prefetch(_lane(room) if not fresh and limit >= 10 else [room], limit, since, before, read, now)
+        except headless.ReadFailed:
+            state = _load(room)
+            if not _fresh(state, now) or "failed" in state or not state.get("pages"): raise
+            return _result(room, state, limit, since, before, now)
         state = _load(room)
         if state and "failed" in state: raise headless.ReadFailed(state["failed"])
         return _result(room, state, limit, since, before, now)

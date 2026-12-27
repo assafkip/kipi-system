@@ -1,4 +1,5 @@
-"""THE ONE WAY THE FLEET READS REDDIT. Arctic Shift, and nothing behind it.
+"""ScrapeCreators, through the CLI's Firecrawl connection, is the source for Reddit rooms and searches. Arctic Shift stays only for an author's history, which the new source cannot read, and fails with its own reason while it is down; nothing else reads Reddit.
+Founder-directed 2026-12-27: "make sure that is switcheed eveywhere so we can query and scrape reddit".
 
 Founder-directed 2026-09-04: "change any reddit searches on the entire kipi
 corpus into arctic shift. Any collection from reddit that is not using arctic
@@ -85,10 +86,13 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from reddit_arctic import headless, pages
 
 ARCTIC_BASE = "https://arctic-shift.photon-reddit.com"
 # NO COMPANY DOMAIN HERE. This module ships to every instance through the
@@ -236,16 +240,33 @@ def _clean_sub(subreddit: str) -> str:
     return (subreddit or "").lstrip("/").removeprefix("r/").strip().rstrip("/")
 
 
+def _as_epoch(value):
+    if value is None or value == "": return None
+    try:
+        if isinstance(value, (int, float)): return float(value)
+        text = str(value).strip()
+        if not text: return None
+        try: return float(text)
+        except ValueError: pass
+        stamp = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return stamp.replace(tzinfo=stamp.tzinfo or dt.timezone.utc).timestamp()
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"unreadable Reddit date: {value!r}") from None
+
 def fetch_posts(subreddit: str, *, limit: int = DEFAULT_MAX_ITEMS,
                 after: str = "", before: str = "",
                 timeout: int = DEFAULT_TIMEOUT,
                 _opener=None, _get=None) -> tuple[list, str]:
-    """Arctic Shift, or RedditFetchFailed. Returns (raw posts, "arctic").
-
-    The second value stays in the return shape because every caller unpacks it
-    and stamps it on the row as provenance. It has one possible value now: there
-    is no second mirror to fall back to (founder, 2026-12-24).
-    """
+    """Raw posts and their mirror; an unreadable or incomplete read raises."""
+    room = _clean_sub(subreddit)
+    if _opener is None and _get is None:
+        try:
+            rows, partial = pages.posts(room, limit=limit, since=_as_epoch(after), before=_as_epoch(before))
+        except headless.ReadFailed as exc:
+            raise RedditFetchFailed(f"the new source could not read r/{room}: {exc}") from None
+        if partial and not rows: raise RedditFetchFailed(partial)
+        if partial: print(f"[reddit] r/{room}: {partial}", file=sys.stderr)
+        return rows, pages.MIRROR
     try:
         return _items(_get_json(arctic_url(subreddit, limit, after=after,
                                            before=before),
@@ -356,15 +377,18 @@ def normalize(r: dict, subreddit: str = "", term: str = "") -> dict:
     if isinstance(created, (int, float)):
         created = dt.datetime.fromtimestamp(created, dt.timezone.utc).isoformat()
     permalink = _permalink(r)
+    url = (r.get("url") if str(r.get("url", "")).startswith("https://www.reddit.com")
+           else ("https://www.reddit.com" + permalink if permalink else r.get("url") or r.get("link") or ""))
+    rid = str(r.get("id") or "").removeprefix("t3_")
+    if rid and f"/comments/{rid}" not in str(r.get("url") or "") and permalink:
+        url = "https://www.reddit.com" + permalink
     return {
         "subreddit": (r.get("subreddit") or r.get("communityName")
                       or r.get("parsedCommunityName") or _clean_sub(subreddit)),
         "matched_term": term,
         "title": (r.get("title") or "").strip(),
         "body": r.get("selftext") or r.get("body") or r.get("text") or "",
-        "url": (r.get("url") if str(r.get("url", "")).startswith("https://www.reddit.com")
-                else ("https://www.reddit.com" + permalink if permalink
-                      else r.get("url") or r.get("link") or "")),
+        "url": url,
         "created": created or r.get("createdAt") or r.get("postedDate") or "",
         "score": r.get("score") if r.get("score") is not None else (r.get("upVotes") or 0),
         "num_comments": (r.get("num_comments") if r.get("num_comments") is not None
@@ -403,9 +427,9 @@ def recent(subreddit: str, *, max_items: int = 60, timeout: int = DEFAULT_TIMEOU
     # loop used `after` and re-fetched the page it had just read. `+ 1` keeps a
     # row that ties the boundary second, and `seen` throws away the overlap that
     # buys, which is the same trade `all_comments` makes for the same reason.
-    raw, mirror = fetch_posts(subreddit, limit=min(max_items, MAX_LIMIT),
+    raw, mirror = fetch_posts(subreddit, limit=max_items if _opener is None and _get is None else min(max_items, MAX_LIMIT),
                               timeout=timeout, _opener=_opener, _get=_get)
-    if max_items > MAX_LIMIT and len(raw) >= MAX_LIMIT:
+    if max_items > MAX_LIMIT and len(raw) >= MAX_LIMIT and (_opener is not None or _get is not None):
         seen_ids = {r.get("id") for r in raw}
         cursor = None
         for _ in range(20):                  # a real ceiling, not a while True
@@ -431,6 +455,40 @@ def recent(subreddit: str, *, max_items: int = 60, timeout: int = DEFAULT_TIMEOU
     return out
 
 
+def _search_page(room, term, token):
+    options = {"query": f"{term} subreddit:{room}", "sort": "new", "trim": True}
+    if token: options["after"] = token
+    call = {"provider": "scrapecreators", "capability": "reddit/search-posts", "options": options}
+    try: answer = pages.ask([call], [room])[0]
+    except headless.ReadFailed as exc:
+        raise RedditFetchFailed(f"the new source could not read r/{room}: {exc}") from None
+    error = answer.get("error") if isinstance(answer, dict) else None
+    if not isinstance(answer, dict) or "error" in answer:
+        if isinstance(error, dict): error = error.get("message") or error
+        raise RedditFetchFailed(str(error or "the new source search failed"))
+    data = answer.get("data"); rows = data.get("posts") if isinstance(data, dict) else None
+    if not isinstance(rows, list): raise RedditFetchFailed("the answer holds no posts list")
+    valid = [r for r in rows if isinstance(r, dict) and r.get("id") and r.get("created_utc") is not None]
+    if rows and not valid: raise RedditFetchFailed("no post of the answer has an id and a date")
+    return data, valid
+
+def _provider_search(subreddit, term, max_items):
+    room, words = _clean_sub(subreddit), term.lower().split()
+    hits, seen, token = [], set(), ""
+    for _ in range(3):
+        try: data, valid = _search_page(room, term, token)
+        except RedditFetchFailed as exc:
+            if not hits: raise
+            print(f"[reddit] r/{room}: search stopped early ({exc})", file=sys.stderr); return hits
+        for record in valid:
+            text = ((record.get("title") or "") + " " + (record.get("selftext") or record.get("body") or record.get("text") or "")).lower()
+            if str(record.get("subreddit", "")).lower() != room.lower() or record["id"] in seen or not all(w in text for w in words): continue
+            seen.add(record["id"]); post = normalize(record, room, term); post["mirror"] = pages.MIRROR; hits.append(post)
+            if len(hits) >= max_items: return hits
+        token = data.get("after") or ""
+        if not token: break
+    return hits
+
 def search(subreddit: str, term: str, *, max_items: int = DEFAULT_MAX_ITEMS,
            timeout: int = DEFAULT_TIMEOUT, _opener=None, _get=None,
            **_ignored) -> list[dict]:
@@ -444,6 +502,8 @@ def search(subreddit: str, term: str, *, max_items: int = DEFAULT_MAX_ITEMS,
     returned the room feed on a miss, so this is the honest version of what was
     already happening.
     """
+    if _opener is None and _get is None:
+        return _provider_search(subreddit, term, max_items) if (term or "").strip() else recent(subreddit, max_items=max_items, timeout=timeout)
     # PAGE, like `recent` does, and for the reason `recent` was fixed. The
     # matching happens HERE rather than at the mirror, so one 100-post window is
     # not "the first 100 matches", it is "the matches inside the first 100
