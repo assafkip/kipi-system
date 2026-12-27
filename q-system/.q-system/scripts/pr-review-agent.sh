@@ -794,11 +794,9 @@ kick_cap_ladder() {
   fi
 }
 
-prior_status() {
-  local sha="$1" context="$2" rows
-  if ! rows="$(gh api "repos/$STATUS_REPO_PATH/commits/$sha/statuses?per_page=100" 2>/dev/null)"; then
-    printf -- '-\t-\n'; return 0
-  fi
+prior_status() {  # returns 1 when the history cannot be read, which is not "no link" (PR 1790)
+  local sha="$1" context="$2" rows path="repos/$STATUS_REPO_PATH/commits/$1/statuses?per_page=100"
+  rows="$(gh api "$path" 2>/dev/null)" || { sleep 3; rows="$(gh api "$path" 2>/dev/null)"; } || return 1
   # PR 1781 / ASK-4617: a linkless repost hid a real approval; a refusal's link never belongs under
   # an approval, nor the link of a hold the second seat refused after it (PR 1668: its refusal has no link).
   printf '%s\n' "$rows" | python3 -c 'import json,sys
@@ -811,7 +809,7 @@ try:
     no=("failure","error")
     link=linked["target_url"] if linked is not None and linked.get("state") not in no and state not in no else "-"
     print(state,link,sep="\t")
-except Exception: print("-\t-")' "$context" 2>/dev/null || printf -- '-\t-\n'
+except Exception: sys.exit(1)' "$context" 2>/dev/null
 }
 
 post_reviewer_status() {
@@ -862,7 +860,10 @@ post_reviewer_status() {
   desc="$(printf '%.140s' "$desc")"
   local prior prior_state prior_link
   if [ -z "$target" ] && [ "$state" != failure ] && [ -z "${CARRY_FROM:-}" ] && [ -z "${LIGHT_NOTE:-}" ]; then
-    prior="$(prior_status "$sha" "$context")"
+    if ! prior="$(prior_status "$sha" "$context")"; then
+      echo "  WARN: could not read the statuses of ${sha:0:12}; $context is left as it is, the next review call posts the recorded verdict" >&2
+      return 0
+    fi
     IFS=$'\t' read -r prior_state prior_link <<<"$prior"
     if [ "$state" = success ] && [ "$context" = "kipi/reviewer-approved" ] && [ "$prior_state" = success ]; then
       echo "  gate already open on ${sha:0:12}: $context=success stands, the recorded verdict is not posted over it"

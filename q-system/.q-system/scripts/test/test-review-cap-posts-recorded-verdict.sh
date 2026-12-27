@@ -67,6 +67,8 @@ case "\$*" in
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/pr-head" 2>/dev/null || echo "$SHA")" "a PR title" ;;
   *"pr diff"*)              echo "diff --git a/FILE.txt b/FILE.txt" ;;
   *"pr comment"*)           [ -s "$WORK/comment-fails" ] && exit 1; echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
+  *"/statuses?per_page"*)   [ -s "$WORK/history-fails" ] && { sed -i.bak 1d "$WORK/history-fails"; exit 1; }
+                            cat "$WORK/statuses.json" 2>/dev/null || echo '[]' ;;
   *"commits/"*"/statuses"*) [ -s "$WORK/read-fails" ] && exit 1; if [ -f "$WORK/statuses.json" ]; then cat "$WORK/statuses.json"; else cat "$WORK/cur-state" 2>/dev/null; fi ;;
   *"statuses/"*)           [ -s "$WORK/post-fails" ] && exit 1; echo '{}' ;;
   *"api"*)                  echo '{}' ;;
@@ -261,11 +263,18 @@ reset_recorded
 printf 'this is not JSON\n' > "$WORK/statuses.json"
 run_reviewer "$WORK/repost-d.out" --post
 [ "$(cat "$WORK/repost-d.out.rc")" = "0" ] || fail "a bad status read failed the agent"
-_post="$(recorded_success)"
-[ -n "$_post" ] || fail "a bad status read suppressed the success post"
-case "$_post" in *target_url=*) fail "a bad status read invented a target_url: $_post" ;; esac
+[ -z "$(recorded_success)" ] || fail "a history that is not JSON was posted over: $(recorded_success)"
+printf '[{"context":"kipi/reviewer-approved","state":"pending","target_url":"%s"}]\n' "$L" > "$WORK/statuses.json"
+reset_recorded; printf '1\n2\n' > "$WORK/history-fails"
+run_reviewer "$WORK/repost-d2.out" --post
+[ -z "$(recorded_success)" ] || fail "a status was posted over a history nobody could read (PR 1790): $(recorded_success)"
+grep -q 'could not read the statuses' "$WORK/repost-d2.out" || fail "the unread history was not said"
+ok "a status history that cannot be read: nothing is posted, and it is said"
+reset_recorded; echo 1 > "$WORK/history-fails"
+run_reviewer "$WORK/repost-d3.out" --post
+case "$(recorded_success)" in *"target_url=$L"*) ;; *) fail "one failed read lost the post or its link: $(recorded_success)" ;; esac
 rm -f "$WORK/statuses.json"
-ok "a bad status read posts the recorded success without a link"
+ok "one failed read is asked again, and the link is kept"
 
 # A FRESH review whose comment failed is no repost: it takes over nothing, and it is posted.
 : > "$GH_LOG"; mkdir -p "$WORK/fresh-home" "$WORK/fresh-state"; echo 1 > "$WORK/comment-fails"
