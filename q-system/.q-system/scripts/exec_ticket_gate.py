@@ -798,6 +798,37 @@ def land_part(desc):
     return desc, "", 0
 
 
+def carry_parts(old, body):
+    """`body` with the landed part lines of `old`. The prompt asks a redraft to keep them, but an
+    answer that drops or reopens one would have a merged part built twice (ASK-4617)."""
+    landed = [(m.group(0), f"Part {m.group('num')}: {m.group('text').strip()}")
+              for m in _PART_LINE.finditer(old or "") if m.group("box").lower() == "x"]
+    if not landed:
+        return body
+    labels = {label for _line, label in landed}
+    lines = []
+    for line in (body or "").splitlines():
+        match = _PART_LINE.match(line)
+        if match:
+            label = f"Part {match.group('num')}: {match.group('text').strip()}"
+            if match.group("box").lower() == "x" or label in labels:
+                continue
+        lines.append(line)
+    rows = [line for line, _label in landed]
+    at = next((i for i, line in enumerate(lines)
+               if (m := _PART_LINE.match(line)) and m.group("box") == " "), None)
+    if at is not None:
+        lines[at:at] = rows
+    else:
+        at = next((i for i, line in enumerate(lines)
+                   if re.match(r"^[ \t]*[-*+][ \t]+\*\*Parts", line)), None)
+        if at is None:
+            lines.append("- **Parts:**")
+            at = len(lines) - 1
+        lines[at + 1:at + 1] = rows
+    return "\n".join(lines) + ("\n" if body.endswith("\n") else "")
+
+
 def part_note(desc) -> str:
     rows = ticket_parts(desc)
     if not rows:
@@ -807,8 +838,8 @@ def part_note(desc) -> str:
     if any(done for done, _label in rows):
         out.append("already merged, do not build again:")
         out.extend(f"- [x] {label}" for done, label in rows if done)
-    tail = ["If this part does not fit, write .sana-needs-scope as step 7 says "
-            "and name smaller parts that each work alone.",
+    tail = ["If this part does not fit, write why into the file .sana-needs-scope at the top "
+            "of this worktree and name smaller parts that each work alone.",
             "If this part already holds on main, write .sana-already-done for this part only."]
     if not open_parts:
         return "\n".join(out + ["No part is open: every listed part has merged; "

@@ -245,8 +245,8 @@ REDRAFT_MARKER_RE = re.compile(r"<!--\s*kipi-dor:\s*redrafts=(\d+)(\s+terminal)?
 # by naming the one edit that puts the issue back in the loop.
 TERMINAL_NOTE = f"""> **Redraft cap reached ({REDRAFT_CAP} of {REDRAFT_CAP}). This is an honest terminal, not a queue.**
 >
-> `linear-dor-drafter.py` rewrote this Definition of Ready {REDRAFT_CAP} times and the
-> autonomous worker refused it as unexecutable each time. There is no further machine
+> `linear-dor-drafter.py` tried to rewrite this Definition of Ready {REDRAFT_CAP} times and got
+> no version that the autonomous worker could run. There is no further machine
 > move here: a {REDRAFT_CAP + 1}th rewrite would produce a spec of the same quality and
 > spend another night's slot. The `needs-scope` label stays ON deliberately, so the
 > picker keeps this out of the loop instead of cycling it.
@@ -1019,6 +1019,22 @@ def files_line_problem(body: str) -> str:
     return f"draft Files line unreadable by the parallel gate: {note}"
 
 
+def parts_problem(old, body, refusal=""):
+    """'' when the draft may be written. A big ticket without open part lines would go Done
+    after its first part, or be refused as too big again (ASK-4617)."""
+    gate = _exec_gate()
+    rows = gate.ticket_parts(gate.carry_parts(old, body))
+    if any(not landed for landed, _label in rows):
+        return ""
+    if re.search(r"^[ \t]*[-*+][ \t]+\*\*Parts", body or "", re.M):
+        return "draft Parts bullet has no '- [ ] Part 1: ...' line"
+    big = (bool(gate.ticket_parts(old)) or bool(gate.ticket_parts(refusal))
+           or "too big for one PR" in (refusal or ""))
+    if big:
+        return "draft has no Parts bullet, and the ticket is too big for one PR"
+    return ""
+
+
 def _exec_gate():
     """exec_ticket_gate.py beside this file: the one owner of RULE-2026-12-11-EXECTICKET."""
     import importlib.util as _ilu
@@ -1161,7 +1177,7 @@ def existing_dor(desc: str) -> str:
 
 
 def rebuild_description(desc: str, body: str, count: int,
-                        terminal: bool = False) -> str:
+                        terminal: bool = False, cause="") -> str:
     """Founder text + counter marker + a fresh DoR section + whatever followed it.
 
     Only the DoR section itself is replaced. Text above it AND text below it are
@@ -1180,7 +1196,12 @@ def rebuild_description(desc: str, body: str, count: int,
     # there is one; DOR_HEADING is only the fallback for an appended section.
     out = f"{prefix}\n\n{marker}\n{heading or DOR_HEADING}\n\n{body.strip()}\n"
     if terminal:
-        out += f"\n{TERMINAL_NOTE}\n"
+        cause = " ".join((cause or "").split())[:600]
+        out += (f"\n{TERMINAL_NOTE}\n>\n"
+                f"> **Cause:** {cause}\n"
+                "> **Next step:** agent sana (owner:sana) cuts this ticket in a session: write "
+                "`- [ ] Part 1: ...` lines that each fit one PR into the section above, delete "
+                "the kipi-dor line, remove needs-scope.\n")
     if after.strip():
         out += f"\n{after.lstrip()}"
     return out
@@ -1315,7 +1336,7 @@ def apply_write(ls, issue: dict, mode: str, body: str,
         raise RuntimeError("could not re-read the issue before writing")
     fresh_desc = fresh.get("description") or ""
 
-    if mode == "redraft":
+    if mode in ("redraft", "uncut"):
         if moved_since_selection(selected, fresh):
             return Skipped(
                 "it changed while this attempt was drafting "
@@ -1331,8 +1352,13 @@ def apply_write(ls, issue: dict, mode: str, body: str,
         # while this redraft was drafting survives. That is the label half of
         # round 1 finding 2, and it needs no version check because the server-side
         # semantics already give the atomicity.
-        payload = {"description": rebuild_description(fresh_desc, body, attempt),
-                   "removedLabelIds": needs_scope_label_ids(fresh)}
+        if mode == "redraft":
+            body = _exec_gate().carry_parts(dor_section(fresh_desc), body)
+            payload = {"description": rebuild_description(fresh_desc, body, attempt),
+                       "removedLabelIds": needs_scope_label_ids(fresh)}
+        else:
+            payload = {"description": rebuild_description(
+                fresh_desc, dor_section(fresh_desc) or NO_SECTION_NOTE, attempt)}
     elif mode == "terminal":
         # The needs-scope label is deliberately NOT removed: the issue really is
         # unscoped, and dropping it would feed the issue back to a picker that has
@@ -1344,7 +1370,7 @@ def apply_write(ls, issue: dict, mode: str, body: str,
         # prompt's character budget must not touch it.
         payload = {"description": rebuild_description(
             fresh_desc, dor_section(fresh_desc) or NO_SECTION_NOTE,
-            REDRAFT_CAP, terminal=True)}
+            REDRAFT_CAP, terminal=True, cause=body)}
     else:
         # A first draft appends. If the issue gained a DoR since selection then
         # somebody else drafted it, and appending now would give it two.
@@ -1594,11 +1620,12 @@ def main() -> int:
     for mode, issue in batch:
         desc = issue.get("description") or ""
         attempt = 0  # bound for every mode; only a redraft carries a real number
+        refusal = ""
 
         # The cap is spent. One write, no model call, and the label stays on.
         if mode == "terminal":
             try:
-                skipped = apply_write(ls, issue, "terminal", "")
+                skipped = apply_write(ls, issue, "terminal", refusal_reason(ls, issue))
             except Exception as exc:  # noqa: BLE001
                 failed.append(f"{issue['identifier']}: terminal write failed: {str(exc)[:120]}")
                 continue
@@ -1631,13 +1658,14 @@ def main() -> int:
 
         if mode == "redraft":
             attempt = redraft_state(desc)[0] + 1
+            refusal = refusal_reason(ls, issue)
             body, reason = draft_one(issue, args.timeout, REDRAFT_PROMPT.format(
                 attempt=attempt, cap=REDRAFT_CAP, files_rule=FILES_RULE,
                 size_rule=SIZE_RULE,
                 project=(issue.get("project") or {}).get("name") or "unassigned",
                 title=issue.get("title") or "",
                 old_dor=existing_dor(desc),
-                reason=refusal_reason(ls, issue),
+                reason=refusal,
             ))
         else:
             body, reason = draft_one(issue, args.timeout)
@@ -1648,6 +1676,18 @@ def main() -> int:
                 # same way: stop, and leave the rest queued for the next night.
                 stopped = reason
                 break
+            continue
+
+        problem = parts_problem(desc, body, refusal)
+        if problem:
+            failed.append(f"{issue['identifier']}: {problem}, not written")
+            print(f"  {issue['identifier']}: {problem}, not written", file=sys.stderr)
+            if mode == "redraft":  # counted, or one ticket costs a model call every night with no end
+                try:
+                    apply_write(ls, issue, "uncut", "", attempt)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"  {issue['identifier']}: update failed: {str(exc)[:120]}", file=sys.stderr)
+                    failed.append(f"{issue['identifier']}: Linear update failed: {str(exc)[:120]}")
             continue
 
         try:

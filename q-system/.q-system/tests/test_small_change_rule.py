@@ -23,6 +23,7 @@ PLACES = [
     "plugins/prd-os/skills/prd-os/SKILL.md",
     "plugins/prd-os/templates/issue.md",
     "plugins/prd-os/templates/prd.md",
+    "q-system/marketing/templates/prd.md",
     "plugins/prd-os/templates/review-rubric.md",
 ]
 PROMPT_NAMES = ["drafter", "redrafter", "worker", "second runner", "rework"]

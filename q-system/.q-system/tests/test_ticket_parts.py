@@ -2,7 +2,10 @@ import argparse
 import importlib.util
 import json
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
@@ -15,6 +18,7 @@ def _load(name, filename):
 
 
 gate = _load("parts_gate", "exec_ticket_gate.py")
+dor = _load("parts_dor", "linear-dor-drafter.py")
 reopen = _load("parts_reopen", "linear-not-done-reopen.py")
 sync = _load("parts_sync", "linear-sync.py")
 step0 = _load("parts_step0", "ticket_step0.py")
@@ -41,10 +45,12 @@ def _merged(url, branch, n):
 class FakeLinear:
     def __init__(self, issue):
         self.issue = issue
+        self.writes = []
 
     def graphql(self, query, variables):
         if "issueUpdate" in query:
             update = variables.get("input") or {}
+            self.writes.append(update)
             self.issue["description"] = update.get("description", self.issue["description"])
             if "stateId" in update:
                 self.issue["state"] = {"id": update["stateId"]}
@@ -53,6 +59,11 @@ class FakeLinear:
             return {"commentCreate": {"success": True}}
         if "team(" in query and "states(" in query:
             return {"team": {"states": {"nodes": STATES}}}
+        if "teams(filter" in query:
+            return {"teams": {"nodes": [{"id": "team-1"}]}}
+        if "issues(filter" in query:
+            return {"issues": {"nodes": [self.issue],
+                               "pageInfo": {"hasNextPage": False, "endCursor": None}}}
         if "issue(id:" in query:
             return {"issue": self.issue}
         raise AssertionError(query[:100])
@@ -126,6 +137,111 @@ def test_a_landed_part_passes_step0(monkeypatch):
     landed = step0.check("ASK-1", "Build linear-sync.py\n\n- [x] Part 1: build the script")
     opened = step0.check("ASK-1", "Build linear-sync.py\n\n- [ ] Part 1: build the script")
     assert (landed["decision"], landed["checked"], opened["decision"]) == ("pass", False, "stop")
+
+
+def test_redraft_carries_landed_parts():
+    landed = "  - [x] Part 1: one  "
+    old = f"- **Parts:**\n{landed}\n  - [ ] Part 2: two"
+    body = ("- **Parts:**\n  - [ ] Part 1: one\n"
+            "  - [ ] Part 2: two\n  - [ ] Part 3: three\n  - [x] Part 9: stale")
+    issue = _issue(desc=f"{dor.DOR_HEADING}\n{old}", labels=("needs-scope",))
+    fake = FakeLinear(issue)
+    assert dor.apply_write(fake, issue, "redraft", body, 1) is None
+    written = issue["description"]
+    assert written.count(landed) == 1
+    assert written.index(landed) < written.index("  - [ ] Part 2: two")
+    assert "  - [ ] Part 1: one\n" not in written and "Part 9: stale" not in written
+    no_open = "- **Parts:**\n- **Check:** ok"
+    assert gate.carry_parts(old, no_open).splitlines()[1] == landed
+    assert gate.carry_parts(old, "- **Outcome:** x").splitlines()[-2:] == ["- **Parts:**", landed]
+    unchanged = body + "\n  - [x] Part 9: keep\n"
+    assert gate.carry_parts("- **Parts:**\n- [ ] Part 1: old", unchanged) == unchanged
+
+
+NO_PARTS = "draft has no Parts bullet, and the ticket is too big for one PR"
+EMPTY_PARTS = "draft Parts bullet has no '- [ ] Part 1: ...' line"
+
+
+@pytest.mark.parametrize("old,body,refusal,want", [
+    ("", "- **Parts:**\n- [ ] Part 1: one", "", ""),
+    ("", "- **Parts:**", "", EMPTY_PARTS),
+    ("- [x] Part 1: one", "- **Outcome:** x", "", NO_PARTS),
+    ("", "- **Outcome:** x", "- [ ] Part 1: one", NO_PARTS),
+    ("", "- **Outcome:** x", "too big for one PR", NO_PARTS),
+    ("", "- **Outcome:** x", "", ""),
+    ("- [x] Part 1: one", "- **Parts:**\n- [ ] Part 1: one", "", EMPTY_PARTS),
+])
+def test_parts_problem(old, body, refusal, want):
+    assert dor.parts_problem(old, body, refusal) == want
+
+
+def test_uncut_redrafts_reach_terminal(tmp_path, monkeypatch):
+    refusal = ("Refused as unexecutable by the autonomous worker: "
+               "the built change is too big for one PR.")
+    section = "- **Outcome:** keep this old scope"
+    issue = _issue(desc=f"Intro\n\n{dor.DOR_HEADING}\n{section}\n",
+                   labels=("needs-scope", "owner:sana"))
+    issue["project"] = {"name": "project"}
+    issue["comments"]["nodes"] = [{"body": refusal}]
+    fake = FakeLinear(issue)
+    calls = []
+
+    def draft(*args):
+        calls.append(args)
+        return "- **Outcome:** replacement without parts", ""
+
+    monkeypatch.setattr(dor, "STATE", tmp_path / "state.json")
+    monkeypatch.setattr(dor, "_linear", lambda: fake)
+    monkeypatch.setattr(dor, "draft_one", draft)
+    monkeypatch.setattr(dor, "report_failures", lambda *a, **k: "none")
+    monkeypatch.setattr(dor, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(dor, "heartbeat", lambda *a, **k: None)
+    monkeypatch.setattr(sys, "argv", ["linear-dor-drafter.py", "--apply", "--issue", "ASK-9001"])
+    for n in (1, 2, 3):
+        assert dor.main() == 0
+        assert len(fake.writes) == n
+        written = issue["description"]
+        assert f"redrafts={n}" in written and section in written
+        assert "replacement without parts" not in written
+        assert "needs-scope" in dor.label_names(issue) and "removedLabelIds" not in fake.writes[-1]
+    assert dor.main() == 0
+    assert len(calls) == 3 and len(fake.writes) == 4
+    written = issue["description"]
+    assert dor.TERMINAL_NOTE in written and section in written
+    assert f"> **Cause:** {refusal}" in written
+    assert "agent sana (owner:sana)" in written
+    assert dor.main() == 0
+    assert len(calls) == 3 and len(fake.writes) == 4
+    folded = dor.rebuild_description("", "x", 3, terminal=True, cause="one\n" + "x" * 700)
+    cause = next(line for line in folded.splitlines() if line.startswith("> **Cause:**"))
+    assert len(cause.removeprefix("> **Cause:** ")) == 600 and "one " in cause
+    fake.issue = _issue(desc="Intro\n- [ ] Part 1: old")
+    fake.issue["project"] = {"name": "project"}
+    fake.writes.clear()
+    assert dor.main() == 0
+    assert not fake.writes and len(calls) == 4
+
+
+def test_plan_only_merge_lands_no_part():
+    last = gate.land_part(gate.land_part(PARTS)[0])[0]
+    for desc in (PARTS, last):
+        for files in ([], ["docs/plan.md"], None):
+            issue = _issue(desc=desc, state="completed")
+            url = "https://github.com/o/r/pull/9"
+            issue["attachments"]["nodes"].append(_merged(url, "sana/ask-9001", 1))
+            decision = reopen.decide(issue, {}, pr_files={url: files})
+            assert decision["reopen"] and not decision["tick"]
+            assert "changed no code file" in decision["why"]
+        issue = _issue(desc=desc, state="completed")
+        url = "https://github.com/o/r/pull/10"
+        issue["attachments"]["nodes"].append(_merged(url, "sana/ask-9001", 2))
+        decision = reopen.decide(issue, {}, pr_files={url: ["src/code.py"]})
+        assert decision["tick"] and decision["reopen"] == (desc == PARTS)
+
+
+def test_part_note_names_scope_file_without_step_number():
+    note = gate.part_note(PARTS)
+    assert "step 7" not in note and ".sana-needs-scope" in note
 
 
 START_NEXT_PART_SETUP = r"""set -eo pipefail

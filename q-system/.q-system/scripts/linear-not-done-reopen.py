@@ -247,8 +247,14 @@ def decide(issue: dict, log: dict, acted=None, pr_files=None) -> dict:
     present = {(n.get("name") or ""): n.get("id") for n in ((issue.get("labels") or {}).get("nodes") or [])}
     if open_parts and not any(h in present for h in HOLD_LABELS):
         ours = merge.get("branch") == "sana/" + (issue.get("identifier") or "").lower()
+        files = pr_files.get(merge["url"]) if ours and pr_files is not None else []
+        no_part = ours and pr_files is not None and (not files or exec_gate().doc_only(files))
+        ours = ours and not no_part
         left = len(open_parts) - ours
         why = f"{open_parts[0]} landed, {left} still open" if ours else f"{left} part(s) are still open"
+        if no_part:
+            why = ("the merged PR changed no code file, or its files could not be read; "
+                   f"{len(open_parts)} part(s) are still open")
         # The last part is ticked too, and the ticket stays Done (PR #1766 review).
         out.update(reopen=left > 0, label=PARTS, tick=ours, why=why)
         return out
