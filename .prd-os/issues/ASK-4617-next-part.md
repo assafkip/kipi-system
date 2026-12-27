@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-next-part
 title: The worker starts the next part of a ticket from main
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
@@ -45,3 +45,35 @@ Live check: python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py
 
 <!-- Check each box when it ships. -->
 - [ ] The worker starts the next part of a ticket from main
+
+## Amendments
+
+### 2026-12-26T21:02:08Z
+Reason: GitHub went red on test-terminal-states.sh: the worker's new stop had no row in terminal-states.json. The test itself cannot be a check of this order on this Mac, because com.kipi.cap-ladder is disabled there on purpose.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_ticket_parts.py', 'q-system/.q-system/scripts/test/test-linear-worker-already-done.sh']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py', 'bash q-system/.q-system/scripts/test/test-linear-worker-already-done.sh']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_ticket_parts.py', 'q-system/.q-system/scripts/test/test-linear-worker-already-done.sh', 'q-system/.q-system/terminal-states.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py', 'bash q-system/.q-system/scripts/test/test-linear-worker-already-done.sh']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py
+
+### 2026-12-26T22:43:14Z
+Reason: Review round 2 of PR 1773: the tree is read first on every path, leftovers are kept on a ref, and converge.sh names the reason of a failed start without a charge
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_ticket_parts.py', 'q-system/.q-system/scripts/test/test-linear-worker-already-done.sh', 'q-system/.q-system/terminal-states.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py', 'bash q-system/.q-system/scripts/test/test-linear-worker-already-done.sh']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_ticket_parts.py', 'q-system/.q-system/scripts/test/test-linear-worker-already-done.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/scripts/converge.sh']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py', 'bash q-system/.q-system/scripts/test/test-linear-worker-already-done.sh']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py
