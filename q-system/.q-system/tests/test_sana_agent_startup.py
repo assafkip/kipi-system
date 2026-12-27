@@ -92,10 +92,13 @@ def test_proposal_is_additive_and_scoped_to_the_sana_agent():
 OMIT_PROPOSAL = QS / "proposals" / "sana-omit-claude-md.json"
 # Separate file: the engine refuses a partly applied proposal, and the key landed first.
 BLOCK_PROPOSAL = QS / "proposals" / "sana-fleet-rules-block.json"
+# Separate file: the live agent has the older bullets, so a longer block proposal would duplicate them.
+SIZE_PROPOSAL = QS / "proposals" / "sana-size-line.json"
 
 
 def _omit_edits():
-    return [e for f in (OMIT_PROPOSAL, BLOCK_PROPOSAL) for e in json.loads(f.read_text())["edits"]]
+    return [e for f in (OMIT_PROPOSAL, BLOCK_PROPOSAL, SIZE_PROPOSAL)
+            for e in json.loads(f.read_text())["edits"]]
 
 
 def _frontmatter(text):
@@ -108,7 +111,9 @@ def test_omit_claude_md_proposal_matches_the_decision():
     assert d["omit_claude_md"] is True
     assert d["omit_claude_md_why"].strip(), "the reversal says why"
     assert "omitClaudeMd" not in d["not_cut"], "a choice is cut or not_cut, never both"
-    assert [e["insert"] for e in _omit_edits()] == ["omitClaudeMd: true\n", d["fleet_rules_block"]]
+    edits = _omit_edits()
+    assert edits[0]["insert"] == "omitClaudeMd: true\n"
+    assert "".join(e["insert"] for e in edits[1:]) == d["fleet_rules_block"]
 
 
 def test_omit_claude_md_proposal_is_additive_on_sana_only():
@@ -144,15 +149,32 @@ def test_omit_key_never_lands_in_the_body():
 
 def test_fleet_rules_block_covers_the_rules_a_builder_needs():
     block = _decision()["fleet_rules_block"]
-    for must in ("git worktree", "Linear id", "spillover add", "Same failure twice", "Cap 3 rounds"):
+    for must in ("git worktree", "Linear id", "spillover add", "Same failure twice", "Cap 3 rounds",
+                 "changed lines", "same fault everywhere"):
         assert must in block, must
     # rule_gate reverted a headed block that reused RULE-2026-11-13-LEAN (one Rule-ID
     # per section). The block lives in the preamble that rule's lines already cover:
     # no heading of its own, no Rule-ID of its own, inserted right above those lines.
     assert "Rule-ID" not in block
     assert not any(line.startswith("#") for line in block.splitlines())
-    assert _omit_edits()[1]["op"] == "insert_before"
-    assert _omit_edits()[1]["anchor"] == "Rule-ID: RULE-2026-11-13-LEAN\n"
+    for edit in _omit_edits()[1:]:
+        assert edit["op"] == "insert_before"
+        assert edit["anchor"] == "Rule-ID: RULE-2026-11-13-LEAN\n"
+
+
+def test_size_line_brings_an_older_agent_file_to_the_record():
+    import sys
+    sys.path.insert(0, str(QS / "scripts"))
+    import apply_claude_changes as engine
+    omit, block, size = _omit_edits()
+    text = omit["anchor"] + "---\n\nPreamble.\n\n" + block["insert"] + size["anchor"]
+    d = _decision()
+    assert d["fleet_rules_block"] not in text
+    new, already = engine.apply_edit(text, size, ".claude/agents/sana.md")
+    assert not already
+    assert d["fleet_rules_block"] in new
+    assert new.count("Fleet rules. You start without CLAUDE.md") == 1
+    assert engine.apply_edit(new, size, ".claude/agents/sana.md") == (new, True)
 
 
 @pytest.mark.outside_state("reads the live ~/.claude/agents/sana.md, which no commit here can "

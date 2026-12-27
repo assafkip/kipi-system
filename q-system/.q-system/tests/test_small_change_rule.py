@@ -18,6 +18,7 @@ PLACES = [
     "CLAUDE.md",
     "AGENTS.md",
     "q-system/CLAUDE.md",
+    "q-system/.q-system/sana-startup.json",
     "plugins/kipi-dsse/commands/issue-start.md",
     "plugins/prd-os/commands/prd-split.md",
     "plugins/prd-os/skills/prd-os/SKILL.md",
@@ -108,7 +109,7 @@ def test_check_can_fail():
     assert problems(good.replace(" ", "\n"), LIMIT) == []
 GATE = _load("exec_ticket_gate_small_rule", REPO / "q-system/.q-system/scripts/exec_ticket_gate.py")
 SPLIT = _load("prd_split_small_rule", REPO / "plugins/prd-os/scripts/prd_split.py")
-CUT_PLACES = [p for p in PLACES if not p.endswith(("/issue.md", "/review-rubric.md"))]
+CUT_PLACES = [p for p in PLACES if not p.endswith(("/issue.md", "/review-rubric.md", "/sana-startup.json"))]
 # PR #1762 told the drafter to name the parts under "Not doing" after #1766 had made them lines,
 # so the ticket would have gone Done after part 1. CLASHES: a sentence of a finished prompt that
 # forbids the parts, and the words that must stand beside it.
