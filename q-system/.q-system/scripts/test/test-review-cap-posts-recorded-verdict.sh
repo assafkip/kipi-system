@@ -67,7 +67,9 @@ case "\$*" in
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/pr-head" 2>/dev/null || echo "$SHA")" "a PR title" ;;
   *"pr diff"*)              echo "diff --git a/FILE.txt b/FILE.txt" ;;
   *"pr comment"*)           [ -s "$WORK/comment-fails" ] && exit 1; echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
-  *"commits/"*"/statuses"*) [ -s "$WORK/read-fails" ] && exit 1; cat "$WORK/cur-state" 2>/dev/null ;;
+  *"/statuses?per_page"*)   [ -s "$WORK/history-fails" ] && { sed -i.bak 1d "$WORK/history-fails"; exit 1; }
+                            cat "$WORK/statuses.json" 2>/dev/null || echo '[]' ;;
+  *"commits/"*"/statuses"*) [ -s "$WORK/read-fails" ] && exit 1; if [ -f "$WORK/statuses.json" ]; then cat "$WORK/statuses.json"; else cat "$WORK/cur-state" 2>/dev/null; fi ;;
   *"statuses/"*)           [ -s "$WORK/post-fails" ] && exit 1; echo '{}' ;;
   *"api"*)                  echo '{}' ;;
 esac
@@ -114,13 +116,16 @@ run_reviewer() {  # run_reviewer <out-file> [extra args...]
   # --full: every run here re-reviews one fixture head, which the default
   # now answers from the record with no model call (ASK-6052).
   ( cd "$WORK/skel" \
-    && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    && HOME="$WORK/${RUN_IN:-}home" KIPI_STATE_DIR="$WORK/${RUN_IN:-}state" KIPI_NOTIFY="$STUB/notify" \
        bash "$AGENT" 1 --engine claude --full "$@" ) >"$out" 2>&1
   echo $? > "$out.rc"
 }
 
 success_posts() { grep "statuses/" "$GH_LOG" | grep -v 'commits/' | grep -c 'state=success' || true; }
 pending_posts() { grep "statuses/" "$GH_LOG" | grep -v 'commits/' | grep -c 'state=pending' || true; }
+status_posts() { grep "statuses/" "$GH_LOG" | grep -v 'commits/' || true; }
+recorded_success() { status_posts | grep 'state=success' | grep 'context=kipi/reviewer-approved' || true; }
+reset_recorded() { : > "$GH_LOG"; cp "$WORK/rec.good" "$REC"; for _m in $(find "$WORK/home" -name '.round-cap-*'); do rm -f "$_m"; done; }
 
 # Three dry approving rounds, as #644 got.
 for n in 1 2 3; do run_reviewer "$WORK/r$n.out"; sleep 1; done
@@ -196,5 +201,90 @@ grep -q 'recorded verdict' "$WORK/pos.out" || fail "the run did not say it poste
 $(tail -20 "$WORK/pos.out")"
 [ -z "$(find "$WORK/home" -name '.round-cap-*')" ] || fail "an approved PR was marked capped for cap-ladder.py"
 ok "usable approval on the head: success posted from the record, 0 model calls, no cap marker"
+
+# A linkless recorded repost repeats only a usable link from its own context (PR 1781).
+L="https://github.com/example-owner/example-repo/pull/1#issuecomment-111"
+M="https://github.com/example-owner/example-repo/pull/1#issuecomment-222"
+X="https://github.com/example-owner/example-repo/pull/1#issuecomment-999"
+reset_recorded
+cat > "$WORK/statuses.json" <<EOF
+[
+  {"context":"kipi/codex-approved","state":"success","target_url":"$X"},
+  {"context":"kipi/reviewer-approved","state":"pending","target_url":"$L"}
+]
+EOF
+run_reviewer "$WORK/repost-a.out" --post
+_post="$(recorded_success)"
+grep -q "target_url=$L" <<<"$_post" || fail "a pending approval's link was not repeated: $(status_posts)"
+if status_posts | grep -q "$X"; then fail "another context supplied the repost link"; fi
+rm -f "$WORK/statuses.json"
+ok "recorded repost repeats the newest usable link from its own context"
+
+reset_recorded
+cat > "$WORK/statuses.json" <<EOF
+[
+  {"context":"kipi/codex-approved","state":"success","target_url":"$X"},
+  {"context":"kipi/reviewer-approved","state":"pending","target_url":null},
+  {"context":"kipi/reviewer-approved","state":"failure","target_url":"$L"},
+  {"context":"kipi/reviewer-approved","state":"pending","target_url":"$M"}
+]
+EOF
+run_reviewer "$WORK/repost-b.out" --post
+_post="$(recorded_success)"
+[ -n "$_post" ] || fail "a refusal behind the repost suppressed the success post"
+case "$_post" in *target_url=*) fail "a refusal's link (or an older link) was put under an approval: $_post" ;; esac
+if status_posts | grep -q "$X"; then fail "another context supplied the repost link"; fi
+rm -f "$WORK/statuses.json"
+ok "a refusal's link and older links stay off a recorded approval"
+
+reset_recorded   # PR 1668: the seat refused after the hold, and its refusal has no link
+printf '[{"context":"kipi/reviewer-approved","state":"failure","target_url":null},{"context":"kipi/reviewer-approved","state":"pending","target_url":"%s"}]\n' "$L" > "$WORK/statuses.json"
+run_reviewer "$WORK/repost-b2.out" --post
+_post="$(recorded_success)"
+case "$_post" in *target_url=*) fail "the link of a hold that was refused later was put under an approval: $_post" ;; esac
+[ -n "$_post" ] || fail "nothing was posted, so this case is vacuous"
+rm -f "$WORK/statuses.json"
+ok "a hold refused later gives no link"
+
+reset_recorded
+cat > "$WORK/statuses.json" <<EOF
+[
+  {"context":"kipi/reviewer-approved","state":"success","target_url":null},
+  {"context":"kipi/reviewer-approved","state":"pending","target_url":"$L"}
+]
+EOF
+run_reviewer "$WORK/repost-c.out" --post
+if status_posts | grep -q 'context=kipi/reviewer-approved'; then fail "an open reviewer gate was posted over: $(status_posts)"; fi
+grep -q 'gate already open' "$WORK/repost-c.out" || fail "the open-gate skip was not explained"
+rm -f "$WORK/statuses.json"
+ok "an already-open reviewer gate is left standing"
+
+reset_recorded
+printf 'this is not JSON\n' > "$WORK/statuses.json"
+run_reviewer "$WORK/repost-d.out" --post
+[ "$(cat "$WORK/repost-d.out.rc")" = "0" ] || fail "a bad status read failed the agent"
+[ -z "$(recorded_success)" ] || fail "a history that is not JSON was posted over: $(recorded_success)"
+printf '[{"context":"kipi/reviewer-approved","state":"pending","target_url":"%s"}]\n' "$L" > "$WORK/statuses.json"
+reset_recorded; printf '1\n2\n' > "$WORK/history-fails"
+run_reviewer "$WORK/repost-d2.out" --post
+[ -z "$(recorded_success)" ] || fail "a status was posted over a history nobody could read (PR 1790): $(recorded_success)"
+grep -q 'could not read the statuses' "$WORK/repost-d2.out" || fail "the unread history was not said"
+ok "a status history that cannot be read: nothing is posted, and it is said"
+reset_recorded; echo 1 > "$WORK/history-fails"
+run_reviewer "$WORK/repost-d3.out" --post
+case "$(recorded_success)" in *"target_url=$L"*) ;; *) fail "one failed read lost the post or its link: $(recorded_success)" ;; esac
+rm -f "$WORK/statuses.json"
+ok "one failed read is asked again, and the link is kept"
+
+# A FRESH review whose comment failed is no repost: it takes over nothing, and it is posted.
+: > "$GH_LOG"; mkdir -p "$WORK/fresh-home" "$WORK/fresh-state"; echo 1 > "$WORK/comment-fails"
+printf '[{"context":"kipi/reviewer-approved","state":"success","target_url":"%s"}]\n' "$L" > "$WORK/statuses.json"
+before="$(calls)"; RUN_IN=fresh- run_reviewer "$WORK/repost-e.out" --post
+[ "$(calls)" -gt "$before" ] || fail "the fresh review called no model, so this case is vacuous: $(tail -5 "$WORK/repost-e.out")"
+_post="$(recorded_success)"
+[ -n "$_post" ] || fail "a fresh review with no comment was not posted: $(tail -5 "$WORK/repost-e.out")"
+case "$_post" in *target_url=*) fail "a fresh review took over an older link: $_post" ;; esac
+rm -f "$WORK/statuses.json" "$WORK/comment-fails"
+ok "a fresh review whose comment failed takes over no link"
 
 echo "PASS ($PASS checks) test-review-cap-posts-recorded-verdict.sh"

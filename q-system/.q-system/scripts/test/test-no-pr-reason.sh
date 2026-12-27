@@ -86,6 +86,7 @@ run exited 0 but opened no PR on sana/ask-1 (no output)|no-diff
 refused by the worker: the spec is not executable as written|refused-spec
 |unrecorded
 something new|unrecorded
+no PR opened: the change is too big and the cut failed, see the WARN line above|cut-failed
 EOF
 ok "each no-PR reason maps to one class with a named consumer"
 
