@@ -40,8 +40,7 @@ def fake(*streams):
     def spawn(argv, **kwargs):
         seen.append((list(argv), kwargs))
         item = streams[len(seen) - 1]
-        if isinstance(item, Exception):
-            raise item
+        if isinstance(item, Exception): raise item
         return subprocess.CompletedProcess(argv, 0, item, "")
     return spawn, seen
 @pytest.fixture(autouse=True)
@@ -87,9 +86,8 @@ def test_any_other_tool_is_a_hard_stop():
 @pytest.mark.parametrize("symlink", [False, True])
 def test_result_files_outside_the_session_and_symlinks_fail(tmp_path, symlink):
     fetch, _ = request()
-    outside = tmp_path / "outside.json"
+    path = outside = tmp_path / "outside.json"
     outside.write_text(inline([{"data": {}}, {"data": {}}]))
-    path = outside
     if symlink:
         path = tmp_path / "s" / "tool-results" / "saved.json"
         path.parent.mkdir(parents=True)
