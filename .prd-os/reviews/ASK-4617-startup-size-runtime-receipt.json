@@ -1,0 +1,6 @@
+{
+  "command": "python3 -c 'import json,re,sys; sys.path.insert(0,\"q-system/.q-system/scripts\"); import exec_ticket_gate as g; b=json.load(open(\"q-system/.q-system/sana-startup.json\"))[\"fleet_rules_block\"]; f=re.search(\"`(- \\\\[ \\\\] Part 1: [^`]*)`\",b)[1]; parts=g.ticket_parts(\"- **Parts:**\\n\"+f+\"\\n\"+f.replace(\"Part 1\",\"Part 2\")); print(len(parts),\"open parts read from the form the bullet names\"); sys.exit(len(parts)!=2)'",
+  "output": "2 open parts read from the form the bullet names\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-27T03:02:46+00:00"
+}
