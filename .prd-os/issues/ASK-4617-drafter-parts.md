@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-drafter-parts
 title: A redraft keeps landed parts, and both PRD templates say the small-change rule
-status: open
+status: in-progress
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
