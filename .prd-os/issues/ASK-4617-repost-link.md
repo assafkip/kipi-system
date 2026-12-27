@@ -9,10 +9,12 @@ allowed_files:
   - q-system/.q-system/scripts/test/test-review-cap-posts-recorded-verdict.sh
   - plugins/kipi-dsse/scripts/test_import_review.py
   - q-system/.q-system/scripts/test/test-review-delta-round.sh
+  - q-system/.q-system/scripts/test/test-pr-review-light-lane.sh
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-review-cap-posts-recorded-verdict.sh
   - python3 -m pytest -q plugins/kipi-dsse/scripts/test_import_review.py
+  - bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh
 required_reviews: []
 work_order: stated
 new_files: []
