@@ -105,7 +105,7 @@ class H(BaseHTTPRequestHandler):
             # assertions can read WHICH label ids were sent, not merely that
             # something was mutated.
             record("issueUpdate", q, v)
-            data = {"issueUpdate": {"success": True,
+            data = {"issueUpdate": {"success": not os.path.exists(BOARD_FILE + ".refuse"),
                                     "issue": {"id": v.get("id"), "identifier": v.get("id")}}}
 
         elif "issueLabelCreate" in q:
@@ -441,6 +441,25 @@ check "no drafter is started and nothing says the cut is finished" \
 printf '#!/bin/sh\nexit 0\n' > "$WORK/run8/origin.git/hooks/pre-receive"
 size_run run8 ASK-817 ':'
 check "the next run cuts it" is_cut run8 ASK-817
+
+# A cut that failed with no PR held nothing, so the run may not say so (PR 1791, second seat).
+new_skel "$WORK/run10" >/dev/null; : > "$WORK/pr-number"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/run10/origin.git/hooks/pre-receive"; chmod +x "$WORK/run10/origin.git/hooks/pre-receive"
+size_run run10 ASK-819 "$BIG"
+check "self-test: this run reached a cut that failed" grep -q "could not push the cut join" "$WORK/run10/out"
+check "a failed cut is counted and not reported as held" \
+  sh -c 'grep -q "run-result ASK-819 .*pr=cut-failed" "$1" && ! grep -q "ASK-819.*held at" "$1" && [ "$2" = 1 ]' _ "$WORK/run10/out" \
+  "$(python3 "$REPO_SCRIPTS/attempts-ledger.py" "$WORK/run10/state/linear-worker-attempts.json" get ASK-819 count 0)"
+
+# Linear refuses the label: the run may not say the ticket is held, on neither road to it.
+touch "$BOARD_FILE.refuse"
+for road in "run11 ASK-821 $BIG" "run12 ASK-822 echo why > .sana-needs-scope"; do
+  read -r r i b <<<"$road"; new_skel "$WORK/$r" >/dev/null; : > "$WORK/pr-number"
+  size_run "$r" "$i" "$b"
+  check "$i, label refused: reported as unlabelled, not as held" sh -c 'grep -q "run-result $2 .*pr=refused-scope-unlabelled" "$1" \
+    && grep -q "$2 is NOT done and is NOT held" "$1" && ! grep -q "$2.*: held at" "$1" && grep -q "did not apply" "$3"' _ "$WORK/$r/out" "$i" "$OPS"
+done
+rm "$BOARD_FILE.refuse"
 
 # Two workers at one PR: the push has one winner, the other says nothing twice.
 refused_pr run9 sana/ask-818 81

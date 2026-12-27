@@ -3208,9 +3208,10 @@ cut_too_big() {  # <issue> <branch> <sha> <why> [pr]
     say "WARN: $issue could not push the cut join; nothing was cut and the next worker run counts again"
     return 1
   fi
-  python3 "$SYNC" label "$issue" needs-scope >>"$LOG" 2>&1 </dev/null \
-    || say "WARN: $issue could not be labelled needs-scope; the next worker run builds it again from main"
-  note="**Refused as unexecutable by the autonomous worker: the built change is too big for one PR.** Label: needs-scope. Sha: $sha. Branch: $branch. Why: $why. Largest files: ${files:-none}. The commits stay in the branch's history; a part may take files from them with \`git show <sha>:<path>\`. Next: linear-dor-drafter.py cuts the ticket into parts that each fit one PR, now or in its 03:00 run; no action from the founder."
+  LABEL_LOST=""   # a held state is reported only when its label is there (PR 1791)
+  python3 "$SYNC" label "$issue" needs-scope >>"$LOG" 2>&1 </dev/null || {
+    LABEL_LOST="needs-scope"; say "WARN: $issue could not be labelled needs-scope; the next worker run builds it again from main"; }
+  note="**Refused as unexecutable by the autonomous worker: the built change is too big for one PR.** Label: needs-scope${LABEL_LOST:+ (did not apply)}. Sha: $sha. Branch: $branch. Why: $why. Largest files: ${files:-none}. The commits stay in the branch's history; a part may take files from them with \`git show <sha>:<path>\`. Next: linear-dor-drafter.py cuts the ticket into parts that each fit one PR, now or in its 03:00 run; no action from the founder."
   python3 "$SYNC" progress "$issue" "$note" --agent "$AGENT" >>"$LOG" 2>&1 </dev/null || true
   python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" refused_no_pr >>"$LOG" 2>&1 </dev/null || true
   requeue_issue "$issue" park "$why"
@@ -5360,7 +5361,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   # bump and the budget spend), and this loop reuses every variable across
   # iterations -- a value that survived would make the issue AFTER a refusal
   # inherit its exemptions.
-  SENTINEL=""; REFUSE_LABEL=""; REFUSE_KIND=""; REFUSED=""; STANDIN_WHY=""
+  SENTINEL=""; REFUSE_LABEL=""; REFUSE_KIND=""; REFUSED=""; STANDIN_WHY=""; LABEL_LOST=""; CUT_FAILED=""
   # THE THIRD OUTCOME FILE: .sana-already-done (ASK-7448). Recon proved the
   # outcome already holds. Without it, ASK-7377 ran 5 times on 2026-12-19, each
   # "verified, no diff" run was a failed attempt, and run 5 invented an RCA doc
@@ -5663,11 +5664,13 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
       # issue returns as the top pick next run, so say so rather than reporting a
       # clean refusal: a silent failure here is an infinite redispatch loop.
       say "$ISSUE REFUSED but the $REFUSE_LABEL label did NOT apply (see $LOG) -- it will be offered again"
+      LABEL_LOST="$REFUSE_LABEL"
     fi
     # A PARK IS A NON-SUCCESS EXIT TOO (ASK-3825): the label says who acts next,
     # Backlog says nobody is on it now. Not when Codex continued the work or was
     # down: REFUSE_LABEL is empty there and the issue stays as it is.
-    [ -n "$REFUSE_LABEL" ] && requeue_issue "$ISSUE" park "refused on $REFUSE_KIND, labelled $REFUSE_LABEL"
+    [ -n "$REFUSE_LABEL" ] && requeue_issue "$ISSUE" park "refused on $REFUSE_KIND, ${LABEL_LOST:+NOT }labelled $REFUSE_LABEL"
+    [ -z "$LABEL_LOST" ] || REFUSE_LABEL=""
     # Different next action per class. A capability block that says "re-scope this"
     # sends the drafter to rewrite a spec that was already right.
     if [ -n "$CODEX_CONTINUED" ]; then
@@ -5724,6 +5727,9 @@ $SCOPE_WHY
     fi
     # Nothing is posted when no runner answered: that is a fact about the machine, and it is
     # in the log. Every other refusal note is a decision about this issue.
+    [ -z "$LABEL_LOST" ] || REFUSE_NOTE="**The label $LABEL_LOST did not apply**: the ticket is not held and will be offered again. Below, \"labelled\" is what was asked for.
+
+$REFUSE_NOTE"
     [ -z "$REFUSE_NOTE" ] || python3 "$SYNC" progress "$ISSUE" "$REFUSE_NOTE" --agent "$AGENT" >/dev/null 2>&1 || true
     # A REFUSAL DOES NOT SKIP THE REVIEW (ASK-275, 2026-08-01).
     #
@@ -5850,9 +5856,13 @@ $SCOPE_WHY
   elif [ -z "$PR_NUM" ] && [ "${AHEAD:-0}" -gt 0 ] \
        && BUILT_SIZE="$(python3 "$SCRIPT_DIR/change-size.py" --pr-door --base "origin/$DEFAULT_BRANCH" --repo-root "$TREE" 2>>"$LOG" </dev/null)" \
        && [ "${BUILT_SIZE%%$'\t'*}" = "too-big" ]; then
-    cut_too_big "$ISSUE" "$BRANCH" "$(git -C "$TREE" rev-parse HEAD 2>>"$LOG")" \
-      "$(printf '%s\n' "$BUILT_SIZE" | cut -f3)" || true
-    REFUSED="scope"; REFUSE_LABEL="needs-scope"
+    # A cut that failed held nothing: it is a run without a PR, and it is counted (PR 1791).
+    if cut_too_big "$ISSUE" "$BRANCH" "$(git -C "$TREE" rev-parse HEAD 2>>"$LOG")" \
+         "$(printf '%s\n' "$BUILT_SIZE" | cut -f3)"; then
+      REFUSED="scope"; [ -n "$LABEL_LOST" ] || REFUSE_LABEL="needs-scope"
+    else
+      CUT_FAILED="no PR opened: the change is too big and the cut failed, see the WARN line above"
+    fi
   elif [ -z "$PR_NUM" ]; then
     if [ "${AHEAD:-0}" -gt 0 ] && ! CLOSED_WHY="$(closed_head_why "$BRANCH")"; then
       say "$ISSUE: no PR opened: ${CLOSED_WHY:-the closed-head check gave no answer}. The work stays on $BRANCH; the next worker run pushes again and opens a PR only at a head no closed PR had"
@@ -6110,7 +6120,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # issue STUCK after three, which is the founder-queue routing the whole of
     # ASK-275 removed.
     if [ -n "$REFUSED" ]; then
-      RUN_RESULT="refused-$REFUSED"
+      RUN_RESULT="refused-$REFUSED${LABEL_LOST:+-unlabelled}"   # stall-check.py counts an unknown result as a failure
       say "$ISSUE: refused ($REFUSED) and left no PR -- nothing to review, and a refusal is not a failed attempt"
       # SAY SO WHERE converge CAN READ IT (PR #192 review round 2). converge
       # stops at exit-7 on "no PR" and charges an attempt when nothing else did.
@@ -6153,10 +6163,10 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       printf '%s|%s|%s' "$ISSUE" "$DONE" "the same no-PR fault ($SHAPE_KEY) on $ENV_SHAPE_TICKETS different tickets inside an hour" > "$ENV_HALT_FILE" 2>/dev/null || true
       SHAPE_HALT=1
     else
-      if [ -n "$COMMIT_REFUSED_WHY" ]; then RUN_RESULT="commit-refused"; elif [ -n "$CLOSED_HEAD_WHY" ]; then RUN_RESULT="closed-head"; else RUN_RESULT="no-diff"; fi
+      if [ -n "$COMMIT_REFUSED_WHY" ]; then RUN_RESULT="commit-refused"; elif [ -n "$CLOSED_HEAD_WHY" ]; then RUN_RESULT="closed-head"; elif [ -n "$CUT_FAILED" ]; then RUN_RESULT="cut-failed"; else RUN_RESULT="no-diff"; fi
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
-      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}}"
+      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${CUT_FAILED:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}}}"
       N3="$(attempts_for "$ISSUE")"
       if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"
