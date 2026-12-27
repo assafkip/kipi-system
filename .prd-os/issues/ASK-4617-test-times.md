@@ -10,9 +10,12 @@ allowed_files:
   - q-system/.q-system/scripts/test_gate_parts.py
   - q-system/.q-system/test-seconds.json
   - .github/workflows/validate.yml
+  - .github/workflows/gates.yml
+  - q-system/.q-system/tests/test_gates_workflow.py
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/scripts/test_gate_parts.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_gates_workflow.py
 required_reviews: []
 work_order: stated
 new_files: []
