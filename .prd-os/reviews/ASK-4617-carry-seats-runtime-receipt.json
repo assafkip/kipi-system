@@ -1,0 +1,6 @@
+{
+  "command": "python3 q-system/.q-system/scripts/review-tier.py --risk --paths-file replay-1781/paths --sha 5543725410c4bf25a74add737e3129bcadef6900 --primary-record replay-1781/r1.json --second-record replay-1781/r2.json --carried-from 32d5519a774ed3d1c8ac0b261675e0e01fd83d6e",
+  "output": "high autonomous_loop,linear_writers: second seat claude-opus-5-5 approved 32d5519a, carried to this head\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-27T02:06:26+00:00"
+}
