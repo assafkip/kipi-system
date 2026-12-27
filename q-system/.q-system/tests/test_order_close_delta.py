@@ -599,19 +599,26 @@ def _hold(repo, tmp, base, seat, first="", then='risk_hold "$HEAD"', **env):
 
 
 KIMI = "bedrock:us.moonshotai.kimi-k3.1"
+# RULE-2026-12-23-TOOLSFORK: with both Codex logins out these two are the pair that reads a HIGH change.
+OTHER_OPUS = "claude-opus-5-5"
+SEATS = [KIMI, OTHER_OPUS]
 
 
+@pytest.mark.parametrize("seat", SEATS)
 @pytest.mark.parametrize("order", ORDERS)
-def test_the_second_readers_approval_lifts_the_hold_after_a_merge_and_a_close(at_close, tmp_path, order):
+def test_the_second_readers_approval_lifts_the_hold_after_a_merge_and_a_close(at_close, tmp_path, order, seat):
     repo, base, approved = at_close
     _with_main(repo, base, approved, order, {"other.txt": "from main\n"}, "")
-    rc, said = _hold(repo, tmp_path, "main-moved", {"head_sha": approved, "reviewed_by": KIMI})
-    assert rc == 0 and f"second seat {KIMI} approved {approved[:8]}, carried to " in said, said
+    rc, said = _hold(repo, tmp_path, "main-moved", {"head_sha": approved, "reviewed_by": seat})
+    assert rc == 0 and f"second seat {seat} approved {approved[:8]}, carried to " in said, said
 
 
 HELD = {
-    "a reader of the same maker": ({"reviewed_by": "claude-opus-5-5"}, ""),
-    "a reader nobody knows": ({"reviewed_by": "local:other"}, ""),
+    "the same model twice": ({"reviewed_by": "claude-opus-5"}, ""),
+    "a Claude name without a version": ({"reviewed_by": "claude:seat"}, ""),
+    "a reader without a name": ({"reviewed_by": ""}, ""),
+    "the other Opus refused": ({"reviewed_by": OTHER_OPUS, "verdict": "REQUEST CHANGES"}, ""),
+    "the other Opus, and one more line": ({"reviewed_by": OTHER_OPUS}, "the change\nand one more\n"),
     "a reader who refused": ({"verdict": "REQUEST CHANGES"}, ""),
     "a merge with one more line": ({}, "the change\nand one more\n"),
 }
@@ -647,10 +654,16 @@ NOT_BOTH = {
 }
 
 
-def test_a_high_risk_approval_moves_when_both_readers_approved(at_close, tmp_path):
+@pytest.mark.parametrize("seat", SEATS)
+def test_a_high_risk_approval_moves_when_both_readers_approved(at_close, tmp_path, seat):
+    """PR 1781, 2026-12-26: claude-opus-5 and claude-opus-5-5 had approved, and the close still cost two reads."""
     repo, base, approved = at_close
-    said = _reviewer(repo, tmp_path, base, approved, {})
-    assert "carried to " + git(repo, "rev-parse", "HEAD") in said and KIMI in said and "a model reads" not in said, said
+    said = _reviewer(repo, tmp_path, base, approved, {"reviewed_by": seat})
+    assert ("carried to " + git(repo, "rev-parse", "HEAD") in said and seat in said
+            and "a model reads" not in said), said
+    for folder in (tmp_path, tmp_path / "codex"):
+        record = json.loads((folder / "o_r__pr-7.verdict.json").read_text())
+        assert record["head_sha"] == approved
 
 
 @pytest.mark.parametrize("case", sorted(NOT_BOTH))
