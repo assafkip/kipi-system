@@ -317,9 +317,9 @@ def review_links(row: dict, table: dict, tools: bool) -> list:
     return list(row.get("text_chain") or []) or list(row.get("chain") or [])
 
 
-def built_by(model: str, root: str) -> bool:
-    """Did this model build a commit of the change? linear-worker.sh writes the builder's name
-    first in the subject ("Kimi build edits, ..."). A reader never reviews its own work."""
+def built_by(model: str, root: str, branch: str = "") -> bool | None:
+    """True for this model's work, False for another builder, None without a record.
+    PR 1111 (2026-12-26): the lane's subject let Kimi approve its own build alone; read the branch's build line too."""
     name = next((n for n in ("kimi", "ergo") if n in model.lower()), "")
     # Seven fleet repos are on master, not main (PR #1622 round 2). With no default branch to
     # ask, the last 50 commits: that can refuse Kimi once too often, never let it in wrongly.
@@ -333,10 +333,30 @@ def built_by(model: str, root: str) -> bool:
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(f"cannot read who built the change: {r.stderr.strip()[:120]}")
-    return bool(name) and any(l.lower().startswith(name + " build edits") for l in r.stdout.splitlines())
+    builders = {n for n in ("kimi", "ergo")
+                if any(l.lower().startswith(n + " build edits") for l in r.stdout.splitlines())}
+    if not branch:
+        branch = subprocess.run(["git", "-C", root, "symbolic-ref", "--short", "-q", "HEAD"],
+                                capture_output=True, text=True).stdout.strip()
+    url = subprocess.run(["git", "-C", root, "remote", "get-url", "origin"],
+                         capture_output=True, text=True).stdout.strip()
+    repo = url.rsplit("/", 1)[-1].removesuffix(".git") or "none"
+    log = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".config" / "kipi") / "fleet-run.log"
+    try:
+        lines = log.read_text(errors="replace").splitlines()
+    except FileNotFoundError:
+        lines = []                      # no log is no record; every other read error stays loud
+    for line in lines:
+        fields = dict(re.findall(r"(\w+)=(\S+)", line))
+        # The log holds the seats' own words too, so only a line that starts as one. A tree with
+        # no branch matches none: its build says branch=none, as every other such build does.
+        if (branch not in ("", "none") and re.match(r"\S+Z build model=", line) and fields.get("edited") == "1"
+                and fields.get("repo") == repo and fields.get("branch") == branch):
+            builders.update(n for n in ("kimi", "ergo") if n in fields.get("model", "").lower())
+    return (name in builders) if builders else None
 
 
-def review_door(model: str, files_from, diffs, root: str = "") -> tuple:
+def review_door(model: str, files_from, diffs, root: str = "", branch: str = "") -> tuple:
     """-> (why `model` may not take this review or "", does it get a shell). fleet-run.sh
     review:bedrock. Text only is read without one, as before.
 
@@ -351,10 +371,13 @@ def review_door(model: str, files_from, diffs, root: str = "") -> tuple:
         return f"no file list: pass --files-from <file>, or {ask}", False
     # Before the text-only exit (PR #1622 round 1): Kimi is the whole chain for text, so there
     # its own work would have had no other reader at all.
-    if root and built_by(model, root):
+    builder = built_by(model, root, branch) if root else False
+    if builder:
         return f"{model} built this change and may not review it: {ask}", False
     if not needs_tools(paths):
         return "", False
+    if root and builder is None:
+        return f"no record of who built this change; {model} may not review its code: {ask}", False
     if not seat_has_tools(model, load()):
         return f"{model} has no tools and this change has code: {ask}", False
     if not root:
@@ -416,6 +439,7 @@ def main(argv=None) -> int:
     d.add_argument("--files-from")
     d.add_argument("--diff-from", action="append", default=[])
     d.add_argument("--root", default="")
+    d.add_argument("--branch", default="")
     sub.add_parser("bedrock")
     f = sub.add_parser("fallback", help="the links a refused build moves to, one per line")
     f.add_argument("--job", required=True)
@@ -431,7 +455,7 @@ def main(argv=None) -> int:
         return 0
     if a.verb == "review-door":
         try:
-            why, shell = review_door(a.model, a.files_from, a.diff_from, a.root)
+            why, shell = review_door(a.model, a.files_from, a.diff_from, a.root, a.branch)
         except Exception as exc:  # noqa: BLE001 -- a door that cannot read its input stays shut
             why, shell = f"cannot read the file list ({type(exc).__name__}: {exc})", False
         if why or shell:

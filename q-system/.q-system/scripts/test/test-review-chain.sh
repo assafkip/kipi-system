@@ -63,6 +63,7 @@ cat > "$STUB/gh" <<EOF
 case "\$*" in
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/head")" "a PR title" ;;
   *"pr view"*"baseRefName"*) echo main ;;
+  *"pr view"*"headRefName,title"*) if [ -s "$WORK/built" ]; then printf 'pr-branch\ta PR title\n'; else echo x; fi ;;
   *"pr view"*)               echo "DESCRIPTION_UNIQUE_7393 \$(cat "$WORK/ticket" 2>/dev/null)" ;;
   *"pr diff"*"--name-only"*) cat "$WORK/names" ;;
   *"pr diff"*)              cat "$WORK/heads" 2>/dev/null; echo "+WORK_LINE_UNIQUE_7393" ;;
@@ -137,6 +138,8 @@ run_case() {  # run_case <primary> <secondary> <kimi> [nologin]
     : > "$WORK/home/.codex/auth.json"; : > "$WORK/home/.codex-alt/auth.json"
   fi
   echo "$1" > "$WORK/mode..codex"; echo "$2" > "$WORK/mode..codex-alt"; echo "$3" > "$WORK/mode.kimi"
+  # What the build door wrote about this branch, for the cases that name a builder.
+  [ ! -s "$WORK/built" ] || { mkdir -p "$WORK/state"; printf '2026-12-26T22:31:19Z build model=%s seconds=1 rc=0 edited=1 ticket=none repo=example-repo branch=pr-branch\n' "$(cat "$WORK/built")" > "$WORK/state/fleet-run.log"; }
   echo "WORK_LINE $n" >> "$WORK/skel/FILE.txt"; G -C "$WORK/skel" commit -q -am "work $n"
   git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
   ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
@@ -233,6 +236,16 @@ ok "C4: code renamed to text in an earlier round -> the later round still goes t
 # Then a HIGH change Kimi read first: the second read is never Kimi again.
 echo "automation/com.kipi.example-job.plist" > "$WORK/names"
 cp "$ROOT/q-system/.q-system/kimi-tools-test.json" "$SK/"
+# First the two it may not read: its own code under the lane's own subject (PR 1111, 2026-12-26:
+# Kimi built it and approved it alone), and code nobody recorded a builder for.
+for _built in bedrock:us.moonshotai.kimi-k3.1 ""; do
+  printf '%s' "$_built" > "$WORK/built"
+  run_case credit credit ok
+  [ "$(calls aws)$(field reviewed_by)" = 0claude-opus-5 ] || fail "C5a: built by '${_built:-nobody named}', read by $(field reviewed_by), Bedrock calls=$(calls aws)"
+  case "$_built$(field seats_failed)" in bedrock*"built this change"*|*"no record of who built"*) ;; *) fail "C5a: the record does not say why Kimi was passed over: $(field seats_failed)" ;; esac
+done
+ok "C5a: code Kimi built, or with no record of its builder -> Kimi is not asked, Opus reviews"
+echo bedrock:us.amazon.ergo-1.0 > "$WORK/built"
 run_case credit credit ok
 if [ "$(uname)" = Darwin ]; then
   [ "$(field tools)" = True ] || fail "C5: Kimi read in a shell, the record says tools=$(field tools)"
@@ -250,6 +263,7 @@ else
   [ "$(field reviewed_by)" = "claude-opus-5" ] && [ "$(calls aws)" = 0 ] || fail "C5: no box here, reviewed_by=$(field reviewed_by), Bedrock calls=$(calls aws)"
   ok "C5: code, Codex out, receipt there, no closed box -> Kimi is not asked, Opus reviews"
 fi
+: > "$WORK/built"
 command rm -f "$SK/kimi-tools-test.json"
 
 echo "docs/FILE.md" > "$WORK/names"
