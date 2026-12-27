@@ -33,11 +33,11 @@ This file lives at the root of the user's project directory. It tells Claude Cod
 ```
 **Prerequisite:** Node.js + npm installed. Get token from https://www.notion.so/my-integrations
 
-#### Reddit: the shared Arctic Shift tool, NOT an MCP
+#### Reddit: the shared Reddit tool, NOT an MCP
 
-Reddit is not an MCP server. Every automated read goes through the shared Arctic Shift tool (`plugins/kipi-core/reddit_arctic`), which ships with the kipi-core plugin and needs no key:
+Reddit is not an MCP server. Every automated read goes through the shared Reddit tool (`plugins/kipi-core/reddit_arctic`), which ships with the kipi-core plugin. It needs no key, only the claude CLI signed in to an account with the Firecrawl connection:
 - `PYTHONPATH=plugins/kipi-core python3 -c "from reddit_arctic import transport as t; print(t.search('SUBREDDIT', 'TERM', max_items=10))"`
-- It is the only source. When Arctic Shift is down the read fails with the reason; nothing else is tried.
+- It is the only source. When a read fails it raises with the reason; nothing else is tried.
 
 Nothing to add to `.mcp.json` for Reddit.
 
@@ -83,7 +83,7 @@ Nothing to add to `.mcp.json` for Reddit.
 
 #### Reddit (alternative): none
 
-The Reddit MCP is retired and there is no second source. Use the shared Arctic Shift tool described above. Nothing goes in `.mcp.json` for Reddit.
+The Reddit MCP is retired and there is no second source. Use the shared Reddit tool described above. Nothing goes in `.mcp.json` for Reddit.
 
 #### Telegram (optional)
 ```json

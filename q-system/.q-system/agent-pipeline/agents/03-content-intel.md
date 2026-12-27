@@ -25,20 +25,20 @@ You are a content intelligence agent. Your ONLY job is to scrape the founder's o
 - If last run was within 7 days, write minimal JSON and exit: `{"date": "{{DATE}}", "skipped": true, "reason": "ran within 7 days"}`
 
 ### 1. Multi-Platform Scrape
-Scrape the founder's own accounts (last 30 days) using Chrome, the shared Arctic Shift tool for Reddit, RSS feeds, and Apify (X only):
+Scrape the founder's own accounts (last 30 days) using Chrome, the shared Reddit tool for Reddit, RSS feeds, and Apify (X only):
 
 | Platform | Method | Tool | Metrics | Engagement data? |
 |----------|--------|------|---------|-----------------|
 | LinkedIn | Navigate to founder's profile via Chrome | `mcp__claude-in-chrome__*` | impressions, likes, comments, reposts | Yes (Chrome shows all) |
 | X/Twitter | Apify Tweet Scraper | `apidojo~tweet-scraper` via MCP | impressions, likes, retweets, replies, quotes | Yes (Apify returns all) |
-| Reddit | shared Arctic Shift tool | `plugins/kipi-core/reddit_arctic` (Python module, not MCP) | title, score (upvotes), comments, subreddit | **Yes.** Returns scores directly. |
+| Reddit | shared Reddit tool | `plugins/kipi-core/reddit_arctic` (Python module, not MCP) | title, score (upvotes), comments, subreddit | **Yes.** Returns scores directly. |
 | Medium | RSS feed for discovery, then Chrome for metrics | WebFetch + Chrome | title, claps, responses per article | **RSS: No.** Claps/responses require Chrome visit to each article page. |
 | Substack | RSS feed `NEWSLETTER.substack.com/feed` | WebFetch | title, publish date | **RSS: No.** Open rate requires Substack dashboard (Chrome). |
 | Instagram | Apify `apify/instagram-post-scraper` | `mcp__apify__call-actor` | likes, comments, views (reels) | Yes (Apify returns all) |
 | TikTok | Apify `clockworks/tiktok-profile-scraper` | `mcp__apify__call-actor` | views, likes, comments, shares, bookmarks | Yes (Apify returns all) |
 
 **Tool loading:** All MCP tools and WebFetch are deferred. Load before first use:
-- Reddit uses the shared Arctic Shift tool (`plugins/kipi-core/reddit_arctic`) via Bash, NOT an MCP. No ToolSearch needed
+- Reddit uses the shared Reddit tool (`plugins/kipi-core/reddit_arctic`) via Bash, NOT an MCP. No ToolSearch needed
 - `ToolSearch("select:WebFetch")` - for Medium/Substack RSS feeds
 - `ToolSearch("+apify")` - for X/Twitter
 - Chrome tools: `ToolSearch("select:mcp__claude-in-chrome__navigate")`

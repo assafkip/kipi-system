@@ -7,7 +7,7 @@ pieces into one runnable workflow.
 
 - Strategy has the six-platform sourcing agent:
   `/Users/assafkipnis/projects/ktlyst-hub/strategy/q-system/.q-system/agent-pipeline/agents/05-lead-sourcing.md`
-- Every Reddit read goes through the shared Arctic Shift tool,
+- Every Reddit read goes through the shared Reddit tool,
   `plugins/kipi-core/reddit_arctic`.
 - Strategy has market signal scoring examples:
   `/Users/assafkipnis/projects/ktlyst-hub/strategy/vc_signals_bot_prompt.md`
