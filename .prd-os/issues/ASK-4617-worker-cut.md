@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-worker-cut
 title: The worker cuts a change that is built too big
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
