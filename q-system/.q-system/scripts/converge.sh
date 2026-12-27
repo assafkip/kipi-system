@@ -1213,6 +1213,7 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" refused_no_pr >>"$LOG" 2>&1 \
     || say "note: could not clear the stale refusal marker for $ISSUE; see $LOG"
   rm -f "$STATE_DIR/refusals/$ISSUE.out" 2>/dev/null || true
+  rm -f "$STATE_DIR/next-part-why/$ISSUE" 2>/dev/null || true
   # SAME CLEAR FOR THE ENVIRONMENTAL HALT (ASK-873), and for the same reason: a
   # marker left by an earlier round would suppress a REAL failure's attempt
   # forever, which is the retry-forever bug this file closes, inverted.
@@ -1263,7 +1264,11 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # The third ticket one refusal hits inside an hour lands here (ASK-7806). If main is
     # what is red, the ticket is held too, or it is the next pick once the halt ends.
     base_red_check
-    say "$ISSUE was NOT ATTEMPTED: the runner itself was unavailable (none answered, or another review holds the review tree), which is a condition of the machine and not of this issue. No attempt is charged; it stays retryable and will be picked up once the runner is back."
+    ENV_HALT_END=" (none answered, or another review holds the review tree), which is a condition of the machine and not of this issue. No attempt is charged; it stays retryable and will be picked up once the runner is back."
+    if [ -s "$STATE_DIR/next-part-why/$ISSUE" ]; then
+      ENV_HALT_END=": $(cat "$STATE_DIR/next-part-why/$ISSUE"). No attempt is charged; the next worker run tries again."
+    fi
+    say "$ISSUE was NOT ATTEMPTED: the runner itself was unavailable$ENV_HALT_END"
     # NO PAGE FOR A MACHINE OUTAGE (PR #421 round 1, major). The worker already
     # paged once for the outage, under its shared claim; the exit-7 below filed
     # one "Sana could not open a PR" ticket per issue per tick for the same dead
