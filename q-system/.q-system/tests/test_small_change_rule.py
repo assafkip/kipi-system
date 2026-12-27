@@ -18,6 +18,7 @@ PLACES = [
     "CLAUDE.md",
     "AGENTS.md",
     "q-system/CLAUDE.md",
+    "q-system/.q-system/sana-startup.json",
     "plugins/kipi-dsse/commands/issue-start.md",
     "plugins/prd-os/commands/prd-split.md",
     "plugins/prd-os/skills/prd-os/SKILL.md",
@@ -125,7 +126,7 @@ def cut_ticket(flat):
     parts += [found[1], found[1].replace("Part 1:", "Part 2:") + " src/two.py"]
     return "\n".join(ticket + parts)
 def cut_problems(text):
-    flat = " ".join(text.split()).replace("\\`", "`")
+    flat = " ".join(text.split()).replace("\\`", "`").replace('\\"', '"')
     ticket = cut_ticket(flat)
     parts = GATE.ticket_parts(ticket)
     fields = SPLIT._dor_fields(SPLIT._dor_section(ticket))
