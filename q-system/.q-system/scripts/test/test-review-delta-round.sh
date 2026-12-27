@@ -95,7 +95,7 @@ case "\$*" in
   *"pr view"*"baseRefName"*) echo main ;;
   *"pr diff"*)              echo "WHOLE_PR_DIFF_MARKER"; echo "+ROUND1_LINE"; echo "+ROUND2_LINE" ;;
   *"pr comment"*)           echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
-  *"commits/"*"/statuses"*) echo "" ;;
+  *"commits/"*"/statuses"*) echo "[]" ;;   # what gh prints for an empty list
   *"api"*)                  echo '{}' ;;
 esac
 exit 0

@@ -76,6 +76,7 @@ case "\$*" in
   # Real gh, a head with no check: this sentence on stderr, nothing on stdout, exit 1 (ASK-7945).
   *"pr checks"*) case "\$CI" in NONE) echo "no checks reported on the 'x' branch" >&2; exit 1 ;; DOWN) echo "HTTP 502: Bad Gateway" >&2; exit 1 ;; esac
                                   printf '%s\n' "\$CI"; case "\$CI" in *'"fail"'*) exit 1 ;; *'"pending"'*) exit 8 ;; esac ;;
+  *"/statuses?per_page"*)         echo '[]' ;;   # GitHub's list of statuses, none yet
   *"api"*"statuses"*)             echo '{}' ;;
   *"pr comment"*)                 echo "https://github.com/assafkip/x/pull/1#issuecomment-1" ;;
   *"api"*)                        echo '{}' ;;

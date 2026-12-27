@@ -690,6 +690,26 @@ def test_a_second_seat_status_that_is_not_success_is_refused(tmp_path):
     assert r.returncode == 2 and "second seat" in r.stderr, r.stdout + r.stderr
 
 
+def test_a_repost_with_no_approval_behind_it_is_refused(tmp_path):
+    repo = _s_repo(tmp_path)
+    fx = {"head": _head(repo), "comments": {"555": _comment(CHANGES_BODY)},
+          "statuses": {_head(repo): [
+              _row("success", "delta a..b: APPROVE"),
+              _row("failure", "REQUEST CHANGES", _url(555))]}}
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert not _state(repo).get("review_completions")
+
+
+def test_a_repost_whose_link_leads_to_a_refusal_is_refused(tmp_path):
+    repo = _s_repo(tmp_path)
+    fx = {"head": _head(repo), "comments": {"555": _comment(CHANGES_BODY)},
+          "statuses": {_head(repo): [
+              _row("success", "delta a..b: APPROVE", _url(555))]}}
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 2, r.stdout + r.stderr
+
+
 def test_a_light_lane_status_is_not_a_review(tmp_path):
     # Its own words are "no model review". It opens the merge gate; it proves no review ran.
     repo = _s_repo(tmp_path)
