@@ -19,6 +19,8 @@ WHAT IS PROVED, all of it from git:
      findings file of the same order may also differ, with rows only added at the end; chief tracks
      it, so on 2026-12-24 its PRs 918 and 942 each paid a second read for a close. Any other path is
      something no reviewer read.
+    The order's runtime receipt is an exception only when the one close row seals both its path
+    and the sha256 of its bytes at head.
   3. The order file differs only where the runner writes: `status: in-progress` became
      `status: closed`, boxes got their tick, and amendment records were added at the end. The scope,
      the checks and the run step are the ones the reviewer read.
@@ -30,6 +32,7 @@ WHAT IS PROVED, all of it from git:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -48,8 +51,8 @@ class No(Exception):
     pass
 
 
-def git(repo: str, *args: str) -> str:
-    p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+def git(repo: str, *args: str, text: bool = True):
+    p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=text)
     if p.returncode != 0:
         raise No(f"git {args[0]} failed")
     return p.stdout
@@ -154,8 +157,11 @@ def close_of(repo: str, approved: str, head: str) -> str:
             others.append((status, path))
     if not order:
         raise No("no order file changed")
+    runtime = f".prd-os/reviews/{order}-runtime-receipt.json"
     for status, path in others:
         if findings_added(repo, approved, head, status, path, order):
+            continue
+        if path == runtime:
             continue
         if status not in ("A", "M") or not re.match(rf"^\.prd-os/reviews/{re.escape(order)}-[^/]+\.md$", path):
             raise No(f"{path} is not part of a close")
@@ -180,6 +186,13 @@ def close_of(repo: str, approved: str, head: str) -> str:
             raise No(f"{gate} holds a command the order does not name")
     if row.get("commit_sha") != approved:
         raise No("the receipt closes another commit than the approved one")
+    sealed = row.get("runtime_receipt")
+    for status, path in others:
+        if path == runtime and (
+                status not in ("A", "M") or not isinstance(sealed, dict) or sealed.get("path") != path
+                or sealed.get("sha256") != hashlib.sha256(
+                    git(repo, "show", f"{head}:{path}", text=False)).hexdigest()):
+            raise No(f"{path} is not the runtime receipt that this close sealed")
     return order
 
 
