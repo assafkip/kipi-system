@@ -4,6 +4,7 @@
     "plugins/kipi-core/voiceloop/prompt_render.py"
   ],
   "shared": {
+    "plugins/kipi-core/reddit_arctic/headless.py": "the Reddit reader's one tool call through the CLI's Firecrawl connection; gated and metered in the file, through claude_failover (ASK-7228)",
     "plugins/prd-os/scripts/judgment_compiler.py": "builds argv for prd-os judgments; runs inside a session, worker sessions included; on the plan until it can follow its caller (ASK-4380)",
     "q-system/.q-system/scripts/audhd-output-eval.py": "on-demand eval inside a session; fleet_door.run_for_caller: a fleet key in a fleet run, the plan in the founder's (ASK-4311)",
     "q-system/.q-system/scripts/design-reader-gate.py": "hook-time reader with --safe-mode, its own argv shape",
