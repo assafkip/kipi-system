@@ -861,8 +861,12 @@ post_reviewer_status() {
   local prior prior_state prior_link
   if [ -z "$target" ] && [ "$state" != failure ] && [ -z "${CARRY_FROM:-}" ] && [ -z "${LIGHT_NOTE:-}" ]; then
     if ! prior="$(prior_status "$sha" "$context")"; then
-      echo "  WARN: could not read the statuses of ${sha:0:12}; $context is left as it is, the next review call posts the recorded verdict" >&2
-      return 0
+      echo "  WARN: could not read the statuses of ${sha:0:12}" >&2
+      if [ "$state" = success ]; then
+        echo "  $context is left as it is on ${sha:0:12}; the next review call posts the recorded verdict" >&2
+        return 0
+      fi
+      prior=$'-\t-'   # a hold opens no gate, so it is posted, without a link (test-review-chain.sh G9)
     fi
     IFS=$'\t' read -r prior_state prior_link <<<"$prior"
     if [ "$state" = success ] && [ "$context" = "kipi/reviewer-approved" ] && [ "$prior_state" = success ]; then
