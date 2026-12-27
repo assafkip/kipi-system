@@ -109,7 +109,7 @@ def test_check_can_fail():
     assert problems(good.replace(" ", "\n"), LIMIT) == []
 GATE = _load("exec_ticket_gate_small_rule", REPO / "q-system/.q-system/scripts/exec_ticket_gate.py")
 SPLIT = _load("prd_split_small_rule", REPO / "plugins/prd-os/scripts/prd_split.py")
-CUT_PLACES = [p for p in PLACES if not p.endswith(("/issue.md", "/review-rubric.md", "/sana-startup.json"))]
+CUT_PLACES = [p for p in PLACES if not p.endswith(("/issue.md", "/review-rubric.md"))]
 # PR #1762 told the drafter to name the parts under "Not doing" after #1766 had made them lines,
 # so the ticket would have gone Done after part 1. CLASHES: a sentence of a finished prompt that
 # forbids the parts, and the words that must stand beside it.
@@ -126,7 +126,7 @@ def cut_ticket(flat):
     parts += [found[1], found[1].replace("Part 1:", "Part 2:") + " src/two.py"]
     return "\n".join(ticket + parts)
 def cut_problems(text):
-    flat = " ".join(text.split()).replace("\\`", "`")
+    flat = " ".join(text.split()).replace("\\`", "`").replace('\\"', '"')
     ticket = cut_ticket(flat)
     parts = GATE.ticket_parts(ticket)
     fields = SPLIT._dor_fields(SPLIT._dor_section(ticket))

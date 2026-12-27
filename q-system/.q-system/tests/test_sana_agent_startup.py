@@ -150,7 +150,7 @@ def test_omit_key_never_lands_in_the_body():
 def test_fleet_rules_block_covers_the_rules_a_builder_needs():
     block = _decision()["fleet_rules_block"]
     for must in ("git worktree", "Linear id", "spillover add", "Same failure twice", "Cap 3 rounds",
-                 "changed lines", "same fault everywhere"):
+                 "changed lines", "same fault everywhere", "- [ ] Part 1:", "**Parts:**"):
         assert must in block, must
     # rule_gate reverted a headed block that reused RULE-2026-11-13-LEAN (one Rule-ID
     # per section). The block lives in the preamble that rule's lines already cover:
