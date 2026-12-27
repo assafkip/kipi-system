@@ -460,6 +460,24 @@ class BuildFallbackChain(unittest.TestCase):
             self.assertEqual(len(rows), 1, rows)
             self.assertRegex(rows[0], rf"Z build model={link} seconds=\d+ rc={rc} edited={edited} ticket=")
 
+    def test_the_finished_build_line_is_the_record_the_review_door_reads(self):
+        """Both ends for real: Kimi builds, the lane commits under its own subject, Kimi is refused as reader."""
+        self.stub(ergo="build", kimi="build")
+        git = ["git", "-C", str(self.tree), "-c", "user.email=t@t", "-c", "user.name=t", "-c", "core.hooksPath=/dev/null"]
+        subprocess.run([*git, "remote", "add", "origin", "https://example.invalid/o/some-repo.git"], check=True)
+        subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        subprocess.run([*git, "checkout", "-q", "-b", "sana/ask-1"], check=True)
+        self.assertEqual(self.build(model=KIMI).returncode, 0)
+        self.assertRegex((self.state / "fleet-run.log").read_text(), r" repo=some-repo branch=sana/ask-1\n")
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "The counter reads both files (ASK-1)"], check=True)
+        subprocess.run([*git, "checkout", "-q", "--detach"], check=True)   # a review tree has no branch
+        (self.tmp / "files").write_text("a/b.py\n")
+        r = subprocess.run([sys.executable, str(SCRIPTS / "model_route.py"), "review-door", "--model", KIMI, "--files-from",
+                            str(self.tmp / "files"), "--root", str(self.tree), "--branch", "sana/ask-1"],
+                           capture_output=True, text=True, env=dict(os.environ, KIPI_STATE_DIR=str(self.state)))
+        self.assertIn("built this change", r.stdout + r.stderr)
+
     def test_a_refused_ergo_build_runs_on_kimi_in_the_same_run(self):
         self.stub(ergo="refuse", kimi="build")
         r = self.build()

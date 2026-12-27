@@ -4,6 +4,7 @@ ASK-4947. The close needs the approval, so it always lands after it. PR 1503 and
 review round for that commit. The commit under test is made by the real `issue_runner.py close`, and
 the question is asked the way the reviewer asks it: approval_carry_paths in pr-verdict-lib.sh.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -141,6 +142,58 @@ def test_anything_beside_the_close_is_read_again(at_close, case):
     change(repo)
     git(repo, "add", "-A", "-f", "README.md", ".prd-os", *(["extra.py"] if (repo / "extra.py").exists() else []))
     git(repo, "commit", "-q", "--amend", "--no-edit")
+    out = carry(repo, base, approved)
+    assert out.startswith("no: the push changes the PR's own diff") and why in out, out
+
+
+RUNTIME = ".prd-os/reviews/probe-1-runtime-receipt.json"
+RUNTIME_NO = f"{RUNTIME} is not the runtime receipt that this close sealed"
+
+
+def _runtime_close(repo, change=None):
+    p = repo / RUNTIME
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b'{"exit_code": 0}\n')
+    seal = {"path": RUNTIME, "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+            "command": "python3 check.py", "ran_at": "2026-12-24T12:23:24Z",
+            "exit_code": 0, "claim_terms": ["limit"]}
+    _amend(repo, _receipt(repo),
+           lambda t: json.dumps({**json.loads(t), "runtime_receipt": seal}) + "\n")
+    if change:
+        change(repo)
+    git(repo, "add", "-A", "-f", ".prd-os", "README.md")
+    git(repo, "commit", "-q", "--amend", "--no-edit")
+
+
+def test_the_sealed_runtime_receipt_may_come_along(at_close):
+    repo, base, approved = at_close
+    _runtime_close(repo)
+    assert carry(repo, base, approved) == "carry"
+
+
+RUNTIME_CASES = {
+    "one byte changed after the seal": (
+        lambda r: (r / RUNTIME).write_bytes(b'{"exit_code": 1}\n'), RUNTIME_NO),
+    "the file of another order": (
+        lambda r: ((r / RUNTIME).unlink(),
+                   (r / ".prd-os/reviews/other-9-runtime-receipt.json").write_bytes(b"{}\n")),
+        ".prd-os/reviews/other-9-runtime-receipt.json is not part of a close"),
+    "the row names another path": (
+        lambda r: _amend(r, _receipt(r),
+                         lambda t: t.replace(RUNTIME, ".prd-os/reviews/probe-1-other.json")), RUNTIME_NO),
+    "no runtime_receipt": (
+        lambda r: _amend(r, _receipt(r), lambda t: json.dumps(
+            {k: v for k, v in json.loads(t).items() if k != "runtime_receipt"}) + "\n"), RUNTIME_NO),
+    "a changed code line beside it": (
+        lambda r: _amend(r, "README.md", lambda t: t + "one more\n"), "README.md is not part of a close"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(RUNTIME_CASES))
+def test_only_the_sealed_runtime_receipt_may_come_along(at_close, case):
+    repo, base, approved = at_close
+    change, why = RUNTIME_CASES[case]
+    _runtime_close(repo, change)
     out = carry(repo, base, approved)
     assert out.startswith("no: the push changes the PR's own diff") and why in out, out
 
@@ -546,19 +599,26 @@ def _hold(repo, tmp, base, seat, first="", then='risk_hold "$HEAD"', **env):
 
 
 KIMI = "bedrock:us.moonshotai.kimi-k3.1"
+# RULE-2026-12-23-TOOLSFORK: with both Codex logins out these two are the pair that reads a HIGH change.
+OTHER_OPUS = "claude-opus-5-5"
+SEATS = [KIMI, OTHER_OPUS]
 
 
+@pytest.mark.parametrize("seat", SEATS)
 @pytest.mark.parametrize("order", ORDERS)
-def test_the_second_readers_approval_lifts_the_hold_after_a_merge_and_a_close(at_close, tmp_path, order):
+def test_the_second_readers_approval_lifts_the_hold_after_a_merge_and_a_close(at_close, tmp_path, order, seat):
     repo, base, approved = at_close
     _with_main(repo, base, approved, order, {"other.txt": "from main\n"}, "")
-    rc, said = _hold(repo, tmp_path, "main-moved", {"head_sha": approved, "reviewed_by": KIMI})
-    assert rc == 0 and f"second seat {KIMI} approved {approved[:8]}, carried to " in said, said
+    rc, said = _hold(repo, tmp_path, "main-moved", {"head_sha": approved, "reviewed_by": seat})
+    assert rc == 0 and f"second seat {seat} approved {approved[:8]}, carried to " in said, said
 
 
 HELD = {
-    "a reader of the same maker": ({"reviewed_by": "claude-opus-5-5"}, ""),
-    "a reader nobody knows": ({"reviewed_by": "local:other"}, ""),
+    "the same model twice": ({"reviewed_by": "claude-opus-5"}, ""),
+    "a Claude name without a version": ({"reviewed_by": "claude:seat"}, ""),
+    "a reader without a name": ({"reviewed_by": ""}, ""),
+    "the other Opus refused": ({"reviewed_by": OTHER_OPUS, "verdict": "REQUEST CHANGES"}, ""),
+    "the other Opus, and one more line": ({"reviewed_by": OTHER_OPUS}, "the change\nand one more\n"),
     "a reader who refused": ({"verdict": "REQUEST CHANGES"}, ""),
     "a merge with one more line": ({}, "the change\nand one more\n"),
 }
@@ -594,10 +654,16 @@ NOT_BOTH = {
 }
 
 
-def test_a_high_risk_approval_moves_when_both_readers_approved(at_close, tmp_path):
+@pytest.mark.parametrize("seat", SEATS)
+def test_a_high_risk_approval_moves_when_both_readers_approved(at_close, tmp_path, seat):
+    """PR 1781, 2026-12-26: claude-opus-5 and claude-opus-5-5 had approved, and the close still cost two reads."""
     repo, base, approved = at_close
-    said = _reviewer(repo, tmp_path, base, approved, {})
-    assert "carried to " + git(repo, "rev-parse", "HEAD") in said and KIMI in said and "a model reads" not in said, said
+    said = _reviewer(repo, tmp_path, base, approved, {"reviewed_by": seat})
+    assert ("carried to " + git(repo, "rev-parse", "HEAD") in said and seat in said
+            and "a model reads" not in said), said
+    for folder in (tmp_path, tmp_path / "codex"):
+        record = json.loads((folder / "o_r__pr-7.verdict.json").read_text())
+        assert record["head_sha"] == approved
 
 
 @pytest.mark.parametrize("case", sorted(NOT_BOTH))

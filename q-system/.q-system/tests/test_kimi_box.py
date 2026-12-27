@@ -88,9 +88,12 @@ class Door(Base):
         keep = model_route.seat_has_tools
         self.addCleanup(setattr, model_route, "seat_has_tools", keep)
         model_route.seat_has_tools = lambda link, table: link == KIMI
+        env = mock.patch.dict(os.environ, KIPI_STATE_DIR=str(self.tmp / "state"))   # never the live build log
+        env.start()
+        self.addCleanup(env.stop)
 
-    def door(self, root):
-        return model_route.review_door(KIMI, str(self.files), [], str(root))
+    def door(self, root, branch=""):
+        return model_route.review_door(KIMI, str(self.files), [], str(root), *([branch] if branch else []))
 
     def test_code_with_a_tree_is_let_in(self):
         self.assertEqual(self.door(git_tree(self.tmp / "t", "Ergo build edits, committed by the worker")), ("", True))
@@ -125,7 +128,8 @@ class Door(Base):
         # branch to ask there is no telling the two apart, and Kimi does not read it.
         for ref, shell in (("refs/remotes/origin/main", True), ("refs/remotes/origin/HEAD", True),
                            ("refs/remotes/origin/master", True), ("", False)):
-            tree = git_tree(self.tmp / f"o-{ref.rpartition('/')[2]}", "Kimi build edits, committed", "a new change")
+            tree = git_tree(self.tmp / f"o-{ref.rpartition('/')[2]}", "Kimi build edits, committed",
+                            "Ergo build edits, a new change")
             git = ["git", "-C", str(tree), "update-ref"]
             subprocess.run([*git, "-d", "refs/remotes/origin/main"], check=True)
             if ref:
@@ -141,6 +145,55 @@ class Door(Base):
 
     def test_code_with_no_tree_is_refused(self):
         self.assertIn("needs --root", self.door("")[0])
+
+    def built(self, model, branch, repo="none", edited=1):
+        """One line of the build door, as fleet-run.sh build_log writes it."""
+        (self.tmp / "state").mkdir(exist_ok=True)
+        with open(self.tmp / "state" / "fleet-run.log", "a") as fh:
+            fh.write(f"2026-12-26T22:31:19Z build model={model} seconds=13 rc=0 edited={edited} ticket=none"
+                     f" repo={repo} branch={branch}\n")
+
+    def test_kimis_code_under_a_lanes_own_subject_is_not_read_by_kimi(self):
+        """PR 1111, 2026-12-26: a lane built with Kimi, wrote its own subject, and Kimi approved it alone."""
+        tree = git_tree(self.tmp / "t", "The counter reads both files (ASK-1)")
+        self.built(KIMI, "sana/ask-1")
+        self.assertIn("built this change", self.door(tree, "sana/ask-1")[0])
+
+    def test_the_door_asks_the_tree_for_its_branch_when_nobody_names_one(self):
+        tree = git_tree(self.tmp / "t", "The counter reads both files (ASK-1)")
+        subprocess.run(["git", "-C", str(tree), "checkout", "-q", "-b", "sana/ask-1"], check=True)
+        self.built(KIMI, "sana/ask-1")
+        self.assertIn("built this change", self.door(tree)[0])
+
+    def test_one_kimi_build_among_others_is_enough(self):
+        tree = git_tree(self.tmp / "t", "Ergo build edits, committed by the worker")
+        self.built(KIMI, "b")
+        self.built("bedrock:us.amazon.ergo-1.0", "b")
+        self.assertIn("built this change", self.door(tree, "b")[0])
+
+    def test_code_that_ergo_built_is_let_in_by_the_record(self):
+        tree = git_tree(self.tmp / "t", "The counter reads both files (ASK-1)")
+        self.built("bedrock:us.amazon.ergo-1.0", "b")
+        self.assertEqual(self.door(tree, "b"), ("", True))
+
+    def test_code_with_no_record_of_its_builder_is_not_read(self):
+        """Another branch, another repo, and a build that changed nothing are no record of this change."""
+        tree = git_tree(self.tmp / "t", "The counter reads both files (ASK-1)")
+        for n in range(4):
+            if n == 1:
+                self.built("bedrock:us.amazon.ergo-1.0", "b-2")
+            if n == 2:
+                self.built("bedrock:us.amazon.ergo-1.0", "b", repo="other")
+            if n == 3:
+                self.built("bedrock:us.amazon.ergo-1.0", "b", edited=0)
+            self.assertIn("no record of who built", self.door(tree, "b")[0], n)
+        self.built("bedrock:us.amazon.ergo-1.0", "none")
+        subprocess.run(["git", "-C", str(tree), "checkout", "-q", "--detach"], check=True)
+        self.assertIn("no record of who built", self.door(tree)[0], "no branch name, and a build in some other such tree")
+
+    def test_text_with_no_record_is_read_as_before(self):
+        self.files.write_text("docs/a.md\n")
+        self.assertEqual(self.door(git_tree(self.tmp / "t", "A page (ASK-1)"), "b"), ("", False))
 
     def test_a_tree_whose_log_cannot_be_read_is_refused(self):
         with self.assertRaises(RuntimeError):   # the review-door verb turns this into a refusal

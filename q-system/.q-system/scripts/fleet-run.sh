@@ -58,9 +58,10 @@ fall_log() {  # fall_log <line>: one line per fall down the build chain (ASK-784
 }
 
 build_log() {  # build_log <link> <seconds> <rc> <edited>: the one build whose output returns
-  local log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"
-  mkdir -p "$(dirname "$log")" 2>/dev/null && printf '%s build model=%s seconds=%s rc=%s edited=%s ticket=%s\n' \
-    "$(date -u +%FT%TZ)" "$1" "$2" "$3" "$4" "${KIPI_DISPATCHED_ISSUE:-none}" >> "$log" 2>/dev/null
+  local log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log" repo
+  repo="$(git -C "$DIR" remote get-url origin 2>/dev/null || true)"; repo="${repo##*/}"; repo="${repo%.git}"
+  mkdir -p "$(dirname "$log")" 2>/dev/null && printf '%s build model=%s seconds=%s rc=%s edited=%s ticket=%s repo=%s branch=%s\n' \
+    "$(date -u +%FT%TZ)" "$1" "$2" "$3" "$4" "${KIPI_DISPATCHED_ISSUE:-none}" "${repo:-none}" "${build_branch:-none}" >> "$log" 2>/dev/null
   return 0
 }
 
@@ -92,7 +93,8 @@ tree_print() {  # tree_print <dir> -> HEAD plus the CONTENT of every change, or 
 review_door() {
   local why
   why="$(python3 "$HERE/model_route.py" review-door --model "$MODEL" ${FILES_FROM:+--files-from "$FILES_FROM"} \
-           --diff-from "$PROMPT_FILE" ${CONTEXT_DIR:+--diff-from "$CONTEXT_DIR/pr.diff"} ${ROOT:+--root "$ROOT"} 2>/dev/null)" \
+           --diff-from "$PROMPT_FILE" ${CONTEXT_DIR:+--diff-from "$CONTEXT_DIR/pr.diff"} ${ROOT:+--root "$ROOT"} \
+           ${BRANCH:+--branch "$BRANCH"} 2>/dev/null)" \
     || die "${why:-model_route.py review-door gave no answer}"
   TREE=""; [ "$why" = shell ] && TREE="$ROOT"   # a shell for a change with code, never for text
 }
@@ -459,7 +461,7 @@ build_branch_restore() {  # <dir> <branch> <start-head> <out-file>
 }
 
 verb="${1:-}"; shift || true
-MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; FILES_FROM=""; CODEX_MODEL=""; SANDBOX="-s read-only"
+MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; BRANCH=""; FILES_FROM=""; CODEX_MODEL=""; SANDBOX="-s read-only"
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL="${2:-}"; shift 2 ;;
@@ -468,6 +470,7 @@ while [ $# -gt 0 ]; do
     --context-dir) CONTEXT_DIR="${2:-}"; shift 2 ;;
     --files-from) FILES_FROM="${2:-}"; shift 2 ;;
     --root) ROOT="${2:-}"; shift 2 ;;
+    --branch) BRANCH="${2:-}"; shift 2 ;;
     --codex-model) CODEX_MODEL="${2:-}"; shift 2 ;;
     --sandbox) SANDBOX="${2:-}"; shift 2 ;;
     --) shift; break ;;
