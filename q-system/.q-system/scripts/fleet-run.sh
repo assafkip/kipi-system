@@ -101,7 +101,8 @@ review_door() {
 
 bedrock_env() {  # sets AWS_PROFILE and AWS_REGION from the table, or exits 75
   local pr
-  pr="$(python3 "$HERE/model_route.py" bedrock 2>/dev/null)" || unreachable "no routes.bedrock row in model-routing.json"
+  # Its stderr says why an account is the dead one, so it goes to the log (PR 1787).
+  pr="$(python3 "$HERE/model_route.py" bedrock)" || unreachable "no routes.bedrock row in model-routing.json"
   export AWS_PROFILE="${pr% *}" AWS_REGION="${pr#* }"
 }
 
