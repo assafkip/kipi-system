@@ -1,7 +1,7 @@
 ---
 id: ASK-7228-pages
 title: One shared Reddit collector through Arctic Shift for every consumer; the kipi Reddit MCP tools go away
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7228
 allowed_files:
