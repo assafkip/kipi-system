@@ -3231,14 +3231,6 @@ hand_to_drafter() {  # hand_to_drafter <issue> <why> <headline> <the rest of the
   return 0
 }
 
-road_mode() {  # road_mode <slug>: chief is parked by the founder
-  case "${1:-}" in
-    *chief*) printf 'off\n' ;;
-    kipi-system|*/kipi-system)
-      case "${KIPI_ROAD:-}" in off|on) printf '%s\n' "$KIPI_ROAD" ;; *) printf 'report\n' ;; esac ;;
-    *) printf 'off\n' ;; esac
-}
-
 road_call() {  # road_call <open|verify|seal> [pr]: only a matching JSON answer owns exits 0, 2 and 3
   local verb="$1" pr="${2:-}" out answer parsed rc=0 kind result
   local -a args=("$verb" "$ISSUE" --order "$ROAD_ORDER" --repo-root "$TREE" --state-dir "$ROAD_BOX")
@@ -6405,13 +6397,19 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       printf '%s|%s|%s' "$ISSUE" "$DONE" "the same no-PR fault ($SHAPE_KEY) on $ENV_SHAPE_TICKETS different tickets inside an hour" > "$ENV_HALT_FILE" 2>/dev/null || true
       SHAPE_HALT=1
     else
-      if [ -n "$COMMIT_REFUSED_WHY" ]; then RUN_RESULT="commit-refused"; elif [ -n "$CUT_FAILED" ]; then RUN_RESULT="cut-failed"; elif [ -n "$CLOSED_HEAD_WHY" ]; then RUN_RESULT="closed-head"; else RUN_RESULT="no-diff"; fi
+      if [ -n "$COMMIT_REFUSED_WHY" ]; then RUN_RESULT="commit-refused"; elif [ -n "$CUT_FAILED" ]; then RUN_RESULT="cut-failed"; elif [ -n "$CLOSED_HEAD_WHY" ]; then RUN_RESULT="$(no_pr_route "$CLOSED_HEAD_WHY" | cut -f1)"; else RUN_RESULT="no-diff"; fi
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
       bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}}"
       N3="$(attempts_for "$ISSUE")"
       if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"
+        # cap-ladder.py is switched off since 2026-12-25, so this cap needs a next step that runs.
+        # Once per ticket: the rewritten ticket gets its attempts back, or the worker would skip it for good.
+        if [ "$RUN_RESULT" = "order-refused" ] && python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" order_redrafted >>"$LOG" 2>&1; then
+          hand_to_drafter "$ISSUE" "$ROAD_WHY" "the order's check refused the change $N3 times." "Why: $ROAD_WHY. The commits stay on $BRANCH. Next: linear-dor-drafter.py re-scopes the ticket, now or in its 03:00 run; no action from the founder."
+          python3 "$LEDGER" "$ATTEMPTS" refund-attempt "$ISSUE" 0 >>"$LOG" 2>&1 || say "WARN: $ISSUE keeps $N3 attempts, so the worker skips the rewritten ticket"
+        fi
       else
         requeue_issue "$ISSUE" fail "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"
       fi
