@@ -58,7 +58,7 @@ OTHER_WORK = (" is active (status=", "oldest work comes first", "is not closed y
 # reviewer-floor.sh's own red, which every pull request carries from its first push.
 TOO_EARLY = ("no kipi/reviewer-approved verdict on", "but this tree is at", "is pending (",
              "head moved during the import", "no model review ran", "no reviewer verdict at this head")
-RULE = ("decided by rule, not by a person: the reviewer approved the change with this open; a minor or a nit "
+RULE = ("decided by rule, not by a person: the change is approved and nobody had answered this. A minor or a nit "
         "does not hold an approved change, and the spillover rule never queues one (fixed in the change or rejected with a reason).")
 sys.path.insert(0, str(SPLIT.parent))
 import prd_split  # noqa: E402
@@ -297,14 +297,15 @@ def _decided(tree: Path, order: str) -> list[dict]:
 
 
 def _runtime_receipt(tree: Path, order: str) -> str:
+    """A receipt of the order's own check, run in a copy. Never its run_step: that one acts on the
+    deployed checkout after the merge, and a copy does not hold it back. The step of
+    ASK-4617-push-chief installs a push hook in another repository (review of PR 1822)."""
     fm = issue_runner._parse_frontmatter((tree / ".prd-os/issues" / f"{order}.md").read_text())
-    candidates = [issue_runner._run_step(fm), *(fm.get("required_checks") or [])]
-    command = next((c for c in candidates if c and re.match(r"^(cd \S+ && )?(python3?|pytest|bash|sh|node|npm|npx) ", c)
-                    and not issue_runner.ABS_PATH_RE.search(c)
+    command = next((c for c in fm.get("required_checks") or [] if not issue_runner.ABS_PATH_RE.search(c)
                     and not runtime_receipt.command_is_source_only(c)
                     and any(issue_runner._match(p, f) for p in fm.get("allowed_files") or []
                             for f in runtime_receipt._repo_files_named(c, tree))), None)
-    if command is None: raise Stop(f"{order} names no command that runs one of its own files")
+    if command is None: raise Stop(f"{order} has no check that runs one of its own files")
     kept = tree / ".prd-os/reviews" / f"{order}-runtime-receipt.json"
     kept.parent.mkdir(parents=True, exist_ok=True)
     print(f"runtime receipt: running {command}", flush=True)
@@ -315,7 +316,8 @@ def _runtime_receipt(tree: Path, order: str) -> str:
         # A public receipt must not disclose the temporary checkout or the user's home.
         data["output"] = data["output"].replace(str(copy), "<tree>").replace(str(Path.home()), "~")
         kept.write_text(json.dumps(data, indent=2) + "\n")
-    # As run-step reads it: three fleet steps printed FAIL and exited 0 (ASK-4947).
+    # The receipt keeps the last 8000 characters. The whole output of this command, at these bytes,
+    # is what `verify` has judged.
     failed = r.returncode or issue_runner._shell_cases(data["output"], "")[1]
     if not failed: return kept.relative_to(tree).as_posix()
     kept.unlink(missing_ok=True)
@@ -349,6 +351,9 @@ def close_order(tree, order, run, pr, repo) -> dict:
 
 def seal_order(tree, ticket, *, pr, repo, order=None, state_dir=None) -> dict:
     tree, order = Path(tree), order or ticket
+    # git ignores the findings ledger, so its answers would be lost with the worker's tree.
+    ledger = issue_runner._findings_path(issue_runner.Paths(tree), order)
+    answers = Path(state_dir) / "findings.jsonl" if state_dir else None
     if state_dir and not _closed(tree, order):
         _clean_code(tree)
         kept = Path(state_dir) / "active-issue.json"
@@ -361,11 +366,14 @@ def seal_order(tree, ticket, *, pr, repo, order=None, state_dir=None) -> dict:
             raise Usage(f"the tree already holds open order {other}")
         if other != order or current.get("receipts", {}).get("verified") != held.get("receipts", {}).get("verified"):
             own.parent.mkdir(parents=True, exist_ok=True)
-            own.write_bytes(kept.read_bytes())   # kept state is read-only, so a lost tree can retry
+            own.write_bytes(kept.read_bytes())   # the kept state stays, so a lost tree can be sealed again
         spec = tree / ".prd-os/issues" / f"{order}.md"
         if not spec.exists() and (kept.parent / "order.md").is_file():
             spec.parent.mkdir(parents=True, exist_ok=True)
             spec.write_bytes((kept.parent / "order.md").read_bytes())
+        if not ledger.exists() and answers.is_file():
+            ledger.parent.mkdir(parents=True, exist_ok=True)
+            ledger.write_bytes(answers.read_bytes())
     run = _runner(tree, None)
     state = json.loads(_step("status", [*run, "status"], tree))
     if state.get("issue_id") == order:
@@ -373,6 +381,8 @@ def seal_order(tree, ticket, *, pr, repo, order=None, state_dir=None) -> dict:
         if not state.get("receipts", {}).get("verified"):
             raise Usage(f"{order} is not verified; run verify first")
         close_order(tree, order, run, pr, repo)
+        if answers and ledger.exists():
+            answers.write_bytes(ledger.read_bytes())
     elif not _closed(tree, order):
         raise Usage(f"no open order {order}; run open first")
     paths, receipt = _records(tree, order)
@@ -380,7 +390,7 @@ def seal_order(tree, ticket, *, pr, repo, order=None, state_dir=None) -> dict:
         raise Usage(f"{order} is closed already, and no receipt of it waits for a commit here")
     decided = _decided(tree, order)
     message = f"Order closed: {order} ({ticket})"
-    if decided: message += ("\n\nRejected by rule, the reviewer approved with them open: "
+    if decided: message += ("\n\nRejected by rule after the approval, no person answered them: "
                             + ", ".join(f"{f['id']} ({f['severity']})" for f in decided))
     _git(tree, "add", "--", *paths)
     _git(tree, "commit", "-q", "-m", message, "--", *paths)
