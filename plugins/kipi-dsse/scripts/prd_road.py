@@ -7,7 +7,9 @@
 
 `open` makes the order from the ticket, a stated work order or an existing diff, loads it, approves
 it, and runs its checks once on clean main in a copy. `verify` takes the committed change away in a
-copy, where the checks have to go red, then runs the runner's verify. Neither commits anything, and
+copy, where the checks have to go red, then runs the runner's verify. A change to tests or text
+alone holds no code to take away: it passes with "nothing to break" in the answer, as the runner
+does it, and whether such a test can fail is the review's question. Neither commits anything, and
 neither sends anything to Linear or GitHub.
 
 The exit code says who is at fault, because linear-worker.sh charges a ticket an attempt for one
@@ -129,8 +131,10 @@ def open_order(tree, ticket, *, order=None, state_dir=None, from_diff=None, work
             raise Usage(f"{order} is closed: it belongs to an earlier change; name a new one with --order")
         print(f"order {order} is there already; skipping split")
     else:
-        if order != ticket:
-            raise Usage(f"missing named order {order}; the splitter writes only {ticket}.md")
+        try:
+            prd_split.order_id(ticket, order)
+        except ValueError as exc:
+            raise Usage(str(exc)) from exc
         try:
             # On its own: the splitter exits 2 for a dead Linear and for a bad ticket alike.
             payload = prd_split._load_linear_payload(prd_split.load_config(tree, strict=True), ticket, linear_json)
@@ -139,7 +143,7 @@ def open_order(tree, ticket, *, order=None, state_dir=None, from_diff=None, work
         with tempfile.TemporaryDirectory(prefix="kipi-road-payload-") as tmp:
             payload_file = Path(tmp) / "payload.json"
             payload_file.write_text(json.dumps(payload))
-            argv = [str(SPLIT), "--repo-root", str(tree), "--from-linear", ticket,
+            argv = [str(SPLIT), "--repo-root", str(tree), "--from-linear", ticket, "--order", order,
                     "--linear-json", str(payload_file), "--from-diff", base]
             if work_order:
                 argv += ["--work-order", str(work_order)]
@@ -173,9 +177,10 @@ def verify_order(tree, ticket, *, order=None, state_dir=None) -> dict:
     if state.get("issue_id") != order:
         raise Usage(f"no open order {order}; run open first")
     base, own = _git(tree, "merge-base", "HEAD", "origin/main"), ("--", ".", ":!.prd-os")
+    # The checks run on the tree and the receipt names the commit, so the two have to be the same.
+    if dirty := _git(tree, "status", "--porcelain", *own):
+        raise Usage(f"uncommitted change, commit it first: {dirty[:300]}")
     if not _git(tree, "diff", "--name-only", base, "HEAD", *own):
-        if _git(tree, "status", "--porcelain", *own):
-            raise Usage("uncommitted change; commit it first")
         raise Stop("the branch holds no change")
     # Judged here: the runner insists on a break only for an order with `work_order:`. One split
     # from a ready ticket before the build has none, and could close with a test that cannot fail.
@@ -188,9 +193,9 @@ def verify_order(tree, ticket, *, order=None, state_dir=None) -> dict:
         if not any(codes):
             raise Stop("the test stays green with the change undone, so it does not test the change")
     elif broke.returncode == 2 and "nothing to take away" in broke.stderr:
-        result = "nothing to break"   # text only or test only; verify judges that
+        result = "nothing to break"
     else:
-        kind = Machine if broke.returncode != 2 else Usage if "uncommitted" in broke.stderr else Stop
+        kind = Machine if broke.returncode != 2 else Stop
         raise kind(f"break: {broke.stderr[-600:].strip()}")
     verified = json.loads(_step("verify", [*run, "verify"], tree))
     return {"order": order, "break": result, "verified": verified["at"]}

@@ -97,6 +97,16 @@ def test_an_unreachable_linear_is_a_machine_failure_and_writes_no_spec(tmp_path)
     assert not (repo / ".prd-os/issues/ASK-999.md").exists()
 
 
+def test_a_second_order_of_a_ticket_gets_its_own_name(tmp_path):
+    repo, payload = _setup(tmp_path, CHANGE)
+    base = ("open", "ASK-999", "--repo-root", str(repo), "--linear-json", str(payload), "--order")
+    r = _run(repo, ROAD, *base, "ASK-999-part-2")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "id: ASK-999-part-2\n" in (repo / ".prd-os/issues/ASK-999-part-2.md").read_text()
+    assert not (repo / ".prd-os/issues/ASK-999.md").exists()
+    assert _run(repo, ROAD, *base, "ASK-1000-x").returncode == 2, "an order of another ticket"
+
+
 def test_opening_a_closed_order_is_usage(tmp_path):
     repo, payload = _setup(tmp_path, {})
     spec = repo / ".prd-os/issues/ASK-999.md"
@@ -145,10 +155,20 @@ def test_a_killed_check_is_never_the_tickets_fault(tmp_path, dead):
     assert r.returncode == 75 and out["result"] == "machine", r.stdout + r.stderr
 
 
-def test_an_uncommitted_edit_at_verify_is_usage(tmp_path):
+def test_a_change_to_a_test_alone_passes_and_says_there_was_nothing_to_break(tmp_path):
+    repo, payload = _setup(tmp_path, {"tests/test_tool.py": "def test_a():\n    assert 1 + 1 == 2\n"},
+                           GOOD.replace("`scripts/tool.py`, ", ""))
+    assert _road(repo, "open", payload)[0].returncode == 0
+    r, out = _road(repo, "verify")
+    assert r.returncode == 0 and out["break"] == "nothing to break", r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("edited", ["scripts/tool.py", "tests/test_tool.py", "tests/test_new.py"])
+def test_an_uncommitted_edit_at_verify_is_usage(tmp_path, edited):
     repo, payload = _setup(tmp_path, CHANGE)
     assert _road(repo, "open", payload)[0].returncode == 0
-    tool = repo / "scripts/tool.py"; tool.write_text(tool.read_text() + "# dirty\n")
+    with (repo / edited).open("a") as f:
+        f.write("# dirty\n")
     r, out = _road(repo, "verify")
     assert r.returncode == 2 and "uncommitted" in out["why"], r.stdout + r.stderr
 
