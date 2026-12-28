@@ -79,7 +79,9 @@ def test_an_active_prd_is_not_the_tickets_fault_and_leaves_no_order(tmp_path):
 def test_a_refusal_about_other_work_is_not_the_tickets_fault(tmp_path):
     said = (DSSE / "issue_runner.py").read_text() + "PRD 'x' is active (status='draft')"
     tool = tmp_path / "runner.py"
-    for text, kind in [*[(t, prd_road.Usage) for t in prd_road.OTHER_WORK], ("no marker", prd_road.Stop)]:
+    # Written out, not read from OTHER_WORK: a row that is dropped there has to turn this red.
+    other = (" is active (status=", "oldest work comes first", "is not closed yet", "so GitHub cannot run")
+    for text, kind in [*[(t, prd_road.Usage) for t in other], ("no marker", prd_road.Stop)]:
         assert kind is prd_road.Stop or text in said
         tool.write_text(f"import sys\nsys.stderr.write({text!r})\nsys.exit(2)\n")
         with pytest.raises(prd_road.Stop) as refused:
