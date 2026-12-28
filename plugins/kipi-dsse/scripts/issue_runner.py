@@ -2459,7 +2459,8 @@ def cmd_run_step(paths: Paths, args: argparse.Namespace) -> int:
     state = _read_state(paths)
     issue_id = state.get("issue_id")
     if not issue_id:
-        sys.stderr.write("no active issue\n")
+        sys.stderr.write("no active issue. run-step works on an open order, and a close ends it: nothing "
+                         "settles a receipt that says `after_the_merge: pending` yet\n")
         return 2
     command = state.get("run_step_snapshot")
     if not command:
