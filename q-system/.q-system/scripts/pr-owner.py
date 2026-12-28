@@ -6,7 +6,8 @@ Usage:
 
 Dry by default: it prints what it would do and writes nothing, not even its state
 file. --apply acts. Hourly as com.kipi.pr-owner, from its own pinned checkout
-(job-checkouts.json, kipi-job-pinned.sh).
+(job-checkouts.json, kipi-job-pinned.sh). Each apply run asks the break-glass hatch
+to close-overdue.
 
 WHY IT EXISTS. The dead-end audit of 2026-11-08 (~/.config/kipi/handoffs/
 2026-11-08-dead-end-audit.md, rows 25, 46 and 54) found open PRs nothing moved:
@@ -1833,6 +1834,11 @@ def _run(argv=None) -> int:
         args = ap.parse_args(argv)
     except SystemExit as exc:
         return 0 if exc.code == 0 else 64  # -h printed its help and is done (PR #659 round 5, nit)
+
+    if args.apply:
+        rc, out, err = run(["bash", str(SCRIPTS / "break-glass-main-protection.sh"), "close-overdue"])
+        if rc != 0 or out or err:
+            print(f"break-glass close-overdue exited {rc}: {' '.join((out + ' ' + err).split())}")
 
     floor = floor_desc()
     if not floor:
