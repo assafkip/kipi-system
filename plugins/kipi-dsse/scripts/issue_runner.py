@@ -3522,10 +3522,12 @@ def _approval(repo: str, pr: str, sha: str, depth: int = 0) -> dict:
         return {**found, "form": "carried approval", "carried_from": source,
                 "carried_seat_urls": seat_urls}
     if said.startswith(_SECOND_SEAT) and not newest.get("target_url"):
-        held = next((st for st in ours[1:] if st.get("state") == "pending" and st.get("target_url")
-                     and str(st.get("description")).startswith("risk hold")), None)
-        if held is None:
-            raise ValueError(f"{sha[:12]} was released by a second signal and no held approval "
+        # The first reader's newest linked word. A change of normal risk has no hold: when two readers
+        # were started together, the second one's status stands on a plain approval (PR 1816).
+        held = next((st for st in ours[1:] if st.get("target_url")), None)
+        if held is None or not (held.get("state") == "success" or (
+                held.get("state") == "pending" and str(held.get("description")).startswith("risk hold"))):
+            raise ValueError(f"{sha[:12]} was released by a second signal and no approval below it "
                              "links a comment, so there is no verdict to copy")
         seat = next((st for st in statuses if st.get("context") == SECOND_SEAT_CONTEXT), None)
         if seat is None or seat.get("state") != "success":
