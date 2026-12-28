@@ -1,0 +1,63 @@
+"""A PR that went green on the repair road gets a line in road-repairs.jsonl (ASK-3829, step C2)."""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+
+
+@pytest.fixture()
+def owner(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIPI_PR_OWNER_STATE", str(tmp_path / "state.json"))
+    spec = importlib.util.spec_from_file_location("pr_owner_road", SCRIPTS / "pr-owner.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    asked = []
+
+    def pr(n, *names, state="OPEN"):
+        return {"number": n, "title": "t", "url": f"u/{n}", "headRefOid": f"{n}" * 40, "state": state,
+                "statusCheckRollup": [{"__typename": "CheckRun", "name": x, "conclusion": "NEUTRAL"} for x in names]}
+    monkeypatch.setattr(mod, "gh_json", lambda argv: asked.append(argv) or [
+        pr(3, "verify", "kipi/road-repair", state="MERGED"), pr(4, "kipi/road-report", state="MERGED")])
+    mod.pr, mod.asked, mod.out = pr, asked, tmp_path / "road-repairs.jsonl"
+    return mod
+
+
+def test_a_repair_is_listed_once_open_or_already_merged(owner):
+    for _ in range(2):
+        owner.list_repairs("o/r", [owner.pr(1, "kipi/road-repair"), owner.pr(2, "verify")], True)
+    rows = [json.loads(x) for x in owner.out.read_text().splitlines()]
+    assert [(r["repo"], r["pr"], r["head"], r["state"]) for r in rows] == [
+        ("o/r", 1, "1" * 40, "OPEN"), ("o/r", 3, "3" * 40, "MERGED")]
+
+
+def test_a_line_that_was_cut_off_does_not_stop_the_list(owner):
+    owner.out.write_text('{"repo": "o/r", "pr": 3, "he')
+    owner.list_repairs("o/r", [], True)
+    owner.list_repairs("o/r", [], True)
+    assert [json.loads(x)["pr"] for x in owner.out.read_text().splitlines()[1:]] == [3]
+
+
+def test_a_dry_run_lists_nothing(owner, capsys):
+    owner.list_repairs("o/r", [owner.pr(1, "kipi/road-repair")], False)
+    assert not owner.out.exists() and "#1" in capsys.readouterr().out
+
+
+def test_the_hourly_run_lists_them(owner, monkeypatch, tmp_path):
+    (tmp_path / ".github/workflows").mkdir(parents=True)
+    (tmp_path / ".github/workflows/road.yml").touch()
+    monkeypatch.setattr(owner, "run", lambda argv, **_: (0, "", ""))
+    monkeypatch.setattr(owner, "fleet_repos", lambda *_: ([("r", str(tmp_path), "")], ""))
+    monkeypatch.setattr(owner, "sync_repos", lambda *_: [])
+    monkeypatch.setattr(owner, "archived", lambda *_: False)
+    monkeypatch.setattr(owner, "floor_desc", lambda: "x")
+    monkeypatch.setattr(owner, "archive_guard", lambda: Path(__file__))   # archived() is not asked here
+    monkeypatch.setattr(owner, "slug_for", lambda *_: "o/r")
+    listing = owner.gh_json
+    monkeypatch.setattr(owner, "gh_json", lambda argv: [] if "open" in argv else listing(argv))
+    owner._run(["--apply"])
+    assert [json.loads(x)["pr"] for x in owner.out.read_text().splitlines()] == [3]
