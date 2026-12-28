@@ -342,7 +342,7 @@ def test_an_order_that_needs_a_runtime_receipt_gets_one_of_a_real_run(tmp_path, 
 
 @pytest.mark.parametrize("step, code, why", [
     ("python3 scripts/tool.py && sh -c 'exit 4' scripts/tool.py", 3, "exit 4"),
-    ("sh -c 'echo FAIL: no row' scripts/tool.py", 3, "FAIL: no row"),   # and exit 0
+    ("sh -c 'python3 scripts/tool.py; echo FAIL: no row'", 3, "FAIL: no row"),   # and exit 0
     ("sh -c 'kill -9 $$' scripts/tool.py", 75, "killed")])
 def test_a_run_step_that_fails_is_no_receipt(tmp_path, step, code, why):
     repo = _claims(tmp_path, step)
