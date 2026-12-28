@@ -43,6 +43,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
+from statistics import median
 
 SELF_LABEL = "com.kipi.launchd-health"
 FAIL_PING_TTL_SECONDS = 6 * 3600  # re-ping a still-failing job at most this often
@@ -173,6 +174,20 @@ def normalize_exit(raw):
         return exit_code
     signal_num = raw & 0x7F
     return 128 + signal_num if signal_num else raw
+
+
+def is_run_hung(current_run_seconds, past_run_seconds, cpu_seconds):
+    """Whether a run is idle and unusually long, or past the six-hour backstop.
+
+    This classifier only reads its numeric arguments; sampling and ending a run
+    belong to a separate caller.
+    """
+    if current_run_seconds > 6 * 60 * 60:
+        return True
+    if not past_run_seconds:
+        return False
+    return (current_run_seconds > 3 * median(past_run_seconds)
+            and cpu_seconds == 0)
 
 
 def classify_status(returncode, stdout):
