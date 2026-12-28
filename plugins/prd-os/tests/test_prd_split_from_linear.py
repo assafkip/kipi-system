@@ -630,10 +630,12 @@ def _listed(front, key):
     (FILES + "* **Check:** " + RUN + "\n", BOTH, [RUN]),
     # The check's own test file belongs to the order, or the builder cannot write it.
     ("* **Files:** `src/widget.py`\n" + CHECK, BOTH, [RUN]),
+    ("* **Files:** `src/widget.py` and its test `tests/test_widget.py`\n" + CHECK, BOTH, [RUN]),
     ("* **Files:** `flat/`, `src/widget.py`\n" + CHECK, ["flat/**", *BOTH], [RUN]),
 ], ids=["link", "period", "list-under-a-label", "no-bold", "words-after-the-label",
         "allowed-files-and-acceptance", "a-list-that-explains", "words-are-no-checks", "fence",
-        "no-backticks", "the-test-of-the-check", "flat-folder"])
+        "no-backticks", "the-test-of-the-check", "its-test-with-a-path",
+        "flat-folder"])
 def test_a_clear_form_becomes_an_order(fake_repo, write_config, run_prd_split, body, files, checks):
     result, front = _open_ticket(fake_repo, write_config, run_prd_split, body)
     assert result.returncode == 0, result.stderr

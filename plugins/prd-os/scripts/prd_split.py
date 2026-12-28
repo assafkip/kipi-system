@@ -612,7 +612,9 @@ _UNKNOWN_RE = re.compile(
 )
 # A path token: no whitespace, no shell/markdown punctuation.
 _PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.\-/]*")
-_UNPATHED_TEST_RE = re.compile(r"\b(?:its|their)\s+(?:\w+\s+){0,2}tests?\b", re.I)
+# "and its test", unless the path follows it.
+_UNPATHED_TEST_RE = re.compile(
+    r"\b(?:its|their)\s+(?:\w+\s+){0,2}?tests?\b(?![/.]\w|:?\s+(?:files?:?\s+)?`?[\w-]*[./]\w)", re.I)
 
 
 class LinearDoRError(Exception):
@@ -1067,7 +1069,7 @@ def _entry_from_dor(
         )
     fields = _dor_fields(section)
 
-    files_value = fields.get("files", fields.get("allowed files", ""))
+    files_value = fields.get("files") or fields.get("allowed files", "")
     if not files_value:
         raise LinearDoRError(
             f"{issue_id}: DoR has no '**Files:**' line, so allowed_files would "
