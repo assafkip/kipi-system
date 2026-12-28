@@ -65,6 +65,7 @@ case "\$*" in
   "pr view"*"autoMergeRequest"*) [ -f "$WORK/armed" ] && echo true || echo false ;;
   "pr view"*"baseRefName"*) echo main ;;
   "pr view"*"isDraft"*) echo false ;;
+  "api repos/"*"--jq any("*) echo true ;;   # the floor's red is there
   "api repos/"*"/commits/"*"/statuses") sha="\${2%/statuses}"; sha="\${sha##*/}"
     if [ -f "$WORK/green.\$sha" ]; then printf '[{"context":"kipi/reviewer-approved","state":"success","description":"reviewed"}]'; else printf '[{"context":"kipi/reviewer-approved","state":"failure","description":"reviewer floor"}]'; fi ;;
 esac
@@ -191,7 +192,7 @@ for case in "o/chief on" "o/other on" "o/kipi-system off"; do
   run "off-${case// /-}" "${case% *}" "$GOOD" KIPI_ROAD="${case#* }" "$STUBBED"
   check "KIPI_ROAD=${case#* } on ${case% *}: built, no road call, the old prompt" '[ ! -f "$WORK/road.calls" ] && pr_asked && grep -q "Open a PR\." "$WORK/prompt"'
 done
-run seal-ok o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+run seal-ok o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" KIPI_PR_REVIEWER="$WORK/reviewer.sh"
 check "approved: seal, push, carry, then arm" '[ "$(uniq "$WORK/events" | tail -4 | tr "\n" " ")" = "road:seal push review merge " ] && merge_asked && git -C "$O" show "$B:.prd-os/issues/ASK-811.md" | grep -q "^status: closed"'
 for code in 3 75 2; do
   run "seal-$code" o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_SEAL=$code KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0

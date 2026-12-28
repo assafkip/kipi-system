@@ -3339,7 +3339,7 @@ road_refused() {  # the ticket's fault: charged once per head, then a build roun
 head_state() { bash "$SCRIPT_DIR/receipt-carry-approval.sh" --head-state "$TARGET_SLUG" "$head"; }
 # Every step can be repeated: a run that died after the commit or the push goes on from there.
 road_seal_pr() {  # road_seal_pr <pr>: close the order of an approved PR, push it, carry the approval onto it
-  local remote changes pr="$1" rel=".prd-os/issues/$ROAD_ORDER.md" head pr_head state rc elapsed wait turn=0 light="" verified="" sealed=""
+  local remote changes pr="$1" rel=".prd-os/issues/$ROAD_ORDER.md" head pr_head state elapsed turn=0 light="" verified="" sealed=""
   if [ ! -d "$TREE" ]; then
     git -C "$TARGET_REPO" fetch origin "$BRANCH" >>"$LOG" 2>&1 || { road_hold "$pr" machine "could not fetch $BRANCH"; return 1; }
     if git -C "$TARGET_REPO" show-ref --verify --quiet "refs/heads/$BRANCH"; then git -C "$TARGET_REPO" worktree add "$TREE" "$BRANCH" >>"$LOG" 2>&1 || { road_hold "$pr" machine "could not add the worktree on $BRANCH"; return 1; }
@@ -3386,15 +3386,14 @@ road_seal_pr() {  # road_seal_pr <pr>: close the order of an approved PR, push i
     fi
     git -C "$TREE" push -q origin "$BRANCH" >>"$LOG" 2>&1 || { road_hold "$pr" machine "could not push the sealed order"; return 1; }
   fi
-  state="$(head_state 2>>"$LOG")"; rc=$?; [ "$state" = success ] && return 0
+  [ "$(head_state 2>>"$LOG")" != success ] || return 0
   # GitHub's reviewer-floor posts a red on every new head and can bury an approval posted before it.
+  # head_state leaves that red out on purpose, so the wait asks for any reviewer status at all.
   elapsed=0
-  while [ "$elapsed" -lt "$ROAD_FLOOR_SECONDS" ] && [ "$rc" = 0 ]; do
-    case "$state" in success) return 0 ;; failure|error) break ;; esac
-    wait="$ROAD_FLOOR_POLL"; [ $((elapsed+wait)) -le "$ROAD_FLOOR_SECONDS" ] || wait=$((ROAD_FLOOR_SECONDS-elapsed))
-    sleep "$wait"; elapsed=$((elapsed+wait)); state="$(head_state 2>>"$LOG")"; rc=$?
+  until [ "$(gh api "repos/$TARGET_SLUG/commits/$head/statuses?per_page=100" --jq 'any(.[]; .context == "kipi/reviewer-approved")' 2>>"$LOG")" = true ] \
+        || [ "$elapsed" -ge "$ROAD_FLOOR_SECONDS" ]; do
+    sleep "$ROAD_FLOOR_POLL"; elapsed=$((elapsed+ROAD_FLOOR_POLL))
   done
-  [ "$state" = success ] && return 0
   KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$ISSUE" --post --engine claude --repo "$TREE" >>"$LOG" 2>&1
   state="$(head_state 2>>"$LOG")"; [ "$state" = success ] && return 0
   road_hold "$pr" wait "the approval did not carry to $head"
