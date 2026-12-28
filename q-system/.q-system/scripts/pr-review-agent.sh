@@ -2521,10 +2521,7 @@ if [ "$ROUND" -gt 1 ]; then
     _EARLIER=""
     for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
       [ -f "$_f" ] && review_is_usable "$_f" || continue
-      if [ "$REPLAY" = "1" ]; then
-        _stamp="$(basename "$_f" .md)"; _stamp="${_stamp##*-pr-$PR-}"
-        [ -n "$REPLAY_BEFORE" ] && [[ "$_stamp" < "$REPLAY_BEFORE" ]] || continue
-      fi
+      [ "$REPLAY" != "1" ] || review_before "$_f" "$PR" "$REPLAY_BEFORE" || continue
       _EARLIER="$_EARLIER
 $(basename "$_f")
 $(findings_block "$_f")
@@ -3494,19 +3491,26 @@ fi
 # same block. Round 1 has no earlier round and is untouched; a full later round applies the
 # closure rule only. The drop is written into the review file, so it is printed in the
 # review a human reads.
+# The end line on top (ASK-3829 S3): what does not block is filed; a replay files nothing.
 SCOPE_DROPS=0
+END_LINE_COUNTS=""
 # The pre-drop verdict decides whether the stated verdict may yield (verdict_after_drops).
 DERIVED_BEFORE_DROPS="$(verdict_from_findings "$REVIEW")"
 if [ "$REVIEW_UNUSABLE" != "1" ] && [ "$PRIOR_ROUNDS" -gt 0 ]; then
   _EARLIER_FILES=()
   for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
+    # A replay of round two must not see round three (the same rule as comments.txt above).
+    [ "$REPLAY" != "1" ] || review_before "$_f" "$PR" "$REPLAY_BEFORE" || continue
     [ -f "$_f" ] && [ "$_f" != "$REVIEW" ] && review_is_usable "$_f" && _EARLIER_FILES+=("$_f")
   done
   _DELTA_DIFF=""
   [ -n "${REVIEW_BASE:-}" ] && _DELTA_DIFF="$PR_CONTEXT_DIR/pr.diff"
   if [ "${#_EARLIER_FILES[@]}" -gt 0 ]; then
+    [ "$REPLAY" != "1" ] || POST=0
     SCOPE_DROPS="$(later_round_drop_apply "$REVIEW" "$_DELTA_DIFF" "${_EARLIER_FILES[@]}")"
     [ "$SCOPE_DROPS" = "0" ] || echo "  SCOPE: dropped $SCOPE_DROPS later-round finding(s) before the verdict (ASK-6756); each is listed at the end of $REVIEW" >&2
+    END_LINE_COUNTS="$(end_line_counts "$REVIEW")"
+    echo "  END LINE: $END_LINE_COUNTS (repair read, KIPI_REVIEW_END_LINE=${KIPI_REVIEW_END_LINE:-1})"
   fi
 fi
 
@@ -3624,9 +3628,9 @@ if review_is_usable "$REVIEW"; then REVIEW_USABLE=1; else REVIEW_USABLE=0; fi
 # so deriving from it cannot disagree with what actually ran.
 # REPLAY ENDS HERE: one result record beside the review, nothing else written.
 if [ "$REPLAY" = "1" ]; then
-  python3 - "$REVIEW" "$REPLAY_OUT.json" "$PR" "$HEAD_SHA" "${REVIEW_BASE:-}" "$ROUND" "${VERDICT:-}" "$CLAUDE_MODEL" <<'PYREPLAY'
+  python3 - "$REVIEW" "$REPLAY_OUT.json" "$PR" "$HEAD_SHA" "${REVIEW_BASE:-}" "$ROUND" "${VERDICT:-}" "$CLAUDE_MODEL" "$END_LINE_COUNTS" <<'PYREPLAY'
 import json, re, sys
-review, out, pr, head, base, rnd, verdict, model = sys.argv[1:9]
+review, out, pr, head, base, rnd, verdict, model, end_line = sys.argv[1:10]
 text = open(review, encoding="utf-8", errors="replace").read()
 m = re.search(r"^FINDINGS:\s*$(.*?)^END FINDINGS\s*$", text, re.M | re.S)
 rows = [l.strip() for l in (m.group(1) if m else "").splitlines() if l.strip() and "|" in l]
@@ -3636,7 +3640,7 @@ for r in rows:
     counts[sev] = counts.get(sev, 0) + 1
 json.dump({"pr": int(pr), "head_sha": head, "review_base": base or None, "round": int(rnd),
            "verdict": verdict or None, "model": model, "counts": counts, "findings": rows,
-           "findings_block_found": bool(m)}, open(out, "w"), indent=2)
+           "findings_block_found": bool(m), "end_line": end_line or None}, open(out, "w"), indent=2)
 PYREPLAY
   echo "  replay: wrote $REVIEW and $REPLAY_OUT.json; no status, no record, no round spent"
   exit 0
