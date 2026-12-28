@@ -4,7 +4,7 @@
     prd_road.py open ASK-n [--order ID] [--repo-root DIR] [--state-dir DIR]
                    [--from-diff BASE] [--work-order FILE] [--linear-json FILE]
     prd_road.py verify ASK-n [--order ID] [--repo-root DIR] [--state-dir DIR]
-    prd_road.py seal ASK-n --pr N --repo OWNER/NAME [--order ID] [--repo-root DIR]
+    prd_road.py seal ASK-n --pr N --repo OWNER/NAME [--order ID] [--repo-root DIR] [--state-dir DIR]
     prd_road.py tiny ASK-n --pr N --repo OWNER/NAME [--order ID] [--repo-root DIR] [--linear-json FILE]
 
 `open` makes the order from the ticket, a stated work order or an existing diff, loads it, approves
@@ -13,8 +13,10 @@ copy, where the checks have to go red, then runs the runner's verify. A change t
 alone holds no code to take away: it passes with "nothing to break" in the answer, as the runner
 does it, and whether such a test can fail is the review's question. Neither commits anything, and
 neither sends anything to Linear or GitHub.
-`seal` imports the review of this very commit, closes the order and makes one commit of that order's
-records. It pushes nothing. After a commit that failed, the same command finishes it.
+`seal` imports this commit's review, rejects pending minors/nits by rule (higher needs a person),
+captures any required runtime receipt, closes the order and commits its records; `--state-dir` restores
+the worker's state/order but is not passed to the runner: receipts belong in the commit. Nothing is pushed;
+after a failed commit, the same command finishes it.
 `tiny` is the light road: open from the diff, verify and seal in one go, for an approved change of
 size S with no risk mark. Any other change is exit 2, before an order is written.
 
@@ -53,9 +55,13 @@ OTHER_WORK = (" is active (status=", "oldest work comes first", "is not closed y
 # reviewer-floor.sh's own red, which every pull request carries from its first push.
 TOO_EARLY = ("no kipi/reviewer-approved verdict on", "but this tree is at", "is pending (",
              "head moved during the import", "no model review ran", "no reviewer verdict at this head")
+RULE = ("decided by rule, not by a person: the reviewer approved the change with this open; a minor or a nit "
+        "does not hold an approved change, and the spillover rule never queues one (fixed in the change or rejected with a reason).")
 sys.path.insert(0, str(SPLIT.parent))
 import prd_split  # noqa: E402
 import check_budget  # noqa: E402
+import issue_runner  # noqa: E402
+import runtime_receipt  # noqa: E402
 from tree_copy import moved, tree_copy  # noqa: E402
 
 
@@ -191,7 +197,7 @@ def open_order(tree, ticket, *, order=None, state_dir=None, from_diff=None, work
 
 
 def _clean_code(tree: Path) -> None:
-    if dirty := _git(tree, "status", "--porcelain", "--", ".", ":!.prd-os"):
+    if dirty := _git(tree, "status", "--porcelain", "--", ".", ":!.prd-os", ":!.claude/state"):
         raise Usage(f"uncommitted change, commit it first: {dirty[:300]}")
 
 
@@ -229,7 +235,7 @@ def _records(tree: Path, order: str) -> tuple[list[str], str | None]:
     """(this order's own records that are not committed, its receipt). A row names its order in the
     ledgers, so another lane's row stays out. `git status` also finds them after a failed commit."""
     mine, receipt = [], None
-    named = re.compile(rf"\.prd-os/(issues/{re.escape(order)}|reviews/{re.escape(order)}-(standard|adversarial)-r\d+)\.md")
+    named = re.compile(rf"\.prd-os/(issues/{re.escape(order)}\.md|reviews/{re.escape(order)}-((standard|adversarial)-r\d+\.md|runtime-receipt\.json))")
     dirty = _git(tree, "status", "--porcelain", "--untracked-files=all", "--", ".prd-os").splitlines()
     for name in (row.split(maxsplit=1)[1] for row in dirty):
         ledger = re.match(r"\.prd-os/(receipts|gates)\.(d/|jsonl$)", name)
@@ -246,21 +252,95 @@ def _closed(tree: Path, order: str) -> bool:
     return spec.exists() and bool(re.search(r"(?m)^status:\s*closed\s*$", spec.read_text()))
 
 
+def _finding_rows(tree: Path, order: str, pending=False) -> list[dict]:
+    r = _run([sys.executable, str(HERE / "issue_findings.py"), "list", order,
+              *(["--only-pending"] if pending else [])], tree, _env())
+    if r.returncode: raise Machine(f"issue_findings: exit {r.returncode}: {r.stderr[-600:].strip()}")
+    return json.loads(r.stdout)
+
+
+def _decide(tree: Path, order: str) -> None:
+    rows = _finding_rows(tree, order, True)
+    bad = [f for f in rows if f.get("severity") not in ("minor", "nit")]
+    if bad:   # Decide nothing until every pending finding can be decided by the same rule.
+        raise Stop("; ".join(
+            f"{f['id']} ({f.get('severity')}, {f.get('affected_path')}): decide it with "
+            f"issue_findings.py set-disposition {order} {f['id']} accepted|rejected, then seal again"
+            for f in bad))
+    for f in rows:
+        r = _run([sys.executable, str(HERE / "issue_findings.py"), "set-disposition", order,
+                  f["id"], "rejected", "--rationale", RULE], tree, _env())
+        if r.returncode:
+            raise Machine(f"set-disposition {f['id']}: exit {r.returncode}: {r.stderr[-600:].strip()}")
+
+
+def _decided(tree: Path, order: str) -> list[dict]:
+    return [{"id": f["id"], "severity": f.get("severity"), "path": f.get("affected_path")}
+            for f in _finding_rows(tree, order) if f.get("rationale") == RULE]
+
+
+def _runtime_receipt(tree: Path, order: str) -> str:
+    fm = issue_runner._parse_frontmatter((tree / ".prd-os/issues" / f"{order}.md").read_text())
+    candidates = [issue_runner._run_step(fm), *(fm.get("required_checks") or [])]
+    command = next((c for c in candidates if c and re.match(r"^(cd \S+ && )?(python3?|pytest|bash|sh|node|npm|npx) ", c)
+                    and not issue_runner.ABS_PATH_RE.search(c)
+                    and not runtime_receipt.command_is_source_only(c)
+                    and any(issue_runner._match(p, f) for p in fm.get("allowed_files") or []
+                            for f in runtime_receipt._repo_files_named(c, tree))), None)
+    if command is None: raise Stop(f"{order} names no command that runs one of its own files")
+    kept = tree / ".prd-os/reviews" / f"{order}-runtime-receipt.json"
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    print(f"runtime receipt: running {command}", flush=True)
+    with tree_copy(tree) as copy:
+        r = _run([sys.executable, str(HERE / "runtime_receipt.py"), "capture", "--out", str(kept.resolve()),
+                  "--", "bash", "-c", command], Path(copy), _env())
+        data = json.loads(kept.read_text())
+        # A public receipt must not disclose the temporary checkout or the user's home.
+        data["output"] = data["output"].replace(str(copy), "<tree>").replace(str(Path.home()), "~")
+        kept.write_text(json.dumps(data, indent=2) + "\n")
+    # As run-step reads it: three fleet steps printed FAIL and exited 0 (ASK-4947).
+    failed = r.returncode or issue_runner._shell_cases(data["output"], "")[1]
+    if not failed: return kept.relative_to(tree).as_posix()
+    kept.unlink(missing_ok=True)
+    if any(c < 0 or c in KILLED for c in (r.returncode, data.get("exit_code", r.returncode))):
+        raise Machine(f"runtime receipt command was killed (exit {data.get('exit_code', r.returncode)}): {command}")
+    raise Stop(f"runtime receipt command failed, exit {r.returncode}: {data['output'][-300:]}")
+
+
 def close_order(tree, order, run, pr, repo) -> dict:
     tree = Path(tree)
     _step("import-review", [*run, "import-review", "--pr", str(pr), "--repo", repo], tree)
+    _decide(tree, order)
     _step("triage", [*run, "triage"], tree)
     # The approval of this commit is what ticks the boxes. Only this section: a ticket's list of later
     # parts has boxes too, and those did not ship.
     spec = tree / ".prd-os/issues" / f"{order}.md"
+    fm = issue_runner._parse_frontmatter(spec.read_text())
+    receipt = _runtime_receipt(tree, order) if runtime_receipt.claims_runtime_control(fm.get("title")) else None
     spec.write_text(re.sub(r"(?ms)^## Deliverables[ \t]*\n.*?(?=^## |\Z)",
                   lambda m: re.sub(r"(?m)^- \[ \]", "- [x]", m.group()), spec.read_text(), count=1))
-    return json.loads(_step("close", [*run, "close"], tree))
+    return json.loads(_step("close", [*run, "close", *(["--runtime-receipt", receipt] if receipt else [])], tree))
 
 
-def seal_order(tree, ticket, *, pr, repo, order=None) -> dict:
-    # No state_dir here: the runner puts the receipts there too, and a commit cannot hold those.
+def seal_order(tree, ticket, *, pr, repo, order=None, state_dir=None) -> dict:
     tree, order = Path(tree), order or ticket
+    if state_dir and not _closed(tree, order):
+        _clean_code(tree)
+        kept = Path(state_dir) / "active-issue.json"
+        held = json.loads(kept.read_text()) if kept.is_file() else {}
+        if held.get("issue_id") != order: raise Usage(f"no open order {order} in {state_dir}; run open first")
+        own = issue_runner.Paths(tree).state_path
+        current = json.loads(own.read_text()) if own.exists() else {}
+        other = current.get("issue_id")
+        if other not in (None, order):
+            raise Usage(f"the tree already holds open order {other}")
+        if other != order or current.get("receipts", {}).get("verified") != held.get("receipts", {}).get("verified"):
+            own.parent.mkdir(parents=True, exist_ok=True)
+            own.write_bytes(kept.read_bytes())   # kept state is read-only, so a lost tree can retry
+        spec = tree / ".prd-os/issues" / f"{order}.md"
+        if not spec.exists() and (kept.parent / "order.md").is_file():
+            spec.parent.mkdir(parents=True, exist_ok=True)
+            spec.write_bytes((kept.parent / "order.md").read_bytes())
     run = _runner(tree, None)
     state = json.loads(_step("status", [*run, "status"], tree))
     if state.get("issue_id") == order:
@@ -273,9 +353,13 @@ def seal_order(tree, ticket, *, pr, repo, order=None) -> dict:
     paths, receipt = _records(tree, order)
     if not receipt:
         raise Usage(f"{order} is closed already, and no receipt of it waits for a commit here")
+    decided = _decided(tree, order)
+    message = f"Order closed: {order} ({ticket})"
+    if decided: message += ("\n\nRejected by rule, the reviewer approved with them open: "
+                            + ", ".join(f"{f['id']} ({f['severity']})" for f in decided))
     _git(tree, "add", "--", *paths)
-    _git(tree, "commit", "-q", "-m", f"Order closed: {order} ({ticket})", "--", *paths)
-    return {"order": order, "commit": _git(tree, "rev-parse", "HEAD"), "receipt": receipt}
+    _git(tree, "commit", "-q", "-m", message, "--", *paths)
+    return {"order": order, "commit": _git(tree, "rev-parse", "HEAD"), "receipt": receipt, "decided": decided}
 
 
 def tiny_order(tree, ticket, *, pr, repo, order=None, linear_json=None) -> dict:
@@ -300,9 +384,9 @@ def main(argv=None) -> int:
         p.add_argument("ticket", metavar="ASK-n")
         p.add_argument("--order", help="the order's id when it is not the ticket's")
         p.add_argument("--repo-root", type=path)
-        if name in ("open", "verify"):
+        if name in ("open", "verify", "seal"):
             p.add_argument("--state-dir", type=path)
-        else:
+        if name in ("seal", "tiny"):
             p.add_argument("--pr", type=int, required=True)
             p.add_argument("--repo", required=True, metavar="OWNER/NAME")
         if name in ("tiny", "open"):
