@@ -190,7 +190,7 @@ def structural_flags(issue: dict, ev: list) -> list:
     flags = []
     if "Definition of Ready" not in desc:
         flags.append("no-DoR")
-    if not re.search(r"\*\*Files:\*\*", desc):
+    if not _load(REPO / "plugins/prd-os/scripts/prd_split.py", "kipi_prd_split").dor_files_value(desc):
         flags.append("no-Files-line")
     if ev and all(e["state"] == "out-of-repo" for e in ev):
         flags.append("all-paths-outside-repo")

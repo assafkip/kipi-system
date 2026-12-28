@@ -725,3 +725,16 @@ def test_refuses_under_pytest():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+@pytest.mark.parametrize("line", [
+    "**Files.** q-system/a.py", "* Files: q-system/a.py", "**Files**\n\n* q-system/a.py",
+    "**Allowed files:** `q-system/a.py`"])
+def test_router_and_triage_read_the_forms_the_order_takes(line):
+    # Both had a pattern of their own for the bold label, so a ticket that becomes an order was
+    # "no-Files-line" for triage and had no paths here (PR 1834, first read).
+    triage = _load("linear_triage", "linear-triage.py")
+    body = f"## Definition of Ready\n\n{line}\n\n* **Check:** `q-system/b.py`\n"
+    assert route.dor_file_paths(body) == ["q-system/a.py"]
+    assert "no-Files-line" not in triage.structural_flags(
+        {"description": body, "comments": {"nodes": []}}, [])

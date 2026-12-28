@@ -668,6 +668,19 @@ def _dor_field_values(section: str):
         yield current, "\n".join(buf).strip()
 
 
+def _files_value(fields: dict) -> str:
+    # In a list, what follows the colon explains the item and often names files it does not change.
+    return "\n".join(
+        _LIST_ITEM_RE.sub("", line).split(": ", 1)[0] if _LIST_ITEM_RE.match(line) else line
+        for line in (fields.get("files") or fields.get("allowed files", "")).splitlines())
+
+
+def dor_files_value(description: str) -> str:
+    """What a ticket's Files line says, for every reader of it: triage and the router had their own
+    pattern and called a ticket in another form one without files (PR 1834, first read)."""
+    return _files_value(_dor_fields(_dor_section(description) or description))
+
+
 def _split_candidates(value: str) -> list[str]:
     """Backticked spans, and what stands beside them: a path Linear made a link of has no ticks."""
     chunks = []
@@ -1065,7 +1078,7 @@ def _entry_from_dor(
         )
     fields = _dor_fields(section)
 
-    files_value = fields.get("files") or fields.get("allowed files", "")
+    files_value = _files_value(fields)
     if not files_value:
         raise LinearDoRError(
             f"{issue_id}: DoR has no '**Files:**' line, so allowed_files would "
@@ -1078,10 +1091,6 @@ def _entry_from_dor(
             f"({_flatten(files_value)[:120]!r}). An issue with no known files "
             "cannot produce a diff; do the recon pass first, then re-run."
         )
-    # In a list, what follows the colon explains the item and often names files it does not change.
-    files_value = "\n".join(
-        _LIST_ITEM_RE.sub("", line).split(": ", 1)[0] if _LIST_ITEM_RE.match(line) else line
-        for line in files_value.splitlines())
     if _UNPATHED_TEST_RE.search(files_value):
         raise LinearDoRError(
             f"{issue_id}: DoR '**Files:**' names a test without its path; name every test file.")
