@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-ten-machines
 title: GitHub runs the picked tests on up to ten machines
-status: open
+status: in-progress
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
