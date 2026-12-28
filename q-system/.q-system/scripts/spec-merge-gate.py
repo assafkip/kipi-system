@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A PR that implements a dsse issue spec does not merge until that spec reads closed.
 
-    spec-merge-gate.py <pr-number> [--dir <checkout>] [--road]
+    spec-merge-gate.py <pr-number> [--dir <checkout>] [--road [--post NAME]]
 
 THE ROAD (ASK-3829). Five questions: the PR brings its own order; the order reads closed; the PR adds a close receipt
 with verified_at, reviewed_at and findings_triaged_at; every changed file is inside the allowed files; only records
@@ -378,6 +378,10 @@ def judge_files(code, good, now, match):
 
 def road(n: str, cwd: str) -> tuple[int, str]:
     """Judge a PR through GitHub and return its exit code and one-line report."""
+    return judge_at_head(n, cwd)[:2]
+
+def judge_at_head(n: str, cwd: str) -> tuple[int, str, str]:
+    """road(), and the head it judged. "" when GitHub did not name one."""
     head = ""
     try:
         hub = Hub(cwd)
@@ -394,10 +398,28 @@ def road(n: str, cwd: str) -> tuple[int, str]:
         reasons += judge_files(code, good, now, runner["_match"])
         words = "; ".join(reasons[:6]) + (f"; and {len(reasons) - 6} more" if len(reasons) > 6 else "")
         if not words: words = "records only" if not code else "every code change is inside its reviewed order"
-        return (2 if reasons else 0), f"road: {'WAITING' if reasons else 'GREEN'} PR #{n} at {head[:8]}: {words}"
+        return (2 if reasons else 0), f"road: {'WAITING' if reasons else 'GREEN'} PR #{n} at {head[:8]}: {words}", head
     except Exception as exc:
         # WHY: a crashed judge gave no answer, and a red job reads as a failed test.
-        return 3, f"road: WAITING PR #{n} at {head[:8]}: {exc}"
+        return 3, f"road: WAITING PR #{n} at {head[:8]}: {exc}", head
+
+def report(n: str, cwd: str, name: str) -> str:
+    """Write the answer on the judged head as the check run `name`. Returns the line for the job's log.
+
+    WHY neutral for WAITING, and not a pending status (ASK-3829, step C1). pr-owner.py's ci_state and
+    light_ci_state in pr-review-agent.sh read any pending status as "checks still running", so a report
+    would have held every arm. GitHub counts neutral as passed for a REQUIRED check: before step C4
+    requires this name, WAITING has to become pending and those readers have to skip it."""
+    code, line, head = judge_at_head(n, cwd)
+    if not head:
+        return f"{line}\n::warning::road: no head to write on, so nothing was written"
+    try:
+        gh(["api", "repos/{owner}/{repo}/check-runs", "-f", f"name={name}", "-f", f"head_sha={head}",
+            "-f", "status=completed", "-f", f"conclusion={'success' if code == 0 else 'neutral'}",
+            "-f", f"output[title]={line[:120]}", "-f", f"output[summary]={line}"], cwd)
+    except (CannotTell, FileNotFoundError) as exc:
+        return f"{line}\n::warning::road: the answer could not be written: {exc}"
+    return line
 
 
 def in_ci(n: str, rc: int, line: str, armed: bool) -> tuple[int, str]:
@@ -424,6 +446,7 @@ def main(argv=None) -> int:
     ap.add_argument("--ci-armed", choices=("true", "false"),
                     help="in the verify job: is auto-merge on for this PR, as the event says")
     ap.add_argument("--road", action="store_true", help="judge the PR through GitHub, without a checkout")
+    ap.add_argument("--post", metavar="NAME", help="with --road: write the answer as this check run, exit 0")
     ap.add_argument("--own-order", action="store_true",
                     help="a session asks: an order that another PR closed does not count")
     a = ap.parse_args(argv)
@@ -434,6 +457,11 @@ def main(argv=None) -> int:
     if not a.pr.isdigit():
         print(f"spec-merge-gate: '{a.pr}' is not a PR number, so no merge")
         return 3
+    if a.post and not a.road:
+        ap.error("--post needs --road")
+    if a.road and a.post:
+        print(report(a.pr, a.dir, a.post))
+        return 0
     if a.road:
         rc, line = road(a.pr, a.dir)
         print(line)
