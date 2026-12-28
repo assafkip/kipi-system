@@ -1300,7 +1300,7 @@ end_line_counts() {
 }
 
 # approval_carry_paths <repo> <base-ref> <approved-sha> <head-sha>
-# Prints `carry` when the PR's own diff at <head-sha> is byte-identical to its diff at
+# Prints `carry` when the PR's own diff at <head-sha> is the same as its diff at
 # <approved-sha>, else `no: <reason>`. Pure git, no network.
 #
 # WHY THIS SHAPE (ASK-6902). ASK-6785 carried an approval over any push that only edited
@@ -1312,10 +1312,14 @@ end_line_counts() {
 # a line of the PR falls through to the delta review (--base <last reviewed sha>), and at
 # the cap to cap-ladder.py.
 #
-# "The PR's own diff" = git diff --full-index of merge-base(<base-ref>, sha) to sha. Full
-# index lines mean a merge of main that touched a PR file (new pre-image blob) also refuses,
-# so main's edits never ride into a PR file unread. A stale <base-ref> after an update-branch
-# merge leaves main's commits inside the head's diff, so it refuses too: the safe side.
+# "The PR's own diff" = git diff --full-index of merge-base(<base-ref>, sha) to sha. A merge
+# of main that touched a PR file carries when the merge commit is exactly what git makes of its
+# parents and the PR's own change is the same without index hashes and hunk line numbers
+# (ASK-3829 S4). PR 1819, 2026-12-28: main added a line higher up in a shared file, only an
+# index line and one hunk number moved, and the approval was dropped with no round left. The
+# merge is made again because a line moved to another place with the same context gives the same
+# diff text. A stale <base-ref> after an update-branch merge leaves main's commits inside the
+# head's diff, so it refuses too: the safe side.
 # Refused, each with its reason:
 #   - <approved-sha> is not an ancestor of <head-sha> (rebase, force-push)
 #   - a merge base is unknown, or a diff cannot be read
@@ -1353,6 +1357,33 @@ approval_carry_paths() {
   echo "$why"
 }
 
+# _own_change: the diff on stdin without blob hashes and hunk line numbers. A file mode on the index
+# line stays, so a mode change still differs. ^ keeps both patterns off added, removed and context lines.
+_own_change() {
+  LC_ALL=C sed -E -e 's/^index [0-9a-f]{40,}\.\.[0-9a-f]{40,}/index/' \
+    -e 's/^@@ -[0-9]+(,[0-9]+)? [+][0-9]+(,[0-9]+)? @@/@@ -\1 +\2 @@/'
+}
+
+# _same_own_change <repo> <base> <approved> <head> <approved-diff> <head-diff>
+# True only for one clean merge of the base on top of the approved commit that leaves the PR's own
+# change the same. Every git or sed failure is a no.
+_same_own_change() {
+  local repo="$1" base="$2" approved="$3" head="$4" d_a="$5" d_h="$6" parents made tree
+  approved="$(git -C "$repo" rev-parse --verify "${approved}^{commit}" 2>/dev/null)" || return 1
+  parents="$(git -C "$repo" rev-list --parents -n 1 "$head" 2>/dev/null)" || return 1
+  # shellcheck disable=SC2086
+  set -- $parents
+  [ "$#" -eq 3 ] && [ "$2" = "$approved" ] || return 1
+  git -C "$repo" merge-base --is-ancestor "$3" "$base" 2>/dev/null || return 1
+  made="$(git -C "$repo" merge-tree --write-tree "$2" "$3" 2>/dev/null)" || return 1
+  tree="$(git -C "$repo" rev-parse --verify "$1^{tree}" 2>/dev/null)" || return 1
+  [ -n "$made" ] && [ "$made" = "$tree" ] || return 1
+  # A binary patch has no context lines, so its hashes are the only sign of what it was made on.
+  case $'\n'"$d_a"$'\n'"$d_h" in *$'\nGIT binary patch'*) return 1 ;; esac
+  d_a="$(_own_change <<<"$d_a")" && d_h="$(_own_change <<<"$d_h")" || return 1
+  [ -n "$d_a" ] && [ "$d_a" = "$d_h" ]
+}
+
 _approval_carry_step() {
   local repo="$1" base="$2" approved="$3" head="$4" mb_a mb_h d_a d_h close
   [ -n "$repo" ] && [ -n "$base" ] && [ -n "$approved" ] && [ -n "$head" ] || { echo "no: missing input"; return 0; }
@@ -1367,6 +1398,7 @@ _approval_carry_step() {
   d_h="$(git -C "$repo" diff --full-index --binary --no-renames "$mb_h" "$head" 2>/dev/null)" || { echo "no: cannot read the PR diff at ${head:0:12}"; return 0; }
   [ -n "$d_a" ] || { echo "no: the approved head has an empty PR diff"; return 0; }
   if [ "$d_a" != "$d_h" ]; then
+    if _same_own_change "$repo" "$base" "$approved" "$head" "$d_a" "$d_h"; then echo "carry"; return 0; fi
     close="$(python3 "$_PV_LIB_DIR/order-close-delta.py" "$repo" "$approved" "$head" 2>/dev/null)" || close=""
     case "$close" in
       "order-close "*) ;;

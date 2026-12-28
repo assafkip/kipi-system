@@ -1123,7 +1123,7 @@ fi
 # (#1065, #1073, #1074, 2026-12-09). ASK-6785 first carried any push that stayed inside the
 # PR's files; that posted success on fix commits no model read (#1101, #1102, #1103,
 # 2026-12-11). Now approval_carry_paths carries only when the PR's diff at the new head is
-# byte-identical to the approved one (a pure merge of the base, an empty commit), and GitHub
+# the approved one (a clean merge of the base, an empty commit, an order close), and GitHub
 # agrees on both heads (approval_carry_live). The verdict goes through post_reviewer_status,
 # the one writer. No model call, no review file, so no round is spent. Any edit to a PR line
 # falls through to the delta review below, which starts at the head a model read because the
@@ -1190,7 +1190,7 @@ except Exception: print("0")' "$_cr_rec" 2>/dev/null || echo 0)"
     [ "$_cr_why" != "carry" ] || ! command -v risk_carry_ok >/dev/null || risk_carry_ok "$HEAD_SHA" \
       || _cr_why="no: a high-risk change, and not both readers have approved"
     if [ "$_cr_why" = "carry" ]; then
-      echo "  approval carried: ${_cr_head} -> ${HEAD_SHA} ($_cr_verdict); the PR's own diff is unchanged (base merge or empty commit). No model call, no round spent."
+      echo "  own change unchanged: approval carried: ${_cr_head} -> ${HEAD_SHA} ($_cr_verdict) (merge of the base, empty commit or order close). No model call, no round spent."
       if [ "$POST" = "1" ]; then
         DEGRADED="${_cr_degraded:-0}"; REVIEW_BASE=""; CARRY_FROM="$_cr_head"
         post_reviewer_status "$HEAD_SHA" "$_cr_verdict" ""

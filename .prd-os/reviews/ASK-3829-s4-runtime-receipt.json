@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'bash q-system/.q-system/scripts/test/test-review-approval-carry.sh'",
+  "output": "  ok: a push editing a PR file is not carried (delta review instead)\n  ok: a pure base merge and an empty commit carry\n  ok: a merge with a PR edit, a stale base ref, or main touching a PR file is not carried\n  ok: an added file, an outside edit, a missing object and a rebase are not carried\nAuto-merging s.txt\nAuto-merging s.txt\n  ok: main in a shared file carries, once and twice; a later commit does not\nAuto-merging s.txt\nAuto-merging s.txt\nAuto-merging s.txt\nAuto-merging s.txt\n  ok: an extra edit, a hand-solved conflict, new context, a rename and a mode change are not carried\n  ok: GitHub must show success on the approved head; a judged (even buried), red or unreadable head never carries\n  ok: the agent carries before the cap and through the one writer\nPASS: test-review-approval-carry\nAutomatic merge went well; stopped before committing as requested\nAutomatic merge went well; stopped before committing as requested\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-28T22:17:53+00:00"
+}
