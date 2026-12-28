@@ -7,9 +7,7 @@ on:
     types: [opened, synchronize, reopened, edited, ready_for_review]
     branches: [main]
 
-concurrency:
-  group: road-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+# No concurrency group: a run it cancels leaves a CANCELLED check on the PR, which pr-owner.py reads as red.
 
 permissions:
   contents: read
