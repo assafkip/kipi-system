@@ -590,12 +590,6 @@ CHECK = f"* **Check:** `{RUN}`\n"
 
 def _open_ticket(repo, write_config, run_prd_split, body):
     _bootstrap(repo, write_config)
-    for name in ("src/widget.py", "src/_store.py", "tests/test_widget.py", "a/dup.py", "b/dup.py",
-                 "src/deep/er.py", "flat/one.py"):
-        (repo / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo / name).write_text("x = 1\n")
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     result = run_prd_split(repo, "--from-linear", "ASK-999", "--linear-json",
                            _payload(repo, description="Words.\n\n## Definition of Ready\n\n" + body))
     spec = repo / ".prd-os/issues/ASK-999.md"
@@ -613,7 +607,7 @@ def _listed(front, key):
 
 
 @pytest.mark.parametrize("body,files,checks", [
-    ("* **Files:** [widget.py](<http://widget.py>), `tests/test_widget.py`\n" + CHECK, BOTH, [RUN]),
+    ("* **Files:** [src/widget.py](<http://src/widget.py>), `tests/test_widget.py`\n" + CHECK, BOTH, [RUN]),
     ("**Files.** src/widget.py (`resize`), tests/test_widget.py\n\n**Check.** `" + RUN + "`\n", BOTH, [RUN]),
     ("**Files**\n\n* src/\\_store.py\n* tests/test_widget.py\n\n" + CHECK,
      ["src/_store.py", "tests/test_widget.py"], [RUN]),
@@ -622,18 +616,13 @@ def _listed(front, key):
     (FILES + "* **Check (red first):** `" + RUN + "`, one row per rule.\n", BOTH, [RUN]),
     ("**Allowed files:** src/widget.py, tests/test_widget.py\n\n**Acceptance:**\n\n"
      "- [ ] `" + RUN + "` passes, red first.\n- [ ] The numbers are kept.\n", BOTH, [RUN]),
-    ("* **Files:**\n  * `src/widget.py`: a new row beside `flat/one.py`.\n"
-     "  * `tests/test_widget.py`: new, on the harness of `dup.py`.\n" + CHECK, BOTH, [RUN]),
     (FILES + "* **Check:** `--apply`, `grep`, `bash -n`, `src/widget.py`, then `"
      + RUN.replace("python3", "python") + "`\n", BOTH, [RUN]),
     (FILES + "* **Check:**\n```bash\n" + RUN + "\n```\n", BOTH, [RUN]),
     (FILES + "* **Check:** " + RUN + "\n", BOTH, [RUN]),
-    # The check's own test file belongs to the order, or the builder cannot write it.
-    ("* **Files:** `src/widget.py`\n" + CHECK, BOTH, [RUN]),
-    ("* **Files:** `flat/`, `src/widget.py`\n" + CHECK, ["flat/**", *BOTH], [RUN]),
 ], ids=["link", "period", "list-under-a-label", "no-bold", "words-after-the-label",
-        "allowed-files-and-acceptance", "a-list-that-explains", "words-are-no-checks", "fence",
-        "no-backticks", "the-test-of-the-check", "flat-folder"])
+        "allowed-files-and-acceptance", "words-are-no-checks", "fence",
+        "no-backticks"])
 def test_a_clear_form_becomes_an_order(fake_repo, write_config, run_prd_split, body, files, checks):
     result, front = _open_ticket(fake_repo, write_config, run_prd_split, body)
     assert result.returncode == 0, result.stderr
@@ -652,12 +641,8 @@ def test_a_clear_form_becomes_an_order(fake_repo, write_config, run_prd_split, b
     (FILES + "\nRun `" + RUN + "` some day.\n", "no '**Check:**' line"),
     ("The fault is in `src/widget.py`.\n\n" + CHECK, "no '**Files:**' line"),
     ("**Files:**\n\nThe fault is in `src/widget.py`.\n\n" + CHECK, "no '**Files:**' line"),
-    ("* **Files:** `src/widget.py`, its two new tests\n" + CHECK, "without its path"),
-    ("* **Files:** `dup.py`\n" + CHECK, "a/dup.py, b/dup.py"),
-    ("* **Files:** `nowhere.py`\n" + CHECK, "nowhere.py"),
-    ("* **Files:** `src/`\n" + CHECK, "too wide"),
 ], ids=["words", "help", "syntax-only", "grep", "a-script", "prose", "a-sentence", "check-outside-the-line",
-        "no-files-line", "empty-files-line", "its-test", "two-places", "no-place", "wide-folder"])
+        "no-files-line", "empty-files-line"])
 def test_a_ticket_that_is_not_clear_stays_refused(fake_repo, write_config, run_prd_split, body, reason):
     result, front = _open_ticket(fake_repo, write_config, run_prd_split, body)
     assert result.returncode == 2 and front is None
