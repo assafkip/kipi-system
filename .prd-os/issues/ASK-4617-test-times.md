@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-test-times
 title: The recorded test times refresh themselves from GitHub
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
