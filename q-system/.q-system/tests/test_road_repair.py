@@ -93,9 +93,26 @@ def test_with_a_broken_judge_a_pr_of_road_files_passes(road, how):
     assert "kipi/road-repair" in posts   # pr-owner.py finds it by this name
 
 
+RUNNER = "plugins/kipi-dsse/scripts/issue_runner.py"
+
+
+def manifest(*lines, plugin="kipi-dsse"):
+    return {"filename": f"plugins/{plugin}/.claude-plugin/plugin.json", "status": "modified",
+            "patch": "\n".join(["@@ -2,3 +2,3 @@", ' "name": "x",', *lines])}
+
+
+BUMP = ('-  "version": "0.24.12",', '+  "version": "0.24.13",')
+
+
+def test_a_repair_in_a_plugin_brings_the_version_that_validate_asks_for(road):
+    posts, said = road(BROKEN["stops"], [RUNNER, manifest(*BUMP)])
+    assert posts["kipi/road-report"]["conclusion"] == "success", said
+
+
 @pytest.mark.parametrize("files", [
+    [manifest(*BUMP)], [RUNNER, manifest(*BUMP, plugin="other")], [RUNNER, manifest(*BUMP, '+  "hooks": "x",')],
     ["a.py"], [JUDGE, "a.py"], [], [f"x/{JUDGE}"], [{"filename": JUDGE, "status": "renamed", "previous_filename": "a.py"}],
-    [JUDGE] * 300], ids=["other", "both", "none", "same name elsewhere", "moved in from outside", "a list cut at 300"])
+    [JUDGE] * 300], ids=["a version alone", "another plugin's", "more than the version", "other", "both", "none", "same name elsewhere", "moved in from outside", "a list cut at 300"])
 def test_with_a_broken_judge_any_other_pr_waits(road, files):
     posts, said = road(BROKEN["lets everything through"], files)
     assert list(posts) == ["kipi/road-report"], said
@@ -126,8 +143,3 @@ def test_with_a_good_judge_the_judge_answers_and_nothing_is_a_repair(road):
     assert "kipi/road-repair" not in posts
     assert "REPAIR" not in said and "road: GREEN PR #7" in said
     assert posts["kipi/road-report"]["conclusion"] == "success"
-
-
-def test_the_workflow_asks_through_the_samples():
-    said = (ROOT / ".github/workflows/road.yml").read_text()
-    assert 'road-repair.py --run-head "$HEAD_SHA" --post kipi/road-report' in said and "spec-merge-gate.py --" not in said

@@ -7,18 +7,10 @@
   "q-system/.q-system/scripts/spec-merge-gate.py",
   "q-system/.q-system/scripts/test/test-spec-merge-gate.py",
   "q-system/.q-system/tests/test_road_repair.py",
-  "plugins/kipi-dsse/scripts/check_budget.py",
-  "plugins/kipi-dsse/scripts/concurrency.py",
-  "plugins/kipi-dsse/scripts/issue_findings.py",
-  "plugins/kipi-dsse/scripts/issue_runner.py",
-  "plugins/kipi-dsse/scripts/ledger_fragments.py",
-  "plugins/kipi-dsse/scripts/review_cap_grants.py",
-  "plugins/kipi-dsse/scripts/review_discipline.py",
-  "plugins/kipi-dsse/scripts/runtime_receipt.py",
-  "plugins/kipi-dsse/scripts/same_fault.py",
-  "plugins/kipi-dsse/scripts/ticket_passes.py",
-  "plugins/kipi-dsse/scripts/tree_copy.py",
-  "plugins/kipi-dsse/scripts/work_item_age.py"
+  "plugins/kipi-dsse/scripts/check_budget.py", "plugins/kipi-dsse/scripts/concurrency.py", "plugins/kipi-dsse/scripts/issue_findings.py",
+  "plugins/kipi-dsse/scripts/issue_runner.py", "plugins/kipi-dsse/scripts/ledger_fragments.py", "plugins/kipi-dsse/scripts/review_cap_grants.py",
+  "plugins/kipi-dsse/scripts/review_discipline.py", "plugins/kipi-dsse/scripts/runtime_receipt.py", "plugins/kipi-dsse/scripts/same_fault.py",
+  "plugins/kipi-dsse/scripts/ticket_passes.py", "plugins/kipi-dsse/scripts/tree_copy.py", "plugins/kipi-dsse/scripts/work_item_age.py"
  ],
  "samples": [
   {"name": "its own closed order", "want": 0, "but": {}},

@@ -2,7 +2,7 @@
 """Keep the road answering when its judge fails its own samples (ASK-3829).
 
     road-repair.py --samples
-    road-repair.py --run-head SHA --post NAME
+    road-repair.py --run-head SHA [--post NAME]
 
 A judge that passes road-files.json's samples answers normally. A broken one lets only a PR touching
 listed road files go green, after a neutral kipi/road-repair marker; every other PR waits neutral.
@@ -32,15 +32,10 @@ def post(n, sha, name, conclusion, title):
     print(title)
 
 def samples():
-    data = json.loads(LIST.read_text())
+    data, wrong = json.loads(LIST.read_text()), 0
     spec = importlib.util.spec_from_file_location("spec_merge_gate_samples", JUDGE)
     module = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(module)
-    except Exception as exc:
-        print(f"samples: the judge did not load: {exc}")
-        return 1
-    wrong = 0
+    spec.loader.exec_module(module)   # what it raises ends this process, and run_head() reads that as broken
     for sample in data["samples"]:
         answers = {**data["answers"], **sample["but"]}
         def answer(args, cwd, until=None):
@@ -49,31 +44,34 @@ def samples():
             value = answers[key]
             return value if isinstance(value, str) else json.dumps(value)
         module.gh = answer
-        try:
-            got = module.road("1", str(ROOT))[0]
-            if got != sample["want"]:
-                print(f"samples: {sample['name']}: got {got!r}, want {sample['want']!r}")
-                wrong += 1
-        except Exception as exc:
-            print(f"samples: {sample['name']}: {type(exc).__name__}: {exc}")
+        got = module.road("1", str(ROOT))[0]
+        if got != sample["want"]:
+            print(f"samples: {sample['name']}: got {got!r}, want {sample['want']!r}")
             wrong += 1
     if data["samples"] and not wrong: print("samples: all right")
     return int(bool(wrong))
+
+def version_only(row, names):
+    """validate refuses a change under plugins/ without a new version, so a repair there brings its manifest too."""
+    plugin = re.fullmatch(r"(plugins/[^/]+/)\.claude-plugin/plugin\.json", row["filename"])
+    changed = "\n".join(x for x in (row.get("patch") or "").split("\n") if x[:1] in ("+", "-"))
+    return bool(plugin and "previous_filename" not in row and any(x.startswith(plugin[1]) for x in names)
+                and re.fullmatch(r'-\s*"version": "[\d.]+",?\n\+\s*"version": "[\d.]+",?', changed))
 
 def repair(sha, name, said):
     print(*said.splitlines()[-5:], sep="\n")
     listed = gh(["api", "--paginate", PREFIX + "pulls?state=open&per_page=100", "--jq",
                  ".[] | [.number, .head.sha, .base.ref, .base.repo.default_branch] | @tsv"])
-    found = [row.split("\t") for row in listed.splitlines()]
-    found = [(n, default) for n, head, base, default in found if head == sha and base == default]
+    found = [(n, default) for n, head, base, default in (row.split("\t") for row in listed.splitlines())
+             if head == sha and base == default]
     if not found: print(f"road: commit {sha} is no open pull request's head into its default branch; nothing was written")
     allowed = set(json.loads(LIST.read_text())["files"])
-    compares = {d: json.loads(gh(["api", f"{PREFIX}compare/{d}...{sha}"]))["files"] for _, d in found}
     for n, default in found:
-        rows = compares[default]
-        names = [x for row in rows for x in (row["filename"], row.get("previous_filename")) if x is not None]
-        if len(names) != sum(1 + ("previous_filename" in row) for row in rows): raise RuntimeError("bad file name")
-        outside = next((x for x in names if x not in allowed), None)
+        rows = json.loads(gh(["api", f"{PREFIX}compare/{default}...{sha}"]))["files"]
+        names = [[row["filename"], row.get("previous_filename", row["filename"])] for row in rows]
+        listed = {x for pair in names for x in pair} & allowed
+        outside = next((x for row, pair in zip(rows, names) for x in pair
+                        if x not in allowed and not version_only(row, listed)), None)
         if rows and len(rows) < 300 and outside is None:
             title = f"road: REPAIR PR #{n}: the judge is broken and only road files are touched"
             post(n, sha, "kipi/road-repair", "neutral", title)  # pr-owner.py must list this before green.
@@ -109,12 +107,11 @@ def run_head(sha, name):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--samples", action="store_true")
-    ap.add_argument("--run-head", metavar="SHA")
-    ap.add_argument("--post", metavar="NAME")
+    way = ap.add_mutually_exclusive_group(required=True)
+    way.add_argument("--samples", action="store_true")
+    way.add_argument("--run-head", metavar="SHA")
+    ap.add_argument("--post", metavar="NAME", default="kipi/road-report")
     a = ap.parse_args(argv)
-    if a.samples and not a.post and a.run_head is None: return samples()
-    if a.run_head is not None and a.post and not a.samples: return run_head(a.run_head, a.post)
-    ap.error("usage: --samples, or --run-head SHA --post NAME")
+    return samples() if a.samples else run_head(a.run_head, a.post)
 if __name__ == "__main__":
     sys.exit(main())
