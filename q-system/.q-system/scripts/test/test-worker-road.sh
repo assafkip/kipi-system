@@ -108,6 +108,8 @@ check "report: the order is kept for the seal, not in the branch, where the merg
 check "report: the build is in the branch, verify passed, the worker opens the PR" 'git -C "$O" show "$B:tool.txt" | grep -q built && log "road verify passed" && pr_asked'
 check "the builder is not told to open a PR" '[ -s "$WORK/prompt" ] && ! grep -v -e "Do NOT open a PR" -e "^RUNNER NOTE" "$WORK/prompt" | grep -Eiq "open (a|the) PR"'
 
+check "the time limit names the first green commit and leaves the PR to step 6" 'grep -q "^first green commit (step 6 says who opens the PR), and do not start" "$WORK/prompt"'
+
 run report-bad o/kipi-system "$BAD"
 check "report: a refused open is logged and the build goes on" 'log "road open refused" && [ -s "$WORK/prompt" ] && pr_asked && [ ! -f "$WORK/drafter.calls" ]'
 
@@ -137,8 +139,19 @@ done
 run on-verify-3 o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_VERIFY=3
 check "on: a refused verify opens no PR and is one attempt" 'grep -q verify "$WORK/road.calls" && ! pr_asked && [ "$(attempts)" = 1 ]'
 
+# The two places of the prompt that the road changes, as they were before it (PR 1813).
+cat > "$WORK/old-prompt" <<'OLD'
+So: commit each finished step as you go, keep every commit one you would ship, open the PR (or push to
+the existing one) right after the first green commit, and do not start a command or a background task
+that will outlast the time left. Time spent waiting on background work after your turn ends still counts.
+6. Open a PR. DO NOT MERGE. DO NOT close the issue - closeout runs through /issue-verify and /issue-closeout.
+   OPEN IT BEFORE YOUR TURN ENDS. Never finish on "I'll open the PR once X finishes" -- your turn
+   ends there and the PR never exists, so the review never runs and the work is stranded (observed
+   on ASK-184). If a check is still running, open the PR FIRST and post the result as a comment.
+OLD
+road_places() { sed -n -e '/^So: commit each finished step/,/^that will outlast/p' -e '/^6\. /,/^7\. /{/^7\. /!p;}' "$WORK/prompt"; }
 for case in "o/chief on" "o/other on" "o/kipi-system off"; do
   run "off-${case// /-}" "${case% *}" "$GOOD" KIPI_ROAD="${case#* }" "$STUBBED"
-  check "KIPI_ROAD=${case#* } on ${case% *}: built, no road call, the old prompt" '[ ! -f "$WORK/road.calls" ] && pr_asked && grep -q "Open a PR\." "$WORK/prompt"'
+  check "KIPI_ROAD=${case#* } on ${case% *}: built, no road call, the prompt from before the road" '[ ! -f "$WORK/road.calls" ] && pr_asked && road_places | cmp -s - "$WORK/old-prompt"'
 done
 exit $FAIL

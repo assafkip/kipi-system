@@ -4796,7 +4796,11 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
    OPEN IT BEFORE YOUR TURN ENDS. Never finish on \"I'll open the PR once X finishes\" -- your turn
    ends there and the PR never exists, so the review never runs and the work is stranded (observed
    on ASK-184). If a check is still running, open the PR FIRST and post the result as a comment."
+  PR_WHEN="open the PR (or push to
+the existing one) right after the first green commit"
   if [ "$ROAD" != off ]; then
+    PR_WHEN="push right after the
+first green commit (step 6 says who opens the PR)"
     PR_STEP="Do NOT open a PR. DO NOT MERGE. DO NOT close the issue. Commit your work before your turn ends: the worker pushes it, runs the order's checks and opens the PR after you exit."
     mkdir -p "$ROAD_BOX" >>"$LOG" 2>&1 || true
     if ! road_open; then
@@ -5033,8 +5037,7 @@ With no PR open it opens none for that WIP; the next attempt resumes from $BRANC
 open, the WIP lands on it and is reviewed as it stands. If a commit hook refuses the WIP commit, the
 edits stay uncommitted and your earlier commits get a PR as if no WIP was tried. With nothing
 uncommitted, nothing is saved.
-So: commit each finished step as you go, keep every commit one you would ship, push right after the
-first green commit (step 6 says who opens the PR), and do not start a command or a background task
+So: commit each finished step as you go, keep every commit one you would ship, $PR_WHEN, and do not start a command or a background task
 that will outlast the time left. Time spent waiting on background work after your turn ends still counts.
 
 1. Read the issue: \`python3 $SYNC progress $ISSUE\` is for REPORTING; to read it use the Linear MCP or
