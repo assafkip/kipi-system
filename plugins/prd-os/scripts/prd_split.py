@@ -875,6 +875,10 @@ def _runnable(command: str) -> bool:
     tokens, _ = _command_parts(command)
     if not tokens or tokens[0] not in _RUNNERS:
         return False
+    # Green with or without the change, so no check. ASK-3678 and ASK-7495 became orders on such
+    # commands (2026-12-28).
+    if {"--help", "-h", "--version"} & set(tokens) or (tokens[0] in ("bash", "sh") and tokens[1:2] == ["-n"]):
+        return False
     if not _has_target(tokens):
         return False
     return not _is_full_suite(command, tokens)
@@ -1010,11 +1014,9 @@ def _rca_checks(rows: list[dict], exists) -> list[str]:
 
 
 def _dor_checks(value: str) -> list[str]:
-    """The test commands of a Check value: fenced lines and backticked spans, else whole lines.
+    """The commands of a Check value: fenced lines and backticked spans, else whole lines.
 
-    A backticked word is often no command (`--apply`, `grep`), and some commands are green with or
-    without the change: a --help, a `bash -n`, a report script. ASK-3678 and ASK-7495 became orders
-    on such checks, which no change could turn red (2026-12-28)."""
+    A backticked word is often no command (`--apply`, `grep`), so _runnable judges each."""
     parts = re.split(r"(?m)^\s*```.*$", value)
     outside = "\n".join(parts[::2])
     found = [line for part in parts[1::2] for line in part.splitlines()]
@@ -1026,16 +1028,10 @@ def _dor_checks(value: str) -> list[str]:
     for raw in found:
         command = _as_run_here(_flatten(raw), [], None)
         tokens, _ = _command_parts(command)
-        if not _runnable(command) or {"--help", "-h", "--version"} & set(tokens):
-            continue
-        words = _target_words(tokens[1:])
         # Without backticks a sentence can start like a command: every word has to be a target.
-        if bare and not all(re.search(r"[/.]", word) for word in words):
+        if bare and not all(re.search(r"[/.]", word) for word in _target_words(tokens[1:])):
             continue
-        if tokens[0] in ("bash", "sh", "python", "python3") and not {"pytest", "unittest"} & set(tokens) and (
-                "-n" in tokens or not words or not _is_test_path(words[0])):
-            continue
-        if command not in checks:
+        if _runnable(command) and command not in checks:
             checks.append(command)
     return checks
 

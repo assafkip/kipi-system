@@ -620,9 +620,10 @@ def _listed(front, key):
      + RUN.replace("python3", "python") + "`\n", BOTH, [RUN]),
     (FILES + "* **Check:**\n```bash\n" + RUN + "\n```\n", BOTH, [RUN]),
     (FILES + "* **Check:** " + RUN + "\n", BOTH, [RUN]),
+    (FILES + "* **Check:** `python3 src/widget.py --root .` exits 0\n", BOTH, ["python3 src/widget.py --root ."]),
 ], ids=["link", "period", "list-under-a-label", "no-bold", "words-after-the-label",
         "allowed-files-and-acceptance", "words-are-no-checks", "fence",
-        "no-backticks"])
+        "no-backticks", "a-script"])
 def test_a_clear_form_becomes_an_order(fake_repo, write_config, run_prd_split, body, files, checks):
     result, front = _open_ticket(fake_repo, write_config, run_prd_split, body)
     assert result.returncode == 0, result.stderr
@@ -635,16 +636,29 @@ def test_a_clear_form_becomes_an_order(fake_repo, write_config, run_prd_split, b
     (FILES + "* **Check:** `python3 src/widget.py --help`\n", "names no command"),
     (FILES + "* **Check:** `bash -n src/widget.sh`\n", "names no command"),
     (FILES + "* **Check:** `grep -n widget src/widget.py`\n", "names no command"),
-    (FILES + "* **Check:** `python3 src/widget.py`\n", "names no command"),
     (FILES + "* **Check:** a test that fails today and passes after\n", "names no command"),
     (FILES + "* **Check:** " + RUN + " fails today\n", "names no command"),
     (FILES + "\nRun `" + RUN + "` some day.\n", "no '**Check:**' line"),
     ("The fault is in `src/widget.py`.\n\n" + CHECK, "no '**Files:**' line"),
     ("**Files:**\n\nThe fault is in `src/widget.py`.\n\n" + CHECK, "no '**Files:**' line"),
-], ids=["words", "help", "syntax-only", "grep", "a-script", "prose", "a-sentence", "check-outside-the-line",
+], ids=["words", "help", "syntax-only", "grep", "prose", "a-sentence", "check-outside-the-line",
         "no-files-line", "empty-files-line"])
 def test_a_ticket_that_is_not_clear_stays_refused(fake_repo, write_config, run_prd_split, body, reason):
     result, front = _open_ticket(fake_repo, write_config, run_prd_split, body)
     assert result.returncode == 2 and front is None
     assert reason in result.stderr
     assert len(result.stderr.strip().splitlines()) == 1
+
+
+def test_a_command_that_proves_nothing_is_no_check_on_a_changed_branch_either(
+    fake_repo, write_config, run_prd_split
+):
+    # The diff path had its own collector and kept them (PR 1834, first read).
+    _bootstrap(fake_repo, write_config)
+    _git_repo(fake_repo)
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json", _payload(
+        fake_repo, description="## Definition of Ready\n\n* **Files:** `scripts/tool.py`\n"
+                               "* **Check:** `python3 scripts/tool.py --help`, `bash -n scripts/a.sh`\n"))
+    assert result.returncode == 0, result.stderr
+    front = (fake_repo / ".prd-os/issues/ASK-999.md").read_text().split("\n---\n", 1)[0]
+    assert _listed(front, "required_checks") == ["python3 -m pytest -q tests/test_tool.py"]
