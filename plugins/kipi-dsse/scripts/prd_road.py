@@ -15,7 +15,7 @@ of them only:
     0   passed
     3   REFUSED: the ticket or its change is at fault
     75  MACHINE: Linear, git, disk, a killed process, a crash. The same request can pass later.
-    2   USAGE: the caller asked wrong, for example for an order that is closed or not committed
+    2   USAGE: the caller asked wrong, for example for a closed order or a commit not pushed
 Never 1: that is what Python gives a crash, and a crash is not the ticket's fault.
 The last line of stdout is one JSON object with the same answer.
 """
@@ -36,6 +36,7 @@ HERE = Path(__file__).resolve().parent
 RUNNER, SPLIT = HERE / "issue_runner.py", HERE.parents[1] / "prd-os/scripts/prd_split.py"
 SHOWN = 1500   # characters of a step's output that are printed
 KILLED = (75, 137, 143)   # with a negative code: a check stopped from outside
+UNPUSHED = "so GitHub cannot run"   # issue_runner._github_repeats; a test holds the two equal
 sys.path.insert(0, str(SPLIT.parent))
 import prd_split  # noqa: E402
 from tree_copy import moved, tree_copy  # noqa: E402
@@ -100,9 +101,12 @@ def _step(name: str, argv: list[str], tree: Path) -> str:
     r = _tool(name, argv, tree)
     if r.returncode == 0:
         return r.stdout
-    # A check killed from outside says nothing about the ticket.
-    killed = name == "verify" and re.search(r"check FAILED \(rc=(-\d+|75|137|143)\)", r.stderr)
-    raise (Stop if r.returncode == 2 and not killed else Machine)(f"{name}: {r.stderr[-600:].strip()}")
+    kind = Stop if r.returncode == 2 else Machine
+    if name == "verify" and re.search(r"check FAILED \(rc=(-\d+|75|137|143)\)", r.stderr):
+        kind = Machine   # killed from outside, which says nothing about the ticket
+    elif name == "verify" and UNPUSHED in r.stderr:
+        kind = Usage   # long checks repeat on GitHub, and the caller has not pushed the commit yet
+    raise kind(f"{name}: {r.stderr[-600:].strip()}")
 
 
 def _runner(tree: Path, state_dir) -> list[str]:

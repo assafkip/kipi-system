@@ -137,6 +137,16 @@ def test_an_uncommitted_edit_at_verify_is_usage(tmp_path):
     assert r.returncode == 2 and "uncommitted" in out["why"], r.stdout + r.stderr
 
 
+def test_a_commit_that_is_not_pushed_is_not_the_tickets_fault(tmp_path):
+    # Found on this order's own first verify: the caller's order of steps came back as a refusal.
+    import prd_road
+    assert prd_road.UNPUSHED in prd_road.RUNNER.read_text()
+    tool = tmp_path / "runner.py"
+    tool.write_text(f"import sys\nsys.stderr.write('verify refused: x is not pushed, {prd_road.UNPUSHED} it')\nsys.exit(2)\n")
+    with pytest.raises(prd_road.Usage):
+        prd_road._step("verify", [str(tool)], tmp_path)
+
+
 def test_verify_without_an_open_order_is_usage(tmp_path):
     repo, _, box = _setup(tmp_path, CHANGE)
     r, out = _road(repo, box, "verify")
