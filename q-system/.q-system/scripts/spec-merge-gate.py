@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A PR that implements a dsse issue spec does not merge until that spec reads closed.
 
-    spec-merge-gate.py <pr-number> [--dir <checkout>] [--road]
+    spec-merge-gate.py <pr-number> [--dir <checkout>] [--road [--post NAME]]
 
 THE ROAD (ASK-3829). Five questions: the PR brings its own order; the order reads closed; the PR adds a close receipt
 with verified_at, reviewed_at and findings_triaged_at; every changed file is inside the allowed files; only records
@@ -277,13 +277,14 @@ def check(n: str, cwd: str, own_order: bool = False, until: float | None = None)
 
 
 RECORDS_RE = re.compile(r"^\.prd-os/(?:receipts\.jsonl$|issues/|prds/|reviews/|receipts\.d/|findings/)")
+GATE_RE = re.compile(r"^\.prd-os/gates\.d/[^/]+-gate-[^/]+\.jsonl$")
 MANIFEST_RE = re.compile(r"^(plugins/[^/]+/)\.claude-plugin/plugin\.json$")
 RECEIPT_FIELDS = ("verified_at", "reviewed_at", "findings_triaged_at")
 Reviewed = NamedTuple("Reviewed", [("order", str), ("closed_at", str), ("scope", dict), ("change", tuple)])
 
 class Hub:
-    def __init__(self, cwd):
-        self.cwd, self.cache = cwd, {}
+    def __init__(self, cwd, main):
+        self.cwd, self.main, self.cache = cwd, main, {}
     def ask(self, *args):
         if args not in self.cache: self.cache[args] = gh(list(args), self.cwd)
         return self.cache[args]
@@ -297,7 +298,7 @@ class Hub:
         return self.ask("api", "-H", "Accept: application/vnd.github.raw",
                         f"repos/{{owner}}/{{repo}}/git/blobs/{entry[1]}")
     def own(self, sha):
-        answer = self.compare("HEAD", sha)
+        answer = self.compare(self.main, sha)
         old, new = self.tree(answer["merge_base_commit"]["sha"]), self.tree(sha)
         changes = {p: (old.get(p), new.get(p)) for p in old.keys() | new.keys() if old.get(p) != new.get(p)}
         return changes, {f["filename"]: f.get("patch") for f in answer["files"]}
@@ -331,12 +332,12 @@ def review_order(hub, path, now, rows, code, head, frontmatter, foreign):
                 "`after_the_merge: pending`")
     if (not isinstance(sha := row.get("commit_sha"), str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha)
             or hub.compare(sha, head)["status"] not in ("ahead", "identical")
-            or hub.compare("HEAD", sha)["ahead_by"] <= 0): return f"{sid}: the reviewed commit is not in this PR"
+            or hub.compare(hub.main, sha)["ahead_by"] <= 0): return f"{sid}: the reviewed commit is not in this PR"
     at_review = hub.tree(sha)
     # The order is a record and may change after review, so its allowed files are read at the reviewed commit.
     review = frontmatter(hub.text(at_review[path])) if path in at_review else {}
-    if path not in at_review or any(front.get(k) != review.get(k) for k in ("allowed_files", "disallowed_files")):
-        return f"{sid}: its allowed files changed after the review"
+    if path not in at_review or any(front.get(k) != review.get(k) for k in ("allowed_files", "disallowed_files", "bypass_check")):
+        return f"{sid}: its allowed files or its bypass_check changed after the review"
     return Reviewed(path, row["closed_at"], front, hub.own(sha))
 
 def same_change(path, reviewed, now):
@@ -354,6 +355,15 @@ def version_only(path, change):
     lines = [] if patch is None else [x for x in patch.split("\n") if x.startswith(("+", "-"))]
     return bool(MANIFEST_RE.fullmatch(path) and pair[0] and pair[1] and lines
                 and all(re.fullmatch(r'[+-]\s*"version":\s*"[^"]*",?', x) for x in lines))
+
+def own_gate(hub, path, pair, good, decode):
+    """Is this the standing gate that the close of a good order registers, with that order's own command?
+    The close writes it after the reviewed commit (PRs 1494 and 1508), and CI runs the command later."""
+    if not GATE_RE.match(path) or pair[0] or not pair[1]:
+        return False
+    row = json.loads(hub.text(pair[1]))
+    return any(SPEC_RE.fullmatch(o.order).group(1) == row["issue_id"] and o.scope.get("bypass_check")
+               and decode(o.scope["bypass_check"]) == row["command"] for o in good)
 
 def judge_files(code, good, now, match):
     """Return every scope or post-review reason raised by the PR's changed files."""
@@ -376,11 +386,16 @@ def judge_files(code, good, now, match):
                     if not RECORDS_RE.match(p)]
     return reasons
 
-def road(n: str, cwd: str) -> tuple[int, str]:
-    """Judge a PR through GitHub and return its exit code and one-line report."""
+def road(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str]:
+    """Judge a PR through GitHub and return its exit code and one-line report. `main`: what to judge it
+    against, the default branch or, for road-replay.py, the commit main stood at when the PR was merged."""
+    return judge_at_head(n, cwd, main)[:2]
+
+def judge_at_head(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str, str]:
+    """road(), and the head it judged. "" when GitHub did not name one."""
     head = ""
     try:
-        hub = Hub(cwd)
+        hub = Hub(cwd, main)
         found = json.loads(hub.ask("pr", "view", n, "--json", "headRefOid")).get("headRefOid")
         if not isinstance(found, str) or not found: raise CannotTell("gh pr view gave no head commit")
         head, now = found, hub.own(found)
@@ -389,15 +404,37 @@ def road(n: str, cwd: str) -> tuple[int, str]:
         orders = [review_order(hub, p, now, rows, code, head, runner["_parse_frontmatter"], other)
                   for p, (old, new) in now[0].items() if SPEC_RE.fullmatch(p) and new is not None]
         good, reasons = [o for o in orders if isinstance(o, Reviewed)], [o for o in orders if isinstance(o, str) and o]
+        if not now[0]:
+            reasons.append("no change against main, so there is nothing to judge")
         if code and not good and not reasons:
             reasons.append("no order of its own" + (" (closed by another PR: %s)" % ", ".join(other) if other else ""))
+        decode = runner["_decode_bypass_check"]
+        code = [p for p in code if not own_gate(hub, p, now[0][p], good, decode)]
         reasons += judge_files(code, good, now, runner["_match"])
         words = "; ".join(reasons[:6]) + (f"; and {len(reasons) - 6} more" if len(reasons) > 6 else "")
         if not words: words = "records only" if not code else "every code change is inside its reviewed order"
-        return (2 if reasons else 0), f"road: {'WAITING' if reasons else 'GREEN'} PR #{n} at {head[:8]}: {words}"
+        return (2 if reasons else 0), f"road: {'WAITING' if reasons else 'GREEN'} PR #{n} at {head[:8]}: {words}", head
     except Exception as exc:
         # WHY: a crashed judge gave no answer, and a red job reads as a failed test.
-        return 3, f"road: WAITING PR #{n} at {head[:8]}: {exc}"
+        return 3, f"road: WAITING PR #{n} at {head[:8]}: {exc}", head
+
+def report(n: str, cwd: str, name: str) -> str:
+    """Write the answer on the judged head as the check run `name`. Returns the line for the job's log.
+
+    WHY neutral for WAITING, and not a pending status (ASK-3829, step C1). pr-owner.py's ci_state and
+    light_ci_state in pr-review-agent.sh read any pending status as "checks still running", so a report
+    would have held every arm. GitHub counts neutral as passed for a REQUIRED check: before step C4
+    requires this name, WAITING has to become pending and those readers have to skip it."""
+    code, line, head = judge_at_head(n, cwd)
+    if not head:
+        return f"{line}\n::warning::road: no head to write on, so nothing was written"
+    try:
+        gh(["api", "repos/{owner}/{repo}/check-runs", "-f", f"name={name}", "-f", f"head_sha={head}",
+            "-f", "status=completed", "-f", f"conclusion={'success' if code == 0 else 'neutral'}",
+            "-f", f"output[title]={line[:120]}", "-f", f"output[summary]={line}"], cwd)
+    except (CannotTell, FileNotFoundError) as exc:
+        return f"{line}\n::warning::road: the answer could not be written: {exc}"
+    return line
 
 
 def in_ci(n: str, rc: int, line: str, armed: bool) -> tuple[int, str]:
@@ -424,6 +461,7 @@ def main(argv=None) -> int:
     ap.add_argument("--ci-armed", choices=("true", "false"),
                     help="in the verify job: is auto-merge on for this PR, as the event says")
     ap.add_argument("--road", action="store_true", help="judge the PR through GitHub, without a checkout")
+    ap.add_argument("--post", metavar="NAME", help="with --road: write the answer as this check run, exit 0")
     ap.add_argument("--own-order", action="store_true",
                     help="a session asks: an order that another PR closed does not count")
     a = ap.parse_args(argv)
@@ -434,6 +472,11 @@ def main(argv=None) -> int:
     if not a.pr.isdigit():
         print(f"spec-merge-gate: '{a.pr}' is not a PR number, so no merge")
         return 3
+    if a.post and not a.road:
+        ap.error("--post needs --road")
+    if a.road and a.post:
+        print(report(a.pr, a.dir, a.post))
+        return 0
     if a.road:
         rc, line = road(a.pr, a.dir)
         print(line)

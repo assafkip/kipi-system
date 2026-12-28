@@ -399,6 +399,7 @@ hub = tmp / "hub"
 MANIFEST, OWN = "plugins/p/.claude-plugin/plugin.json", ".prd-os/issues/ASK-1-x.md"
 A = "".join(f"{n}\n" for n in range(1, 40))
 TIMES = {k: "2026-12-28T01:00:00Z" for k in ("verified_at", "reviewed_at", "findings_triaged_at")}
+posted: list = []
 
 
 def git(*args):
@@ -439,6 +440,9 @@ def hub_gh(args, cwd, until=None):
     """The calls the judge may make, answered from `hub` in GitHub's own shapes. Any other one fails."""
     if args[:2] == ["pr", "view"]:
         return json.dumps({"headRefOid": git("rev-parse", "pr")})
+    if "repos/{owner}/{repo}/check-runs" in args:
+        posted.append(" ".join(args))
+        return "{}"
     path = args[-1].removeprefix("repos/{owner}/{repo}/")
     if path.startswith("compare/"):
         one, two = (git("rev-parse", "main" if x == "HEAD" else x) for x in path[8:].split("..."))
@@ -501,6 +505,12 @@ try:
     commit({**closing(start()), ".prd-os/config.json": "{}\n"})
     road("the settings of PRD OS are not a record", "WAITING", "config.json")
 
+    for label, ran, word in (("the order's own command", "python3 t.py", "GREEN"), ("another command", "sh x", "WAITING")):
+        asks = {OWN: order().replace("status:", 'bypass_check: "python3 t.py"\nstatus:')}
+        commit({**closing(start({"a.py": "new\n", OWN: asks[OWN].replace("closed", "in-progress")})), **asks,
+                ".prd-os/gates.d/1-gate-1.jsonl": json.dumps({"issue_id": "ASK-1-x", "command": ran}) + "\n"})
+        road(f"a standing gate that the close adds with {label}", word)
+
     commit(closing(start()))
     commit({"a.py": "later\n"})
     road("a code commit after the review waits", "WAITING", "a.py", "after")
@@ -533,7 +543,21 @@ try:
     git("checkout", "-qfB", "pr", "main")
     commit({".prd-os/issues/ASK-9.md": order("open"), ".prd-os/prds/p.md": "p\n"})
     road("records only is GREEN: a split brings open orders and no code", "GREEN", "records only")
+    git("branch", "-f", "before", "main")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "--no-edit", "pr")
+    road("a PR with no change against main is WAITING: there is nothing to judge", "WAITING", "no change")
+    check("... and asked against main as it was before that merge, it is judged",
+          g.road("7", str(tmp), git("rev-parse", "main^1"))[0], 0)
+    git("reset", "-q", "--keep", "before")
 
+    c = start()
+    check("the report of a waiting PR is neutral, which no script of ours reads as running or red",
+          (g.main(["7", "--road", "--post", "kipi/road-report"]),
+           [w in posted[-1] for w in ("conclusion=neutral", "name=kipi/road-report", c)]), (0, [True] * 3))
+    commit(closing(c))
+    g.main(["7", "--road", "--post", "kipi/road-report"])
+    check("... and of a GREEN one is success", "conclusion=success" in posted[-1], True)
     g.gh = lambda args, cwd, until=None: hub_gh(args, cwd).replace('"truncated": false', '"truncated": true')
     road("a list of files that GitHub cut short is WAITING", "UNREADABLE")
 
@@ -542,8 +566,20 @@ try:
             raise fault
         g.gh = down
         road(f"... and so is a judge that stops on {type(fault).__name__}", "UNREADABLE", "down")
+    check("... and its job is not red, because a red job reads as a failed test",
+          g.main(["7", "--road", "--post", "kipi/road-report"]), 0)
 finally:
     g.gh = real_gh
+
+# This test goes to every instance, road.yml does not: only the skeleton has the registry.
+if (SCRIPTS.parents[2] / "instance-registry.json").is_file():
+    flow = SCRIPTS.parents[2] / ".github/workflows/road.yml"
+    said = flow.read_text() if flow.is_file() else ""
+    check("road.yml runs main's judge and never fetches the PR's code",
+          ([w in said for w in ("pull_request_target:", "--road", "contents: read")],
+           [w for w in ("head.sha", "head.ref", "head_ref", "refs/pull", "statuses: write") if w in said]),
+          ([True] * 3, []))
+    check("... and it cancels no run, because a cancelled job reads as red CI", "cancel-in-progress" in said, False)
 
 print()
 if FAILS:

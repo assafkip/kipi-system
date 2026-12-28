@@ -24,8 +24,8 @@ def _setup(tmp_path, change, description=GOOD):
     return repo, payload
 
 
-def _road(repo, verb, payload=None, env=None, box=None):
-    args = [verb, "ASK-999", "--repo-root", str(repo), *(["--state-dir", str(box)] if box else [])]
+def _road(repo, verb, payload=None, env=None, box=None, more=()):
+    args = [verb, "ASK-999", "--repo-root", str(repo), *(["--state-dir", str(box)] if box else []), *more]
     if payload: args += ["--linear-json", str(payload)]
     if verb in ("seal", "tiny"): args += ["--pr", str(PR), "--repo", REPO]
     r = _run(repo, ROAD, *args, env_extra=env)
@@ -117,6 +117,7 @@ def test_opening_a_closed_order_is_usage(tmp_path):
     spec.write_text("---\nstatus: closed\n---\n")
     r, out = _road(repo, "open", payload)
     assert r.returncode == 2 and "closed" in out["why"], r.stdout + r.stderr
+    assert out["next_order"] == "ASK-999-again-2", out
 
 
 def test_a_good_change_is_verified_and_the_tree_is_left_alone(tmp_path):
@@ -264,6 +265,26 @@ def test_what_the_review_says_decides_who_is_at_fault(tmp_path, said, code, why)
     r, out = _road(repo, "seal", env=env)
     assert r.returncode == code and why in out["why"], r.stdout + r.stderr
     assert _git(repo, "rev-parse", "HEAD") == read
+    if "no model review" in why:   # the worker runs this as it stands
+        assert out["next"] == ("KIPI_REVIEW_LIGHT=0 bash q-system/.q-system/scripts/pr-review-agent.sh "
+                               f"{PR} --repo {repo} --issue ASK-999 --post")
+
+
+def test_a_sealed_order_is_followed_by_a_new_one_and_its_receipt_stays(tmp_path):
+    repo = _verified(tmp_path)
+    r, first = _road(repo, "seal", env=_said(repo, tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    _, out = _road(repo, "open", tmp_path / "linear.json")
+    row = (repo / first["receipt"]).read_bytes()
+    _commit(repo, {"tests/test_tool.py": CHANGE["tests/test_tool.py"] + "\n\ndef test_repair():\n    assert tool.answer() > 0\n"})
+    named = ("--order", out["next_order"])
+    assert _road(repo, "open", tmp_path / "linear.json", more=named)[0].returncode == 0
+    r, _ = _road(repo, "verify", more=named)
+    assert r.returncode == 0, r.stdout + r.stderr
+    r, second = _road(repo, "seal", env=_said(repo, tmp_path), more=named)
+    assert r.returncode == 0 and second["order"] == "ASK-999-again-2", r.stdout + r.stderr
+    assert (repo / first["receipt"]).read_bytes() == row and second["receipt"] != first["receipt"]
+    assert _road(repo, "open", tmp_path / "linear.json", more=named)[1]["next_order"] == "ASK-999-again-3"
 
 
 def _found(tmp_path, *rows):
@@ -373,6 +394,10 @@ def test_seal_takes_the_order_from_the_workers_state_folder(tmp_path):
     r = _run(repo, DSSE / "issue_findings.py", "set-disposition", "ASK-999", "finding-1", "rejected",
              "--rationale", "the input is never empty", env_extra={"CLAUDE_PROJECT_DIR": str(repo)})
     assert r.returncode == 0, r.stderr
+    assert _road(repo, "seal", env=_said(repo, tmp_path, "pending"), box=box)[0].returncode == 2   # stops
+    env = _said(repo, tmp_path, body=APPROVE_BODY)
+    _found(tmp_path, "major|breaks on empty input|scripts/tool.py:1")
+    next(repo.glob(".prd-os/**/ASK-999-findings.jsonl")).unlink()
     for _ in range(2):   # the worker's tree was lost before the push: the folder still holds the order
         r, out = _road(repo, "seal", env=env, box=box)
         assert r.returncode == 0 and out["receipt"].startswith(".prd-os/receipts"), r.stdout + r.stderr
@@ -438,11 +463,16 @@ def test_a_tiny_change_goes_from_ticket_to_sealed_in_one_command(tmp_path):
     ({**CHANGE, "scripts/billing.py": "A = 1\n"}, "billing"),                       # a risk class
     ({**CHANGE, ".prd-os/gates.jsonl": "{}\n"}, "required check"),                   # a trigger
     ({**CHANGE, "scripts/other.py": "# the scar of ASK-1\n"}, "scar comment"),
-    (CHANGE, "is a revert")])
+    (CHANGE, "is a revert"),
+    (CHANGE, "could not classify")])
 def test_tiny_refuses_a_change_that_is_not_tiny_and_writes_no_order(tmp_path, change, why):
     repo, payload = _setup(tmp_path, change)
     if why == "is a revert":
         _git(repo, "commit", "-q", "--amend", "-m", 'Revert "the answer"')
-    r, out = _road(repo, "tiny", payload, _said(repo, tmp_path))
-    assert r.returncode == 2 and why in out["why"], r.stdout + r.stderr
+    env = _said(repo, tmp_path)
+    if why.startswith("could not"):   # no answer about the risk is not the ticket's fault
+        env["KIPI_SIZE_CLASSIFIER"] = str(tmp_path / "change-size.py")
+        (tmp_path / "change-size.py").write_text((DSSE.parents[2] / "q-system/.q-system/scripts/change-size.py").read_text())
+    r, out = _road(repo, "tiny", payload, env)
+    assert r.returncode == (75 if why.startswith("could not") else 3) and why in out["why"], r.stdout + r.stderr
     assert not (repo / ".prd-os/issues/ASK-999.md").exists()

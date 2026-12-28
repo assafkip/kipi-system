@@ -1,0 +1,41 @@
+name: road
+
+# pull_request_target is safe here: only main's code runs, and the PR is read
+# as data through the API. No PR-controlled checkout or script is executed.
+# OFF SINCE 2026-12-28 (gh workflow disable): GitHub blocks this event on public repositories until an
+# Actions policy allows it. The first run was a startup_failure, and review-ci-state.py reads that as red
+# CI. Enable it only after the policy is set: https://gh.io/securely-using-pull_request_target
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+    branches: [main]
+  workflow_dispatch:   # the button: replay the judge over the last 50 merged and all open pull requests
+
+# No concurrency group: a run it cancels leaves a CANCELLED check on the PR, which pr-owner.py reads as red.
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+
+jobs:
+  road:
+    name: road report ran
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+          persist-credentials: false
+      - if: github.event_name == 'workflow_dispatch'
+        run: git fetch -q --unshallow origin && python3 q-system/.q-system/scripts/road-replay.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: github.event_name == 'pull_request_target'
+        run: python3 q-system/.q-system/scripts/spec-merge-gate.py "$PR" --road --post kipi/road-report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
