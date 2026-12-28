@@ -144,6 +144,11 @@ check "on: the rewritten ticket is built again and charged from one" '[ -s "$WOR
 python3 "$(dirname "$WORKER")/attempts-ledger.py" "$S/linear-worker-attempts.json" bump-attempt ASK-811 "x" >/dev/null; work KIPI_ROAD=on "$STUBBED" STUB_VERIFY=3
 check "on: a second cap keeps its three attempts and drafts no second time" '[ "$(attempts)" = 3 ] && [ ! -f "$WORK/drafter.calls" ]'
 
+mkdir -p "$WORK/on-redraft/state"; echo '{"ASK-811": {"count": 2}}' > "$WORK/on-redraft/state/linear-worker-attempts.json"
+run on-redraft o/kipi-system "${GOOD//bash check.sh/test -f tool.txt}" KIPI_ROAD=on
+printf '%s' "$GOOD" > "$WORK/ticket"; work KIPI_ROAD=on
+check "on: the rewritten ticket gets an order of its own, and its build a PR" '[ -f "$WORK/drafter.calls" ] && git -C "$O" show "$B:.prd-os/issues/ASK-811.md" | grep -q -- "- bash check.sh" && pr_asked'
+
 for case in "o/chief on" "o/other on" "o/kipi-system off"; do
   run "off-${case// /-}" "${case% *}" "$GOOD" KIPI_ROAD="${case#* }" "$STUBBED"
   check "KIPI_ROAD=${case#* } on ${case% *}: built, no road call, the old prompt" '[ ! -f "$WORK/road.calls" ] && pr_asked && grep -q "Open a PR\." "$WORK/prompt"'
