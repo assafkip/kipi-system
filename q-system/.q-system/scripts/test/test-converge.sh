@@ -45,6 +45,7 @@ case "${1:-} ${2:-}" in
     fi
     ;;
   "pr view") cat "$FAKE_SHA_FILE" 2>/dev/null ;;
+  "api repos/"*"contents/.prd-os/issues"*) echo "${FAKE_ORDER:-}"; exit "${FAKE_ORDER_RC:-0}" ;;
 esac
 exit 0
 EOF
@@ -101,13 +102,15 @@ ok "APPROVE on round 1 -> exit 1, exactly one dispatch"
 
 # One writer per receipt (ASK-3829): on the road the order's close writes it, and converge's own line,
 # which never had a verify behind it, stays where no close is promised: report and off.
-for road in report on off; do
-  KIPI_ROAD="$road" run_case "receipt-$road" 101 "APPROVE;sha1" 4
+for road in report on off on-none on-dark; do
+  export FAKE_ORDER=ASK-999-p2.md FAKE_ORDER_RC=0; [ "$road" != on-none ] || FAKE_ORDER=ASK-9990.md; [ "$road" != on-dark ] || FAKE_ORDER_RC=1
+  KIPI_ROAD="${road%%-*}" run_case "receipt-$road" 101 "APPROVE;sha1" 4
   grep -q "receipt: none written by converge; the order's close writes it" "$WORK/out" && by=close || by=converge
-  case "$road:$(slug_of_root)" in on:*/kipi-system) want=close ;; *) want=converge ;; esac
+  ! grep -q "receipt: could not read whether" "$WORK/out" || by=nobody
+  case "$road:$(slug_of_root)" in on:*/kipi-system) want=close ;; on-dark:*/kipi-system) want=nobody ;; *) want=converge ;; esac
   [ "$by" = "$want" ] || fail "KIPI_ROAD=$road: the receipt of an approved PR is left to $by, want $want: $(cat "$WORK/out")"
 done
-ok "converge leaves the receipt to the order's close only where the road is on"
+ok "converge leaves the receipt to the order's close only where the road is on and the PR carries an order"
 
 run_case nits-first 102 "APPROVE WITH NITS;sha1" 4
 [ "$RC" = "1" ] || fail "APPROVE WITH NITS must terminate as goal-met, got rc=$RC"

@@ -3307,6 +3307,16 @@ road_round_built() {
 # ONLY `on` COMMITS THE ORDER. spec-merge-gate.py refuses a PR whose order is not closed, so an order
 # in the branch would hold every PR, and report mode refuses nothing. There it is in the tree for
 # verify only and stays in $ROAD_BOX/order.md, for the step that seals it.
+road_drop_order() {  # a refused order leaves the branch and its folder, or open keeps it and never reads the rewritten ticket
+  local rel=".prd-os/issues/$ROAD_ORDER.md"
+  if git -C "$TREE" cat-file -e "HEAD:$rel" 2>/dev/null; then
+    { git -C "$TREE" rm -q -f -- "$rel" \
+      && git -C "$TREE" commit -q -m "The refused order of $ISSUE leaves the branch ($ISSUE)" -- "$rel" \
+      && git -C "$TREE" push -q origin "$BRANCH"; } >>"$LOG" 2>&1 || return 1
+  fi
+  mv "$ROAD_BOX" "$ROAD_BOX.refused-$(date -u +%Y%m%dT%H%M%SZ)" >>"$LOG" 2>&1
+}
+
 road_commit_order() {  # commit only the kept order; never sweep the builder's other paths along
   [ -n "$ROAD_KEPT" ] || return 0; local rel=".prd-os/issues/$ROAD_ORDER.md"
   if ! mkdir -p "$TREE/.prd-os/issues" >>"$LOG" 2>&1 || ! cp "$ROAD_KEPT" "$TREE/$rel" >>"$LOG" 2>&1 \
@@ -6406,6 +6416,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
         # cap-ladder.py is switched off since 2026-12-25, so this cap needs a next step that runs.
         # Once per ticket: the rewritten ticket gets its attempts back, or the worker would skip it for good.
         if [ "$RUN_RESULT" = "order-refused" ] && python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" order_redrafted >>"$LOG" 2>&1; then
+          road_drop_order || say "WARN: $ISSUE keeps its refused order, so the next build is judged by the old text"
           hand_to_drafter "$ISSUE" "$ROAD_WHY" "the order's check refused the change $N3 times." "Why: $ROAD_WHY. The commits stay on $BRANCH. Next: linear-dor-drafter.py re-scopes the ticket, now or in its 03:00 run; no action from the founder."
           python3 "$LEDGER" "$ATTEMPTS" refund-attempt "$ISSUE" 0 >>"$LOG" 2>&1 || say "WARN: $ISSUE keeps $N3 attempts, so the worker skips the rewritten ticket"
         fi
