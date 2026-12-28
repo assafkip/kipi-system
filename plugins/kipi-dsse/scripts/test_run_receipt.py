@@ -359,6 +359,11 @@ def test_a_spec_with_no_run_step_closes_as_before_and_says_so(tmp_path):
     r = _issue(repo, "close")
     assert r.returncode == 0, r.stdout + r.stderr
     assert json.loads(r.stdout)["run"].startswith("not declared")
+    r = _issue(repo, "run-step", "--pr", "7", "--repo", "owner/name", env_extra=env)
+    assert r.returncode == 2 and "load <order>" in r.stderr
+    assert _issue(repo, "load", "probe-1").returncode == 0   # what the message says to do
+    r = _issue(repo, "run-step", "--pr", "7", "--repo", "owner/name", env_extra=env)
+    assert r.returncode == 2 and "declares no run_step" in r.stderr
 
 
 # --- new_files: a new file and a typo are told apart ------------------------------------
