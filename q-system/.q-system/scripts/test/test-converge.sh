@@ -100,14 +100,14 @@ run_case approve-first 101 "APPROVE;sha1" 4
 ok "APPROVE on round 1 -> exit 1, exactly one dispatch"
 
 # One writer per receipt (ASK-3829): on the road the order's close writes it, and converge's own line,
-# which never had a verify behind it, stays only where the road is off.
+# which never had a verify behind it, stays where no close is promised: report and off.
 for road in report on off; do
   KIPI_ROAD="$road" run_case "receipt-$road" 101 "APPROVE;sha1" 4
   grep -q "receipt: none written by converge; the order's close writes it" "$WORK/out" && by=close || by=converge
-  case "$road:$(slug_of_root)" in off:*) want=converge ;; *:*/kipi-system) want=close ;; *) want=converge ;; esac
+  case "$road:$(slug_of_root)" in on:*/kipi-system) want=close ;; *) want=converge ;; esac
   [ "$by" = "$want" ] || fail "KIPI_ROAD=$road: the receipt of an approved PR is left to $by, want $want: $(cat "$WORK/out")"
 done
-ok "converge writes its own receipt only where the road is off"
+ok "converge leaves the receipt to the order's close only where the road is on"
 
 run_case nits-first 102 "APPROVE WITH NITS;sha1" 4
 [ "$RC" = "1" ] || fail "APPROVE WITH NITS must terminate as goal-met, got rc=$RC"
@@ -597,6 +597,20 @@ set -e
 [ "$(att_count ASK-T836)" = "0" ] \
   || fail "a REFUSAL was charged as a failed attempt; three would falsely mark the issue stuck (ASK-275): count=$(att_count ASK-T836)"
 ok "a refusal costs no attempt, so correct refusals never accumulate into stuck"
+
+# The third refused order (ASK-3829): charged, then given back with the hand-over to the drafter.
+cat > "$WORK/bin/orderworker" <<'EOF'
+#!/usr/bin/env bash
+L="$KIPI_STATE_DIR/linear-worker-attempts.json"
+python3 "$REAL_LEDGER" "$L" bump-attempt ASK-T836 "no PR opened: the order's check refused, see the road verify line"
+python3 "$REAL_LEDGER" "$L" claim-flag ASK-T836 refused_no_pr
+python3 "$REAL_LEDGER" "$L" refund-attempt ASK-T836 0
+EOF
+chmod +x "$WORK/bin/orderworker"
+echo '{"ASK-T836": {"count": 2}}' > "$ATT"
+KIPI_CONVERGE_WORKER="$WORK/bin/orderworker" bash "$CONV" --issue ASK-T836 --max-rounds 4 >"$WORK/out" 2>&1 || true
+grep -q "Reason \[order-refused\]" "$WORK/out" || fail "the third refused order is reported under another reason: $(cat "$WORK/out")"
+ok "the third refused order names its own reason"
 
 # A VERIFIED NO-OP IS DONE (ASK-7448). ASK-7377 hit exit-7 three times on
 # 2026-12-19 for a correct "nothing to change". This worker does what the real

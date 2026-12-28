@@ -1362,8 +1362,9 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     if [ -n "$HELD_MARK" ]; then
       NO_PR_WHY="$HELD_MARK"
     elif [ -n "$REFUSED_MARK" ] && [ "$REFUSED_MARK" != "None" ]; then
-      # A refusal charges nothing, so the ledger why is an older round's.
-      NO_PR_WHY="refused by the worker: the spec is not executable as written"
+      # A refusal charges nothing, so the ledger why is an older round's. Only the third refused order
+      # is charged and then given back with the hand-over to the drafter: that why is this round's.
+      [ "$ATT_AFTER" -lt "$ATT_BEFORE" ] || NO_PR_WHY="refused by the worker: the spec is not executable as written"
     else
       # converge's own bump above says the worker recorded nothing this round.
       case "$NO_PR_WHY" in *"recorded nothing itself"*) NO_PR_WHY="" ;; esac
@@ -1440,10 +1441,10 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # moment `validate` goes green, and `validate` is the job that reads this
     # receipt.
     #
-    # ONLY WHERE THE ROAD IS OFF (ASK-3829). On the road issue_runner.py's close writes the receipt,
-    # with the verify this one could never claim. A second writer would move the approved head and
-    # leave a line for the same ticket that no order stands behind.
-    if [ "$(road_mode "$TARGET_SLUG")" = off ]; then
+    # NOT WHERE THE ROAD IS ON (ASK-3829). There issue_runner.py's close writes the receipt, with the
+    # verify this one could never claim. A second writer would move the approved head and leave a line
+    # for the same ticket that no order stands behind. Report mode promises no close, so it keeps this.
+    if [ "$(road_mode "$TARGET_SLUG")" != on ]; then
       receipt_ensure "$SHA" "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")" "$REVIEWED_SHA" "$PR"
     else
       say "receipt: none written by converge; the order's close writes it (prd_road.py seal)"

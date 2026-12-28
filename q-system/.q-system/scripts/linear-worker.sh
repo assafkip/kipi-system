@@ -6287,7 +6287,11 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"
         # cap-ladder.py is switched off since 2026-12-25, so this cap needs a next step that runs.
-        [ "$RUN_RESULT" != "order-refused" ] || hand_to_drafter "$ISSUE" "$ROAD_WHY" "the order's check refused the change $N3 times." "Why: $ROAD_WHY. The commits stay on $BRANCH. Next: linear-dor-drafter.py re-scopes the ticket, now or in its 03:00 run; no action from the founder."
+        # Once per ticket: the rewritten ticket gets its attempts back, or the worker would skip it for good.
+        if [ "$RUN_RESULT" = "order-refused" ] && python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" order_redrafted >>"$LOG" 2>&1; then
+          hand_to_drafter "$ISSUE" "$ROAD_WHY" "the order's check refused the change $N3 times." "Why: $ROAD_WHY. The commits stay on $BRANCH. Next: linear-dor-drafter.py re-scopes the ticket, now or in its 03:00 run; no action from the founder."
+          python3 "$LEDGER" "$ATTEMPTS" refund-attempt "$ISSUE" 0 >>"$LOG" 2>&1 || say "WARN: $ISSUE keeps $N3 attempts, so the worker skips the rewritten ticket"
+        fi
       else
         requeue_issue "$ISSUE" fail "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"
       fi
