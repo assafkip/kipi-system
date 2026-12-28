@@ -612,6 +612,7 @@ _UNKNOWN_RE = re.compile(
 )
 # A path token: no whitespace, no shell/markdown punctuation.
 _PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.\-/]*")
+_UNPATHED_TEST_RE = re.compile(r"\b(?:its|their)\s+(?:\w+\s+){0,2}tests?\b", re.I)
 
 
 class LinearDoRError(Exception):
@@ -1079,6 +1080,13 @@ def _entry_from_dor(
             f"({_flatten(files_value)[:120]!r}). An issue with no known files "
             "cannot produce a diff; do the recon pass first, then re-run."
         )
+    # In a list, what follows the colon explains the item and often names files it does not change.
+    files_value = "\n".join(
+        _LIST_ITEM_RE.sub("", line).split(": ", 1)[0] if _LIST_ITEM_RE.match(line) else line
+        for line in files_value.splitlines())
+    if _UNPATHED_TEST_RE.search(files_value):
+        raise LinearDoRError(
+            f"{issue_id}: DoR '**Files:**' names a test without its path; name every test file.")
     stated = _extract_paths(files_value)
     if not stated:
         raise LinearDoRError(
@@ -1086,6 +1094,26 @@ def _entry_from_dor(
             f"({_flatten(files_value)[:120]!r}). Write explicit repo-relative "
             "paths and re-run."
         )
+    # Scope matches whole paths, so a bare name has to be one file here, or the order would
+    # allow nothing.
+    read_tracked = getattr(exists, "tracked", None)
+    tracked = read_tracked() if callable(read_tracked) else None
+    if tracked is not None:
+        placed = []
+        for path in stated:
+            if "/" not in path and path not in tracked:
+                matches = sorted(p for p in tracked if p.rsplit("/", 1)[-1] == path)
+                if len(matches) != 1:
+                    raise LinearDoRError(
+                        f"{issue_id}: DoR '**Files:**' names {path}, which is "
+                        f"{'in more than one folder: ' + ', '.join(matches) if matches else 'no file here'}. "
+                        "Write its path from the repo root.")
+                path = matches[0]
+            if path.endswith("/") and any(
+                    p.startswith(path) and "/" in p[len(path):] for p in tracked):
+                raise LinearDoRError(f"{issue_id}: DoR folder {path} is too wide; name its files.")
+            placed.append(path)
+        stated = placed
     allowed: list[str] = []
     seen: set[str] = set()
     for path in stated:
@@ -1100,6 +1128,15 @@ def _entry_from_dor(
             f"{issue_id}: DoR '**Check:**' names no command; give one test command in backticks "
             "that is red today and green after, for example "
             "`python3 -m pytest -q path/to/test_x.py`.")
+    # The test the check runs is part of the change: outside the order nobody could write it.
+    for command in checks:
+        tokens, cwd = _command_parts(command)
+        for word in _target_words(tokens):
+            path = posixpath.normpath(word.split("::", 1)[0])
+            if cwd:
+                path = posixpath.normpath(posixpath.join(cwd, path))
+            if _is_test_path(path):
+                _add_allowed(allowed, seen, path)
 
     disallowed = _as_disallowed(_extract_paths(fields.get("not doing", "")))
     # `scope` tests disallowed BEFORE allowed, so a path in both would deny the
@@ -1310,6 +1347,18 @@ class _RepoExists:
     def __call__(self, path: str) -> bool:
         return (self.root / path).exists()
 
+    def tracked(self) -> Optional[list[str]]:
+        """Tracked paths, read once; None when git cannot read them."""
+        if not hasattr(self, "_tracked"):
+            try:
+                result = subprocess.run(
+                    ["git", "-c", "core.quotePath=false", "ls-files"],
+                    cwd=self.root, capture_output=True, text=True)
+                self._tracked = result.stdout.splitlines() if result.returncode == 0 else None
+            except OSError:
+                self._tracked = None
+        return self._tracked
+
     def read_text(self, path: str) -> Optional[str]:
         try:
             return (self.root / path).read_text()
@@ -1433,7 +1482,7 @@ def _split_from_linear(cfg: Config, args: argparse.Namespace) -> int:
             entry = _entry_from_work_order(cfg, issue_id, title, work_order)
         else:
             diff = _git_diff(cfg, getattr(args, "from_diff", None))
-            exists = _RepoExists(cfg.repo_root) if diff is not None else None
+            exists = _RepoExists(cfg.repo_root)
             entry = _entry_from_dor(
                 issue_id,
                 title,
