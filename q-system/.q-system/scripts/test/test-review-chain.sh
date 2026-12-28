@@ -312,6 +312,7 @@ $(tail -8 "$WORK/out.h")"
 [ "$(field reviewed_by)$(field degraded)" = "claude-opus-5-6False" ] || fail "H: read by $(field reviewed_by), degraded=$(field degraded)"
 case "$(field seats_failed)" in *"codex:primary rc=77: "*"out of credits"*) ;; *) fail "H: the record does not say why the seat was skipped: $(field seats_failed)" ;; esac
 [ "$(grep -c "codex:primary" "$WORK/state/review-seats-health.log")" = 1 ] || fail "H: not one reason in the health log"
+[ "$(ls "$REVIEWS" | grep -c 'codex-primary-failed$')" = 1 ] || fail "H: the skipped seat left a failed answer of its own"
 ok "H: two reviews with both Codex logins dead -> one call for each login"
 # H ends.
 
