@@ -219,6 +219,8 @@ ATTEMPTS="$STATE_DIR/linear-worker-attempts.json"
 # unsynchronised read-modify-write on it (sp-53b02cc4); codex round 5 caught that
 # my round-4 lock covered only one of the six.
 LEDGER="$SCRIPT_DIR/attempts-ledger.py"
+PRD_ROAD="${KIPI_PRD_ROAD:-$SKEL/plugins/kipi-dsse/scripts/prd_road.py}"
+ROAD_SECONDS="${KIPI_ROAD_SECONDS:-1500}"
 LOG="$STATE_DIR/linear-worker.log"
 # The worker's own run-result rows (ASK-7920 review). linear-worker.log is tee'd
 # console output, so a build can print text that looks like a worker result.
@@ -3172,6 +3174,22 @@ requeue_issue() {  # requeue_issue <issue> <exit> <why>
 # no PR over 300 lines, so without this step such a change ends as a printed refusal.
 CUT_SUBJECT="Start again from main, the change was too big for one PR"
 
+label_needs_scope() {  # the held state is reported only when its label is there
+  LABEL_LOST=""
+  python3 "$SYNC" label "$1" needs-scope >>"$LOG" 2>&1 </dev/null || {
+    LABEL_LOST="needs-scope"; say "WARN: $1 could not be labelled needs-scope; the next worker run builds it again from main"; }
+}
+
+hand_to_drafter() {  # hand_to_drafter <issue> <why> <note>
+  local issue="$1" why="$2" note="$3"
+  python3 "$SYNC" progress "$issue" "$note" --agent "$AGENT" >>"$LOG" 2>&1 </dev/null || true
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" refused_no_pr >>"$LOG" 2>&1 </dev/null || true
+  requeue_issue "$issue" park "$why"
+  if ! ${KIPI_DOR_DRAFTER:-python3 $SCRIPT_DIR/linear-dor-drafter.py} --issue "$issue" --limit 1 --apply </dev/null >>"$LOG" 2>&1; then
+    say "WARN: $issue immediate DoR drafting failed; its 03:00 run (com.kipi.linear-dor) takes the ticket"
+  fi
+}
+
 # THE PUSHED JOIN IS THE CUT (PR #1781 round 1, major): a failed push closed the PR and told the
 # drafter to go on while the branch still held the big change. So the label, the note and the
 # drafter come after it, and of two workers only the one whose push went in does them.
@@ -3208,18 +3226,78 @@ cut_too_big() {  # <issue> <branch> <sha> <why> [pr]
     say "WARN: $issue could not push the cut join; nothing was cut and the next worker run counts again"
     return 1
   fi
-  LABEL_LOST=""   # a held state is reported only when its label is there (PR 1791)
-  python3 "$SYNC" label "$issue" needs-scope >>"$LOG" 2>&1 </dev/null || {
-    LABEL_LOST="needs-scope"; say "WARN: $issue could not be labelled needs-scope; the next worker run builds it again from main"; }
+  label_needs_scope "$issue"
   note="**Refused as unexecutable by the autonomous worker: the built change is too big for one PR.** Label: needs-scope${LABEL_LOST:+ (did not apply)}. Sha: $sha. Branch: $branch. Why: $why. Largest files: ${files:-none}. The commits stay in the branch's history; a part may take files from them with \`git show <sha>:<path>\`. Next: linear-dor-drafter.py cuts the ticket into parts that each fit one PR, now or in its 03:00 run; no action from the founder."
-  python3 "$SYNC" progress "$issue" "$note" --agent "$AGENT" >>"$LOG" 2>&1 </dev/null || true
-  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" refused_no_pr >>"$LOG" 2>&1 </dev/null || true
-  requeue_issue "$issue" park "$why"
-  if ! ${KIPI_DOR_DRAFTER:-python3 $SCRIPT_DIR/linear-dor-drafter.py} --issue "$issue" --limit 1 --apply </dev/null >>"$LOG" 2>&1; then
-    say "WARN: $issue immediate DoR drafting failed; its 03:00 run (com.kipi.linear-dor) takes the ticket"
-  fi
+  hand_to_drafter "$issue" "$why" "$note"
   say "$issue: too-big cut finished for $sha on $branch; linear-dor-drafter.py writes the parts"
   return 0
+}
+
+road_mode() {  # road_mode <slug>: chief is parked by the founder
+  case "${1:-}" in
+    *chief*) printf 'off\n' ;;
+    kipi-system|*/kipi-system)
+      case "${KIPI_ROAD:-}" in off|on) printf '%s\n' "$KIPI_ROAD" ;; *) printf 'report\n' ;; esac ;;
+    *) printf 'off\n' ;; esac
+}
+
+road_call() {  # road_call <open|verify>: only a matching JSON answer owns exits 0, 2 and 3
+  local verb="$1" out answer parsed rc=0 kind result
+  local elapsed="${RUN_ELAPSED:-}" timeout="${RUN_TIMED_OUT:-0}"   # the build's own, read by write_run_records
+  ROAD_RC=75; ROAD_WHY=""; ROAD_ANSWER=""
+  out="$(mktemp "${TMPDIR:-/tmp}/kipi-road.XXXXXX" 2>/dev/null)" || out=""
+  if [ -n "$out" ]; then
+    run_bounded "$ROAD_SECONDS" python3 "$PRD_ROAD" "$verb" "$ISSUE" --order "$ROAD_ORDER" \
+      --repo-root "$TREE" --state-dir "$ROAD_BOX" </dev/null >"$out" 2>>"$LOG" || rc=$?
+    answer="$(tail -n 1 "$out" 2>/dev/null)"; cat "$out" >>"$LOG"; rm -f "$out"
+  else rc=75; answer=""; fi
+  RUN_ELAPSED="$elapsed"; RUN_TIMED_OUT="$timeout"
+  parsed="$(python3 -c 'import json,sys
+d=json.loads(sys.argv[1]); r=d["result"]; w=d.get("why","")
+if not isinstance(r,str) or not isinstance(w,str): raise ValueError("bad road answer")
+print(r+"\t"+" ".join(w.split())[:300])' "$answer" 2>/dev/null)" || parsed=""
+  result="${parsed%%$'\t'*}"; [ -z "$parsed" ] || ROAD_WHY="${parsed#*$'\t'}"
+  case "$rc:$result" in 0:passed) ROAD_RC=0 ;; 2:usage) ROAD_RC=2 ;; 3:refused) ROAD_RC=3 ;; esac
+  case "$ROAD_RC" in 0) kind=passed ;; 2) kind=usage ;; 3) kind=refused ;; *) kind=machine ;; esac
+  ROAD_ANSWER="$kind${ROAD_WHY:+: $ROAD_WHY}"
+  say "$ISSUE: road $verb $kind (mode $ROAD)${ROAD_WHY:+: $ROAD_WHY}"
+}
+
+road_open() {  # keep the order outside the tree until a real change can carry it
+  local rel=".prd-os/issues/$ROAD_ORDER.md" note
+  ROAD_KEPT=""; road_call open
+  if [ "$ROAD_RC" = 0 ]; then
+    if cp "$TREE/$rel" "$ROAD_BOX/order.md" >>"$LOG" 2>&1; then
+      ROAD_KEPT="$ROAD_BOX/order.md"
+      if git -C "$TREE" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1; then
+        git -C "$TREE" checkout -q -- "$rel" >>"$LOG" 2>&1 || { ROAD_RC=75; ROAD_WHY="could not restore the tracked order"; }
+      else
+        rm -f "$TREE/$rel" || { ROAD_RC=75; ROAD_WHY="could not remove the untracked order"; }
+      fi
+    else ROAD_RC=75; ROAD_WHY="could not copy the order to $ROAD_BOX/order.md"; fi
+  fi
+  [ "$ROAD" != report ] || return 0; case "$ROAD_RC" in
+    0) return 0 ;;
+    3)
+      label_needs_scope "$ISSUE"
+      note="**Refused as unexecutable by the autonomous worker: the order was refused before the build.** Label: needs-scope${LABEL_LOST:+ (did not apply)}. Why: $ROAD_WHY. No attempt was charged. Next: linear-dor-drafter.py re-scopes the order; no action from the founder."
+      hand_to_drafter "$ISSUE" "$ROAD_WHY" "$note"; return 1 ;;
+    75|2)
+      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+      requeue_issue "$ISSUE" park "road open: ${ROAD_WHY:-no valid answer}"; return 1 ;;
+  esac
+}
+
+road_commit_order() {  # commit only the kept order; never sweep the builder's other paths along
+  [ -n "$ROAD_KEPT" ] || return 0; local rel=".prd-os/issues/$ROAD_ORDER.md"
+  if ! mkdir -p "$TREE/.prd-os/issues" >>"$LOG" 2>&1 || ! cp "$ROAD_KEPT" "$TREE/$rel" >>"$LOG" 2>&1 \
+     || ! git -C "$TREE" add -- "$rel" >>"$LOG" 2>&1; then
+    say "WARN: $ISSUE: could not stage the order $ROAD_ORDER"; git -C "$TREE" reset -q -- "$rel" >>"$LOG" 2>&1 || true; return 1
+  fi
+  if ! git -C "$TREE" diff --cached --quiet HEAD -- "$rel" 2>>"$LOG"; then
+    git -C "$TREE" commit -q -m "The order of $ISSUE ($ISSUE)" -- "$rel" >>"$LOG" 2>&1 || {
+      say "WARN: $ISSUE: could not commit the order $ROAD_ORDER"; git -C "$TREE" reset -q -- "$rel" >>"$LOG" 2>&1 || true; return 1; }
+  fi
 }
 
 # THE VERIFIED NO-OP EXIT (ASK-7448). Returns 0 only when the issue is now Done
@@ -4699,6 +4777,18 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
     say "$ISSUE: $TREE lacks skeleton guard hooks its settings predate; the agent gets those hooks through --settings, not the deny rules (ASK-3957, ASK-3979)"
   fi
 
+  ROAD="$(road_mode "$TARGET_SLUG")"; ROAD_KEPT=""; ROAD_PR_STEP=""; ROAD_HEAD="$(git -C "$TREE" rev-parse HEAD 2>/dev/null)"; ROAD_ANSWER=""; ROAD_ORDER="$ISSUE"
+  ROAD_PART="${PART_TAG#part }"; [ -z "$PART_TAG" ] || ROAD_ORDER="$ISSUE-p${ROAD_PART%% *}"
+  ROAD_BOX="$STATE_DIR/road/${TARGET_SLUG//\//-}/$ROAD_ORDER"
+  if [ "$ROAD" != off ]; then
+    ROAD_PR_STEP="Do NOT open a PR, do not push, DO NOT MERGE, and DO NOT close the issue. Commit your work before your turn ends: the worker pushes it, runs the order's checks and opens the PR after you exit."
+    mkdir -p "$ROAD_BOX" >>"$LOG" 2>&1 || true
+    if ! road_open; then
+      ( cd "$TREE" && python3 "$CLAIM" release "$ISSUE" --agent "$AGENT" --session "$SESSION" ) >/dev/null 2>&1 || true
+      continue
+    fi
+  fi
+
   # 4. SPEND THE CONFLICT ROUND, at the dispatch and nowhere earlier. Every
   # decline above this line left the budget intact (PR #25 review, finding 2),
   # so the counter and the log line below both describe rounds that really ran.
@@ -4942,10 +5032,10 @@ that will outlast the time left. Time spent waiting on background work after you
 3. Follow this repo's discipline: reproducer first and observed RED before green, then the real command output.
 4. Commit on branch $BRANCH with the issue id $ISSUE in the message (the commit-msg gate requires it).
 5. Post progress with: bash $SKEL/kipi linear progress $ISSUE \"<what happened>\" --agent sana --evidence \"<command and its real output>\"
-6. Open a PR. DO NOT MERGE. DO NOT close the issue - closeout runs through /issue-verify and /issue-closeout.
-   OPEN IT BEFORE YOUR TURN ENDS. Never finish on \"I'll open the PR once X finishes\" -- your turn
+6. ${ROAD_PR_STEP:-Open a PR. DO NOT MERGE. DO NOT close the issue - closeout runs through /issue-verify and /issue-closeout.
+   OPEN IT BEFORE YOUR TURN ENDS. Never finish on \"I will open the PR once X finishes\" -- your turn
    ends there and the PR never exists, so the review never runs and the work is stranded (observed
-   on ASK-184). If a check is still running, open the PR FIRST and post the result as a comment.
+   on ASK-184). If a check is still running, open the PR FIRST and post the result as a comment.}
 7. If you cannot finish, REFUSE IN A FILE, not only in prose. TWO different files, and
    picking the right one decides who acts next, so do not guess (and a third, c, when
    the right answer is not a repo change at all):
@@ -5812,6 +5902,14 @@ $REFUSE_NOTE"
   if { [ -n "${PART_NOTE:-}" ] || { [ -n "${CUT_TIP:-}" ] && [ -z "$PR_NUM" ]; }; } \
      && git -C "$TREE" diff --quiet "origin/$DEFAULT_BRANCH...HEAD" 2>/dev/null; then AHEAD=0; fi
 
+  # A round that added nothing to a PR's branch must not move its reviewed head with an order.
+  # No kept order means open did not pass (report mode): there is nothing to commit or verify.
+  ROAD_GO=""; ROAD_COMMIT_FAILED=""
+  if [ -n "$ROAD_KEPT" ] && [ "${AHEAD:-0}" -gt 0 ] && [ -z "$RUN_WIP" ] \
+     && { [ -z "$PR_NUM" ] || [ "$(git -C "$TREE" rev-parse HEAD 2>/dev/null)" != "$ROAD_HEAD" ]; }; then
+    ROAD_GO=1; road_commit_order || ROAD_COMMIT_FAILED=1
+  fi
+
   # PUSH BEFORE THE REVIEW, ON BOTH PATHS -- not only when this worker opens the
   # PR. The push used to live inside the `[ -z "$PR_NUM" ]` branch below, so it
   # ran only when there was no PR yet. Every commit made AFTER a PR already
@@ -5847,6 +5945,8 @@ $REFUSE_NOTE"
     fi
   fi
 
+  [ -z "$ROAD_GO" ] || road_call verify
+
   # A WIP SAVED AT THE WALL CLOCK IS NOT A PR (ASK-5847). It is pushed above so it
   # survives the tree, but opening a PR would hand half a build to the reviewer
   # and spend a review round on it. The next attempt resumes and opens the PR.
@@ -5863,6 +5963,13 @@ $REFUSE_NOTE"
     else
       CUT_FAILED=1; CLOSED_HEAD_WHY="no PR opened: the change is too big and the cut failed, see the WARN line above"
     fi
+  elif [ "$ROAD" = on ] && [ -n "$ROAD_GO" ] && [ -z "$PR_NUM" ] && { [ -n "$ROAD_COMMIT_FAILED" ] || [ "$ROAD_RC" != 0 ]; }; then
+    if [ -n "$ROAD_COMMIT_FAILED" ]; then
+      CLOSED_HEAD_WHY="no PR opened: the order could not be committed; see the WARN line above"; CLOSED_HEAD_FAULT=1
+    elif [ "$ROAD_RC" = 3 ]; then CLOSED_HEAD_WHY="no PR opened: the order's check refused: $ROAD_WHY"
+    else CLOSED_HEAD_WHY="no PR opened: the order's check returned $ROAD_ANSWER"; CLOSED_HEAD_FAULT=1
+    fi
+    say "$ISSUE: $CLOSED_HEAD_WHY"
   elif [ -z "$PR_NUM" ]; then
     if [ "${AHEAD:-0}" -gt 0 ] && ! CLOSED_WHY="$(closed_head_why "$BRANCH")"; then
       say "$ISSUE: no PR opened: ${CLOSED_WHY:-the closed-head check gave no answer}. The work stays on $BRANCH; the next worker run pushes again and opens a PR only at a head no closed PR had"
@@ -5873,13 +5980,14 @@ $REFUSE_NOTE"
     elif [ "${AHEAD:-0}" -gt 0 ]; then
       say "$ISSUE: $AHEAD commit(s) pushed but no PR; opening it (the agent left it unopened)"
       (cd "$TREE" && gh pr create --head "$BRANCH" --base "$DEFAULT_BRANCH" \
-         --title "$(git log -1 --pretty=%s)${PART_TAG:+ ($PART_TAG)}" \
+         --title "$(git log -1 --pretty=%s -- . ':!.prd-os')${PART_TAG:+ ($PART_TAG)}" \
          --body "Autonomous worker (Sana) on $ISSUE. Opened by the worker because the run ended without opening it.
 
 Commits on this branch:
 $(git log --oneline "origin/$DEFAULT_BRANCH..HEAD")
 
-Review runs next. Do not merge without it." >/dev/null 2>&1) || true
+Review runs next. Do not merge without it.${ROAD_ANSWER:+
+Road order: $ROAD_ORDER; mode: $ROAD; last answer: ${ROAD_ANSWER%%:*}}" >/dev/null 2>&1) || true
       PR_NUM="$(cd "$TREE" && gh pr list --head "$BRANCH" --json number -q '.[0].number' 2>/dev/null)"
       [ -n "$PR_NUM" ] && say "$ISSUE: opened PR #$PR_NUM"
     fi
