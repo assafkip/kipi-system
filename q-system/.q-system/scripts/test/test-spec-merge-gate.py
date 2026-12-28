@@ -505,6 +505,12 @@ try:
     commit({**closing(start()), ".prd-os/config.json": "{}\n"})
     road("the settings of PRD OS are not a record", "WAITING", "config.json")
 
+    for label, ran, word in (("the order's own command", "python3 t.py", "GREEN"), ("another command", "sh x", "WAITING")):
+        asks = {OWN: order().replace("status:", 'bypass_check: "python3 t.py"\nstatus:')}
+        commit({**closing(start({"a.py": "new\n", OWN: asks[OWN].replace("closed", "in-progress")})), **asks,
+                ".prd-os/gates.d/1-gate-1.jsonl": json.dumps({"issue_id": "ASK-1-x", "command": ran}) + "\n"})
+        road(f"a standing gate that the close adds with {label}", word)
+
     commit(closing(start()))
     commit({"a.py": "later\n"})
     road("a code commit after the review waits", "WAITING", "a.py", "after")

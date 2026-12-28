@@ -277,6 +277,7 @@ def check(n: str, cwd: str, own_order: bool = False, until: float | None = None)
 
 
 RECORDS_RE = re.compile(r"^\.prd-os/(?:receipts\.jsonl$|issues/|prds/|reviews/|receipts\.d/|findings/)")
+GATE_RE = re.compile(r"^\.prd-os/gates\.d/[^/]+-gate-[^/]+\.jsonl$")
 MANIFEST_RE = re.compile(r"^(plugins/[^/]+/)\.claude-plugin/plugin\.json$")
 RECEIPT_FIELDS = ("verified_at", "reviewed_at", "findings_triaged_at")
 Reviewed = NamedTuple("Reviewed", [("order", str), ("closed_at", str), ("scope", dict), ("change", tuple)])
@@ -335,8 +336,8 @@ def review_order(hub, path, now, rows, code, head, frontmatter, foreign):
     at_review = hub.tree(sha)
     # The order is a record and may change after review, so its allowed files are read at the reviewed commit.
     review = frontmatter(hub.text(at_review[path])) if path in at_review else {}
-    if path not in at_review or any(front.get(k) != review.get(k) for k in ("allowed_files", "disallowed_files")):
-        return f"{sid}: its allowed files changed after the review"
+    if path not in at_review or any(front.get(k) != review.get(k) for k in ("allowed_files", "disallowed_files", "bypass_check")):
+        return f"{sid}: its allowed files or its bypass_check changed after the review"
     return Reviewed(path, row["closed_at"], front, hub.own(sha))
 
 def same_change(path, reviewed, now):
@@ -354,6 +355,15 @@ def version_only(path, change):
     lines = [] if patch is None else [x for x in patch.split("\n") if x.startswith(("+", "-"))]
     return bool(MANIFEST_RE.fullmatch(path) and pair[0] and pair[1] and lines
                 and all(re.fullmatch(r'[+-]\s*"version":\s*"[^"]*",?', x) for x in lines))
+
+def own_gate(hub, path, pair, good, decode):
+    """Is this the standing gate that the close of a good order registers, with that order's own command?
+    The close writes it after the reviewed commit (PRs 1494 and 1508), and CI runs the command later."""
+    if not GATE_RE.match(path) or pair[0] or not pair[1]:
+        return False
+    row = json.loads(hub.text(pair[1]))
+    return any(SPEC_RE.fullmatch(o.order).group(1) == row["issue_id"] and o.scope.get("bypass_check")
+               and decode(o.scope["bypass_check"]) == row["command"] for o in good)
 
 def judge_files(code, good, now, match):
     """Return every scope or post-review reason raised by the PR's changed files."""
@@ -395,6 +405,8 @@ def judge_at_head(n: str, cwd: str) -> tuple[int, str, str]:
         good, reasons = [o for o in orders if isinstance(o, Reviewed)], [o for o in orders if isinstance(o, str) and o]
         if code and not good and not reasons:
             reasons.append("no order of its own" + (" (closed by another PR: %s)" % ", ".join(other) if other else ""))
+        decode = runner["_decode_bypass_check"]
+        code = [p for p in code if not own_gate(hub, p, now[0][p], good, decode)]
         reasons += judge_files(code, good, now, runner["_match"])
         words = "; ".join(reasons[:6]) + (f"; and {len(reasons) - 6} more" if len(reasons) > 6 else "")
         if not words: words = "records only" if not code else "every code change is inside its reviewed order"
