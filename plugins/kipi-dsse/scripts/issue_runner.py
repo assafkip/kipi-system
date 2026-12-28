@@ -165,6 +165,9 @@ class Paths:
         self.state_path = state_dir / "active-issue.json"
         self.active_prd_state_path = state_dir / "active-prd.json"
         self.receipts_path = repo_root / cfg.get("receipts_path", DEFAULT_RECEIPTS_PATH)
+        # What the repo closed so far. It stays the repo's own when the state is kept outside, or
+        # the age gate finds an empty box there and lets every start through (PR #1806).
+        self.history_path = self.receipts_path
         self.reviews_dir = repo_root / REVIEW_ARTIFACT_PATHS[0]
         self.outside = external_state is not None
         if external_state is not None:
@@ -896,7 +899,7 @@ def _age_gate_refuses(paths: Paths, issue_id: str, override: str | None) -> bool
     if override is not None and not override.strip():
         sys.stderr.write(f"cannot load {issue_id}: {work_item_age.OVERRIDE_FLAG} needs a reason\n")
         return True
-    blockers, notes = work_item_age.gate(paths.repo_root, paths.receipts_path,
+    blockers, notes = work_item_age.gate(paths.repo_root, paths.history_path,
                                          _prd_items(paths), issue_id, paths.issues_dir)
     for note in notes:
         sys.stderr.write(note + "\n")

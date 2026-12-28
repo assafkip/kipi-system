@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
 """Put one Linear ticket on the PRD OS road (ASK-3829).
 
-    prd_road.py open ASK-n [--order ID] [--repo-root DIR]
+    prd_road.py open ASK-n [--order ID] [--repo-root DIR] [--state-dir DIR]
                    [--from-diff BASE] [--work-order FILE] [--linear-json FILE]
+    prd_road.py verify ASK-n [--order ID] [--repo-root DIR] [--state-dir DIR]
 
 `open` makes the order from the ticket, a stated work order or an existing diff, loads it, approves
-it, and runs its checks once on clean main in a copy. It commits nothing and sends nothing to
-Linear or GitHub.
+it, and runs its checks once on clean main in a copy. `verify` takes the committed change away in a
+copy, where the checks have to go red, then runs the runner's verify. A change to tests or text
+alone holds no code to take away: it passes with "nothing to break" in the answer, as the runner
+does it, and whether such a test can fail is the review's question. Neither commits anything, and
+neither sends anything to Linear or GitHub.
 
 The exit code says who is at fault, because linear-worker.sh charges a ticket an attempt for one
 of them only:
     0   passed
     3   REFUSED: the ticket or its change is at fault
     75  MACHINE: Linear, git, disk, a killed process, a crash. The same request can pass later.
-    2   USAGE: the caller asked wrong or too early: the order is closed, or other work goes first
+    2   USAGE: the caller asked wrong or too early: the order is closed, the commit is not pushed,
+        or other work goes first
 Never 1: that is what Python gives a crash, and a crash is not the ticket's fault.
 The last line of stdout is one JSON object with the same answer.
 """
@@ -33,9 +38,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 RUNNER, SPLIT = HERE / "issue_runner.py", HERE.parents[1] / "prd-os/scripts/prd_split.py"
 SHOWN = 1500   # characters of a step's output that are printed
-# The tools exit 2 for these too, and they are about other work: an open PRD, an older order, an
-# order this one depends on. A test holds each text to the tool that says it.
-OTHER_WORK = (" is active (status=", "oldest work comes first", "is not closed yet")
+KILLED = (75, 137, 143)   # with a negative code: a check stopped from outside
+# The tools exit 2 for these too, and they are about other work, an open PRD, an older order or an
+# order this one depends on, or a commit GitHub does not have yet. A test holds each text to the tool that says it.
+OTHER_WORK = (" is active (status=", "oldest work comes first", "is not closed yet",
+              "so GitHub cannot run")
 sys.path.insert(0, str(SPLIT.parent))
 import prd_split  # noqa: E402
 from tree_copy import moved, tree_copy  # noqa: E402
@@ -101,11 +108,17 @@ def _step(name: str, argv: list[str], tree: Path) -> str:
     if r.returncode == 0:
         return r.stdout
     other = any(text in r.stderr for text in OTHER_WORK)
-    kind = Machine if r.returncode != 2 else Usage if other else Stop
+    # A check killed from outside says nothing about the ticket.
+    killed = name == "verify" and re.search(r"check FAILED \(rc=(-\d+|75|137|143)\)", r.stderr)
+    kind = Machine if r.returncode != 2 or killed else Usage if other else Stop
     raise kind(f"{name}: {r.stderr[-600:].strip()}")
 
 
-def open_order(tree, ticket, *, order=None, from_diff=None, work_order=None, linear_json=None) -> dict:
+def _runner(tree: Path, state_dir) -> list[str]:
+    return [str(RUNNER), "--repo-root", str(tree), *(["--state-dir", str(state_dir)] if state_dir else [])]
+
+
+def open_order(tree, ticket, *, order=None, state_dir=None, from_diff=None, work_order=None, linear_json=None) -> dict:
     tree, order = Path(tree), order or ticket
     spec = tree / ".prd-os/issues" / f"{order}.md"
     # Resolved first: the splitter reads a BASE git does not know as "no diff".
@@ -118,8 +131,10 @@ def open_order(tree, ticket, *, order=None, from_diff=None, work_order=None, lin
             raise Usage(f"{order} is closed: it belongs to an earlier change; name a new one with --order")
         print(f"order {order} is there already; skipping split")
     else:
-        if order != ticket:
-            raise Usage(f"missing named order {order}; the splitter writes only {ticket}.md")
+        try:
+            prd_split.order_id(ticket, order)
+        except ValueError as exc:
+            raise Usage(str(exc)) from exc
         try:
             # On its own: the splitter exits 2 for a dead Linear and for a bad ticket alike.
             payload = prd_split._load_linear_payload(prd_split.load_config(tree, strict=True), ticket, linear_json)
@@ -128,12 +143,12 @@ def open_order(tree, ticket, *, order=None, from_diff=None, work_order=None, lin
         with tempfile.TemporaryDirectory(prefix="kipi-road-payload-") as tmp:
             payload_file = Path(tmp) / "payload.json"
             payload_file.write_text(json.dumps(payload))
-            argv = [str(SPLIT), "--repo-root", str(tree), "--from-linear", ticket,
+            argv = [str(SPLIT), "--repo-root", str(tree), "--from-linear", ticket, "--order", order,
                     "--linear-json", str(payload_file), "--from-diff", base]
             if work_order:
                 argv += ["--work-order", str(work_order)]
             _step("split", argv, tree)
-    run = [str(RUNNER), "--repo-root", str(tree)]
+    run = _runner(tree, state_dir)
     try:
         loaded = json.loads(_step("load", [*run, "load", order], tree))
         _step("approve", [*run, "approve"], tree)
@@ -155,15 +170,48 @@ def open_order(tree, ticket, *, order=None, from_diff=None, work_order=None, lin
             "on_main": on_main, "red_on_main": any(r["returncode"] for r in on_main)}
 
 
+def verify_order(tree, ticket, *, order=None, state_dir=None) -> dict:
+    tree, order = Path(tree), order or ticket
+    run = _runner(tree, state_dir)
+    state = json.loads(_step("status", [*run, "status"], tree))
+    if state.get("issue_id") != order:
+        raise Usage(f"no open order {order}; run open first")
+    base, own = _git(tree, "merge-base", "HEAD", "origin/main"), ("--", ".", ":!.prd-os")
+    # The checks run on the tree and the receipt names the commit, so the two have to be the same.
+    if dirty := _git(tree, "status", "--porcelain", *own):
+        raise Usage(f"uncommitted change, commit it first: {dirty[:300]}")
+    if not _git(tree, "diff", "--name-only", base, "HEAD", *own):
+        raise Stop("the branch holds no change")
+    # Judged here: the runner insists on a break only for an order with `work_order:`. One split
+    # from a ready ticket before the build has none, and could close with a test that cannot fail.
+    broke = _tool("break", [*run, "mutant", "without-the-change", "--revert-change"], tree)
+    result = "red without the change"
+    if broke.returncode == 0:
+        codes = json.loads(broke.stdout)["returncodes"]
+        if any(c < 0 or c in KILLED for c in codes):
+            raise Machine(f"a check was killed: {codes}")
+        if not any(codes):
+            raise Stop("the test stays green with the change undone, so it does not test the change")
+    elif broke.returncode == 2 and "nothing to take away" in broke.stderr:
+        result = "nothing to break"
+    else:
+        kind = Machine if broke.returncode != 2 else Stop
+        raise kind(f"break: {broke.stderr[-600:].strip()}")
+    verified = json.loads(_step("verify", [*run, "verify"], tree))
+    return {"order": order, "break": result, "verified": verified["at"]}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="road", required=True)
     path = lambda p: str(Path(p).resolve())
-    p = sub.add_parser("open")
-    p.set_defaults(func=open_order)
-    p.add_argument("ticket", metavar="ASK-n")
-    p.add_argument("--order", help="the order's id when it is not the ticket's")
-    p.add_argument("--repo-root", type=path)
+    for name, func in (("verify", verify_order), ("open", open_order)):   # open last: it takes more
+        p = sub.add_parser(name)
+        p.set_defaults(func=func)
+        p.add_argument("ticket", metavar="ASK-n")
+        p.add_argument("--order", help="the order's id when it is not the ticket's")
+        p.add_argument("--repo-root", type=path)
+        p.add_argument("--state-dir", type=path)
     p.add_argument("--from-diff", metavar="BASE", help="make the order from the diff since BASE")
     p.add_argument("--work-order", type=path, metavar="FILE")
     p.add_argument("--linear-json", type=path, metavar="FILE", help="the ticket, without asking Linear")

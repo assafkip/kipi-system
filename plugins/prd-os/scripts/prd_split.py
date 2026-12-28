@@ -1389,6 +1389,13 @@ def _load_linear_payload(cfg: Config, issue_id: str, json_path: Optional[str]) -
     return payload.get("issue") if isinstance(payload.get("issue"), dict) else payload
 
 
+def order_id(issue_id: str, order: Optional[str]) -> str:
+    """The order's id: the ticket's own, or `<ticket>-<name>` for one part of it. ValueError else."""
+    if order and not re.fullmatch(re.escape(issue_id) + r"(-[a-z0-9]+)*", order):
+        raise ValueError(f"order {order!r} is not {issue_id} or {issue_id}-<name>")
+    return order or issue_id
+
+
 def _split_from_linear(cfg: Config, args: argparse.Namespace) -> int:
     issue_id = args.from_linear.strip()
     if not LINEAR_ISSUE_ID_RE.match(issue_id):
@@ -1414,6 +1421,7 @@ def _split_from_linear(cfg: Config, args: argparse.Namespace) -> int:
                 exists=exists,
             )
         entry = _validate_entry(entry, 0, id_re=LINEAR_ISSUE_ID_RE)
+        entry["id"] = order_id(issue_id, getattr(args, "order", None))
     except LinearDoRError as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
@@ -1422,7 +1430,7 @@ def _split_from_linear(cfg: Config, args: argparse.Namespace) -> int:
         return 2
 
     prd_id = f"{LINEAR_PRD_PREFIX}{issue_id}"
-    target = cfg.issues_dir / f"{issue_id}.md"
+    target = cfg.issues_dir / f"{entry['id']}.md"
     at_iso = _extract_existing_marker_timestamp(target) or _now_iso()
     marker = _format_marker(prd_id, entry["finding_id"], at_iso)
     rendered = _render_spec(
@@ -1518,6 +1526,11 @@ def main(argv: list[str] | None = None) -> int:
         "--work-order",
         metavar="PATH",
         help="build the --from-linear spec from a work-order JSON file",
+    )
+    parser.add_argument(
+        "--order",
+        metavar="ASK-n-name",
+        help="the id of the --from-linear spec, when the ticket has more than one",
     )
     args = parser.parse_args(argv)
 
