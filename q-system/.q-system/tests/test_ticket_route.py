@@ -500,6 +500,25 @@ class BuildFallbackChain(unittest.TestCase):
         self.assertEqual(self.models(), ["amazon-bedrock/us.moonshotai.kimi-k3.1"])
         self.assertIn("did not answer a probe", self.falls()[0])
 
+    def test_a_failed_probe_is_remembered_by_the_next_build(self):
+        self.stub(ergo="build", kimi="build")
+        probe = f'echo "$1" >> "{self.tmp}/probes"; case "$1" in *kimi*) exit 1 ;; esac; exit 0'
+        for _ in range(2):
+            self.assertEqual(self.build(probe=probe, model=KIMI).returncode, 0)
+        self.assertEqual((self.tmp / "probes").read_text().split().count("us.moonshotai.kimi-k3.1"), 1)
+        self.assertIn("did not answer a probe", self.falls()[1])
+
+    def test_a_build_the_service_refuses_is_remembered_but_a_bad_request_is_not(self):
+        self.stub(ergo="refuse", kimi="refuse")
+        for state, says, calls in (("down", "Error: ServiceUnavailable", 1), ("bad-request", REFUSAL, 2)):
+            with self.subTest(says=says):
+                self.calls.write_text("")
+                self.opencode.write_text(self.opencode.read_text().replace(REFUSAL, says)
+                                         .replace("Error: ServiceUnavailable", says))
+                for _ in range(2):
+                    self.assertEqual(self.build(KIPI_STATE_DIR=str(self.tmp / state)).returncode, 75)
+                self.assertEqual(self.models().count(ERGO.replace("bedrock:", "amazon-bedrock/")), calls)
+
     def test_every_link_refusing_is_the_hold(self):
         self.stub(ergo="refuse", kimi="refuse")
         r = self.build()
@@ -609,6 +628,105 @@ class BuildFallbackChain(unittest.TestCase):
         r = self.build()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(self.models(), ["x"])
+
+
+class SeatMemory(unittest.TestCase):
+    """A dead seat is remembered (ASK-3829 S2): 1,908 failed calls from 12-19 to 12-27."""
+
+    DEAD = "ERROR: Your workspace is out of credits. Add credits to continue."
+    MODEL = "ERROR: The 'gpt-old' model is not supported when using Codex with a ChatGPT account."
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        for login in (".codex", ".codex-alt"):
+            (self.tmp / login).mkdir()
+            (self.tmp / login / "auth.json").write_text("{}")
+        self.codex = self.tmp / "codex"
+        self.codex.write_text(f'#!/bin/bash\necho call >> "{self.tmp}/calls"\ncat "{self.tmp}/says"\nexit 1\n')
+        self.codex.chmod(0o755)
+        self.env = dict(os.environ, HOME=str(self.tmp), KIPI_STATE_DIR=str(self.tmp / "state"),
+                        KIPI_CODEX_BIN=str(self.codex))
+        self.env.pop("KIPI_SEAT_MEMORY", None)
+        self.record = self.tmp / "state" / "seats-down.json"
+
+    def seat(self, verb, *args, link="codex:primary", **env):
+        return subprocess.run([sys.executable, str(SCRIPTS / "model_route.py"), "seat", verb, "--link", link, *args],
+                              capture_output=True, text=True, env=dict(self.env, **env))
+
+    def review(self, model="gpt-old", link="codex:primary", **env):
+        """What pr-review-agent.sh does with one link: ask the door, then say how it went."""
+        r = subprocess.run(["bash", str(SCRIPTS / DOOR), "review", "--model", link, "--root", str(self.tmp),
+                            "--codex-model", model, "--", "p"], capture_output=True, text=True, env=dict(self.env, **env))
+        if r.returncode != 77:
+            self.seat("result", "--model", model, "--rc", str(r.returncode), "--why", r.stdout.strip(), link=link, **env)
+        return r
+
+    def calls(self):
+        f = self.tmp / "calls"
+        return len(f.read_text().split()) if f.exists() else 0
+
+    def age(self, seconds):
+        rows = json.loads(self.record.read_text())
+        for row in rows.values():
+            for key in ("at", "probe_at"):
+                if row.get(key):
+                    row[key] -= seconds
+        self.record.write_text(json.dumps(rows))
+
+    def test_ten_reviews_with_a_dead_login_make_one_call(self):
+        (self.tmp / "says").write_text(self.DEAD)
+        runs = [self.review() for _ in range(10)]
+        self.assertEqual(self.calls(), 1)
+        self.assertEqual([r.returncode for r in runs], [1] + [77] * 9)
+        self.assertIn("out of credits", runs[-1].stderr)
+        self.assertEqual(self.review(link="codex:secondary").returncode, 1, "the other login is its own seat")
+
+    def test_after_30_minutes_one_caller_probes_and_the_others_still_skip(self):
+        self.seat("result", "--rc", "1", "--why", self.DEAD)
+        self.age(1799)
+        self.assertEqual(self.seat("ask").returncode, 77)
+        self.age(2)
+        asks = [subprocess.Popen([sys.executable, str(SCRIPTS / "model_route.py"), "seat", "ask", "--link",
+                                  "codex:primary"], stdout=subprocess.DEVNULL, env=self.env) for _ in range(6)]
+        self.assertEqual(sorted(p.wait() for p in asks), [0] + [77] * 5)
+        self.seat("result", "--rc", "0")
+        self.assertEqual(self.seat("ask").returncode, 0, "the probe answered, so the seat is back")
+
+    def test_a_look_never_takes_the_probe(self):
+        self.seat("result", "--rc", "1", "--why", self.DEAD)
+        self.assertEqual(self.seat("look").returncode, 77)
+        self.age(1801)
+        self.assertEqual([self.seat("look").returncode, self.seat("ask").returncode], [0, 0])
+
+    def test_only_an_outage_is_remembered(self):
+        kimi = "bedrock_review: us.moonshotai.kimi-k3.1 did not answer: "
+        for rc, why, down in (
+                (75, kimi + "converse exited 254: aws: [ERROR]: An error occurred (ServiceUnavailableException)", True),
+                (75, kimi + "converse exited 254: aws: [ERROR]: An error occurred (ValidationException)", False),
+                (75, kimi + "cut short after 67 commands, approved, but not read: a.py", False),
+                (2, "fleet-run: bedrock:us.moonshotai.kimi-k3.1 built this change and may not review it", False),
+                (1, "ERROR: Codex ran out of room in the model's context window.", False),
+                (124, self.DEAD, False), (0, self.DEAD, False), (1, "codex crashed", False), (1, self.DEAD, True)):
+            with self.subTest(rc=rc, why=why):
+                self.record.unlink(missing_ok=True)
+                self.seat("result", "--rc", str(rc), "--why", why)
+                self.assertEqual(self.seat("ask").returncode, 77 if down else 0)
+
+    def test_a_refused_model_name_does_not_close_the_seat_for_another_model(self):
+        (self.tmp / "says").write_text(self.MODEL)
+        self.assertEqual([self.review().returncode, self.review().returncode], [1, 77])
+        self.assertEqual(self.review(model="gpt-new").returncode, 1)
+        self.assertEqual(self.seat("look").returncode, 0, "the worker names no model")
+
+    def test_the_off_switch_and_a_test_without_a_state_folder(self):
+        self.seat("result", "--rc", "1", "--why", self.DEAD)
+        self.assertEqual(self.seat("ask", KIPI_SEAT_MEMORY="0").returncode, 0)
+        self.record.unlink()
+        self.seat("result", "--rc", "1", "--why", self.DEAD, KIPI_SEAT_MEMORY="0")
+        self.env.pop("KIPI_STATE_DIR")
+        self.seat("result", "--rc", "1", "--why", self.DEAD, PYTEST_CURRENT_TEST="x")
+        self.assertEqual(list(self.tmp.rglob("seats-down.json")), [])
 
 
 class ReviewCommands(unittest.TestCase):

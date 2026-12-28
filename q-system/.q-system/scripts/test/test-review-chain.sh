@@ -87,6 +87,7 @@ echo "\$acct" >> "$WORK/codex.calls"
 case "\$(cat "$WORK/mode.\$acct" 2>/dev/null)" in
   ok)     printf '%s\n' "$APPROVE" ;;
   reject) printf '%s\n' "$REJECT" ;;
+  dead)   echo "ERROR: Your workspace is out of credits. Add credits to continue."; exit 1 ;;
   credit) echo "ERROR worker quit: another login failed"; echo "error: your workspace is out of credits"
           echo "    except ReceiptError as exc:" ;;
   plan)   printf 'I read it first.\nFINDINGS:\nEND FINDINGS\nWaiting for OK to execute the review plan.\n' ;;
@@ -150,6 +151,11 @@ field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sy
 calls() { local n; n=$(grep -c . "$WORK/$1.calls" 2>/dev/null); echo "${n:-0}"; }
 
 # One case alone, for an order's own check: a whole pass took 519 s on a busy Mac (ASK-7973).
+if [ "${1:-}" = H ]; then
+  eval "$(sed -n '/^# H\. /,/^# H ends/p' "$SRC_DIR/test/test-review-chain.sh")"
+  [ "$PASS" = 1 ] || fail "H: its block was not found in this file"
+  echo "PASS: $PASS case"; exit 0
+fi
 if [ "${1:-}" = G4b ]; then
   echo "automation/com.kipi.example-job.plist" > "$WORK/names"
   eval "$(sed -n '/^# G4b\. /,/^# G5\. /p' "$SRC_DIR/test/test-review-chain.sh")"
@@ -160,7 +166,7 @@ fi
 run_case ok credit fail
 [ -s "$REC" ] || fail "A: no verdict record:
 $(tail -20 "$WORK/out.$n")"
-[ "$(field reviewed_by)" = "codex:primary/gpt-5.6-sol" ] || fail "A: reviewed_by=$(field reviewed_by):
+[ "$(field reviewed_by)" = "codex:primary/gpt-6-astra" ] || fail "A: reviewed_by=$(field reviewed_by):
 $(grep -i 'chain\|review written' "$WORK/out.$n")"
 [ "$(field degraded)" = "False" ] || fail "A: degraded=$(field degraded)"
 [ "$(calls claude)" = 0 ] || fail "A: claude was called although Codex primary answered"
@@ -169,7 +175,7 @@ $(grep -i 'chain\|review written' "$WORK/out.$n")"
 ok "A: Codex primary reviews; no Claude call"
 
 run_case credit ok fail
-[ "$(field reviewed_by)" = "codex:secondary/gpt-5.6-sol" ] || fail "B: reviewed_by=$(field reviewed_by):
+[ "$(field reviewed_by)" = "codex:secondary/gpt-6-astra" ] || fail "B: reviewed_by=$(field reviewed_by):
 $(grep -i 'chain' "$WORK/out.$n")"
 [ "$(cat "$WORK/codex.calls" | tr '\n' ' ')" = ".codex .codex-alt " ] || fail "B: logins tried: $(cat "$WORK/codex.calls")"
 [ "$(calls claude)" = 0 ] || fail "B: claude was called"
@@ -213,7 +219,7 @@ run_case credit credit ok
 [ "$(calls aws)$(calls claude)" = 01 ] || fail "C3: mixed change: aws=$(calls aws) claude=$(calls claude)"
 : > "$WORK/names"
 run_case ok credit ok
-[ "$(field reviewed_by)" = "codex:primary/gpt-5.6-sol" ] || fail "C3: empty file list: reviewed_by=$(field reviewed_by)"
+[ "$(field reviewed_by)" = "codex:primary/gpt-6-astra" ] || fail "C3: empty file list: reviewed_by=$(field reviewed_by)"
 ok "C3: one code file among text, or no file list -> a seat with tools"
 
 # C4. Code renamed to text in round 1, one more text file in round 2: --name-only and the
@@ -228,7 +234,7 @@ sleep 1; : > "$WORK/aws.calls"
 rm -f "$WORK/heads"
 grep -q "delta: reviewing only" "$WORK/out.c4" || fail "C4: round 2 was not a delta round, so this proves nothing:
 $(tail -8 "$WORK/out.c4")"
-[ "$(calls aws)" = 0 ] && [ "$(field reviewed_by)" = "codex:primary/gpt-5.6-sol" ] || fail "C4: round 2 read by $(field reviewed_by), Bedrock calls=$(calls aws)"
+[ "$(calls aws)" = 0 ] && [ "$(field reviewed_by)" = "codex:primary/gpt-6-astra" ] || fail "C4: round 2 read by $(field reviewed_by), Bedrock calls=$(calls aws)"
 ok "C4: code renamed to text in an earlier round -> the later round still goes to a seat with tools"
 
 # C5. The same Kimi with its test receipt, the one switch (ASK-7844). The box is macOS only, so
@@ -288,11 +294,27 @@ CASE_ENGINE=codex REC_AT="$REVIEWS/codex/example-owner_example-repo__pr-1.verdic
 REC_AT="$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json"
 [ -s "$REC_AT" ] || fail "F: no codex-engine verdict record:
 $(tail -15 "$WORK/out.$n")"
-[ "$(field reviewed_by)" = "codex:secondary/gpt-5.6-sol" ] || fail "F: reviewed_by=$(field reviewed_by):
+[ "$(field reviewed_by)" = "codex:secondary/gpt-6-astra" ] || fail "F: reviewed_by=$(field reviewed_by):
 $(grep -i 'chain\|fallback' "$WORK/out.$n")"
 [ "$(calls claude)" = 0 ] || fail "F: the codex engine fell to claude with the second login available"
 ok "F: --engine codex, primary out of credit -> Codex secondary reviews, no Opus"
 unset REC_AT
+
+# H. A dead seat is remembered (ASK-3829 S2): the second review does not call it again, its
+# record says why, and the health log keeps one reason.
+echo "src/app.py" > "$WORK/names"
+run_case dead dead fail
+echo "more" >> "$WORK/skel/FILE.txt"; G -C "$WORK/skel" commit -q -am "more"; git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine claude --post ) > "$WORK/out.h" 2>&1
+[ "$(calls codex)$(calls claude)" = 22 ] || fail "H: two reviews made $(calls codex) Codex and $(calls claude) Claude calls, not 2 and 2:
+$(tail -8 "$WORK/out.h")"
+[ "$(field reviewed_by)$(field degraded)" = "claude-opus-5-6False" ] || fail "H: read by $(field reviewed_by), degraded=$(field degraded)"
+case "$(field seats_failed)" in *"codex:primary rc=77: "*"out of credits"*) ;; *) fail "H: the record does not say why the seat was skipped: $(field seats_failed)" ;; esac
+[ "$(grep -c "codex:primary" "$WORK/state/review-seats-health.log")" = 1 ] || fail "H: not one reason in the health log"
+[ "$(ls "$REVIEWS" | grep -c 'codex-primary-failed$')" = 1 ] || fail "H: the skipped seat left a failed answer of its own"
+ok "H: two reviews with both Codex logins dead -> one call for each login"
+# H ends.
 
 # F1. A seat that stops half way: the health line says that, never a line of the code it read.
 run_case cut ok fail
@@ -473,7 +495,7 @@ _h="$(cat "$WORK/head")"; _st="$WORK/state/risk-second-seat/example-owner/exampl
 mkdir -p "$(dirname "$_st")"
 ( cd "$WORK/skel" && printf '{"pid": %s, "starts": 1}' "$BASHPID" > "$_st" \
   && STUB_ROUNDS=5 STUB_ALLOW=3 HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
-     KIPI_RISK_SEAT_SHA="$_h" KIPI_REVIEW_CODEX_MODEL=gpt-6-astra exec bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g5b" 2>&1
+     KIPI_RISK_SEAT_SHA="$_h" KIPI_REVIEW_CODEX_MODEL=gpt-5.6-luna exec bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g5b" 2>&1
 grep -q "second seat past the cap" "$WORK/out.g5b" || fail "G5b: the started seat was not let past its cap:
 $(tail -8 "$WORK/out.g5b")"
 grep -q "REFUSING" "$WORK/out.g5b" && fail "G5b: the started seat was still refused at its cap"
@@ -506,7 +528,7 @@ run_case ok credit fail
 python3 - "$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json" "$(cat "$WORK/head")" <<'PY'
 import json, sys
 json.dump({"pr": 1, "head_sha": sys.argv[2], "verdict": "APPROVE", "usable": False,
-           "reviewed_by": "codex:primary/gpt-5.6-sol"}, open(sys.argv[1], "w"))
+           "reviewed_by": "codex:primary/gpt-6-astra"}, open(sys.argv[1], "w"))
 PY
 : > "$WORK/api.calls"
 ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" bash -c '

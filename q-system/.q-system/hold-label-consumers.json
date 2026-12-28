@@ -975,6 +975,11 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
+    "model_route.py:SEAT_SKIP_SECONDS": {
+      "holds": false,
+      "reason": "How long a dead model seat is skipped. The next seat of the chain does the work in the same run, so no ticket waits.",
+      "clears_on": "the first caller after it probes the seat, and an answer removes the record"
+    },
     "model_route.py:span": {
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",

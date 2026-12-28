@@ -247,7 +247,8 @@ else
     FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"
   fi
 fi
-CODEX_MODEL="${KIPI_REVIEW_CODEX_MODEL:-gpt-5.6-sol}"
+# Since 2026-12-28 both ChatGPT logins refuse gpt-5.6-sol as not in their catalog; gpt-6-astra answers on both (ASK-3829).
+CODEX_MODEL="${KIPI_REVIEW_CODEX_MODEL:-gpt-6-astra}"
 # Verdict semantics live in ONE place, shared with the worker. Two scripts each
 # grepping the review prose with their own regex is two readers with different
 # semantics -- the defect class review round 2 flagged on this very PR line.
@@ -3348,6 +3349,7 @@ seat_failed() {  # seat_failed <link> <rc> <its output>
   fi
   [ -n "$why" ] || why="$(grep -av '^[[:space:]]*$' "$3" 2>/dev/null | tail -1)"
   why="$(printf '%s' "${why:-no output}" | tr -d '\000-\037' | cut -c1-240)"
+  python3 "$SCRIPT_DIR/model_route.py" seat result --link "$1" --model "$CODEX_MODEL" --rc "$2" --why "$why" >/dev/null 2>&1
   KIPI_SEATS_FAILED="$KIPI_SEATS_FAILED$1 rc=$2: $why
 "
   day="$(date +%F)"; mkdir -p "${log%/*}" 2>/dev/null
@@ -3363,6 +3365,16 @@ CLAUDE_LINK=0   # 1 when claude:seat takes the review as a seat of its own, not 
 for _link in $REVIEW_CHAIN; do
     [ "$_link" = "claude:seat" ] && { { [ "$REVIEW_CHAIN" = "claude:seat" ] && [ "$SECOND_READ" = 0 ]; } || CLAUDE_LINK=1; break; }
     run_engine link "$REVIEW" "$_link"; _lrc=$?
+    # A remembered seat costs no second call and writes no second health line (ASK-3829).
+    if [ "$_lrc" = "77" ]; then
+      CHAIN_TRIED=1
+      _why="$(grep -av '^[[:space:]]*$' "$REVIEW" 2>/dev/null | tail -1)"
+      _why="$(printf '%s' "${_why:-no output}" | tr -d '\000-\037' | cut -c1-240)"
+      KIPI_SEATS_FAILED="$KIPI_SEATS_FAILED$_link rc=77: $_why
+"
+      echo "$(TS) review chain: $_link skipped, $_why; next link" >&2
+      continue
+    fi
     if [ "$_lrc" = "76" ]; then
       echo "$(TS) review chain: $_link not provisioned on this machine; next link" >&2
       continue
@@ -3370,6 +3382,7 @@ for _link in $REVIEW_CHAIN; do
     CHAIN_TRIED=1
     if [ "$_lrc" = "0" ] && review_is_usable "$REVIEW"; then
       CHAIN_BY="$_link"; [ "${_link%%:*}" = "codex" ] && CHAIN_BY="$_link/$CODEX_MODEL"
+      python3 "$SCRIPT_DIR/model_route.py" seat result --link "$_link" --model "$CODEX_MODEL" --rc 0 >/dev/null 2>&1
       break
     fi
     seat_failed "$_link" "$_lrc" "$REVIEW"
