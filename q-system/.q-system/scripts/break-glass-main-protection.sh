@@ -308,7 +308,7 @@ _close_due() {
   local rc=$?
   if [ "$rc" -ne 0 ] && [ -e "$DUE" ] && [ -z "${TOLD-}" ]; then
     TOLD=1
-    _notify "BREAK-GLASS STILL OPEN: the hatch on $REPO@$BRANCH is due and could not be closed. It is tried again. By hand: break-glass-main-protection.sh on" || true
+    _notify "BREAK-GLASS STILL OPEN, as far as is known: the hatch on $REPO@$BRANCH is due and its closing is not confirmed. It is tried again. By hand: break-glass-main-protection.sh on" || true
   fi
   return "$rc"
 }
