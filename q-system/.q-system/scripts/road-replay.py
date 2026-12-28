@@ -103,17 +103,24 @@ def expect(repo: Repo, head: str) -> tuple[bool, list[str]]:
             why.append(f"{name} lacks {', '.join(lacks)}")
         elif commit not in branch:
             why.append(f"{name}: the reviewed commit {commit[:9]} is not in the PR")
-        elif any(repo.front(commit, path).get(k) != now.get(k) for k in ("allowed_files", "disallowed_files")):
+        elif any(repo.front(commit, path).get(k) != now.get(k) for k in ("allowed_files", "disallowed_files", "bypass_check")):
             why.append(f"{name}: allowed files changed after the review")
         else:
-            good.append((last["closed_at"], commit, now))
+            good.append((last["closed_at"], commit, path, now))
     if code and not good and not why:
         why.append("no order" + (f" of its own ({', '.join(foreign)} closed by another PR)" if foreign else ""))
     if not good:
         return not why, why
-    inside = {p: [c for _, c, o in good if fits(o.get("allowed_files"), p) and not fits(o.get("disallowed_files"), p)]
+    inside = {p: [c for _, c, _, o in good if fits(o.get("allowed_files"), p) and not fits(o.get("disallowed_files"), p)]
               for p in code}
+    # The close of an order with a `bypass_check` adds one standing gate, after the reviewed commit.
+    standing = {(Path(p).stem, o["bypass_check"].replace('\\"', '"'))
+                for _, _, p, o in good if o.get("bypass_check")}
     for path in code:
+        if changed[path] == "A" and path.startswith(".prd-os/gates.d/"):
+            gate = json.loads(repo.git("show", f"{head}:{path}"))
+            if (gate["issue_id"], gate["command"]) in standing:
+                continue
         m = MANIFEST.fullmatch(path)
         if m and changed[path] == "M" and any(inside[p] for p in code if p != path and p.startswith(m[1])):
             lines = repo.patch(head, path)

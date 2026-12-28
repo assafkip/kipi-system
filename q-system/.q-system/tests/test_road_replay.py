@@ -68,6 +68,7 @@ CASES = {
     5: ((work(a="new\n", b="new\n"), close()), False, "outside: b.py"),
     6: ((work(a="new\n"), close(), {"a.py": "later\n"}), False, "after the review: a.py"),
     7: (({".prd-os/prds/p.md": "p\n"},), True, ""),
+    8: ((work(a="new\n"), close(), {".prd-os/gates.d/g.jsonl": '{"issue_id": "ASK-1", "command": "x"}'}), False, "gates.d"),
 }
 
 
