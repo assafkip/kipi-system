@@ -400,6 +400,7 @@ MANIFEST, OWN = "plugins/p/.claude-plugin/plugin.json", ".prd-os/issues/ASK-1-x.
 A = "".join(f"{n}\n" for n in range(1, 40))
 TIMES = {k: "2026-12-28T01:00:00Z" for k in ("verified_at", "reviewed_at", "findings_triaged_at")}
 posted: list = []
+open_prs: list = []   # what GitHub lists: number, head sha, base branch, default branch
 
 
 def git(*args):
@@ -440,6 +441,8 @@ def hub_gh(args, cwd, until=None):
     """The calls the judge may make, answered from `hub` in GitHub's own shapes. Any other one fails."""
     if args[:2] == ["pr", "view"]:
         return json.dumps({"headRefOid": git("rev-parse", "pr")})
+    if any(a.startswith("repos/{owner}/{repo}/pulls?state=open") for a in args):
+        return "".join("\t".join(row) + "\n" for row in open_prs)
     if "repos/{owner}/{repo}/check-runs" in args:
         posted.append(" ".join(args))
         return "{}"
@@ -558,6 +561,18 @@ try:
     commit(closing(c))
     g.main(["7", "--road", "--post", "kipi/road-report"])
     check("... and of a GREEN one is success", "conclusion=success" in posted[-1], True)
+
+    done, head = ["--road", "--post", "kipi/road-report", "--run-head"], git("rev-parse", "pr")
+    open_prs[:] = [("6", "f" * 40, "main", "main"), ("7", head, "main", "main"), ("8", head, "side", "main")]
+    posted.clear()
+    check("verify ended on a commit: the open PR into main with that head is judged, from a fork or not",
+          (g.main([*done, head]), len(posted), f"head_sha={head}" in "".join(posted)), (0, 1, True))
+    posted.clear()
+    check("... a commit that is no open PR's head any more gets no answer", (g.main([*done, c]), posted), (0, []))
+    open_prs[:] = [("7", c, "main", "main")]
+    check("... nor does the old or the new head when a push lands while the judge reads",
+          (g.main([*done, c]), posted), (0, []))
+    check("... and a head that is no commit id asks GitHub nothing", (g.main([*done, "$(id)"]), posted), (0, []))
     g.gh = lambda args, cwd, until=None: hub_gh(args, cwd).replace('"truncated": false', '"truncated": true')
     road("a list of files that GitHub cut short is WAITING", "UNREADABLE")
 
@@ -575,10 +590,12 @@ finally:
 if (SCRIPTS.parents[2] / "instance-registry.json").is_file():
     flow = SCRIPTS.parents[2] / ".github/workflows/road.yml"
     said = flow.read_text() if flow.is_file() else ""
-    check("road.yml runs main's judge and never fetches the PR's code",
-          ([w in said for w in ("pull_request_target:", "--road", "contents: read")],
-           [w for w in ("head.sha", "head.ref", "head_ref", "refs/pull", "statuses: write") if w in said]),
-          ([True] * 3, []))
+    check("road.yml runs main's judge when verify ends on a PR, and never fetches the PR's code",
+          ([w in said for w in ("  workflow_run:\n    workflows: [verify]\n    types: [completed]\n", "--road",
+                                "github.event.workflow_run.event == 'pull_request'", "contents: read",
+                                "HEAD_SHA: ${{ github.event.workflow_run.head_sha }}")],
+           [w for w in ("pull_request_target:", "head_branch", "head_ref", "refs/pull", "display_title", "artifact",
+                        "statuses: write", "contents: write") if w in said], said.count("head_sha")), ([True] * 5, [], 1))
     check("... and it cancels no run, because a cancelled job reads as red CI", "cancel-in-progress" in said, False)
 
 print()
