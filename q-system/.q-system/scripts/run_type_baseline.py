@@ -36,6 +36,7 @@ import collections
 import datetime
 import json
 import os
+import re
 import statistics
 import sys
 import time
@@ -48,8 +49,9 @@ import startup_census as sc  # noqa: E402
 # for the one derived figure (claude-opus-5 cache read).
 PRICES = {
     "claude-fable-5-2": (8, 40, 0.2),
-    "claude-fable-5-1": (10, 50, 1),
+    "claude-fable-5-1": (10, 50, 0.25),  # same page and day; 1 was the Fable 5 price
     "claude-fable-5": (10, 50, 1),
+    "claude-opus-5-6": (4, 20, 0.2),  # platform.claude.com pricing page, read 2026-12-28
     "claude-opus-5-5": (4, 20, 0.2),
     "claude-opus-5": (5, 25, 0.5),  # cache read DERIVED: 0.1x of $5 input
     "claude-opus-4-8": (5, 25, 0.5),
@@ -64,9 +66,10 @@ DEFAULT_ROOT = os.path.expanduser("~/.claude/projects")
 
 
 def price(model: str):
-    """Longest-prefix match, so claude-opus-5-5 never falls into claude-opus-5."""
+    """Longest-prefix match, so claude-opus-5-5 never falls into claude-opus-5. A version with no
+    row of its own (claude-opus-5-9) is None, never its major's price (PR 1805 review)."""
     for k in sorted(PRICES, key=len, reverse=True):
-        if model.startswith(k):
+        if model.startswith(k) and not re.match(r"-\d{1,2}(?!\d)", model[len(k):]):
             return PRICES[k]
     return None
 
