@@ -309,9 +309,13 @@ def test_a_blocker_or_major_without_a_decision_refuses_the_seal_until_it_has_one
     _is_sealed(repo, read)
 
 
+MOOD = ("\n\ndef test_mood():\n    import os\n    mood = os.environ.get('TOOL_IS')\n"
+        "    if mood == 'dead':\n        os.kill(os.getpid(), 9)\n    assert mood is None\n")
+
+
 def _claims(tmp_path, step=None):
     """A verified order whose title holds a word that makes close ask for a receipt of a real run."""
-    repo, payload = _setup(tmp_path, CHANGE)
+    repo, payload = _setup(tmp_path, {**CHANGE, "tests/test_tool.py": CHANGE["tests/test_tool.py"] + MOOD})
     payload.write_text(json.dumps({**json.loads(payload.read_text()), "title": "Raise the limit"}))
     assert _road(repo, "open", payload)[0].returncode == 0
     if step:
@@ -323,30 +327,25 @@ def _claims(tmp_path, step=None):
     return repo
 
 
-@pytest.mark.parametrize("step, ran, printed", [
-    ("python3 scripts/tool.py --live", "python3 scripts/tool.py --live", "no output; exit 0"),
-    ("scripts/tool.py answers a real call", "python3 -m pytest -q tests/test_tool.py", "1 passed"),   # prose
-    (None, "python3 -m pytest -q tests/test_tool.py", "1 passed")])
-def test_an_order_that_needs_a_runtime_receipt_gets_one_of_a_real_run(tmp_path, step, ran, printed):
-    repo = _claims(tmp_path, step)
-    env, read = _said(repo, tmp_path), _git(repo, "rev-parse", "HEAD")
+def test_an_order_that_needs_a_runtime_receipt_gets_one_of_its_own_check(tmp_path):
+    # The run step acts on the deployed checkout after the merge, so seal never runs it.
+    repo = _claims(tmp_path, "python3 scripts/tool.py && touch $STEP_MARK")
+    env, read = {**_said(repo, tmp_path), "STEP_MARK": str(tmp_path / "ran")}, _git(repo, "rev-parse", "HEAD")
     r, out = _road(repo, "seal", env=env)
     assert r.returncode == 0, r.stdout + r.stderr
     kept = ".prd-os/reviews/ASK-999-runtime-receipt.json"
-    assert kept in _is_sealed(repo, read)
+    assert kept in _is_sealed(repo, read) and not (tmp_path / "ran").exists()
     receipt = json.loads((repo / kept).read_text())
     row = json.loads((repo / out["receipt"]).read_text())["runtime_receipt"]
-    assert ran in receipt["command"] and printed in receipt["output"] and receipt["exit_code"] == 0
+    assert "python3 -m pytest -q tests/test_tool.py" in receipt["command"]
+    assert "2 passed" in receipt["output"] and receipt["exit_code"] == 0
     assert row["path"] == kept and row["command"] == receipt["command"]
 
 
-@pytest.mark.parametrize("step, code, why", [
-    ("python3 scripts/tool.py && sh -c 'exit 4' scripts/tool.py", 3, "exit 4"),
-    ("sh -c 'python3 scripts/tool.py; echo FAIL: no row'", 3, "FAIL: no row"),   # and exit 0
-    ("sh -c 'kill -9 $$' scripts/tool.py", 75, "killed")])
-def test_a_run_step_that_fails_is_no_receipt(tmp_path, step, code, why):
-    repo = _claims(tmp_path, step)
-    env, read = _said(repo, tmp_path), _git(repo, "rev-parse", "HEAD")
+@pytest.mark.parametrize("now, code, why", [("red", 3, "exit 1"), ("dead", 75, "killed")])
+def test_a_check_that_fails_now_is_no_receipt(tmp_path, now, code, why):
+    repo = _claims(tmp_path)
+    env, read = {**_said(repo, tmp_path), "TOOL_IS": now}, _git(repo, "rev-parse", "HEAD")
     r, out = _road(repo, "seal", env=env)
     assert r.returncode == code and why in out["why"], r.stdout + r.stderr
     assert _git(repo, "rev-parse", "HEAD") == read
@@ -366,14 +365,20 @@ def test_seal_takes_the_order_from_the_workers_state_folder(tmp_path):
     repo, payload = _setup(tmp_path, CHANGE)
     box = tmp_path / "road/owner-name/ASK-999"
     _boxed(tmp_path, repo, payload, box)
-    env, read = _said(repo, tmp_path), _git(repo, "rev-parse", "HEAD")
-    r, _ = _road(repo, "seal", env=env)
-    assert r.returncode == 2 and "run open first" in json.loads(r.stdout.splitlines()[-1])["why"]
+    env, read = _said(repo, tmp_path, body=APPROVE_BODY), _git(repo, "rev-parse", "HEAD")
+    r, out = _road(repo, "seal", env=env)
+    assert r.returncode == 2 and "run open first" in out["why"], r.stdout + r.stderr
+    _found(tmp_path, "major|breaks on empty input|scripts/tool.py:1")
+    assert _road(repo, "seal", env=env, box=box)[0].returncode == 3
+    r = _run(repo, DSSE / "issue_findings.py", "set-disposition", "ASK-999", "finding-1", "rejected",
+             "--rationale", "the input is never empty", env_extra={"CLAUDE_PROJECT_DIR": str(repo)})
+    assert r.returncode == 0, r.stderr
     for _ in range(2):   # the worker's tree was lost before the push: the folder still holds the order
         r, out = _road(repo, "seal", env=env, box=box)
         assert r.returncode == 0 and out["receipt"].startswith(".prd-os/receipts"), r.stdout + r.stderr
         _is_sealed(repo, read)
         _git(repo, "reset", "-q", "--hard", read)
+        next(repo.glob(".prd-os/**/ASK-999-findings.jsonl")).unlink()   # its answer was in the tree alone
 
 
 def test_a_newer_verify_in_the_state_folder_replaces_the_trees_old_state(tmp_path):
@@ -389,6 +394,8 @@ def test_a_newer_verify_in_the_state_folder_replaces_the_trees_old_state(tmp_pat
         state.write_text(json.dumps(held))
         r, out = _road(repo, "seal", env=env, box=box)
         assert r.returncode == code, r.stdout + r.stderr
+    row = json.loads((repo / out["receipt"]).read_text())
+    assert row["verified_at"] == json.loads((box / "active-issue.json").read_text())["receipts"]["verified"]
 
 
 @pytest.mark.parametrize("verb", ["seal", "tiny"])
