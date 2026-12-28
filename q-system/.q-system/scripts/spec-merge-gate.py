@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """A PR that implements a dsse issue spec does not merge until that spec reads closed.
 
-    spec-merge-gate.py <pr-number> [--dir <checkout>]
+    spec-merge-gate.py <pr-number> [--dir <checkout>] [--road]
+
+THE ROAD (ASK-3829). Five questions: the PR brings its own order; the order reads closed; the PR adds a close receipt
+with verified_at, reviewed_at and findings_triaged_at; every changed file is inside the allowed files; only records
+changed after the receipt's commit. Not proven is WAITING: 0 GREEN, 2 WAITING, 3 WAITING (GitHub/judge gave no answer).
 
 Run from (or with --dir) a checkout of the PR's repo; gh resolves the repo there.
 Exit 0: allowed (silent). Exit 2: refused, one line on stdout naming the spec.
@@ -41,8 +45,8 @@ ONE ORDER PER PR (ASK-4947). ASK-7444 had four open PRs on one order file. Once 
 it, the next took main in, touched no order, and merged under a scope that was never its own; #1513
 and #1558 did that. So a PR of a Linear ticket brings its own order: the ticket's file, reopened on
 the branch, or a second file such as ASK-7444-janitor.md, which leaves the first PR's file alone.
-Asked with --own-order only, and merge-bypass-gate.py is who asks: a session can bring an order. An
-unattended build writes none, so the worker and pr-owner.py would hold its PR with nobody to act.
+Asked with --own-order only, and merge-bypass-gate.py is who asks. The worker's and pr-owner.py's arms do
+not ask until the worker opens orders (ASK-3829, step R4). `--road` asks every PR, whoever built it.
 """
 from __future__ import annotations
 
@@ -51,9 +55,11 @@ import concurrent.futures
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 
 SPEC_DIR = ".prd-os/issues/"
 TICKET_RE = re.compile(r"^(ASK-\d+)(?:-[\w-]+)?$")
@@ -270,6 +276,130 @@ def check(n: str, cwd: str, own_order: bool = False, until: float | None = None)
     return (2, why) if why else (0, "")
 
 
+RECORDS_RE = re.compile(r"^\.prd-os/(?:receipts\.jsonl$|issues/|prds/|reviews/|receipts\.d/|findings/)")
+MANIFEST_RE = re.compile(r"^(plugins/[^/]+/)\.claude-plugin/plugin\.json$")
+RECEIPT_FIELDS = ("verified_at", "reviewed_at", "findings_triaged_at")
+Reviewed = NamedTuple("Reviewed", [("order", str), ("closed_at", str), ("scope", dict), ("change", tuple)])
+
+class Hub:
+    def __init__(self, cwd):
+        self.cwd, self.cache = cwd, {}
+    def ask(self, *args):
+        if args not in self.cache: self.cache[args] = gh(list(args), self.cwd)
+        return self.cache[args]
+    def compare(self, a, b):
+        return json.loads(self.ask("api", f"repos/{{owner}}/{{repo}}/compare/{a}...{b}"))
+    def tree(self, sha):
+        answer = json.loads(self.ask("api", f"repos/{{owner}}/{{repo}}/git/trees/{sha}?recursive=1"))
+        if answer["truncated"]: raise CannotTell(f"tree {sha} was truncated")
+        return {r["path"]: (r["mode"], r["sha"]) for r in answer["tree"] if r["type"] != "tree"}
+    def text(self, entry):
+        return self.ask("api", "-H", "Accept: application/vnd.github.raw",
+                        f"repos/{{owner}}/{{repo}}/git/blobs/{entry[1]}")
+    def own(self, sha):
+        answer = self.compare("HEAD", sha)
+        old, new = self.tree(answer["merge_base_commit"]["sha"]), self.tree(sha)
+        changes = {p: (old.get(p), new.get(p)) for p in old.keys() | new.keys() if old.get(p) != new.get(p)}
+        return changes, {f["filename"]: f.get("patch") for f in answer["files"]}
+
+def new_receipt_rows(hub, now):
+    """Return the JSON rows this PR adds to either kind of receipt file."""
+    rows = []
+    for path, (old, new) in now[0].items():
+        if new and (path == ".prd-os/receipts.jsonl" or re.fullmatch(r"\.prd-os/receipts\.d/[^/]+\.jsonl", path)):
+            previous = set(hub.text(old).split("\n")) if old else set()
+            rows += [json.loads(x) for x in hub.text(new).split("\n") if x.strip() and x not in previous]
+    return rows
+
+def review_order(hub, path, now, rows, code, head, frontmatter, foreign):
+    """Return why one changed order waits, "" when it does not apply, or its reviewed state."""
+    old, text = now[0][path][0], hub.text(now[0][path][1])
+    front, status, sid = frontmatter(text), spec_status(text), SPEC_RE.fullmatch(path).group(1)
+    if status == "open" and (old is None or not code): return ""
+    if status != "closed": return f"{path} reads status: {status or '(none)'}"
+    row = last_move(rows, sid)
+    if not row or not row.get("closed_at"):
+        named = any(isinstance(r, dict) and r.get("issue_id") == sid for r in rows)
+        if old and spec_status(hub.text(old)) == "closed" and not named:
+            foreign.append(path)
+            return ""
+        return f"{sid} reads closed and this PR adds no close receipt for it"
+    missing = [k for k in RECEIPT_FIELDS if not isinstance(row.get(k), str) or not row.get(k).strip()]
+    if missing: return f"{sid} close receipt lacks text in {', '.join(missing)}"
+    if has_run_step(text) and not run_said(rows, sid):
+        return (f"{path} reads closed, but it has a run_step and no close receipt in this PR says `ran` or "
+                "`after_the_merge: pending`")
+    if (not isinstance(sha := row.get("commit_sha"), str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha)
+            or hub.compare(sha, head)["status"] not in ("ahead", "identical")
+            or hub.compare("HEAD", sha)["ahead_by"] <= 0): return f"{sid}: the reviewed commit is not in this PR"
+    at_review = hub.tree(sha)
+    # The order is a record and may change after review, so its allowed files are read at the reviewed commit.
+    review = frontmatter(hub.text(at_review[path])) if path in at_review else {}
+    if path not in at_review or any(front.get(k) != review.get(k) for k in ("allowed_files", "disallowed_files")):
+        return f"{sid}: its allowed files changed after the review"
+    return Reviewed(path, row["closed_at"], front, hub.own(sha))
+
+def same_change(path, reviewed, now):
+    """Does a path carry the same change at the head as at its review?"""
+    one, two = reviewed.change[0].get(path, (None, None)), now[0].get(path, (None, None))
+    # A merge of main moves the lines but not the PR's own patch, so @@ lines are reduced.
+    a, b = [None if text is None else "\n".join("@@" if x.startswith("@@") else x for x in text.split("\n"))
+            for text in (reviewed.change[1].get(path), now[1].get(path))]
+    modes = tuple(x[0] if x else None for x in one) == tuple(x[0] if x else None for x in two)
+    return one == two or (modes and a is not None and a == b)
+
+def version_only(path, change):
+    """Is an existing plugin manifest's entire patch only its version number?"""
+    pair, patch = change
+    lines = [] if patch is None else [x for x in patch.split("\n") if x.startswith(("+", "-"))]
+    return bool(MANIFEST_RE.fullmatch(path) and pair[0] and pair[1] and lines
+                and all(re.fullmatch(r'[+-]\s*"version":\s*"[^"]*",?', x) for x in lines))
+
+def judge_files(code, good, now, match):
+    """Return every scope or post-review reason raised by the PR's changed files."""
+    reasons = []
+    def allows(order, path):
+        return (any(match(x, path) for x in order.scope.get("allowed_files", []))
+                and not any(match(x, path) for x in order.scope.get("disallowed_files", [])))
+    for p in code:
+        m, change = MANIFEST_RE.fullmatch(p), (now[0][p], now[1].get(p))
+        # The pre-commit hook moves the version; issue_runner.py's _out_of_scope forgives that too.
+        if (version_only(p, change)
+                and any(q != p and q.startswith(m[1]) and any(allows(o, q) for o in good) for q in code)): continue
+        allowed = [o for o in good if allows(o, p)]
+        if good and not allowed: reasons.append(f"{p} is outside the order's allowed files")
+        if allowed and all(not same_change(p, o, now) for o in allowed): reasons.append(f"{p} changed after the review")
+    if good:
+        newest = max(good, key=lambda o: str(o.closed_at))
+        # Files of the newest order that are gone at the head were taken back out after the review.
+        reasons += [f"{p} changed after the review" for p in sorted(set(newest.change[0]) - set(now[0]))
+                    if not RECORDS_RE.match(p)]
+    return reasons
+
+def road(n: str, cwd: str) -> tuple[int, str]:
+    """Judge a PR through GitHub and return its exit code and one-line report."""
+    head = ""
+    try:
+        hub = Hub(cwd)
+        found = json.loads(hub.ask("pr", "view", n, "--json", "headRefOid")).get("headRefOid")
+        if not isinstance(found, str) or not found: raise CannotTell("gh pr view gave no head commit")
+        head, now = found, hub.own(found)
+        code, rows, other = sorted(p for p in now[0] if not RECORDS_RE.match(p)), new_receipt_rows(hub, now), []
+        runner = runpy.run_path(os.path.dirname(__file__) + "/../../../plugins/kipi-dsse/scripts/issue_runner.py")
+        orders = [review_order(hub, p, now, rows, code, head, runner["_parse_frontmatter"], other)
+                  for p, (old, new) in now[0].items() if SPEC_RE.fullmatch(p) and new is not None]
+        good, reasons = [o for o in orders if isinstance(o, Reviewed)], [o for o in orders if isinstance(o, str) and o]
+        if code and not good and not reasons:
+            reasons.append("no order of its own" + (" (closed by another PR: %s)" % ", ".join(other) if other else ""))
+        reasons += judge_files(code, good, now, runner["_match"])
+        words = "; ".join(reasons[:6]) + (f"; and {len(reasons) - 6} more" if len(reasons) > 6 else "")
+        if not words: words = "records only" if not code else "every code change is inside its reviewed order"
+        return (2 if reasons else 0), f"road: {'WAITING' if reasons else 'GREEN'} PR #{n} at {head[:8]}: {words}"
+    except Exception as exc:
+        # WHY: a crashed judge gave no answer, and a red job reads as a failed test.
+        return 3, f"road: WAITING PR #{n} at {head[:8]}: {exc}"
+
+
 def in_ci(n: str, rc: int, line: str, armed: bool) -> tuple[int, str]:
     """The required `verify` job's answer: red only when auto-merge is on and the gate refuses.
 
@@ -293,6 +423,7 @@ def main(argv=None) -> int:
     ap.add_argument("--dir", default=".")
     ap.add_argument("--ci-armed", choices=("true", "false"),
                     help="in the verify job: is auto-merge on for this PR, as the event says")
+    ap.add_argument("--road", action="store_true", help="judge the PR through GitHub, without a checkout")
     ap.add_argument("--own-order", action="store_true",
                     help="a session asks: an order that another PR closed does not count")
     a = ap.parse_args(argv)
@@ -303,6 +434,10 @@ def main(argv=None) -> int:
     if not a.pr.isdigit():
         print(f"spec-merge-gate: '{a.pr}' is not a PR number, so no merge")
         return 3
+    if a.road:
+        rc, line = road(a.pr, a.dir)
+        print(line)
+        return rc
     rc, line = check(a.pr, a.dir, a.own_order)
     if a.ci_armed:
         rc, line = in_ci(a.pr, rc, line, a.ci_armed == "true")
