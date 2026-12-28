@@ -36,9 +36,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - if: github.event_name == 'workflow_run'
+        # The judge's samples run first; only a broken judge uses the road-files repair.
         # GitHub gave no answer: this step is red and the job is not, because a red job reads as a failed test.
         continue-on-error: true
-        run: python3 q-system/.q-system/scripts/spec-merge-gate.py --run-head "$HEAD_SHA" --road --post kipi/road-report
+        run: python3 q-system/.q-system/scripts/road-repair.py --run-head "$HEAD_SHA" --post kipi/road-report
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

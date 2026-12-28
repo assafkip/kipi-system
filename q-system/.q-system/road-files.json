@@ -1,0 +1,32 @@
+{
+ "_": "The road's own files (ASK-3829). When the judge gives a wrong answer on a sample, road-repair.py lets a pull request go green without an order only if it touches nothing but `files`. test_road_repair.py proves that the list is enough to run the judge. `answers`: what GitHub would say about the sample pull request; `but`: what one sample changes in it.",
+ "files": [
+  ".github/workflows/road.yml",
+  "q-system/.q-system/road-files.json",
+  "q-system/.q-system/scripts/road-repair.py",
+  "q-system/.q-system/scripts/spec-merge-gate.py",
+  "q-system/.q-system/scripts/test/test-spec-merge-gate.py",
+  "q-system/.q-system/tests/test_road_repair.py",
+  "plugins/kipi-dsse/scripts/check_budget.py", "plugins/kipi-dsse/scripts/concurrency.py", "plugins/kipi-dsse/scripts/issue_findings.py",
+  "plugins/kipi-dsse/scripts/issue_runner.py", "plugins/kipi-dsse/scripts/ledger_fragments.py", "plugins/kipi-dsse/scripts/review_cap_grants.py",
+  "plugins/kipi-dsse/scripts/review_discipline.py", "plugins/kipi-dsse/scripts/runtime_receipt.py", "plugins/kipi-dsse/scripts/same_fault.py",
+  "plugins/kipi-dsse/scripts/ticket_passes.py", "plugins/kipi-dsse/scripts/tree_copy.py", "plugins/kipi-dsse/scripts/work_item_age.py"
+ ],
+ "samples": [
+  {"name": "its own closed order", "want": 0, "but": {}},
+  {"name": "no order", "want": 2, "but": {"git/trees/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?recursive=1": {"truncated": false, "tree": [{"path": "a.py", "mode": "100644", "type": "blob", "sha": "two"}]}}},
+  {"name": "an open order", "want": 2, "but": {"git/trees/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?recursive=1": {"truncated": false, "tree": [{"path": "a.py", "mode": "100644", "type": "blob", "sha": "two"}, {"path": ".prd-os/issues/ASK-1.md", "mode": "100644", "type": "blob", "sha": "open-order"}]}}}
+ ],
+ "answers": {
+  "pr": {"headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+  "compare/HEAD...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {"status": "ahead", "ahead_by": 2, "merge_base_commit": {"sha": "cccccccccccccccccccccccccccccccccccccccc"}, "files": [{"filename": "a.py", "patch": "@@ -1 +1 @@\n-one\n+two"}]},
+  "compare/HEAD...bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {"status": "ahead", "ahead_by": 1, "merge_base_commit": {"sha": "cccccccccccccccccccccccccccccccccccccccc"}, "files": [{"filename": "a.py", "patch": "@@ -1 +1 @@\n-one\n+two"}]},
+  "compare/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {"status": "ahead", "ahead_by": 1},
+  "git/trees/cccccccccccccccccccccccccccccccccccccccc?recursive=1": {"truncated": false, "tree": [{"path": "a.py", "mode": "100644", "type": "blob", "sha": "one"}]},
+  "git/trees/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?recursive=1": {"truncated": false, "tree": [{"path": "a.py", "mode": "100644", "type": "blob", "sha": "two"}, {"path": ".prd-os/issues/ASK-1.md", "mode": "100644", "type": "blob", "sha": "open-order"}]},
+  "git/trees/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?recursive=1": {"truncated": false, "tree": [{"path": "a.py", "mode": "100644", "type": "blob", "sha": "two"}, {"path": ".prd-os/issues/ASK-1.md", "mode": "100644", "type": "blob", "sha": "closed-order"}, {"path": ".prd-os/receipts.d/1-receipt-1.jsonl", "mode": "100644", "type": "blob", "sha": "receipt"}]},
+  "git/blobs/open-order": "---\nid: ASK-1\nstatus: in-progress\nallowed_files:\n  - a.py\n---\n",
+  "git/blobs/closed-order": "---\nid: ASK-1\nstatus: closed\nallowed_files:\n  - a.py\n---\n",
+  "git/blobs/receipt": "{\"issue_id\": \"ASK-1\", \"commit_sha\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"closed_at\": \"2026-12-28T04:00:00Z\", \"verified_at\": \"2026-12-28T01:00:00Z\", \"reviewed_at\": \"2026-12-28T02:00:00Z\", \"findings_triaged_at\": \"2026-12-28T03:00:00Z\"}\n"
+ }
+}
