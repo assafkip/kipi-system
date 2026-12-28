@@ -1,0 +1,25 @@
+name: road-drill
+
+# Throwaway (ASK-3829): a judge that is broken on purpose, on this branch only. It answers under its own name,
+# kipi/road-drill, and never under kipi/road-report. This branch is never merged.
+on:
+  push:
+    branches: [sana/road-drill]
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+
+jobs:
+  drill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 q-system/.q-system/scripts/road-repair.py --run-head "$(cat drill-head)" --post kipi/road-drill
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
