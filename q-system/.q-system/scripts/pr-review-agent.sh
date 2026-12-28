@@ -2650,9 +2650,13 @@ $DELTA_TESTS"
   # MEDIUM EFFORT ON A DELTA ROUND ONLY (ASK-6021). The scoped prompt alone did not
   # cut cost: replayed 2026-11-30 it moved PR #906 -17% and #908 +33%. With
   # --effort medium both fell below the old delta prompt, and a regression planted
-  # in the delta was still caught. Round 1 and --full keep the model default. The
+  # in the delta was still caught. Round 1 and --full run at high, below. The
   # model is unchanged; Part H showed a cheaper model drops breadth.
   REVIEW_LEAN_FLAGS="${REVIEW_LEAN_FLAGS:-} --effort medium"
+else
+  # HIGH IS WRITTEN OUT ON A FULL READ (ASK-3829). It was only the model's default, so a new
+  # model could change how deep a first read goes and nothing here would show it.
+  REVIEW_LEAN_FLAGS="${REVIEW_LEAN_FLAGS:-} --effort high"
 fi
 # Said to the engine on every round that left paths out, full or delta (review
 # round 2 of ASK-6292: the delta round dropped hunks and told nobody).

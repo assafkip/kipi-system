@@ -10,6 +10,7 @@
  "known_models": [
   "claude-opus-5",
   "claude-opus-5-5",
+  "claude-opus-5-6",
   "claude-sonnet-5",
   "claude-sonnet-5-5"
  ],
@@ -133,49 +134,49 @@
   "review": {
    "classes": {
     "guards-hooks": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "No-go for Sonnet: risk class. Sonnet 5 8 full rounds: approve 75%, gating 0.25/round, majors 0.38, all findings 1.00. Opus 5 120 rounds: 72%, 0.33, 0.60, 3.29."
     },
     "dispatcher-worker": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "No-go for Sonnet: risk class. Sonnet 5 4 rounds: approve 100%, gating 0, majors 0, findings 0.25. Opus 5 52 rounds: 85%, 0.21, 0.46, 2.63."
     },
     "concurrency-locks": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "No evidence for Sonnet: no Sonnet review round. Opus 5 7 rounds: approve 86%, majors 0.29."
     },
     "client-repo": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "Thin: Sonnet 5 8 rounds, under 10: approve 75%, gating 0.25, majors 0.38, findings 0.88. Opus 5 7 rounds: 71%, 0.14, 0.43, 2.86. Closest class to the bar; re-measure at 10."
     },
     "multi-code-file": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "Thin: Sonnet 5 5 rounds: approve 80%, gating 0.20, majors 0.40, findings 0.60. Opus 5 151 rounds: 87%, 0.17, 0.51, 3.30."
     },
     "single-code-file": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "Thin: Sonnet 5 5 rounds: approve 100%, gating 0, majors 0.40, findings 0.80. Opus 5 152 rounds: 88%, 0.09, 0.34, 3.05."
     },
     "test-only": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "No evidence for Sonnet: no Sonnet review round. Opus 5 12 rounds: approve 100%."
     },
     "config-data": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "No evidence for Sonnet: no Sonnet review round. Opus 5 6 rounds: approve 67%, gating 0.50."
     },
     "docs-text": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "Thin: Sonnet 5 2 rounds. Opus 5 10 rounds: approve 90%."
     },
     "unknown": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "No-go for Sonnet: class unreadable. Sonnet 5 4 rounds. Opus 5 42 rounds: approve 95%."
     }
    },
-   "note": "Across all classes Sonnet 5 reviewed 36 full rounds (37 PRs had a Sonnet round), approve 83% vs Opus 5 84% over 559, gating 0.14 vs 0.17 per round, but 0.75 findings per round vs 3.06. Zero PRs had a Sonnet approval later re-reviewed by Opus, so how many defects Sonnet misses cannot be read from history. The founder's stated risk is exactly that.",
+   "note": "ASK-3829, 2026-12-28: the rows moved from Opus 5 to Opus 5.6. Measured 2026-12-27 on 16 old changes with 15 known faults: both found about 12; $3.17 became $1.05 and 8.9 minutes became 3.0 a read. The evidence in the rows is from Opus 5. Across all classes Sonnet 5 reviewed 36 full rounds (37 PRs had a Sonnet round), approve 83% vs Opus 5 84% over 559, gating 0.14 vs 0.17 per round, but 0.75 findings per round vs 3.06. Zero PRs had a Sonnet approval later re-reviewed by Opus, so how many defects Sonnet misses cannot be read from history. The founder's stated risk is exactly that.",
    "small_diff": {
-    "model": "claude-opus-5",
+    "model": "claude-opus-5-6",
     "classes": [
      "single-code-file",
      "multi-code-file",
