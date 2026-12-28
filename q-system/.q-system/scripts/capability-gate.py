@@ -855,7 +855,7 @@ def run_jobs(jobs, root, env, workers):
     return results
 
 
-def run_tests(root, manifest, mode, errors, notes, only=None):
+def run_tests(root, manifest, mode, errors, notes, only=None, recorded=None):
     """Runs the selected tests. Returns one row per selected test, in manifest order:
     {path, state, seconds, limit}. state is ran | failed | timeout for a test that
     executed, else why it did not: skeleton-only | quarantined | no-file |
@@ -867,7 +867,8 @@ def run_tests(root, manifest, mode, errors, notes, only=None):
     env = dict(os.environ, QROOT=str(root / "q-system"), KIPI_TEST="1")
     ran = quarantined = skipped = not_selected = 0
     import gate_parts
-    recorded = gate_parts.read_seconds(root)
+    if recorded is None:
+        recorded = gate_parts.read_seconds(root)
     # PLAN FIRST, RUN SECOND (ASK-5808). Measured 2026-11-27: this loop was 2,562 s
     # of a 25 to 43 min `Skeleton Validation`, 266 tests one subprocess at a time
     # on a 4-core runner. The plan pass keeps every decision that reads the

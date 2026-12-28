@@ -21,8 +21,9 @@ whose `needs` failed is skipped. So validate.yml runs the join with `if: always(
 and the join trusts no job status alone: a part that was cancelled, never started or
 crashed before it wrote leaves no file, and no file is red.
 
-HOW IT DIVIDES. By the seconds in test-seconds.json, longest first onto the emptiest
-machine. A stale or missing number costs balance, never coverage. A `serial` test
+HOW IT DIVIDES. By seconds refreshed from main's `tests-ran` artifacts into
+test-seconds.json, with a KIPI_TEST_SECONDS file overlaid in CI, longest first onto
+the emptiest machine. A stale or missing number costs balance, never coverage. A `serial` test
 holds the whole machine, so its seconds count once per worker. A small pick gets
 fewer machines: open PRs share 40, so about three full picks fit side by side, and each
 part spends about 40 s on set-up.
@@ -32,10 +33,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import io
 import json
 import math
 import os
+import re
+import subprocess
 import sys
+import tempfile
+import zipfile
+from datetime import date
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -61,14 +68,64 @@ def load_gate():
     return mod
 
 
-def read_seconds(root: Path) -> dict[str, float]:
-    """{} when the file is absent or unreadable: the balance and the raised limits
-    (capability-gate.py limit_for) are lost, no test is."""
+def _gh(path):
+    """Bytes from GitHub's API, or None when gh cannot supply them."""
     try:
-        raw = json.loads((root / SECONDS_FILE).read_text())["seconds"]
+        p = subprocess.run(["gh", "api", path], capture_output=True, timeout=60)
+        return p.stdout if p.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def measured_seconds(repo, records, gh=_gh):
+    if records <= 0: return {}, 0
+    try:
+        artifacts = json.loads(gh(
+            f"repos/{repo}/actions/artifacts?name=tests-ran&per_page=100") or b"{}")["artifacts"]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        artifacts = []
+    if not isinstance(artifacts, list): artifacts = []
+    valid = []
+    for a in artifacts:
+        if not isinstance(a, dict) or not isinstance(a.get("workflow_run"), dict): continue
+        run = a["workflow_run"]
+        ids = (run.get("head_repository_id"), run.get("repository_id"))
+        if (a.get("expired") or run.get("head_branch") != "main" or None in ids
+                or ids[0] != ids[1] or "id" not in a or not isinstance(a.get("created_at"), str)):
+            continue
+        valid.append(a)
+    seconds, read = {}, 0
+    for a in sorted(valid, key=lambda x: x["created_at"], reverse=True)[:records]:
+        try:
+            raw = gh(f"repos/{repo}/actions/artifacts/{a['id']}/zip")
+            with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                rows = json.loads(z.read("tests-ran.json"))["rows"]
+            if not isinstance(rows, list): continue
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, EOFError, zipfile.BadZipFile): continue
+        read += 1
+        for row in rows:
+            try:
+                if row["state"] != "ran": continue
+                path, value = row["path"], float(row["seconds"])
+                if not isinstance(path, str) or value < 0 or not math.isfinite(value): continue
+            except (ValueError, TypeError, KeyError, AttributeError, OverflowError): continue
+            seconds[path] = max(value, seconds.get(path, 0.0))
+    return seconds, read
+
+
+def _seconds_file(path):
+    try:
+        raw = json.loads(path.read_text())["seconds"]
         return {p: float(s) for p, s in raw.items()}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError): return {}
+
+
+def read_seconds(root: Path) -> dict[str, float]:
+    """Stored times with the optional CI file on top; bad files are ignored alone."""
+    seconds = _seconds_file(root / SECONDS_FILE)
+    override = os.environ.get("KIPI_TEST_SECONDS")
+    if override: seconds.update(_seconds_file(Path(override)))
+    return seconds
 
 
 def divide(entries: list[dict], seconds: dict[str, float], workers: int) -> list[list[str]]:
@@ -104,7 +161,8 @@ def write_plan(root: Path, manifest: dict, only, base: str, out: str, notes: lis
     parts = linux + (divide(mac, seconds, workers) if mac else [])
     plan = {"base": base, "digest": digest(parts), 
             "selected": sorted(only if only is not None else [e["path"] for e in entries]),
-            "parts": parts, "gate_notes": list(notes)}
+            "parts": parts, "gate_notes": list(notes),
+            "seconds": {e["path"]: seconds[e["path"]] for e in entries if e["path"] in seconds}}
     Path(out).write_text(json.dumps(plan, indent=1))
     notes.append(f"plan: {len(entries)} tests in {len(parts)} part(s): "
                  + ", ".join(f"{len(p)} tests {sum(seconds.get(t, UNKNOWN_S) for t in p):.0f}s" for p in parts))
@@ -130,7 +188,8 @@ def run_part(root: Path, plan: dict, part: int, out: Path) -> int:
     by_path = {e["path"]: e for e in manifest["expected_tests"]}
     # In the plan's order: the longest starts first, so it never starts last.
     todo = {**manifest, "expected_tests": [by_path[p] for p in mine if p in by_path]}
-    rows = gate.run_tests(root, todo, mode, errors, notes)
+    recorded = plan["seconds"] if "seconds" in plan else read_seconds(root)
+    rows = gate.run_tests(root, todo, mode, errors, notes, recorded=recorded)
     out.mkdir(parents=True, exist_ok=True)
     (out / f"part-{part}.json").write_text(json.dumps(
         {"part": part, "digest": plan["digest"], "rows": rows, "errors": errors, "notes": notes}))
@@ -177,6 +236,25 @@ def join(plan: dict | None, results: list[dict], job_results: dict[str, str]) ->
     return errors, notes, rows
 
 
+def time_warnings(plan, rows):
+    if plan is None: return []
+    recorded, missing, lines = plan.get("seconds", {}), set(), []
+    for row in rows:
+        try:
+            raw_path = row["path"]; path = raw_path.replace("\r", "").replace("\n", "")
+            if row.get("state") == "ran" and raw_path not in recorded:
+                missing.add(path)
+            seconds, limit = float(row["seconds"]), float(row["limit"])
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
+        if limit > 0 and seconds > 0.70 * limit:
+            lines.append(f"{path} took {seconds:.1f} s of its {limit:g} s")
+    if missing:
+        lines.insert(0, "no recorded time for ran tests: " + ", ".join(sorted(missing))
+                     + "; each had only its declared limit")
+    return lines
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -185,12 +263,40 @@ def main(argv=None) -> int:
     r.add_argument("--part", required=True, type=int)
     r.add_argument("--out", required=True)
     r.add_argument("--repo-root", default=".")
+    t = sub.add_parser("times")
+    t.add_argument("--repo", required=True)
+    t.add_argument("--records", type=int, default=8)
+    t.add_argument("--out")
+    t.add_argument("--write", action="store_true")
+    t.add_argument("--repo-root", default=".")
     j = sub.add_parser("join")
     j.add_argument("--plan", required=True)
     j.add_argument("--results", required=True)
     j.add_argument("--job", action="append", default=[], metavar="NAME=RESULT")
     j.add_argument("--record", default="", metavar="FILE", help="write the merged rows here")
     a = ap.parse_args(argv)
+    if a.cmd == "times":
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", a.repo): ap.error("--repo must be OWNER/NAME")
+        seconds, count = measured_seconds(a.repo, a.records)
+        measured = f"{date.today().isoformat()}, {count} tests-ran records from main"
+        if a.out:
+            Path(a.out).write_text(json.dumps(
+                {"measured": measured, "seconds": seconds}, indent=1) + "\n")
+        if not count:
+            print("::warning::no measured test times from GitHub; the stored test-seconds.json is used")
+            return 0
+        if a.write:
+            root, target = Path(a.repo_root), Path(a.repo_root) / SECONDS_FILE
+            merged = _seconds_file(target)
+            merged.update(seconds)
+            merged = {p: merged[p] for p in sorted(merged) if (root / p).is_file()}
+            with tempfile.NamedTemporaryFile("w", dir=target.parent, prefix=target.name + ".", delete=False,
+                                             encoding="utf-8") as f:
+                f.write(json.dumps({"measured": measured, "seconds": merged}, indent=1) + "\n")
+                temporary = f.name
+            os.chmod(temporary, target.stat().st_mode & 0o777 if target.exists() else 0o644)
+            os.replace(temporary, target)
+        return 0
     plan_file = Path(a.plan)
     if a.cmd == "run":
         plan = json.loads(plan_file.read_text())
@@ -202,6 +308,8 @@ def main(argv=None) -> int:
     errors, notes, rows = join(plan, results, dict(x.split("=", 1) for x in a.job))
     if a.record:
         Path(a.record).write_text(json.dumps({"base": (plan or {}).get("base"), "rows": rows}, indent=1))
+    for line in time_warnings(plan, rows):
+        print(f"::warning::{line}")
     # The gate's own printer, so whoever reads validate's log finds the same RED lines.
     load_gate().report("joined", errors, notes)
     return 1 if errors else 0

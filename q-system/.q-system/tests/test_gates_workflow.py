@@ -100,7 +100,7 @@ def test_a_red_check_never_hides_the_next_one():
     steps = [(b.split("\n", 1)[0].strip(), b) for b in _steps(gates)]
     names = [n for n, _ in steps]
     f = _filer()
-    checks = [f.CAPABILITY_STEP, *f.STEP_PROBES]
+    checks = [f.CAPABILITY_STEP, *f.STEP_PROBES, "Times of the last runs on main"]
     first = min(names.index(n) for n in checks)
     assert sorted(names[first:]) == sorted(checks), "a check the filer does not know, or setup after a check"
     for name, block in steps:
@@ -108,6 +108,14 @@ def test_a_red_check_never_hides_the_next_one():
         assert ifs == ([RUN_ANYWAY] if name in checks else []), f"{name!r}: {ifs}"
     assert re.search(r"(?m)^\s+id: setup\s*$", steps[first - 1][1]), "setup must end right before the checks"
     assert len(re.findall(r"(?m)^\s+id: setup\s*$", gates)) == 1
+
+
+def test_full_suite_reads_the_times_file_and_only_times_has_the_token():
+    gates = _jobs(_code_lines(_text()))["gates"]
+    times, gate = _step(gates, "Times of the last runs on main"), _step(gates, "capability-gate.py")
+    assert '--records 30 --out "$RUNNER_TEMP/seconds.json"' in times
+    assert "KIPI_TEST_SECONDS: ${{ runner.temp }}/seconds.json" in gate
+    assert "GH_TOKEN: ${{ github.token }}" in times and gates.count("github.token") == 1
 
 
 def test_no_step_reads_an_untracked_ledger():
@@ -246,7 +254,7 @@ def test_the_filer_knows_every_check_step_by_its_real_name():
             assert re.search(rf'{k}:\s*"?{v}"?', named[name]), f"{name!r} lost {k}={v}"
     checks = {n for n, b in named.items()
               if re.search(r"(?m)^\s*run:\s*(python3|pytest)\b", b) and "pip install" not in b}
-    unknown = checks - {f.CAPABILITY_STEP} - set(f.STEP_PROBES)
+    unknown = checks - {f.CAPABILITY_STEP, "Times of the last runs on main"} - set(f.STEP_PROBES)
     assert not unknown, f"check step(s) the filer cannot re-run: {sorted(unknown)}"
 
 

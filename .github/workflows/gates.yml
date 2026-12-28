@@ -37,6 +37,9 @@ concurrency:
 jobs:
   gates:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
@@ -80,12 +83,20 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python3 q-system/.q-system/scripts/covers-lint.py --repo-root .
 
+      - name: Times of the last runs on main
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python3 q-system/.q-system/scripts/gate_parts.py times --repo "$REPO" --records 30 --out "$RUNNER_TEMP/seconds.json"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+
       # The FULL declared suite, never the diff-scoped subset a PR earns.
       - name: Capability gate, full suite
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python3 q-system/.q-system/scripts/capability-gate.py --repo-root .
         env:
           CI: true
+          KIPI_TEST_SECONDS: ${{ runner.temp }}/seconds.json
           DC_REQUIRE_REAL_PRODUCERS: "1"
 
       # THE WHOLE pytest TREE, DECLARED OR NOT (ASK-6811). The step above runs
