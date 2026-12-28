@@ -386,7 +386,7 @@ def judge_files(code, good, now, match):
                     if not RECORDS_RE.match(p)]
     return reasons
 
-def road_broken_on_purpose_for_the_drill(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str]:
+def road(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str]:
     """Judge a PR through GitHub and return its exit code and one-line report. `main`: what to judge it
     against, the default branch or, for road-replay.py, the commit main stood at when the PR was merged."""
     return judge_at_head(n, cwd, main)[:2]
