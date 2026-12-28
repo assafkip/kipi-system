@@ -213,6 +213,7 @@ REVIEW_ENV_RC = 9
 REVIEW_REFUSED_RC = 14
 
 REVIEWER_CONTEXT = "kipi/reviewer-approved"
+ROAD_REPAIR = "kipi/road-repair"   # road-repair.py writes it before a PR goes green without an order
 LEDGER = "lesson-candidates/.processed.json"
 OWN_PREFIX = "sana/"
 # The board's only team (audit 2026-11-08: 2382 open ASK issues). A prefix list,
@@ -447,6 +448,54 @@ def gh_json(argv):
     if rc != 0:
         raise RuntimeError(" ".join(err.split())[:200] or f"gh exited {rc}")
     return json.loads(out or "null")
+
+
+def list_repairs(slug, open_prs, apply):
+    """Print and, with apply, append new road-repair sightings for open and merged PRs.
+    Merged ones too: a repair can be merged between two hourly runs."""
+    merged = gh_json(["pr", "list", "-R", slug, "--state", "merged", "--limit", "50", "--json",
+                      "number,title,url,headRefOid,state,statusCheckRollup"]) or []
+    out = state_path().with_name("road-repairs.jsonl")
+    try:
+        text = out.read_text()
+    except FileNotFoundError:
+        text = ""
+    except OSError as exc:
+        raise RuntimeError(f"could not read {out}: {exc}") from exc
+    seen = set()
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+            seen.add((row["repo"], row["pr"], row["head"]))
+        except (ValueError, TypeError, KeyError):
+            continue   # a line cut off by a full disk must not stop every later run
+
+    fresh = []
+    for pr in list(open_prs) + list(merged):
+        checks = pr.get("statusCheckRollup") or []
+        if not any(isinstance(c, dict) and c.get("name") == ROAD_REPAIR for c in checks):
+            continue
+        row = {"at": iso(now_s()), "repo": slug, "pr": pr["number"], "head": pr["headRefOid"],
+               "state": pr.get("state", "OPEN"), "title": pr.get("title") or "",
+               "url": pr.get("url") or ""}
+        key = (row["repo"], row["pr"], row["head"])
+        if key in seen:
+            continue
+        seen.add(key)
+        fresh.append(row)
+        print(f"REPAIR {slug}#{row['pr']}: {row['title']}" + ("" if apply else " (dry run)"))
+
+    if not apply or not fresh:
+        return
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("a") as fh:
+            if text and not text.endswith("\n"):
+                fh.write("\n")
+            for row in fresh:
+                fh.write(json.dumps(row, sort_keys=True) + "\n")
+    except OSError as exc:
+        raise RuntimeError(f"could not append {out}: {exc}") from exc
 
 
 _FLOOR_RE = re.compile(r'^FLOOR_DESC="([^"]+)"', re.M)
@@ -1911,6 +1960,12 @@ def _run(argv=None) -> int:
             n_unreadable += 1
             print(f"UNREADABLE {name} ({slug}): gh pr list failed: {exc}")
             continue
+        if Path(path, ".github/workflows/road.yml").exists():
+            try:
+                list_repairs(slug, raw or [], args.apply)
+            except (RuntimeError, ValueError) as exc:
+                n_unreadable += 1
+                print(f"UNREADABLE {name} ({slug}): could not list road repairs: {exc}")
         if len(raw or []) < LIST_LIMIT:
             listed[slug] = {f"{slug}#{int(r['number'])}" for r in raw or []}
         for item in sorted(raw or [], key=lambda r: int(r["number"])):
