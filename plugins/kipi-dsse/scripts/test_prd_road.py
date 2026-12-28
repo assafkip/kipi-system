@@ -1,5 +1,6 @@
 """ASK-3829: the road classifies ticket, machine and usage failures in real scratch repos."""
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -190,13 +191,18 @@ def test_road_walk_holds_no_second_copy():
 
 # --- seal and tiny ---------------------------------------------------------------------
 
+# reviewer-floor.sh posts this red on every head that nobody has read.
+FLOOR = re.search(r'^FLOOR_DESC="(.+)"', (DSSE.parents[2] / "q-system/.q-system/scripts/reviewer-floor.sh").read_text(), re.M)[1]
 CLEAN = "## Verdict: APPROVE\n\nFindings: 0 (blocker 0, major 0, minor 0, nit 0).\n"
 
 
 def _said(repo, tmp_path, state="success", body=CLEAN, **kw):
     """The environment in which GitHub holds this review of the commit the tree is at."""
     sha = _git(repo, "rev-parse", "HEAD")
-    return _env(tmp_path, {"head": sha, **_verdict(sha, state, body, **{"desc": "APPROVE", **kw})})
+    fixture = {"head": sha, **_verdict(sha, state, body, **{"desc": "APPROVE", **kw})}
+    if kw.get("desc") == FLOOR:
+        del fixture["statuses"][sha][0]["target_url"]   # the floor links no comment
+    return _env(tmp_path, fixture)
 
 
 def _verified(tmp_path):
@@ -222,12 +228,15 @@ def _is_sealed(repo, read):
 def test_seal_closes_an_approved_change_in_one_commit_of_its_own_records(tmp_path):
     repo = _verified(tmp_path)
     env, read = _said(repo, tmp_path), _git(repo, "rev-parse", "HEAD")
-    (repo / ".prd-os/another-lane.json").write_text("{}\n")
+    gates = repo / ".prd-os/gates.d"   # close writes one for an order with a bypass_check
+    gates.mkdir()
+    for name, owner in (("mine", "ASK-999"), ("other", "ASK-999-part-2")):
+        (gates / f"{name}.jsonl").write_text(json.dumps({"issue_id": owner}) + "\n")
     r, out = _road(repo, "seal", env=env)
     assert r.returncode == 0 and out["commit"] == _git(repo, "rev-parse", "HEAD"), r.stdout + r.stderr
-    assert ".prd-os/another-lane.json" not in _is_sealed(repo, read)
+    assert ".prd-os/gates.d/mine.jsonl" in _is_sealed(repo, read)
     assert "- [ ] Part 2" in (repo / ".prd-os/issues/ASK-999.md").read_text()
-    assert _git(repo, "status", "--porcelain") == "?? .prd-os/another-lane.json"
+    assert _git(repo, "status", "--porcelain") == "?? .prd-os/gates.d/other.jsonl"
     r, out = _road(repo, "seal", env=env)
     assert r.returncode == 2 and "closed" in out["why"], r.stdout + r.stderr
 
@@ -246,6 +255,7 @@ def test_a_review_of_an_older_commit_does_not_seal(tmp_path):
     ({"state": "failure", "body": CHANGES_BODY}, 3, "was refused at"),
     ({"state": "pending", "body": CLEAN}, 2, "is pending"),
     ({"desc": "light lane, size S, no model review: APPROVE"}, 2, "no model review ran"),
+    ({"state": "failure", "desc": FLOOR}, 2, "no reviewer verdict at this head"),
     (None, 75, "gh pr view")])
 def test_what_the_review_says_decides_who_is_at_fault(tmp_path, said, code, why):
     repo = _verified(tmp_path)
