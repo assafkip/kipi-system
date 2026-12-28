@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Put one Linear ticket on the PRD OS road (ASK-3829).
 
-    prd_road.py open ASK-n [--order ID] [--repo-root DIR] [--state-dir DIR]
+    prd_road.py open ASK-n [--order ID] [--repo-root DIR]
                    [--from-diff BASE] [--work-order FILE] [--linear-json FILE]
 
 `open` makes the order from the ticket, a stated work order or an existing diff, loads it, approves
@@ -13,7 +13,7 @@ of them only:
     0   passed
     3   REFUSED: the ticket or its change is at fault
     75  MACHINE: Linear, git, disk, a killed process, a crash. The same request can pass later.
-    2   USAGE: the caller asked wrong, for example for an order that is closed
+    2   USAGE: the caller asked wrong or too early: the order is closed, or other work goes first
 Never 1: that is what Python gives a crash, and a crash is not the ticket's fault.
 The last line of stdout is one JSON object with the same answer.
 """
@@ -33,6 +33,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 RUNNER, SPLIT = HERE / "issue_runner.py", HERE.parents[1] / "prd-os/scripts/prd_split.py"
 SHOWN = 1500   # characters of a step's output that are printed
+# The tools exit 2 for these too, and they are about other work: an open PRD, an older order, an
+# order this one depends on. A test holds each text to the tool that says it.
+OTHER_WORK = (" is active (status=", "oldest work comes first", "is not closed yet")
 sys.path.insert(0, str(SPLIT.parent))
 import prd_split  # noqa: E402
 from tree_copy import moved, tree_copy  # noqa: E402
@@ -97,14 +100,12 @@ def _step(name: str, argv: list[str], tree: Path) -> str:
     r = _tool(name, argv, tree)
     if r.returncode == 0:
         return r.stdout
-    raise (Stop if r.returncode == 2 else Machine)(f"{name}: {r.stderr[-600:].strip()}")
+    other = any(text in r.stderr for text in OTHER_WORK)
+    kind = Machine if r.returncode != 2 else Usage if other else Stop
+    raise kind(f"{name}: {r.stderr[-600:].strip()}")
 
 
-def _runner(tree: Path, state_dir) -> list[str]:
-    return [str(RUNNER), "--repo-root", str(tree), *(["--state-dir", str(state_dir)] if state_dir else [])]
-
-
-def open_order(tree, ticket, *, order=None, state_dir=None, from_diff=None, work_order=None, linear_json=None) -> dict:
+def open_order(tree, ticket, *, order=None, from_diff=None, work_order=None, linear_json=None) -> dict:
     tree, order = Path(tree), order or ticket
     spec = tree / ".prd-os/issues" / f"{order}.md"
     # Resolved first: the splitter reads a BASE git does not know as "no diff".
@@ -132,15 +133,13 @@ def open_order(tree, ticket, *, order=None, state_dir=None, from_diff=None, work
             if work_order:
                 argv += ["--work-order", str(work_order)]
             _step("split", argv, tree)
-    run = _runner(tree, state_dir)
+    run = [str(RUNNER), "--repo-root", str(tree)]
     try:
         loaded = json.loads(_step("load", [*run, "load", order], tree))
         _step("approve", [*run, "approve"], tree)
-    except Stop as exc:
+    except Stop:
         if made:
             spec.unlink()   # or the next open skips the split and misses the repaired ticket
-        if " is active (status=" in str(exc):   # another PRD holds the runner, not this ticket
-            raise Usage(str(exc)) from exc
         raise
     # This reports and never refuses: a ticket often names a test file that is green on main until
     # its new case is written. `verify` is what proves the test can fail.
@@ -152,11 +151,8 @@ def open_order(tree, ticket, *, order=None, state_dir=None, from_diff=None, work
             r = _run(["bash", "-c", moved(command, str(tree), copy)], Path(copy), _env())
             on_main.append({"command": command, "returncode": r.returncode})
             print(f"on main: {'RED' if r.returncode else 'green'} (rc={r.returncode}): {command}")
-    red = any(r["returncode"] for r in on_main)
-    if not red:
-        print("NOTE: every check is green on main; verify must still prove the test can fail.")
     return {"order": order, "spec": str(spec.relative_to(tree)), "base": base,
-            "on_main": on_main, "red_on_main": red}
+            "on_main": on_main, "red_on_main": any(r["returncode"] for r in on_main)}
 
 
 def main(argv=None) -> int:
@@ -168,7 +164,6 @@ def main(argv=None) -> int:
     p.add_argument("ticket", metavar="ASK-n")
     p.add_argument("--order", help="the order's id when it is not the ticket's")
     p.add_argument("--repo-root", type=path)
-    p.add_argument("--state-dir", type=path)
     p.add_argument("--from-diff", metavar="BASE", help="make the order from the diff since BASE")
     p.add_argument("--work-order", type=path, metavar="FILE")
     p.add_argument("--linear-json", type=path, metavar="FILE", help="the ticket, without asking Linear")
