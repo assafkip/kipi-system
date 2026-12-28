@@ -6,7 +6,8 @@ Usage:
 
 Dry by default: it prints what it would do and writes nothing, not even its state
 file. --apply acts. Hourly as com.kipi.pr-owner, from its own pinned checkout
-(job-checkouts.json, kipi-job-pinned.sh).
+(job-checkouts.json, kipi-job-pinned.sh). Each apply run asks the break-glass hatch
+to close-overdue.
 
 WHY IT EXISTS. The dead-end audit of 2026-11-08 (~/.config/kipi/handoffs/
 2026-11-08-dead-end-audit.md, rows 25, 46 and 54) found open PRs nothing moved:
@@ -1883,6 +1884,13 @@ def _run(argv=None) -> int:
     except SystemExit as exc:
         return 0 if exc.code == 0 else 64  # -h printed its help and is done (PR #659 round 5, nit)
 
+    hatch_open = False
+    if args.apply:
+        rc, out, err = run(["bash", str(SCRIPTS / "break-glass-main-protection.sh"), "close-overdue"])
+        hatch_open = rc != 0   # the script tells it; this run ends with 2, whatever else it does
+        if rc != 0 or out or err:
+            print(f"break-glass close-overdue exited {rc}: {' '.join((out + ' ' + err).split())}")
+
     floor = floor_desc()
     if not floor:
         print("REFUSED: no FLOOR_DESC in reviewer-floor.sh, so a never-reviewed PR cannot be told "
@@ -1903,7 +1911,7 @@ def _run(argv=None) -> int:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             print("another pr-owner run holds the lock; this run does nothing")
-            return 0
+            return 2 if hatch_open else 0
     state = load_state(spath)
     now = now_s()
 
@@ -1913,7 +1921,8 @@ def _run(argv=None) -> int:
         return 3
     counts = {k: 0 for k in ("skip", "reopened", "outside-filed", "ladder", "young", "wait", "hold", "unowned") + WRITES
               + tuple(f"restack-{w}" for w in RESTACK_APART)}
-    n_repos = n_excluded = n_unreadable = n_prs = n_failed = 0
+    n_repos = n_excluded = n_unreadable = n_prs = 0
+    n_failed = int(hatch_open)
     review_left = 1
     listed: dict = {}   # slug -> every open PR key, for repos listed in full (prune_state)
     no_ci_at: dict = {}  # (slug, base) -> no_workflows(), one read per base per run

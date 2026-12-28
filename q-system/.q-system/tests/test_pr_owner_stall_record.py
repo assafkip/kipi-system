@@ -284,6 +284,7 @@ def _run_one_pr(tmp_path, monkeypatch, pr, state, now):
         argv = [str(a) for a in argv]
         if len(argv) > 2 and argv[1].endswith("stall-check.py") and argv[2] == "record":
             return real_run(argv, timeout=timeout, env=env, cwd=cwd)
+        if argv[-1] == "close-overdue": return 0, "", ""   # no hatch is open
         return 1, "", "unexpected subprocess: " + " ".join(argv)
 
     monkeypatch.setattr(po, "run", fake_run)

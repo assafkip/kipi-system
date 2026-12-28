@@ -19,15 +19,16 @@
 #
 # USAGE
 #   break-glass-main-protection.sh status
-#   break-glass-main-protection.sh off "<reason>"    # open the hatch
+#   break-glass-main-protection.sh off "<reason>"    # open it, self-closing in at most 60 minutes
 #   break-glass-main-protection.sh on                # close it again
+#   break-glass-main-protection.sh close-overdue     # hourly recovery after a restart
 #
 # EXIT CODES (they mean different things and the difference matters)
 #   0  did what you asked, fully audited
 #   1  the GitHub API failed; protection is unchanged
 #   2  REFUSED. Protection unchanged. `off` refuses when the audit ledger cannot
-#      be written, or when no reason was given -- an override nobody can see is
-#      the thing this switch exists to prevent, so it does not happen.
+#      be written, when no reason was given, or when the hatch cannot be set to
+#      close itself -- an override nobody can see or bound does not happen.
 #   3  the state DID (or probably did) change, but something about it is not
 #      trustworthy. Two causes, both loud on stderr:
 #        - an audit signal failed, so the change happened with nobody told; or
@@ -44,9 +45,12 @@
 # deliberately NOT symmetric: bookkeeping never blocks CLOSING the hatch, because
 # refusing to close would leave protection off, which is strictly worse.
 #
-# AFTER USING `off`: merge what you must, then run `on` IMMEDIATELY. An open
-# hatch protects nothing, and the whole point of ASK-798 was that a permanently
-# available bypass is the same as no gate.
+# WHY THE HATCH NOW CLOSES ITSELF: it relied on a person to run `on`, so an
+# interrupted session could leave it open. `off` writes a due epoch and starts
+# the internal `close-at <due>` command, which polls the wall clock and retries a
+# refused close. pr-owner.py runs `close-overdue` every hour for the case where
+# the Mac restarted and the closer died. Close by hand as soon as the emergency
+# merge is done; an open hatch protects nothing.
 
 set -uo pipefail
 
@@ -54,6 +58,12 @@ REPO="${BREAK_GLASS_REPO:-assafkip/kipi-system}"
 BRANCH="${BREAK_GLASS_BRANCH:-main}"
 LEDGER="${BREAK_GLASS_LEDGER:-$HOME/.claude/audit/break-glass-main-protection.jsonl}"
 NOTIFY="${KIPI_NOTIFY:-$(dirname "${BASH_SOURCE[0]}")/slack-notify.sh}"
+# Not beside the ledger: with BREAK_GLASS_LEDGER set, the hourly close-overdue would look in another place.
+DUE="${BREAK_GLASS_DUE:-$HOME/.claude/audit/break-glass-main-protection.due}"
+OPEN_SECONDS="${BREAK_GLASS_OPEN_SECONDS:-3600}"
+[[ "$OPEN_SECONDS" =~ ^[0-9]{1,4}$ ]] && (( 10#$OPEN_SECONDS <= 3600 )) || OPEN_SECONDS=3600
+OPEN_SECONDS=$((10#$OPEN_SECONDS))
+POLL_SECONDS="${BREAK_GLASS_POLL_SECONDS:-20}"
 
 API="repos/$REPO/branches/$BRANCH/protection/enforce_admins"
 
@@ -121,6 +131,14 @@ cmd_status() {
   return 0
 }
 
+# Job control plus nohup detaches the closer from this shell and its process group; it polls and does
+# not sleep an hour, which a sleeping Mac would not finish on time.
+_arm_closer() {
+  mkdir -p "$(dirname "$DUE")" 2>/dev/null
+  printf '%s\n' "$1" > "$DUE" 2>/dev/null &&
+    ( set -m; nohup bash "$0" close-at "$1" >/dev/null 2>&1 </dev/null & sleep 0.2; kill -0 $! 2>/dev/null )
+}
+
 cmd_off() {
   local reason="${1-}"
   if [ -z "$reason" ]; then
@@ -130,6 +148,8 @@ cmd_off() {
   fi
   local before
   local after
+  local due
+  local earlier; earlier="$(cat "$DUE" 2>/dev/null)"
   # Read for the ledger and the refusal message, NEVER for control flow. The old
   # short-circuit returned "already OFF, nothing to do" on a stale read, so a
   # concurrent `on` landing right after it told the operator the hatch was open
@@ -161,10 +181,32 @@ cmd_off() {
     return 2
   fi
 
+  # The due file and its detached closer are preconditions too. An override that
+  # cannot bound itself stays closed.
+  due=$(( $(date +%s) + OPEN_SECONDS ))
+  if ! _arm_closer "$due"; then
+    echo "REFUSING to open the hatch: it could not be set to close itself." >&2
+    _log "off" "$reason" "refused-no-self-close" || true
+    return 2
+  fi
+
   if ! gh api -X DELETE "$API" >/dev/null 2>&1; then
+    # Protection reads on: nothing is open, and the closer would tell of a closing that never was.
+    # Else an earlier `off` may have opened the hatch, and it keeps the end that it announced.
+    if [ "$(_read_state)" = "true" ]; then rm -f "$DUE" 2>/dev/null
+    elif [ -n "$earlier" ]; then _arm_closer "$earlier"; fi
     echo "FAILED to disable enforce_admins. Protection unchanged." >&2
     _log "off" "$reason" "api-failed" || true
     return 1
+  fi
+  # A Mac that slept since the due file was written wakes up to a closer that closes first and ends.
+  # The DELETE above then opened a hatch that nothing would close.
+  if [ ! -e "$DUE" ] || [ "$(date +%s)" -ge "$due" ]; then
+    echo "REFUSING to keep the hatch open: its closer has already ended." >&2
+    _log "off" "$reason" "refused-closer-ended" || true
+    date +%s > "$DUE" 2>/dev/null   # overdue, so close-overdue tries again when this closing is refused
+    _close_due && return 2
+    return 3
   fi
   after="$(_read_state)"
   # THREE OUTCOMES, NOT TWO. The first version folded "the read failed" into
@@ -175,10 +217,10 @@ cmd_off() {
   # one branch further in (Codex round 7).
   if [ -z "$after" ]; then
     _log "off" "$reason" "disabled-but-unverifiable" || true
-    _notify "BREAK-GLASS: enforce_admins was DISABLED on $REPO@$BRANCH by ${USER:-unknown} but the verification read FAILED -- treat protection as OFF until confirmed. Reason: $reason" || true
+    _notify "BREAK-GLASS: enforce_admins was DISABLED on $REPO@$BRANCH by ${USER:-unknown} but the verification read FAILED -- treat protection as OFF until confirmed. It closes itself after $((OPEN_SECONDS / 60)) minutes. Reason: $reason" || true
     echo "The disable call SUCCEEDED but the verification read failed." >&2
     echo "  TREAT PROTECTION AS OFF. Confirm with: $0 status" >&2
-    echo "  Close it as soon as you can: $0 on" >&2
+    echo "  It closes itself after $((OPEN_SECONDS / 60)) minutes. Close it sooner with: $0 on" >&2
     return 3
   fi
   if [ "$after" != "false" ]; then
@@ -195,14 +237,14 @@ cmd_off() {
     echo "WARNING: the hatch is OPEN but its outcome row could not be written." >&2
     audit_ok=1
   fi
-  if ! _notify "BREAK-GLASS OPEN: enforce_admins disabled on $REPO@$BRANCH by ${USER:-unknown}. Reason: $reason. Close it with: break-glass-main-protection.sh on"; then
+  if ! _notify "BREAK-GLASS OPEN: enforce_admins disabled on $REPO@$BRANCH by ${USER:-unknown}. It closes itself after $((OPEN_SECONDS / 60)) minutes. Reason: $reason. Close it sooner with: break-glass-main-protection.sh on"; then
     echo "WARNING: the hatch is OPEN but the Slack alert did NOT send." >&2
     echo "  Announce it by hand -- nobody has been told." >&2
     audit_ok=1
   fi
 
   echo "enforce_admins = false. HATCH IS OPEN."
-  echo "Merge what you must, then close it:  $0 on"
+  echo "It closes itself after $((OPEN_SECONDS / 60)) minutes. Merge what you must; close it sooner with: $0 on"
   if [ "$audit_ok" -ne 0 ]; then
     echo "Exit 3: the hatch opened but at least one audit signal failed (see warnings above)." >&2
     return 3
@@ -221,6 +263,7 @@ cmd_on() {
   #
   # `before` is still read for the ledger, never for control flow.
   before="$(_read_state)"
+  local due; due="$(cat "$DUE" 2>/dev/null)"
   if ! gh api -X POST "$API" >/dev/null 2>&1; then
     echo "FAILED to enable enforce_admins. Protection is STILL OFF -- retry or fix by hand:" >&2
     echo "  gh api -X POST $API" >&2
@@ -242,6 +285,9 @@ cmd_on() {
     _log "on" "" "verify-failed:$after"
     return 1
   fi
+  # Only a confirmed close retires the closer, so a failed one is asked again. A due
+  # file that changed since this close began belongs to a newer `off` and stays.
+  [ "$(cat "$DUE" 2>/dev/null)" != "$due" ] || rm -f "$DUE" 2>/dev/null || true
   # DELIBERATELY ASYMMETRIC WITH `off`. Opening the hatch REFUSES when it cannot
   # be recorded, because an unrecorded override is the failure mode. Closing it
   # must never be blocked by bookkeeping: refusing to close would leave protection
@@ -256,15 +302,57 @@ cmd_on() {
   return 0
 }
 
+# `off` promised that the hatch closes itself, so a closing that did not work is told.
+_close_due() {
+  cmd_on
+  local rc=$?
+  if [ "$rc" -ne 0 ] && [ -e "$DUE" ] && [ -z "${TOLD-}" ]; then
+    TOLD=1
+    _notify "BREAK-GLASS STILL OPEN, as far as is known: the hatch on $REPO@$BRANCH is due and its closing is not confirmed. It is tried again. By hand: break-glass-main-protection.sh on" || true
+  fi
+  return "$rc"
+}
+
+cmd_close_at() {
+  local due="${1-}"
+  local current now
+  [[ "$due" =~ ^[0-9]+$ ]] || return 0
+  while :; do
+    current="$(cat "$DUE" 2>/dev/null)"
+    # A hand close removes it. A new off replaces it, and its newer closer owns it.
+    [ "$current" = "$due" ] || return 0
+    now="$(date +%s)"
+    if [ "$now" -ge "$due" ] 2>/dev/null; then
+      _close_due
+    fi
+    sleep "$POLL_SECONDS"
+  done
+}
+
+cmd_close_overdue() {
+  local due now
+  due="$(cat "$DUE" 2>/dev/null)"
+  [[ "$due" =~ ^[0-9]+$ ]] || return 0
+  now="$(date +%s)"
+  if [ "$now" -ge "$due" ] 2>/dev/null; then
+    _close_due
+    return $?
+  fi
+  return 0
+}
+
 case "${1-}" in
   status) cmd_status ;;
   off)    shift; cmd_off "${1-}" ;;
   on)     cmd_on ;;
+  close-at) shift; cmd_close_at "${1-}" ;;  # internal: only cmd_off starts this
+  close-overdue) cmd_close_overdue ;;
   *)
-    echo "usage: $0 {status|off \"<reason>\"|on}" >&2
-    echo "  status  read the authoritative setting"
-    echo "  off     open the hatch (requires a reason; logged + Slack)"
-    echo "  on      close the hatch"
+    echo "usage: $0 {status|off \"<reason>\"|on|close-overdue}" >&2
+    echo "  status         read the authoritative setting"
+    echo "  off            open the hatch, self-closing after $((OPEN_SECONDS / 60)) minutes (logged + Slack)"
+    echo "  on             close the hatch now"
+    echo "  close-overdue  close it if its due epoch passed; for the hourly pr-owner run"
     exit 2
     ;;
 esac
