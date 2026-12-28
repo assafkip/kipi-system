@@ -5,6 +5,7 @@
                    [--from-diff BASE] [--work-order FILE] [--linear-json FILE]
     prd_road.py verify ASK-n [--order ID] [--repo-root DIR] [--state-dir DIR]
     prd_road.py seal ASK-n --pr N --repo OWNER/NAME [--order ID] [--repo-root DIR]
+    prd_road.py tiny ASK-n --pr N --repo OWNER/NAME [--order ID] [--repo-root DIR] [--linear-json FILE]
 
 `open` makes the order from the ticket, a stated work order or an existing diff, loads it, approves
 it, and runs its checks once on clean main in a copy. `verify` takes the committed change away in a
@@ -14,6 +15,8 @@ does it, and whether such a test can fail is the review's question. Neither comm
 neither sends anything to Linear or GitHub.
 `seal` imports the review of this very commit, closes the order and makes one commit of that order's
 records. It pushes nothing. After a commit that failed, the same command finishes it.
+`tiny` is the light road: open from the diff, verify and seal in one go, for an approved change of
+size S with no risk mark. Any other change is exit 2, before an order is written.
 
 The exit code says who is at fault, because linear-worker.sh charges a ticket an attempt for one
 of them only:
@@ -52,6 +55,7 @@ TOO_EARLY = ("no kipi/reviewer-approved verdict on", "but this tree is at", "is 
              "head moved during the import", "no model review ran", "no reviewer verdict at this head")
 sys.path.insert(0, str(SPLIT.parent))
 import prd_split  # noqa: E402
+import check_budget  # noqa: E402
 from tree_copy import moved, tree_copy  # noqa: E402
 
 
@@ -274,24 +278,38 @@ def seal_order(tree, ticket, *, pr, repo, order=None) -> dict:
     return {"order": order, "commit": _git(tree, "rev-parse", "HEAD"), "receipt": receipt}
 
 
+def tiny_order(tree, ticket, *, pr, repo, order=None, linear_json=None) -> dict:
+    tree = Path(tree)
+    if _closed(tree, order or ticket):   # the last run closed it and its commit failed
+        return seal_order(tree, ticket, pr=pr, repo=repo, order=order)
+    if reason := check_budget.tiny_problem(tree):
+        raise Usage(f"not a tiny change: {reason}; use open, verify and seal")
+    base = _git(tree, "merge-base", "HEAD", "origin/main")
+    opened = open_order(tree, ticket, order=order, from_diff=base, linear_json=linear_json)
+    return {**opened, **verify_order(tree, ticket, order=order),
+            **seal_order(tree, ticket, pr=pr, repo=repo, order=order)}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="road", required=True)
     path = lambda p: str(Path(p).resolve())
-    for name, func in (("verify", verify_order), ("seal", seal_order), ("open", open_order)):
+    for name, func in (("verify", verify_order), ("seal", seal_order), ("tiny", tiny_order), ("open", open_order)):
         p = sub.add_parser(name)
         p.set_defaults(func=func)
         p.add_argument("ticket", metavar="ASK-n")
         p.add_argument("--order", help="the order's id when it is not the ticket's")
         p.add_argument("--repo-root", type=path)
-        if name != "seal":
+        if name in ("open", "verify"):
             p.add_argument("--state-dir", type=path)
         else:
             p.add_argument("--pr", type=int, required=True)
             p.add_argument("--repo", required=True, metavar="OWNER/NAME")
+        if name in ("tiny", "open"):
+            p.add_argument("--linear-json", type=path, metavar="FILE",
+                           help="the ticket, without asking Linear")
     p.add_argument("--from-diff", metavar="BASE", help="make the order from the diff since BASE")
     p.add_argument("--work-order", type=path, metavar="FILE")
-    p.add_argument("--linear-json", type=path, metavar="FILE", help="the ticket, without asking Linear")
     args = ap.parse_args(argv)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, _stopped)
