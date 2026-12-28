@@ -249,23 +249,31 @@ def _uncommitted(repo_root: Path) -> list[str]:
     return out
 
 
-def size_class(repo_root: Path) -> dict:
-    """{"class": S|M|L, "reasons": [...], "base": ref} for the repo's diff. Never raises."""
+def _classifier(repo_root: Path) -> tuple[Path | None, str | None, dict | None]:
     override = os.environ.get(CLASSIFIER_ENV, "").strip()
     fallback = None
     if override:
         path = Path(override)
         if not path.is_file():
-            return _strict(f"{CLASSIFIER_ENV} names {override}, which is not a file, "
-                           "so the strict numbers apply")
+            return None, None, _strict(f"{CLASSIFIER_ENV} names {override}, which is not a file, "
+                                       "so the strict numbers apply")
     else:
         path = Path(repo_root) / CLASSIFIER_RELPATH
         if not path.is_file():
             path, tried = _skeleton_classifier()
             if path is None:
-                return _strict(f"no ASK-1749 classifier at {CLASSIFIER_RELPATH} in the repo or "
-                               f"the skeleton (tried {', '.join(tried)}), so the strict numbers apply")
+                return None, None, _strict(
+                    f"no ASK-1749 classifier at {CLASSIFIER_RELPATH} in the repo or "
+                    f"the skeleton (tried {', '.join(tried)}), so the strict numbers apply")
             fallback = f"the repo has no classifier, so the skeleton's {path} sized this diff"
+    return path, fallback, None
+
+
+def size_class(repo_root: Path) -> dict:
+    """{"class": S|M|L, "reasons": [...], "base": ref} for the repo's diff. Never raises."""
+    path, fallback, problem = _classifier(repo_root)
+    if problem:
+        return problem
     base, tried = resolve_base(Path(repo_root))
     if base is None:
         return _strict("no diff base resolves (tried " + ", ".join(tried) + "), so the strict numbers apply")
@@ -288,6 +296,30 @@ def size_class(repo_root: Path) -> dict:
     if fallback:
         reasons = [fallback, *reasons]
     return {"class": tier, "reasons": reasons, "base": base}
+
+
+def tiny_problem(repo_root: Path) -> str | None:
+    """Why the committed change may not take the light road, or None: size S, and no risk mark by
+    review-tier.py. An open order is not part of the change, so .prd-os is left out of the diff."""
+    try:
+        sized = size_class(repo_root)
+        if sized["class"] != "S":
+            return f"size class {sized['class']}: {'; '.join(sized['reasons'])}"
+        # The two files come from one folder, so size and risk are asked of one version.
+        tier_file = _classifier(repo_root)[0].with_name("review-tier.py")
+        spec = importlib.util.spec_from_file_location("kipi_review_tier", tier_file)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        r = subprocess.run(["git", "diff", f"{sized['base']}...HEAD", "--", ".", ":!.prd-os"],
+                           cwd=repo_root, capture_output=True, text=True, check=True)
+        files = mod.parse_diff(r.stdout)   # an empty diff raises
+        if risks := mod.risk_classes(files):
+            return f"risk class {sorted(risks)[0]}"
+        tier, reasons = mod.classify(files, Path(repo_root).resolve())
+        return next((why for why in reasons if tier == mod.TIER_ESCALATE
+                     and not why.endswith(mod.UNKNOWN_NOT_SAFE)), None)
+    except Exception as exc:  # noqa: BLE001 -- no answer is never a licence for the light road
+        return f"could not check the risk ({type(exc).__name__}: {str(exc)[:160]})"
 
 
 def main(argv: list[str]) -> int:

@@ -9,7 +9,7 @@ DSSE = Path(__file__).resolve().parent
 sys.path.insert(0, str(DSSE))
 import prd_road
 from test_import_review import APPROVE_BODY, CHANGES_BODY, PR, REPO, _env, _verdict
-from test_worker_ticket_road import CHANGE, _commit, _git, _run, _ticket_repo
+from test_worker_ticket_road import CHANGE, TOOL, _commit, _git, _run, _ticket_repo
 ROAD = DSSE / "prd_road.py"
 GOOD = ("## Definition of Ready\n- **Files:** `scripts/tool.py`, `tests/test_tool.py`\n"
         "- **Check:** `python3 -m pytest -q tests/test_tool.py`\n- **Outcome:** it works\n")
@@ -26,7 +26,7 @@ def _setup(tmp_path, change, description=GOOD):
 def _road(repo, verb, payload=None, env=None):
     args = [verb, "ASK-999", "--repo-root", str(repo)]
     if payload: args += ["--linear-json", str(payload)]
-    if verb == "seal": args += ["--pr", str(PR), "--repo", REPO]
+    if verb in ("seal", "tiny"): args += ["--pr", str(PR), "--repo", REPO]
     r = _run(repo, ROAD, *args, env_extra=env)
     assert r.stdout.splitlines(), r.stderr
     return r, json.loads(r.stdout.splitlines()[-1])
@@ -188,7 +188,7 @@ def test_road_walk_holds_no_second_copy():
     assert '"split"' not in text and '"mutant"' not in text
 
 
-# --- seal ---------------------------------------------------------------------
+# --- seal and tiny ---------------------------------------------------------------------
 
 CLEAN = "## Verdict: APPROVE\n\nFindings: 0 (blocker 0, major 0, minor 0, nit 0).\n"
 
@@ -271,16 +271,17 @@ def test_a_finding_without_a_decision_refuses_the_seal_until_it_has_one(tmp_path
     _is_sealed(repo, read)
 
 
-def test_a_close_whose_commit_failed_is_finished_by_the_same_command(tmp_path):
-    repo = _verified(tmp_path)
+@pytest.mark.parametrize("verb", ["seal", "tiny"])
+def test_a_close_whose_commit_failed_is_finished_by_the_same_command(tmp_path, verb):
+    repo, payload = (_verified(tmp_path), None) if verb == "seal" else _setup(tmp_path, CHANGE)
     env, read = _said(repo, tmp_path), _git(repo, "rev-parse", "HEAD")
     hook = repo / ".git/hooks/pre-commit"
     hook.parent.mkdir(exist_ok=True)
     hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
-    assert _road(repo, "seal", env=env)[0].returncode == 75
+    assert _road(repo, verb, payload, env)[0].returncode == 75
     hook.unlink()
-    r, _ = _road(repo, "seal", env=env)
+    r, _ = _road(repo, verb, payload, env)
     assert r.returncode == 0, r.stdout + r.stderr
     _is_sealed(repo, read)
 
@@ -290,3 +291,27 @@ def test_an_order_that_was_not_verified_is_usage(tmp_path):
     assert _road(repo, "open", payload)[0].returncode == 0
     r, out = _road(repo, "seal", env=_said(repo, tmp_path))
     assert r.returncode == 2 and "run verify first" in out["why"], r.stdout + r.stderr
+
+
+def _long(lines):   # one line of TOOL changes, and it takes one away: lines - 2 more make `lines`
+    return {**CHANGE, "scripts/tool.py": TOOL + "X = 1\n" * (lines - 2)}
+
+
+def test_a_tiny_change_goes_from_ticket_to_sealed_in_one_command(tmp_path):
+    repo, payload = _setup(tmp_path, _long(20))
+    env, read = _said(repo, tmp_path), _git(repo, "rev-parse", "HEAD")
+    r, out = _road(repo, "tiny", payload, env)
+    assert r.returncode == 0 and out["break"] == "red without the change", r.stdout + r.stderr
+    _is_sealed(repo, read)
+
+
+@pytest.mark.parametrize("change, why", [
+    (_long(21), "21 changed lines"),
+    ({**CHANGE, "requirements.txt": "x\n"}, "requirements.txt"),                    # sizes as L
+    ({**CHANGE, "scripts/billing.py": "A = 1\n"}, "billing"),                       # a risk class
+    ({**CHANGE, "scripts/other.py": "# the scar of ASK-1\n"}, "scar comment")])     # a trigger
+def test_tiny_refuses_a_change_that_is_not_tiny_and_writes_no_order(tmp_path, change, why):
+    repo, payload = _setup(tmp_path, change)
+    r, out = _road(repo, "tiny", payload, _said(repo, tmp_path))
+    assert r.returncode == 2 and why in out["why"], r.stdout + r.stderr
+    assert not (repo / ".prd-os/issues/ASK-999.md").exists()
