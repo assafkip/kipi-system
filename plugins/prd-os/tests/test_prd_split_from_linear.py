@@ -614,7 +614,7 @@ def _listed(front, key):
 
 @pytest.mark.parametrize("body,files,checks", [
     ("* **Files:** [widget.py](<http://widget.py>), `tests/test_widget.py`\n" + CHECK, BOTH, [RUN]),
-    ("**Files.** src/widget.py, tests/test_widget.py\n\n**Check.** `" + RUN + "`\n", BOTH, [RUN]),
+    ("**Files.** src/widget.py (`resize`), tests/test_widget.py\n\n**Check.** `" + RUN + "`\n", BOTH, [RUN]),
     ("**Files**\n\n* src/\\_store.py\n* tests/test_widget.py\n\n" + CHECK,
      ["src/_store.py", "tests/test_widget.py"], [RUN]),
     ("* Files: src/widget.py, tests/test_widget.py\n* Check: `" + RUN + "`\n"
@@ -646,16 +646,17 @@ def test_a_clear_form_becomes_an_order(fake_repo, write_config, run_prd_split, b
     (FILES + "* **Check:** `python3 src/widget.py --help`\n", "names no command"),
     (FILES + "* **Check:** `bash -n src/widget.sh`\n", "names no command"),
     (FILES + "* **Check:** `grep -n widget src/widget.py`\n", "names no command"),
+    (FILES + "* **Check:** `python3 src/widget.py`\n", "names no command"),
     (FILES + "* **Check:** a test that fails today and passes after\n", "names no command"),
     (FILES + "* **Check:** " + RUN + " fails today\n", "names no command"),
     (FILES + "\nRun `" + RUN + "` some day.\n", "no '**Check:**' line"),
     ("The fault is in `src/widget.py`.\n\n" + CHECK, "no '**Files:**' line"),
     ("**Files:**\n\nThe fault is in `src/widget.py`.\n\n" + CHECK, "no '**Files:**' line"),
-    ("* **Files:** `src/widget.py` and its test\n" + CHECK, "without its path"),
+    ("* **Files:** `src/widget.py`, its two new tests\n" + CHECK, "without its path"),
     ("* **Files:** `dup.py`\n" + CHECK, "a/dup.py, b/dup.py"),
     ("* **Files:** `nowhere.py`\n" + CHECK, "nowhere.py"),
     ("* **Files:** `src/`\n" + CHECK, "too wide"),
-], ids=["words", "help", "syntax-only", "grep", "prose", "a-sentence", "check-outside-the-line",
+], ids=["words", "help", "syntax-only", "grep", "a-script", "prose", "a-sentence", "check-outside-the-line",
         "no-files-line", "empty-files-line", "its-test", "two-places", "no-place", "wide-folder"])
 def test_a_ticket_that_is_not_clear_stays_refused(fake_repo, write_config, run_prd_split, body, reason):
     result, front = _open_ticket(fake_repo, write_config, run_prd_split, body)
