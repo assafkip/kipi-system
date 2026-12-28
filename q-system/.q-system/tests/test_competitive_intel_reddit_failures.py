@@ -135,3 +135,7 @@ def test_the_delegate_still_raises_rather_than_returning_empty(ci):
     rows = ci._reddit_archive_posts("taxpros", "2026-08-01", 5,
                                     lambda url: {"data": []})
     assert rows == []
+def test_reddit_archive_posts_uses_new_source_unless_fetch_is_injected(ci, monkeypatch):
+    seams = []; row = {"id": "rd-1", "title": "Launch", "subreddit": "x"}; injected = lambda url: {}
+    monkeypatch.setattr(ci._REDDIT, "fetch_posts", lambda *a, **kw: seams.append(kw) or ([row], "new")); posts = ci._reddit_archive_posts("x", "", 1, ci._fetch_json)
+    ci._reddit_archive_posts("x", "", 1, injected); assert posts[0]["id"] == "rd-1" and seams == [{"limit": 1, "after": ""}, {"limit": 1, "after": "", "_get": injected}]
