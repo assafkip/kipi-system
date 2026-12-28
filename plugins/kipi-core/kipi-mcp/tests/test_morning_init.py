@@ -700,9 +700,17 @@ class TestDeliverablesCheck:
             "agent:signals-content", "agent:value-routing",
         ]:
             self._store_agent_record(store, agent)
-        result = deliverables_check(paths, harvest_store=store)
+        # The day is named: a Monday asks for one record more, so without a date this
+        # test was red every Monday (seen 2026-12-28, ASK-4617).
+        result = deliverables_check(paths, date="2026-12-29", harvest_store=store)
         assert result["passed"] is True
         assert len(result["missing"]) == 0
+
+        monday = deliverables_check(paths, date="2026-12-28", harvest_store=store)
+        assert monday["passed"] is False
+        assert monday["missing"] == ["content intelligence (Monday)"]
+        self._store_agent_record(store, "agent:content-intel")
+        assert deliverables_check(paths, date="2026-12-28", harvest_store=store)["passed"] is True
 
     def test_missing_hitlist(self, paths, store):
         for agent in [
