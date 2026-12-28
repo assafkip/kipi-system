@@ -2,6 +2,9 @@ name: road
 
 # pull_request_target is safe here: only main's code runs, and the PR is read
 # as data through the API. No PR-controlled checkout or script is executed.
+# OFF SINCE 2026-12-28 (gh workflow disable): GitHub blocks this event on public repositories until an
+# Actions policy allows it. The first run was a startup_failure, and review-ci-state.py reads that as red
+# CI. Enable it only after the policy is set: https://gh.io/securely-using-pull_request_target
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, edited, ready_for_review]
