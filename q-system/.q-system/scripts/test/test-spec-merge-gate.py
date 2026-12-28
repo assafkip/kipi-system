@@ -543,6 +543,13 @@ try:
     git("checkout", "-qfB", "pr", "main")
     commit({".prd-os/issues/ASK-9.md": order("open"), ".prd-os/prds/p.md": "p\n"})
     road("records only is GREEN: a split brings open orders and no code", "GREEN", "records only")
+    git("branch", "-f", "before", "main")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "--no-edit", "pr")
+    road("a PR with no change against main is WAITING: there is nothing to judge", "WAITING", "no change")
+    check("... and asked against main as it was before that merge, it is judged",
+          g.road("7", str(tmp), git("rev-parse", "main^1"))[0], 0)
+    git("reset", "-q", "--keep", "before")
 
     c = start()
     check("the report of a waiting PR is neutral, which no script of ours reads as running or red",
@@ -564,11 +571,15 @@ try:
 finally:
     g.gh = real_gh
 
-flow = SCRIPTS.parents[2] / ".github/workflows/road.yml"
-said = flow.read_text() if flow.is_file() else ""
-check("road.yml runs main's judge and never fetches the PR's code",
-      ([w in said for w in ("pull_request_target:", "--road", "contents: read")],
-       [w for w in ("head.sha", "head.ref", "head_ref", "refs/pull", "statuses: write") if w in said]), ([True] * 3, []))
+# This test goes to every instance, road.yml does not: only the skeleton has the registry.
+if (SCRIPTS.parents[2] / "instance-registry.json").is_file():
+    flow = SCRIPTS.parents[2] / ".github/workflows/road.yml"
+    said = flow.read_text() if flow.is_file() else ""
+    check("road.yml runs main's judge and never fetches the PR's code",
+          ([w in said for w in ("pull_request_target:", "--road", "contents: read")],
+           [w for w in ("head.sha", "head.ref", "head_ref", "refs/pull", "statuses: write") if w in said]),
+          ([True] * 3, []))
+    check("... and it cancels no run, because a cancelled job reads as red CI", "cancel-in-progress" in said, False)
 
 print()
 if FAILS:

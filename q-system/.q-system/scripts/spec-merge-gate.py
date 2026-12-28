@@ -283,8 +283,8 @@ RECEIPT_FIELDS = ("verified_at", "reviewed_at", "findings_triaged_at")
 Reviewed = NamedTuple("Reviewed", [("order", str), ("closed_at", str), ("scope", dict), ("change", tuple)])
 
 class Hub:
-    def __init__(self, cwd):
-        self.cwd, self.cache = cwd, {}
+    def __init__(self, cwd, main):
+        self.cwd, self.main, self.cache = cwd, main, {}
     def ask(self, *args):
         if args not in self.cache: self.cache[args] = gh(list(args), self.cwd)
         return self.cache[args]
@@ -298,7 +298,7 @@ class Hub:
         return self.ask("api", "-H", "Accept: application/vnd.github.raw",
                         f"repos/{{owner}}/{{repo}}/git/blobs/{entry[1]}")
     def own(self, sha):
-        answer = self.compare("HEAD", sha)
+        answer = self.compare(self.main, sha)
         old, new = self.tree(answer["merge_base_commit"]["sha"]), self.tree(sha)
         changes = {p: (old.get(p), new.get(p)) for p in old.keys() | new.keys() if old.get(p) != new.get(p)}
         return changes, {f["filename"]: f.get("patch") for f in answer["files"]}
@@ -332,7 +332,7 @@ def review_order(hub, path, now, rows, code, head, frontmatter, foreign):
                 "`after_the_merge: pending`")
     if (not isinstance(sha := row.get("commit_sha"), str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha)
             or hub.compare(sha, head)["status"] not in ("ahead", "identical")
-            or hub.compare("HEAD", sha)["ahead_by"] <= 0): return f"{sid}: the reviewed commit is not in this PR"
+            or hub.compare(hub.main, sha)["ahead_by"] <= 0): return f"{sid}: the reviewed commit is not in this PR"
     at_review = hub.tree(sha)
     # The order is a record and may change after review, so its allowed files are read at the reviewed commit.
     review = frontmatter(hub.text(at_review[path])) if path in at_review else {}
@@ -386,15 +386,16 @@ def judge_files(code, good, now, match):
                     if not RECORDS_RE.match(p)]
     return reasons
 
-def road(n: str, cwd: str) -> tuple[int, str]:
-    """Judge a PR through GitHub and return its exit code and one-line report."""
-    return judge_at_head(n, cwd)[:2]
+def road(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str]:
+    """Judge a PR through GitHub and return its exit code and one-line report. `main`: what to judge it
+    against, the default branch or, for road-replay.py, the commit main stood at when the PR was merged."""
+    return judge_at_head(n, cwd, main)[:2]
 
-def judge_at_head(n: str, cwd: str) -> tuple[int, str, str]:
+def judge_at_head(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str, str]:
     """road(), and the head it judged. "" when GitHub did not name one."""
     head = ""
     try:
-        hub = Hub(cwd)
+        hub = Hub(cwd, main)
         found = json.loads(hub.ask("pr", "view", n, "--json", "headRefOid")).get("headRefOid")
         if not isinstance(found, str) or not found: raise CannotTell("gh pr view gave no head commit")
         head, now = found, hub.own(found)
@@ -403,6 +404,8 @@ def judge_at_head(n: str, cwd: str) -> tuple[int, str, str]:
         orders = [review_order(hub, p, now, rows, code, head, runner["_parse_frontmatter"], other)
                   for p, (old, new) in now[0].items() if SPEC_RE.fullmatch(p) and new is not None]
         good, reasons = [o for o in orders if isinstance(o, Reviewed)], [o for o in orders if isinstance(o, str) and o]
+        if not now[0]:
+            reasons.append("no change against main, so there is nothing to judge")
         if code and not good and not reasons:
             reasons.append("no order of its own" + (" (closed by another PR: %s)" % ", ".join(other) if other else ""))
         decode = runner["_decode_bypass_check"]
