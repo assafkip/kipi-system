@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-r4d-seat
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -45,4 +45,21 @@ Live check: from the jobs' copy, with a scratch state folder, a refused Codex ru
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-28T23:03:54Z
+Reason: review of PR 1830: the store kept one row per login, so two refused models erased each other; the repair sits in model_route.py
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/fleet-run.sh', 'q-system/.q-system/scripts/test/test-worker-codex-commit-timeout.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-worker-codex-commit-timeout.sh']
+- disallowed_files: []
+- run_step: from the jobs' copy, with a scratch state folder, a refused Codex run leaves a row and the next codex-exec exits 77
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/fleet-run.sh', 'q-system/.q-system/scripts/model_route.py', 'q-system/.q-system/scripts/test/test-worker-codex-commit-timeout.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-worker-codex-commit-timeout.sh']
+- disallowed_files: []
+- run_step: from the jobs' copy, with a scratch state folder, a refused Codex run leaves a row and the next codex-exec exits 77
