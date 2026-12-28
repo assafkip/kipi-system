@@ -493,7 +493,8 @@ def main(argv=None) -> int:
     ap.add_argument("--ci-armed", choices=("true", "false"),
                     help="in the verify job: is auto-merge on for this PR, as the event says")
     ap.add_argument("--road", action="store_true", help="judge the PR through GitHub, without a checkout")
-    ap.add_argument("--post", metavar="NAME", help="with --road: write the answer as this check run, exit 0")
+    ap.add_argument("--post", metavar="NAME", help="with --road: write the answer as this check run; "
+                    "exit 0, or 75 when GitHub did not answer")
     ap.add_argument("--run-head", metavar="SHA", help="with --road --post: judge open PRs at this head")
     ap.add_argument("--own-order", action="store_true",
                     help="a session asks: an order that another PR closed does not count")
@@ -514,8 +515,10 @@ def main(argv=None) -> int:
     if a.post and not a.road:
         ap.error("--post needs --road")
     if a.road and a.post:
-        print(report(a.pr, a.dir, a.post)[1])
-        return 0
+        # The first repair of this fault covered --run-head only, and this way in still ended with 0.
+        done, line = report(a.pr, a.dir, a.post)
+        print(line)
+        return 0 if done else 75
     if a.road:
         rc, line = road(a.pr, a.dir)
         print(line)

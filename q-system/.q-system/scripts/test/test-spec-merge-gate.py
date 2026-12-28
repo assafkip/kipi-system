@@ -602,8 +602,15 @@ try:
             raise fault
         g.gh = down
         road(f"... and so is a judge that stops on {type(fault).__name__}", "UNREADABLE", "down")
-    check("... and its job is not red, because a red job reads as a failed test",
-          g.main(["7", "--road", "--post", "kipi/road-report"]), 0)
+
+    def silent(args, cwd, until=None):
+        raise g.CannotTell("HTTP 503")
+    g.gh = silent
+    check("--post by PR number, and GitHub gives no answer: exit 75, not 0",
+          g.main(["7", "--road", "--post", "kipi/road-report"]), 75)
+    g.gh = lambda args, cwd, until=None: (silent if any("/check-runs" in a for a in args) else hub_gh)(args, cwd)
+    check("... also when only the write of the answer fails",
+          g.main(["7", "--road", "--post", "kipi/road-report"]), 75)
 finally:
     g.gh = real_gh
 
