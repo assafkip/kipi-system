@@ -77,19 +77,16 @@ GOOD='## Definition of Ready
 - **Files:** `tool.txt`, `check.sh`
 - **Check:** `bash check.sh`
 - **Outcome:** it works'
-BAD='## Definition of Ready
-Outcome: x'
+BAD="${GOOD%%- *}Outcome: x"
 
 run() {  # run <name> <slug> <ticket text> [VAR=value ...] ; sets S (state) and R (repository)
   local name="$1" slug="$2"; printf '%s' "$3" > "$WORK/ticket"; basename "$slug" | tr -d '\n' > "$WORK/project"; shift 3
   R="$WORK/$name/$(basename "$slug")"; S="$WORK/$name/state"; mkdir -p "$R/.prd-os" "$S"
   rm -f "$WORK/prompt" "$WORK/gh.calls" "$WORK/drafter.calls" "$WORK/road.calls"
   O="$WORK/$name/$slug.git"; git init -q --bare -b main "$O"; git init -q -b main "$R"
-  git -C "$R" config user.email t@t; git -C "$R" config user.name t
-  echo '{"config_schema_version": 1}' > "$R/.prd-os/config.json"
+  git -C "$R" config user.email t@t; git -C "$R" config user.name t; echo '{"config_schema_version": 1}' > "$R/.prd-os/config.json"
   printf '.linear-claims.json\n' > "$R/.gitignore"; echo old > "$R/tool.txt"; echo 'grep -q built tool.txt' > "$R/check.sh"
-  git -C "$R" add -A; git -C "$R" commit -qm seed; git -C "$R" remote add origin "$O"
-  git -C "$R" push -q -u origin main 2>/dev/null
+  git -C "$R" add -A; git -C "$R" commit -qm seed; git -C "$R" remote add origin "$O"; git -C "$R" push -q -u origin main 2>/dev/null
   printf '{"instances": [{"path": "%s", "dispatch": {"expected_remote": "https://github.com/%s.git"}}]}' "$R" "$slug" > "$WORK/registry.json"
   work "$@"
 }

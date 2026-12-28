@@ -3240,7 +3240,7 @@ road_mode() {  # road_mode <slug>: chief is parked by the founder
 
 road_call() {  # road_call <open|verify>: only a matching JSON answer owns exits 0, 2 and 3
   local verb="$1" out answer parsed rc=0 kind result
-  local elapsed="${RUN_ELAPSED:-}" timeout="${RUN_TIMED_OUT:-0}"   # the build's own, read by write_run_records
+  local own_run="${RUN_ELAPSED:-}" own_cut="${RUN_TIMED_OUT:-0}"   # the build's own, read by write_run_records
   ROAD_RC=75; ROAD_WHY=""; ROAD_ANSWER=""
   out="$(mktemp "${TMPDIR:-/tmp}/kipi-road.XXXXXX" 2>/dev/null)" || out=""
   if [ -n "$out" ]; then
@@ -3248,7 +3248,7 @@ road_call() {  # road_call <open|verify>: only a matching JSON answer owns exits
       --repo-root "$TREE" --state-dir "$ROAD_BOX" </dev/null >"$out" 2>>"$LOG" || rc=$?
     answer="$(tail -n 1 "$out" 2>/dev/null)"; cat "$out" >>"$LOG"; rm -f "$out"
   else rc=75; answer=""; fi
-  RUN_ELAPSED="$elapsed"; RUN_TIMED_OUT="$timeout"
+  RUN_ELAPSED="$own_run"; RUN_TIMED_OUT="$own_cut"
   parsed="$(python3 -c 'import json,sys
 d=json.loads(sys.argv[1]); r=d["result"]; w=d.get("why","")
 if not isinstance(r,str) or not isinstance(w,str): raise ValueError("bad road answer")
@@ -4800,6 +4800,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
     PR_STEP="Do NOT open a PR. DO NOT MERGE. DO NOT close the issue. Commit your work before your turn ends: the worker pushes it, runs the order's checks and opens the PR after you exit."
     mkdir -p "$ROAD_BOX" >>"$LOG" 2>&1 || true
     if ! road_open; then
+      say "skip $ISSUE: the road did not open, no build and no attempt: ${ROAD_ANSWER:-no answer}"
       ( cd "$TREE" && python3 "$CLAIM" release "$ISSUE" --agent "$AGENT" --session "$SESSION" ) >/dev/null 2>&1 || true
       continue
     fi
@@ -5977,8 +5978,8 @@ $REFUSE_NOTE"
   elif [ "$ROAD" = on ] && [ -n "$ROAD_GO" ] && [ -z "$PR_NUM" ] && { [ -n "$ROAD_COMMIT_FAILED" ] || [ "$ROAD_RC" != 0 ]; }; then
     if [ -n "$ROAD_COMMIT_FAILED" ]; then
       CLOSED_HEAD_WHY="no PR opened: the order could not be committed; see the WARN line above"; CLOSED_HEAD_FAULT=1
-    elif [ "$ROAD_RC" = 3 ]; then CLOSED_HEAD_WHY="no PR opened: the order's check refused: $ROAD_WHY"
-    else CLOSED_HEAD_WHY="no PR opened: the order's check returned $ROAD_ANSWER"; CLOSED_HEAD_FAULT=1
+    elif [ "$ROAD_RC" = 3 ]; then CLOSED_HEAD_WHY="no PR opened: the order's check refused, see the road verify line"
+    else CLOSED_HEAD_WHY="no PR opened: the order's check gave no answer, see the road verify line"; CLOSED_HEAD_FAULT=1
     fi
     say "$ISSUE: $CLOSED_HEAD_WHY"
   elif [ -z "$PR_NUM" ]; then
