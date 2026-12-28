@@ -214,8 +214,6 @@ ok "2000 majors derive REQUEST CHANGES, the same as one"
 
 # --- 5c. A repair read has an end line (ASK-3829 S3) --------------------------
 # A later round could raise anything and block, so nothing said when round two was over.
-# Now a blocker or major blocks only when it is an earlier finding still live, or names a line
-# the repair changed and the review shows a command. The rest is filed as a follow-up.
 # Both directions are held here: what no longer blocks is FILED, and what must block still does.
 if [ -z "$REF" ]; then
   SK="$W/skel"; mkdir -p "$SK/plugins/prd-os/scripts"
@@ -225,9 +223,7 @@ if os.path.exists(os.environ["FILED"] + ".refuse"): sys.exit(2)
 open(os.environ["FILED"], "a").write(" ".join(sys.argv[1:]) + "\n")
 PY
   export FILED="$W/filed"
-  # The lib finds review_discipline.py from its own place, so it is loaded where it lives.
-  # shellcheck disable=SC1091
-  . "$SCRIPT_DIR/../pr-verdict-lib.sh"
+  . "$SCRIPT_DIR/../pr-verdict-lib.sh"   # from its own place: it looks for review_discipline.py there
   SKEL="$SK"; ISSUE="ASK-1"; PR=7; HEAD_SHA=""; POST=1
   printf 'FINDINGS:\nmajor|the guard skips a symlink and reports success|q/a.sh:40\nEND FINDINGS\n' > "$W/e1.md"
   printf -- '--- a/q/c.sh\n+++ b/q/c.sh\n@@ -1,2 +1,3 @@\n x\n+y\n z\n' > "$W/e.diff"
@@ -252,11 +248,9 @@ PY
     *) fail "the new major on an untouched line left no follow-up: '$F'" ;; esac
   [ "$C" = "blocked=0 follow-up=1" ] || fail "the counts read '$C'"
   grep -q '^    follow-up (.*): major|an old function' "$W/e2.md" || fail "the follow-up is not named in the review"
-  ok "a new major on an untouched line does not block and is filed"
-
   round "$CMD" "blocker|an old path deletes user data|q/z.sh:5"
   case "$V $F" in "APPROVE "*"--severity blocker "*) ;; *) fail "a new blocker on an untouched line: '$V', filed '$F'" ;; esac
-  ok "a new blocker on an untouched line is filed as a blocker"
+  ok "a new major or blocker on an untouched line does not block and is filed at its severity"
 
   round "$CMD" "major|the guard still skips a symlink and reports success|q/a.sh:44"
   [ "$V$F$C" = "REQUEST CHANGESblocked=1 follow-up=0" ] || fail "an earlier major still live: '$V', $C, filed '$F'"
@@ -268,13 +262,12 @@ PY
   [ "$V" = "APPROVE" ] && [ -n "$F" ] || fail "a major on a changed line with no command: '$V', filed '$F'"
   ok "a major on a changed line blocks with a command and is a follow-up without one"
 
-  # Round one raised it, round two closed it, and this repair brings it back on a changed line.
   printf 'FINDINGS:\n%s\nEND FINDINGS\n' "$NEAR" > "$W/e0.md"
   EARLIER="$W/e0.md $W/e1.md" round "$CMD" "$NEAR"
   [ "$V$F" = "REQUEST CHANGES" ] || fail "a closed major brought back by the repair: '$V', filed '$F'"
   DIFF="" EARLIER="$W/e0.md $W/e1.md" round "$CMD" "blocker${NEAR#major}"
   [ "$V$F" = "BLOCK" ] || fail "a closed blocker in a full read: '$V', filed '$F'"
-  ok "a closed finding that the repair brings back blocks"
+  ok "a finding of round one, closed in round two, blocks when this repair brings it back"
 
   # The parser cannot tell, or the ticket could not be written: each of these blocks.
   round "$CMD" "major|the whole change is unsafe|"
@@ -291,11 +284,27 @@ PY
   [ "$V" = "REQUEST CHANGES" ] && grep -qxF "$FAR" "$W/e2.md" || fail "a follow-up that could not be filed was lost: '$V'"
   ok "no line, unreadable lines, a full read, no earlier list and a failed filing all block"
 
+  review_before /x/o_r__pr-7-20261226-124036.md 7 20261226-135152 || fail "a replay does not see the round before it"
+  ! review_before /x/o_r__pr-7-20261226-135152.md 7 20261226-135152 || fail "a replay sees its own round"
+  ! review_before /x/o_r__pr-7-20261226-124036.md 7 "" || fail "a replay with no stamp sees a round"
+  ok "a replay sees the rounds before its stamp and no other"
+
+  # The next round says the same fault in other words: one ticket, not two (PR #1810 round 1).
+  round "$CMD" "$FAR"; cp "$W/e2.md" "$W/e3.md"
+  EARLIER="$W/e1.md $W/e3.md" round "$CMD" "major|an old function still has an off-by-one error|q/z.sh:901"
+  [ "$V$F$C" = "APPROVEblocked=0 follow-up=1" ] || fail "a reworded follow-up: '$V', $C, filed '$F'"
+  EARLIER="$W/e1.md $W/e3.md" round "$CMD" "major|this loop deletes the wrong folder|q/z.sh:30"
+  [ "$V" = "APPROVE" ] && [ -n "$F" ] || fail "another fault in the same file was not filed: '$V'"
+  ok "a follow-up said in other words is filed once, another fault is filed"
+
+  # A run without --post writes a record that a later --post reuses, so nothing may turn green there.
   POST=0 round "$CMD" "$FAR"
-  [ "$V$F$C" = "APPROVEblocked=0 follow-up=1" ] || fail "a run without --post: '$V', $C, filed '$F'"
+  [ "$V$F$C" = "REQUEST CHANGESblocked=1 follow-up=0" ] || fail "a run without --post: '$V', $C, filed '$F'"
+  POST=0 REPLAY=1 round "$CMD" "$FAR"
+  [ "$V$F$C" = "APPROVEblocked=0 follow-up=1" ] || fail "a replay: '$V', $C, filed '$F'"
   KIPI_REVIEW_END_LINE=0 round "$CMD" "blocker|an old path deletes user data|q/z.sh:5"
   [ "$V$F" = "BLOCK" ] || fail "KIPI_REVIEW_END_LINE=0 did not give the old answer: '$V', filed '$F'"
-  ok "a run without --post files nothing, and KIPI_REVIEW_END_LINE=0 is the old behaviour"
+  ok "a run without --post files nothing and blocks, and KIPI_REVIEW_END_LINE=0 is the old behaviour"
   grep -q 'end_line_counts "\$REVIEW"' "$SCRIPT_DIR/../pr-review-agent.sh" || fail "pr-review-agent.sh does not print the end line counts"
 fi
 

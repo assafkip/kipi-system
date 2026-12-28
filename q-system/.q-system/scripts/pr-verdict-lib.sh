@@ -1160,7 +1160,7 @@ later_round_drop_rows() {
   fi
   # ASK-3829 S3: the end line admits a new repair finding only with changed-line evidence.
   # A blocker is not exempt here. Missing lines and unreadable input still fail toward keeping.
-  if KIPI_LRD_CUR="$cur" KIPI_LRD_PRIOR="$prior" python3 -I - "$mod" "$diff" "$f" <<'PY'
+  if KIPI_LRD_CUR="$cur" KIPI_LRD_PRIOR="$prior" python3 -I - "$mod" "$diff" "$f" "$@" <<'PY'
 import importlib.util, os, re, sys
 spec = importlib.util.spec_from_file_location("review_discipline", sys.argv[1])
 mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
@@ -1196,7 +1196,14 @@ for i, r in enumerate(cur):
     if not (high and lined and text is not None and not shown): continue
     if mod._files(r[2], "") & open_files or any(mod._same(r, o, "") for o in last): continue
     out.append(r[0] + "\tnames a changed line but the review shows no command")
-for line in out: print(line)
+# A follow-up of an earlier round, said in other words, is not a second ticket (PR #1810 round 1).
+old = [m for p in sys.argv[4:] if p != review and os.path.isfile(p)
+       for m in re.findall(r"(?m)^    follow-up \([^)]*\): (.*)$", open(p, encoding="utf-8", errors="replace").read())]
+old = mod.parse_block_rows("\n".join(old))
+for line in out:
+    row, why = line.rsplit("\t", 1)
+    known = any(mod._same(mod.parse_block_rows(row)[0], o, "") for o in old)
+    print(row + "\t" + ("already filed, " if known else "") + why)
 PY
   then
     return 0
@@ -1205,9 +1212,12 @@ PY
 }
 
 # review_followup_file <severity> <claim> <location>
-# Files one repair-read spillover, or prints the equivalent dry-run action (ASK-3829 S3).
+# Files one repair-read spillover (ASK-3829 S3). A run without --post files nothing but does write
+# a verdict record, and a later --post reuses it: so there the row stays and blocks (PR #1810
+# round 1, a blocker went green with no ticket). A replay writes no record and shows the result.
 review_followup_file() {
   local sev="$1" claim="$2" loc="$3" pr="${PR:-}" arg
+  if [ "${POST:-0}" != "1" ] && [ "${REPLAY:-0}" != "1" ]; then echo "    not filed without --post, so it blocks" >&2; return 1; fi
   [ "${POST:-0}" = "1" ] || { printf '    WOULD FILE (dry run): spillover add --severity %s -- %s (%s)\n' "$sev" "$claim" "$loc" >&2; return 0; }
   local -a sha_args=(); while IFS= read -r arg; do sha_args+=("$arg"); done < <(reviewed_sha_args "${SKEL:-}" "${HEAD_SHA:-}")
   # Bash 3.2 can read an empty array as unset under set -u; the + guard keeps it empty.
@@ -1232,7 +1242,8 @@ later_round_drop_apply() {
       case "$(printf '%s' "$claim" | tr -d ' ' | tr '[:upper:]' '[:lower:]')" in '[security]'*|'[data-loss]'*) special=1 ;; esac
       nb="$(printf '%s\n' "$row" | awk -F'|' "$_NB_MARK_AWK"'{ print nb() ? 1 : 0 }')"
       if { [ "$sev" = "blocker" ] || [ "$sev" = "major" ]; } && { [ "$nb" = "0" ] || [ "$special" = "1" ]; }; then
-        if review_followup_file "$sev" "$claim" "$loc"; then
+        # "already filed" is written by later_round_drop_rows from the earlier review files.
+        if [ "${reason#already filed, }" != "$reason" ] || review_followup_file "$sev" "$claim" "$loc"; then
           follow="$follow$row"$'\t'"$reason"$'\n'; continue
         fi
         echo "  WARN: follow-up filing failed; keeping $row in the findings block" >&2; continue
@@ -1261,13 +1272,21 @@ later_round_drop_apply() {
     local fn="$(printf '%s' "$follow" | grep -c .)" verb="filed"
     [ "${POST:-0}" = "1" ] || verb="would be filed"
     {
-      printf '\nFOLLOW-UPS OF A REPAIR READ (ASK-3829): %s finding(s) %s in the PRD OS list, not blocking.\n' "$fn" "$verb"
+      printf '\nFOLLOW-UPS OF A REPAIR READ (ASK-3829): %s finding(s) %s in the PRD OS list, once each, not blocking.\n' "$fn" "$verb"
       printf 'A repair read is held by an earlier finding still live, or by a changed line with a command that shows the fault.\n'
       printf '%s' "$follow" | awk -F'\t' '{ print "    follow-up (" $2 "): " $1 }'
     } >> "$f"
   fi
   printf '%s\n' "$drops" | awk -F'\t' '{ print "    scope drop (" $2 "): " $1 }' >&2
   printf '%s\n' "$n"
+}
+
+# review_before <review-file> <pr> <stamp>: the file is a round written before <stamp>.
+# The name is <owner>_<repo>__pr-<n>-<stamp>.md. A cut at "-pr-<n>-" never matched it, so a
+# replay saw no earlier round at all (found in the live proof of ASK-3829 S3).
+review_before() {
+  local s; s="$(basename "$1" .md)"; s="${s##*pr-$2-}"
+  [ -n "$3" ] && [[ "$s" < "$3" ]]
 }
 
 # end_line_counts <review-file>

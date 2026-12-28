@@ -2521,10 +2521,7 @@ if [ "$ROUND" -gt 1 ]; then
     _EARLIER=""
     for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
       [ -f "$_f" ] && review_is_usable "$_f" || continue
-      if [ "$REPLAY" = "1" ]; then
-        _stamp="$(basename "$_f" .md)"; _stamp="${_stamp##*-pr-$PR-}"
-        [ -n "$REPLAY_BEFORE" ] && [[ "$_stamp" < "$REPLAY_BEFORE" ]] || continue
-      fi
+      [ "$REPLAY" != "1" ] || review_before "$_f" "$PR" "$REPLAY_BEFORE" || continue
       _EARLIER="$_EARLIER
 $(basename "$_f")
 $(findings_block "$_f")
@@ -3494,8 +3491,7 @@ fi
 # same block. Round 1 has no earlier round and is untouched; a full later round applies the
 # closure rule only. The drop is written into the review file, so it is printed in the
 # review a human reads.
-# The end line says what still blocks and what became a follow-up (ASK-3829 S3).
-# Replays use the same counts, but never file a follow-up.
+# The end line on top (ASK-3829 S3): what does not block is filed; a replay files nothing.
 SCOPE_DROPS=0
 END_LINE_COUNTS=""
 # The pre-drop verdict decides whether the stated verdict may yield (verdict_after_drops).
@@ -3504,16 +3500,12 @@ if [ "$REVIEW_UNUSABLE" != "1" ] && [ "$PRIOR_ROUNDS" -gt 0 ]; then
   _EARLIER_FILES=()
   for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
     # A replay of round two must not see round three (the same rule as comments.txt above).
-    if [ "$REPLAY" = "1" ]; then
-      _stamp="$(basename "$_f" .md)"; _stamp="${_stamp##*-pr-$PR-}"
-      [ -n "$REPLAY_BEFORE" ] && [[ "$_stamp" < "$REPLAY_BEFORE" ]] || continue
-    fi
+    [ "$REPLAY" != "1" ] || review_before "$_f" "$PR" "$REPLAY_BEFORE" || continue
     [ -f "$_f" ] && [ "$_f" != "$REVIEW" ] && review_is_usable "$_f" && _EARLIER_FILES+=("$_f")
   done
   _DELTA_DIFF=""
   [ -n "${REVIEW_BASE:-}" ] && _DELTA_DIFF="$PR_CONTEXT_DIR/pr.diff"
   if [ "${#_EARLIER_FILES[@]}" -gt 0 ]; then
-    # A replay is read-only even if its caller also supplied --post.
     [ "$REPLAY" != "1" ] || POST=0
     SCOPE_DROPS="$(later_round_drop_apply "$REVIEW" "$_DELTA_DIFF" "${_EARLIER_FILES[@]}")"
     [ "$SCOPE_DROPS" = "0" ] || echo "  SCOPE: dropped $SCOPE_DROPS later-round finding(s) before the verdict (ASK-6756); each is listed at the end of $REVIEW" >&2
