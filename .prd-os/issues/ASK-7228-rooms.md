@@ -1,13 +1,13 @@
 ---
 id: ASK-7228-rooms
 title: One shared Reddit collector through Arctic Shift for every consumer; the kipi Reddit MCP tools go away
-status: closed
+status: in-progress
 priority: p1
 parent_prd: linear:ASK-7228
 allowed_files:
   - plugins/kipi-core/.claude-plugin/plugin.json
   - plugins/kipi-core/kipi-mcp/src/kipi_mcp/competitive_intel.py
-  - plugins/kipi-core/kipi-mcp/tests/test_competitive_intel.py
+  - q-system/.q-system/tests/test_competitive_intel_reddit_failures.py
   - plugins/kipi-core/reddit_arctic/__init__.py
   - plugins/kipi-core/reddit_arctic/collector.py
   - plugins/kipi-core/reddit_arctic/pages.py
@@ -17,15 +17,14 @@ allowed_files:
   - q-system/.q-system/tests/test_reddit_read.py
 disallowed_files: []
 required_checks:
-  - python3 -m pytest -q -p no:cacheprovider plugins/kipi-core/reddit_arctic/tests/test_new_source.py plugins/kipi-core/reddit_arctic/tests/test_pages.py plugins/kipi-core/reddit_arctic/tests/test_transport.py plugins/kipi-core/reddit_arctic/tests/test_collector.py plugins/kipi-core/reddit_arctic/tests/test_transport_retry.py q-system/.q-system/tests/test_reddit_read.py
-  - PYTHONPATH=plugins/kipi-core/kipi-mcp/src python3 -m pytest -q -p no:cacheprovider plugins/kipi-core/kipi-mcp/tests/test_competitive_intel.py
+  - python3 -m pytest -q -p no:cacheprovider plugins/kipi-core/reddit_arctic/tests/test_new_source.py plugins/kipi-core/reddit_arctic/tests/test_pages.py plugins/kipi-core/reddit_arctic/tests/test_transport.py plugins/kipi-core/reddit_arctic/tests/test_collector.py plugins/kipi-core/reddit_arctic/tests/test_transport_retry.py q-system/.q-system/tests/test_reddit_read.py q-system/.q-system/tests/test_competitive_intel_reddit_failures.py
 required_reviews: []
 work_order: stated
 new_files:
   - plugins/kipi-core/reddit_arctic/tests/test_new_source.py
 run_step: "collector.collect(['threatintel','OSINT','Scams','phishing']) returns more than 0 posts for each room"
 ---
-<!-- generated-by: prd_split.py prd=linear:ASK-7228 finding=linear-dor at=2026-12-27T23:30:12Z -->
+<!-- generated-by: prd_split.py prd=linear:ASK-7228 finding=linear-dor at=2026-12-28T00:07:36Z -->
 
 # One shared Reddit collector through Arctic Shift for every consumer; the kipi Reddit MCP tools go away
 
