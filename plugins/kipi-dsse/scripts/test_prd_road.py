@@ -24,8 +24,8 @@ def _setup(tmp_path, change, description=GOOD):
     return repo, payload
 
 
-def _road(repo, verb, payload=None, env=None):
-    args = [verb, "ASK-999", "--repo-root", str(repo)]
+def _road(repo, verb, payload=None, env=None, box=None):
+    args = [verb, "ASK-999", "--repo-root", str(repo), *(["--state-dir", str(box)] if box else [])]
     if payload: args += ["--linear-json", str(payload)]
     if verb in ("seal", "tiny"): args += ["--pr", str(PR), "--repo", REPO]
     r = _run(repo, ROAD, *args, env_extra=env)
@@ -266,19 +266,136 @@ def test_what_the_review_says_decides_who_is_at_fault(tmp_path, said, code, why)
     assert _git(repo, "rev-parse", "HEAD") == read
 
 
-def test_a_finding_without_a_decision_refuses_the_seal_until_it_has_one(tmp_path):
+def _found(tmp_path, *rows):
+    """The reviewer's own record on this machine; a public pull request carries the counts alone."""
+    (tmp_path / f"pr-reviews/{REPO.replace('/', '_')}__pr-{PR}-20261114-000000.md").write_text(
+        "FINDINGS:\n" + "\n".join(rows) + "\nEND FINDINGS\n")
+
+
+def _ledger(repo):
+    r = _run(repo, DSSE / "issue_findings.py", "list", "ASK-999", env_extra={"CLAUDE_PROJECT_DIR": str(repo)})
+    return {f["severity"]: f for f in json.loads(r.stdout)}
+
+
+def test_minors_and_nits_of_an_approval_are_decided_by_rule_and_named(tmp_path):
     repo = _verified(tmp_path)
     env, read = _said(repo, tmp_path, body=APPROVE_BODY), _git(repo, "rev-parse", "HEAD")
-    for _ in range(2):
-        r, out = _road(repo, "seal", env=env)
-        assert r.returncode == 3 and "pending" in out["why"], r.stdout + r.stderr
-        assert _git(repo, "rev-parse", "HEAD") == read
-    r = _run(repo, DSSE / "issue_findings.py", "set-disposition", "ASK-999", "finding-1", "rejected",
-             "--rationale", "the name is clear", env_extra={"CLAUDE_PROJECT_DIR": str(repo)})
-    assert r.returncode == 0, r.stderr
-    r, _ = _road(repo, "seal", env=env)
+    _found(tmp_path, "minor|no word on units|scripts/tool.py:1", "nit|name the constant|docs/far.md:4")
+    r, out = _road(repo, "seal", env=env)
     assert r.returncode == 0, r.stdout + r.stderr
     _is_sealed(repo, read)
+    for severity, row in _ledger(repo).items():   # the far one is outside the order's files
+        assert row["disposition"] == "rejected" and "decided by rule" in row["rationale"], row
+        assert f"{row['id']} ({severity})" in _git(repo, "log", "-1", "--format=%B")
+        assert {"id": row["id"], "severity": severity, "path": row["affected_path"]} in out["decided"]
+    assert len(out["decided"]) == 2
+
+
+@pytest.mark.parametrize("row", ["major|breaks on empty input|scripts/tool.py:1", "blocker|loses data|docs/far.md:4"])
+def test_a_blocker_or_major_without_a_decision_refuses_the_seal_until_it_has_one(tmp_path, row):
+    repo = _verified(tmp_path)
+    env, read = _said(repo, tmp_path, body=APPROVE_BODY), _git(repo, "rev-parse", "HEAD")
+    _found(tmp_path, "nit|name the constant|scripts/tool.py:4", row)
+    for _ in range(2):
+        r, out = _road(repo, "seal", env=env)
+        assert r.returncode == 3 and "finding-2" in out["why"], r.stdout + r.stderr
+        assert _git(repo, "rev-parse", "HEAD") == read
+        assert {f["disposition"] for f in _ledger(repo).values()} == {"pending"}
+    r = _run(repo, DSSE / "issue_findings.py", "set-disposition", "ASK-999", "finding-2", "rejected",
+             "--rationale", "the input is never empty", env_extra={"CLAUDE_PROJECT_DIR": str(repo)})
+    assert r.returncode == 0, r.stderr
+    r, out = _road(repo, "seal", env=env)
+    assert r.returncode == 0 and [d["id"] for d in out["decided"]] == ["finding-1"], r.stdout + r.stderr
+    _is_sealed(repo, read)
+
+
+MOOD = ("\n\ndef test_mood():\n    import os\n    mood = os.environ.get('TOOL_IS')\n"
+        "    if mood == 'dead':\n        os.kill(os.getpid(), 9)\n    assert mood is None\n")
+
+
+def _claims(tmp_path, step=None):
+    """A verified order whose title holds a word that makes close ask for a receipt of a real run."""
+    repo, payload = _setup(tmp_path, {**CHANGE, "tests/test_tool.py": CHANGE["tests/test_tool.py"] + MOOD})
+    payload.write_text(json.dumps({**json.loads(payload.read_text()), "title": "Raise the limit"}))
+    assert _road(repo, "open", payload)[0].returncode == 0
+    if step:
+        spec = repo / ".prd-os/issues/ASK-999.md"
+        spec.write_text(spec.read_text().replace("required_reviews:", f"run_step: {json.dumps(step)}\nrequired_reviews:", 1))
+        assert _road(repo, "open", payload)[0].returncode == 0
+    r, _ = _road(repo, "verify")
+    assert r.returncode == 0, r.stdout + r.stderr
+    return repo
+
+
+def test_an_order_that_needs_a_runtime_receipt_gets_one_of_its_own_check(tmp_path):
+    # The run step acts on the deployed checkout after the merge, so seal never runs it.
+    repo = _claims(tmp_path, "python3 scripts/tool.py && touch $STEP_MARK")
+    env, read = {**_said(repo, tmp_path), "STEP_MARK": str(tmp_path / "ran")}, _git(repo, "rev-parse", "HEAD")
+    r, out = _road(repo, "seal", env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    kept = ".prd-os/reviews/ASK-999-runtime-receipt.json"
+    assert kept in _is_sealed(repo, read) and not (tmp_path / "ran").exists()
+    receipt = json.loads((repo / kept).read_text())
+    row = json.loads((repo / out["receipt"]).read_text())["runtime_receipt"]
+    assert "python3 -m pytest -q tests/test_tool.py" in receipt["command"]
+    assert "2 passed" in receipt["output"] and receipt["exit_code"] == 0
+    assert row["path"] == kept and row["command"] == receipt["command"]
+
+
+@pytest.mark.parametrize("now, code, why", [("red", 3, "exit 1"), ("dead", 75, "killed")])
+def test_a_check_that_fails_now_is_no_receipt(tmp_path, now, code, why):
+    repo = _claims(tmp_path)
+    env, read = {**_said(repo, tmp_path), "TOOL_IS": now}, _git(repo, "rev-parse", "HEAD")
+    r, out = _road(repo, "seal", env=env)
+    assert r.returncode == code and why in out["why"], r.stdout + r.stderr
+    assert _git(repo, "rev-parse", "HEAD") == read
+
+
+def _boxed(tmp_path, repo, payload, box):
+    """What linear-worker.sh leaves in report mode: state and order in the box, neither in the tree."""
+    for verb, ticket in (("open", payload), ("verify", None)):
+        r, _ = _road(repo, verb, ticket, box=box)
+        assert r.returncode == 0, r.stdout + r.stderr
+    spec = repo / ".prd-os/issues/ASK-999.md"
+    (box / "order.md").write_text(spec.read_text())
+    spec.unlink()
+
+
+def test_seal_takes_the_order_from_the_workers_state_folder(tmp_path):
+    repo, payload = _setup(tmp_path, CHANGE)
+    box = tmp_path / "road/owner-name/ASK-999"
+    _boxed(tmp_path, repo, payload, box)
+    env, read = _said(repo, tmp_path, body=APPROVE_BODY), _git(repo, "rev-parse", "HEAD")
+    r, out = _road(repo, "seal", env=env)
+    assert r.returncode == 2 and "run open first" in out["why"], r.stdout + r.stderr
+    _found(tmp_path, "major|breaks on empty input|scripts/tool.py:1")
+    assert _road(repo, "seal", env=env, box=box)[0].returncode == 3
+    r = _run(repo, DSSE / "issue_findings.py", "set-disposition", "ASK-999", "finding-1", "rejected",
+             "--rationale", "the input is never empty", env_extra={"CLAUDE_PROJECT_DIR": str(repo)})
+    assert r.returncode == 0, r.stderr
+    for _ in range(2):   # the worker's tree was lost before the push: the folder still holds the order
+        r, out = _road(repo, "seal", env=env, box=box)
+        assert r.returncode == 0 and out["receipt"].startswith(".prd-os/receipts"), r.stdout + r.stderr
+        _is_sealed(repo, read)
+        _git(repo, "reset", "-q", "--hard", read)
+        next(repo.glob(".prd-os/**/ASK-999-findings.jsonl")).unlink()   # its answer was in the tree alone
+
+
+def test_a_newer_verify_in_the_state_folder_replaces_the_trees_old_state(tmp_path):
+    repo, payload = _setup(tmp_path, CHANGE)
+    box = tmp_path / "box"
+    _boxed(tmp_path, repo, payload, box)
+    state = repo / ".claude/state/active-issue.json"
+    old = json.loads((box / "active-issue.json").read_text())
+    old["receipts"]["verified"] = "2020-01-01T00:00:00Z"
+    state.parent.mkdir(parents=True, exist_ok=True)
+    env = _said(repo, tmp_path)
+    for held, code in (({**old, "issue_id": "ASK-1"}, 2), (old, 0)):   # another order is never overwritten
+        state.write_text(json.dumps(held))
+        r, out = _road(repo, "seal", env=env, box=box)
+        assert r.returncode == code, r.stdout + r.stderr
+    row = json.loads((repo / out["receipt"]).read_text())
+    assert row["verified_at"] == json.loads((box / "active-issue.json").read_text())["receipts"]["verified"]
 
 
 @pytest.mark.parametrize("verb", ["seal", "tiny"])
