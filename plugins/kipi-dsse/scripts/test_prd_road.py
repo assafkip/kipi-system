@@ -7,7 +7,7 @@ import pytest
 
 DSSE = Path(__file__).resolve().parent
 sys.path.insert(0, str(DSSE))
-from test_worker_ticket_road import CHANGE, _git, _run, _ticket_repo
+from test_worker_ticket_road import CHANGE, _commit, _git, _run, _ticket_repo
 ROAD = DSSE / "prd_road.py"
 GOOD = ("## Definition of Ready\n- **Files:** `scripts/tool.py`, `tests/test_tool.py`\n"
         "- **Check:** `python3 -m pytest -q tests/test_tool.py`\n- **Outcome:** it works\n")
@@ -88,3 +88,64 @@ def test_opening_a_closed_order_is_usage(tmp_path):
     spec.write_text("---\nstatus: closed\n---\n")
     r, out = _road(repo, box, "open", payload)
     assert r.returncode == 2 and "closed" in out["why"], r.stdout + r.stderr
+
+
+def test_a_good_change_is_verified_and_the_tree_is_left_alone(tmp_path):
+    repo, payload, box = _setup(tmp_path, CHANGE)
+    assert _road(repo, box, "open", payload)[0].returncode == 0
+    r, out = _road(repo, box, "verify")
+    assert r.returncode == 0 and out["verified"] and out["break"] == "red without the change", r.stdout + r.stderr
+    assert {n: (repo / n).read_text() for n in CHANGE} == CHANGE
+    assert len(_git(repo, "worktree", "list").splitlines()) == 1
+
+
+def test_an_order_written_before_the_build_still_needs_a_break(tmp_path):
+    repo, payload, box = _setup(tmp_path, {})
+    r, _ = _road(repo, box, "open", payload)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "work_order:" not in (repo / ".prd-os/issues/ASK-999.md").read_text()
+    _commit(repo, {**CHANGE, "tests/test_tool.py": "def test_ok():\n    assert 1 == 1\n"})
+    r, out = _road(repo, box, "verify")
+    assert r.returncode == 3 and "stays green" in out["why"], r.stdout + r.stderr
+
+
+def test_a_branch_with_no_change_is_refused(tmp_path):
+    repo, payload, box = _setup(tmp_path, {})
+    assert _road(repo, box, "open", payload)[0].returncode == 0
+    r, out = _road(repo, box, "verify")
+    assert r.returncode == 3 and "no change" in out["why"], r.stdout + r.stderr
+
+
+KILL = "import os\n    os.kill(os.getpid(), 9)\n"
+
+
+@pytest.mark.parametrize("dead", [
+    {"tests/test_tool.py": "def test_dead():\n    " + KILL},      # killed with the change away too
+    {"scripts/tool.py": "def answer():\n    " + KILL}])           # killed only in verify's own run
+def test_a_killed_check_is_never_the_tickets_fault(tmp_path, dead):
+    repo, payload, box = _setup(tmp_path, {**CHANGE, **dead})
+    assert _road(repo, box, "open", payload)[0].returncode == 0
+    r, out = _road(repo, box, "verify")
+    assert r.returncode == 75 and out["result"] == "machine", r.stdout + r.stderr
+
+
+def test_an_uncommitted_edit_at_verify_is_usage(tmp_path):
+    repo, payload, box = _setup(tmp_path, CHANGE)
+    assert _road(repo, box, "open", payload)[0].returncode == 0
+    tool = repo / "scripts/tool.py"; tool.write_text(tool.read_text() + "# dirty\n")
+    r, out = _road(repo, box, "verify")
+    assert r.returncode == 2 and "uncommitted" in out["why"], r.stdout + r.stderr
+
+
+def test_verify_without_an_open_order_is_usage(tmp_path):
+    repo, _, box = _setup(tmp_path, CHANGE)
+    r, out = _road(repo, box, "verify")
+    assert r.returncode == 2 and "run open first" in out["why"], r.stdout + r.stderr
+
+
+def test_road_walk_holds_no_second_copy():
+    import prd_road
+    import road_walk
+    assert road_walk._step is prd_road._step
+    text = (DSSE / "road_walk.py").read_text()
+    assert '"split"' not in text and '"mutant"' not in text

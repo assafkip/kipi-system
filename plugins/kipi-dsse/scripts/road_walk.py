@@ -25,48 +25,18 @@ import argparse
 import contextlib
 import fcntl
 import json
-import os
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-RUNNER = HERE / "issue_runner.py"
-SPLIT = HERE.parents[1] / "prd-os/scripts/prd_split.py"
-SHOWN = 1500   # characters of a step's output that are printed
+import prd_road
+from prd_road import HERE, RUNNER, Stop, _git, _run, _step, _stopped  # noqa: F401  (_run: its test's door)
+
 FLOOR_MB = 5120   # disk_janitor.FLOOR_GB, the fleet's one disk stop; a test holds the two equal
 COPIES = "kipi-road-walk"   # one folder in the temp dir, so a leftover is findable
-
-
-class Stop(Exception):
-    """A step failed; its output is already printed."""
-
-
-def _git(repo: Path, *args: str) -> str:
-    r = subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True)
-    if r.returncode != 0:
-        print(f"git {' '.join(args)}: exit {r.returncode}\n{r.stderr.strip()}")
-        raise Stop
-    return r.stdout.strip()
-
-
-def _run(argv: list[str], tree: Path, env: dict | None = None) -> subprocess.CompletedProcess:
-    """subprocess.run, with the whole process group killed when the walk is stopped. A check runs
-    under a shell under the runner; killing only the runner leaves the check writing in the copy."""
-    p = subprocess.Popen(argv, cwd=str(tree), env=env, text=True, stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, start_new_session=True)
-    try:
-        out, err = p.communicate()
-    except BaseException:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(p.pid, signal.SIGKILL)
-        p.wait()
-        raise
-    return subprocess.CompletedProcess(argv, p.returncode, out, err)
 
 
 def _remove(root: Path, scratch: Path) -> None:
@@ -103,23 +73,6 @@ def scratch_tree(root: Path):
                 print(f"THE COPY IS STILL THERE: {scratch}", flush=True)
 
 
-def _stopped(signum, _frame):
-    raise SystemExit(128 + signum)
-
-
-def _step(name: str, argv: list[str], tree: Path) -> str:
-    # The session's own project variable would send a deployed tool to the session's tree.
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
-    started = time.monotonic()
-    r = _run([sys.executable, *argv], tree, env)
-    out = (r.stdout + (r.stderr if r.returncode else "")).strip()
-    print(f"[{name}] exit {r.returncode} in {time.monotonic() - started:.0f}s\n"
-          f"{out if len(out) <= SHOWN else out[:SHOWN] + ' ...'}\n", flush=True)
-    if r.returncode != 0:
-        raise Stop
-    return r.stdout
-
-
 def walk(root: Path, tree: Path, box: Path, repo: str, pr: int, ticket: str) -> dict:
     view = subprocess.run(["gh", "pr", "view", str(pr), "--repo", repo, "--json",
                            "state,headRefOid,mergeCommit"], capture_output=True, text=True)
@@ -139,15 +92,8 @@ def walk(root: Path, tree: Path, box: Path, repo: str, pr: int, ticket: str) -> 
           f"code  {head[:12]} from {base[:12]} ({repo}#{pr}, merged as {merge[:12]})\n", flush=True)
 
     run = [str(RUNNER), "--repo-root", str(tree), "--state-dir", str(box)]
-    _step("split", [str(SPLIT), "--repo-root", str(tree), "--from-linear", ticket,
-                    "--from-diff", base], tree)
-    _step("load", [*run, "load", ticket], tree)
-    _step("approve", [*run, "approve"], tree)
-    # Before verify, which refuses a ticket whose break was never made. A change with no code in
-    # it has nothing to break, and verify says that itself.
-    broke = _run([sys.executable, *run, "mutant", "without-the-change", "--revert-change"], tree)
-    print(f"[break] exit {broke.returncode}\n{(broke.stdout or broke.stderr).strip()[:SHOWN]}\n", flush=True)
-    _step("verify", [*run, "verify"], tree)
+    prd_road.open_order(tree, ticket, state_dir=box, from_diff=base)
+    prd_road.verify_order(tree, ticket, state_dir=box)
     _step("import-review", [*run, "import-review", "--pr", str(pr), "--repo", repo], tree)
     _step("triage", [*run, "triage"], tree)
     # The splitter lists what the ticket asked for; the merge is what ticks it.
@@ -176,8 +122,8 @@ def main(argv=None) -> int:
     try:
         with scratch_tree(root) as tree:
             closed = walk(root, tree, box.resolve(), args.repo, args.pr, args.ticket)
-    except Stop:
-        print(f"NOT WALKED: {args.ticket} stopped at the step above. State kept in {box}")
+    except Stop as exc:
+        print(f"NOT WALKED: {args.ticket} stopped: {exc}. State kept in {box}")
         return 1
     print(f"WALKED: {args.ticket} closed. Receipt: {closed['receipt']}")
     return 0
