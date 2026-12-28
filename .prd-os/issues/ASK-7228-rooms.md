@@ -1,7 +1,7 @@
 ---
 id: ASK-7228-rooms
 title: One shared Reddit collector through Arctic Shift for every consumer; the kipi Reddit MCP tools go away
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7228
 allowed_files:
@@ -54,3 +54,20 @@ Live check: collector.collect(['threatintel','OSINT','Scams','phishing']) return
 
 <!-- Check each box when it ships. -->
 - [ ] One shared Reddit collector through Arctic Shift for every consumer; the kipi Reddit MCP tools go away
+
+## Amendments
+
+### 2026-12-27T23:30:12Z
+Reason: Review 1 of PR 1801: the two readers that inject a getter move into this part, the provider search moves out
+
+Before:
+- allowed_files: ['plugins/kipi-core/.claude-plugin/plugin.json', 'plugins/kipi-core/reddit_arctic/__init__.py', 'plugins/kipi-core/reddit_arctic/collector.py', 'plugins/kipi-core/reddit_arctic/pages.py', 'plugins/kipi-core/reddit_arctic/tests/test_new_source.py', 'plugins/kipi-core/reddit_arctic/transport.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider plugins/kipi-core/reddit_arctic/tests/test_new_source.py plugins/kipi-core/reddit_arctic/tests/test_pages.py plugins/kipi-core/reddit_arctic/tests/test_transport.py plugins/kipi-core/reddit_arctic/tests/test_collector.py plugins/kipi-core/reddit_arctic/tests/test_transport_retry.py']
+- disallowed_files: []
+- run_step: collector.collect(['threatintel','OSINT','Scams','phishing']) returns more than 0 posts for each room
+
+After:
+- allowed_files: ['plugins/kipi-core/.claude-plugin/plugin.json', 'plugins/kipi-core/kipi-mcp/src/kipi_mcp/competitive_intel.py', 'plugins/kipi-core/kipi-mcp/tests/test_competitive_intel.py', 'plugins/kipi-core/reddit_arctic/__init__.py', 'plugins/kipi-core/reddit_arctic/collector.py', 'plugins/kipi-core/reddit_arctic/pages.py', 'plugins/kipi-core/reddit_arctic/tests/test_new_source.py', 'plugins/kipi-core/reddit_arctic/transport.py', 'q-system/.q-system/scripts/reddit_read.py', 'q-system/.q-system/tests/test_reddit_read.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider plugins/kipi-core/reddit_arctic/tests/test_new_source.py plugins/kipi-core/reddit_arctic/tests/test_pages.py plugins/kipi-core/reddit_arctic/tests/test_transport.py plugins/kipi-core/reddit_arctic/tests/test_collector.py plugins/kipi-core/reddit_arctic/tests/test_transport_retry.py q-system/.q-system/tests/test_reddit_read.py', 'PYTHONPATH=plugins/kipi-core/kipi-mcp/src python3 -m pytest -q -p no:cacheprovider plugins/kipi-core/kipi-mcp/tests/test_competitive_intel.py']
+- disallowed_files: []
+- run_step: collector.collect(['threatintel','OSINT','Scams','phishing']) returns more than 0 posts for each room
