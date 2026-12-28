@@ -2,31 +2,28 @@
 (ASK-3829). A real small git repository in tmp_path; `gh` is a stand-in, nothing reaches GitHub."""
 from __future__ import annotations
 
-import importlib.util
 import json
+import runpy
 import subprocess
 from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/road-replay.py"
-spec = importlib.util.spec_from_file_location("road_replay", SCRIPT)
-rr = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(rr)
+RR = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/road-replay.py"))
 
 ORDER = "---\nid: ASK-1\nstatus: %s\nallowed_files:\n  - a.py\ndisallowed_files: []\n---\n"
-ROW = {"issue_id": "ASK-1", "closed_at": "2026-12-28T04:00:00Z", **{f: "2026-12-28T01:00:00Z" for f in rr.FIELDS}}
+GATED = ORDER.replace("status:", "bypass_check: x 'a b'\nstatus:")   # it ends in a quoted argument
+ROW = {"issue_id": "ASK-1", "closed_at": "2026-12-28T04:00:00Z", **{f: "2026-12-28T01:00:00Z" for f in RR["FIELDS"]}}
 
 
 @pytest.fixture()
 def hub(tmp_path):
-    """The hosted side: `main`, and one refs/pull/<n>/head per case. Returns the checkout and the PR maker."""
+    """The hosted side: `main`, and one refs/pull/<n>/head per case."""
     origin, here = tmp_path / "origin", tmp_path / "here"
 
     def git(*args, at=origin):
-        p = subprocess.run(["git", "-C", str(at), "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                           capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL)
-        return p.stdout.strip()
+        return subprocess.run(["git", "-C", str(at), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL).stdout.strip()
 
     def commit(files):
         for path, text in files.items():
@@ -48,7 +45,7 @@ def hub(tmp_path):
     git("init", "-qb", "main")
     commit({"a.py": "a\n", "b.py": "b\n"})
     git("clone", "-q", str(origin), str(here), at=tmp_path)
-    return here, pull
+    return here, pull, git
 
 
 def close(**over):
@@ -68,35 +65,41 @@ CASES = {
     5: ((work(a="new\n", b="new\n"), close()), False, "outside: b.py"),
     6: ((work(a="new\n"), close(), {"a.py": "later\n"}), False, "after the review: a.py"),
     7: (({".prd-os/prds/p.md": "p\n"},), True, ""),
-    8: ((work(a="new\n"), close(), {".prd-os/gates.d/g.jsonl": '{"issue_id": "ASK-1", "command": "x"}'}), False, "gates.d"),
+    9: ((work(a="new\n") | {".prd-os/issues/ASK-1.md": GATED % "in-progress"},
+         lambda sha: close()(sha) | {".prd-os/issues/ASK-1.md": GATED % "closed", ".prd-os/gates.d/g.jsonl":
+                                     json.dumps({"issue_id": "ASK-1", "command": "x 'a b'"})}), True, ""),
+    8: ((work(a="new\n"), close(), {".prd-os/gates.d/g.jsonl": '{"issue_id": "ASK-1", "command": "x"}'}),
+        False, "gates.d"),
 }
 
 
 def test_the_expected_answer_of_each_shape(hub):
-    here, pull = hub
+    here, pull, _ = hub
     for n, (steps, _, _) in CASES.items():
         pull(n, *steps)
-    repo = rr.Repo(str(here))
+    repo = RR["Repo"](str(here))
     repo.git("fetch", "-q", "origin", "+refs/pull/*/head:refs/road-replay/*")
     for n, (_, green, word) in CASES.items():
-        got, why = rr.expect(repo, f"refs/road-replay/{n}")
+        got, why = RR["expect"](repo, f"refs/road-replay/{n}")
         assert (got, word in " ".join(why)) == (green, True), (n, why)
 
 
 @pytest.mark.parametrize("wrong, code", [(None, 0), (0, 1), (3, 1)])
 def test_a_judge_with_one_wrong_answer_is_named(hub, tmp_path, monkeypatch, capsys, wrong, code):
-    """PR 2 has no order. A judge that lets it pass, or that could not read GitHub, fails the replay."""
-    here, pull = hub
+    """PR 1 was merged with a merge commit. PR 2 has no order: a wrong or missing answer fails the replay."""
+    here, pull, git = hub
     for n in (1, 2):
         pull(n, *CASES[n][0])
+    git("merge", "-q", "--no-ff", "--no-edit", "refs/pull/1/head")
+    merge, was = git("rev-parse", "main", "main^1").split()
     fake = tmp_path / "bin/gh"
     fake.parent.mkdir()
-    fake.write_text('#!/bin/sh\ncase "$*" in *"--state open"*) echo 2;; *) echo 1;; esac\n')
+    fake.write_text('#!/bin/sh\ncase "$*" in *"--state open"*) echo 2;; *) echo 1 ' + merge + ";; esac\n")
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake.parent}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
-    said = {"1": (0, "road: GREEN"), "2": (2 if wrong is None else wrong, "road: WAITING no order")}
-    monkeypatch.setattr(rr, "judge", lambda: lambda n, cwd: said[n])
-    assert rr.main(["--dir", str(here)]) == code
+    said = {("1", was): (0, "road: GREEN"), ("2", "HEAD"): (2 if wrong is None else wrong, "road: WAITING no order")}
+    monkeypatch.setitem(RR["main"].__globals__, "judge", lambda: lambda n, cwd, main: said[n, main])
+    assert RR["main"](["--dir", str(here)]) == code
     out = capsys.readouterr().out
     assert ("#2 expected WAITING: no order" in out, "#1 expected" in out) == (code == 1, False)
     assert "open with no order: 1 of 1: #2" in out
