@@ -605,7 +605,19 @@ class ReviewFork(unittest.TestCase):
             self.assertTrue(seats[link]["receipt"].endswith(".json"), link)
         self.assertIn(review["second_claude"], t["known_models"])
         self.assertIn("opus", review["second_claude"])
-        self.assertNotEqual(review["second_claude"], t["default"])
+
+    def test_every_review_kind_is_read_by_opus_5_6_and_seconded_by_another_model(self):
+        # ASK-3829 S1. The second read of a risky change is asked with --not-model <the first
+        # reader>. One name for both is one model approving twice, which releases nothing.
+        t = json.loads(TABLE.read_text())
+        rows = {**t["jobs"]["review"]["classes"], "small_diff": t["jobs"]["review"]["small_diff"]}
+        self.assertEqual({k: r["model"] for k, r in rows.items() if r["model"] != "claude-opus-5-6"}, {})
+        for cls in t["jobs"]["review"]["classes"]:
+            self.assertEqual(model_route.pick("review", cls), "claude-opus-5-6", cls)
+        ask = [sys.executable, str(QS / "scripts" / "model_route.py"), "pick", "--job", "review", "--seat", "claude"]
+        first = subprocess.run(ask, capture_output=True, text=True).stdout.strip()
+        second = subprocess.run(ask + ["--not-model", first], capture_output=True, text=True).stdout.strip()
+        self.assertEqual((first, second), ("claude-opus-5-6", "claude-opus-5-5"))
 
     def test_the_build_job_does_not_fork(self):
         with tempfile.TemporaryDirectory() as d:

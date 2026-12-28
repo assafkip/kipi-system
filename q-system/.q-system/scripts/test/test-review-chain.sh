@@ -178,12 +178,12 @@ case "$(field seats_failed)" in *"codex:primary rc="*"out of credits"*) ;; *) fa
 ok "B: primary out of credit -> Codex secondary reviews; record and health log name the seat and the error"
 
 run_case credit credit ok
-[ "$(field reviewed_by)" = "claude-opus-5" ] || fail "C: reviewed_by=$(field reviewed_by):
+[ "$(field reviewed_by)" = "claude-opus-5-6" ] || fail "C: reviewed_by=$(field reviewed_by):
 $(grep -i 'chain\|bedrock' "$WORK/out.$n")"
 [ "$(calls aws)" = 0 ] || fail "C: a seat with no tools was called on a code change ($(calls aws) Bedrock calls)"
 [ "$(calls claude)" = 1 ] || fail "C: claude calls=$(calls claude)"
 [ "$(field degraded)" = "False" ] || fail "C: Opus on a code change was stamped degraded"
-grep -q "claude:seat (claude-opus-5) takes the review" "$WORK/out.$n" || fail "C: the log does not say who took it"
+grep -q "claude:seat (claude-opus-5-6) takes the review" "$WORK/out.$n" || fail "C: the log does not say who took it"
 ok "C: code change, both Codex logins out, Kimi up -> Opus reviews, not degraded, 0 Bedrock calls"
 
 # C2. The text side of the fork: nothing to run, so the seat with no tools gives the verdict.
@@ -202,7 +202,7 @@ ok "C2: text-only change -> Kimi reviews through Converse with the diff inlined"
 # C2b. The same text, built by Kimi: it has no other reader in that chain, so Opus steps in.
 G -C "$WORK/skel" commit -q --allow-empty -m "Kimi build edits, committed by the worker (ASK-1)"
 run_case ok ok ok
-[ ! -e "$WORK/converse.req" ] && [ "$(field reviewed_by)$(field degraded)" = "claude-opus-5False" ] || fail "C2b: Kimi's own text was read by $(field reviewed_by)"
+[ ! -e "$WORK/converse.req" ] && [ "$(field reviewed_by)$(field degraded)" = "claude-opus-5-6False" ] || fail "C2b: Kimi's own text was read by $(field reviewed_by)"
 case "$(field seats_failed)" in *"built this change"*) ;; *) fail "C2b: the record does not say why Kimi was passed over: $(field seats_failed)" ;; esac
 git -C "$WORK/skel" update-ref refs/remotes/origin/main HEAD
 ok "C2b: text that Kimi built -> Opus reviews, and the record says why"
@@ -241,7 +241,7 @@ cp "$ROOT/q-system/.q-system/kimi-tools-test.json" "$SK/"
 for _built in bedrock:us.moonshotai.kimi-k3.1 ""; do
   printf '%s' "$_built" > "$WORK/built"
   run_case credit credit ok
-  [ "$(calls aws)$(field reviewed_by)" = 0claude-opus-5 ] || fail "C5a: built by '${_built:-nobody named}', read by $(field reviewed_by), Bedrock calls=$(calls aws)"
+  [ "$(calls aws)$(field reviewed_by)" = 0claude-opus-5-6 ] || fail "C5a: built by '${_built:-nobody named}', read by $(field reviewed_by), Bedrock calls=$(calls aws)"
   case "$_built$(field seats_failed)" in bedrock*"built this change"*|*"no record of who built"*) ;; *) fail "C5a: the record does not say why Kimi was passed over: $(field seats_failed)" ;; esac
 done
 ok "C5a: code Kimi built, or with no record of its builder -> Kimi is not asked, Opus reviews"
@@ -257,10 +257,10 @@ $(tail -20 "$WORK/out.$n"; cat "$WORK/state/fleet-run.log" 2>/dev/null)"
   ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
       bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.c5" 2>&1
   _r2="$(REC_AT="$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json" field reviewed_by)"
-  [ "$_r2" = "claude-opus-5" ] && [ "$(calls aws)" = 0 ] || fail "C5: second read by $_r2, Bedrock calls=$(calls aws)"
+  [ "$_r2" = "claude-opus-5-6" ] && [ "$(calls aws)" = 0 ] || fail "C5: second read by $_r2, Bedrock calls=$(calls aws)"
   ok "C5: code, Codex out, receipt there -> Kimi reviews with a shell, and Opus gives the second read"
 else
-  [ "$(field reviewed_by)" = "claude-opus-5" ] && [ "$(calls aws)" = 0 ] || fail "C5: no box here, reviewed_by=$(field reviewed_by), Bedrock calls=$(calls aws)"
+  [ "$(field reviewed_by)" = "claude-opus-5-6" ] && [ "$(calls aws)" = 0 ] || fail "C5: no box here, reviewed_by=$(field reviewed_by), Bedrock calls=$(calls aws)"
   ok "C5: code, Codex out, receipt there, no closed box -> Kimi is not asked, Opus reviews"
 fi
 : > "$WORK/built"
@@ -268,7 +268,7 @@ command rm -f "$SK/kimi-tools-test.json"
 
 echo "docs/FILE.md" > "$WORK/names"
 run_case ok ok fail
-[ "$(field degraded)$(field reviewed_by)" = "Falseclaude-opus-5" ] || fail "D: degraded=$(field degraded) reviewed_by=$(field reviewed_by):
+[ "$(field degraded)$(field reviewed_by)" = "Falseclaude-opus-5-6" ] || fail "D: degraded=$(field degraded) reviewed_by=$(field reviewed_by):
 $(tail -20 "$WORK/out.$n")"
 [ "$(calls claude)" = 1 ] || fail "D: claude calls=$(calls claude)"
 [ "$(calls aws)" -ge 1 ] || fail "D: Kimi was never tried before the Claude seat"
@@ -306,7 +306,7 @@ ok "F1: a review cut off half way is named as that, and one that waits for an OK
 # withdrawn as "same model" and sent every such PR to cap-ladder) and not Kimi.
 echo "automation/com.kipi.example-job.plist" > "$WORK/names"
 run_case credit credit ok
-[ "$(field reviewed_by)" = "claude-opus-5" ] || fail "F2: first read by $(field reviewed_by)"
+[ "$(field reviewed_by)" = "claude-opus-5-6" ] || fail "F2: first read by $(field reviewed_by)"
 : > "$WORK/api.calls"
 ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
     bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.f2" 2>&1
@@ -317,7 +317,7 @@ $(tail -8 "$WORK/out.f2")"
 [ "$(grep -c "codex:primary rc=" "$WORK/state/review-seats-health.log")$(grep -c "codex:secondary rc=" "$WORK/state/review-seats-health.log")" = 11 ] || fail "F2: not one health line a day for each seat: $(cat "$WORK/state/review-seats-health.log")"
 grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep -q "state=success" || fail "F2: two reads did not release the hold:
 $(grep -i 'risk\|status' "$WORK/out.f2")"
-ok "F2: HIGH change, both Codex out -> claude-opus-5 then claude-opus-5-5, hold released"
+ok "F2: HIGH change, both Codex out -> claude-opus-5-6 then claude-opus-5-5, hold released"
 
 # F3. Codex gave the first read, so the second one is Opus, also with Codex up. The seat the
 # hold starts carries KIPI_ROUTE_SEAT=claude; Codex primary used to read its own approval there.
@@ -327,7 +327,7 @@ for _second in ok credit; do
   : > "$WORK/api.calls"; : > "$WORK/codex.calls"
   ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" KIPI_ROUTE_SEAT=claude \
       bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.f3" 2>&1
-  [ "$(REC_AT="$SEAT_REC" field reviewed_by)" = "claude-opus-5" ] && [ "$(calls codex)" = 0 ] \
+  [ "$(REC_AT="$SEAT_REC" field reviewed_by)" = "claude-opus-5-6" ] && [ "$(calls codex)" = 0 ] \
     || fail "F3: second read by $(REC_AT="$SEAT_REC" field reviewed_by), codex calls=$(calls codex):
 $(tail -8 "$WORK/out.f3")"
   [ "$(REC_AT="$SEAT_REC" field degraded)" = "False" ] || fail "F3: Opus as the second seat was stamped degraded"
@@ -352,7 +352,7 @@ PY
   || fail "$1: second read by $(REC_AT="$SEAT_REC" field reviewed_by), codex calls=$(calls codex):
 $(tail -8 "$WORK/out.f4")"
 }
-moved_head F4 ok claude claude-opus-5
+moved_head F4 ok claude claude-opus-5-6
 ok "F4: the head moved while Codex read -> the second seat is still Opus"
 moved_head F5 credit "" claude-opus-5-5
 ok "F5: the head moved while Opus read, Codex out -> the second seat is the other Opus"
