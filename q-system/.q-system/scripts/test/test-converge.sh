@@ -92,10 +92,22 @@ run_case() {
 }
 
 # --- exit 1: goal met -------------------------------------------------------
+slug_of_root() { bash -c '. "$1/q-system/.q-system/scripts/repo-slug-lib.sh"; slug_for_repo "$1" "$1/instance-registry.json"' _ "$ROOT" 2>/dev/null; }
+
 run_case approve-first 101 "APPROVE;sha1" 4
 [ "$RC" = "1" ] || fail "clean APPROVE must exit 1 (goal met), got rc=$RC: $(cat "$WORK/out")"
 [ "$ROUNDS" = "1" ] || fail "APPROVE on round 1 must not dispatch a second round, ran $ROUNDS"
 ok "APPROVE on round 1 -> exit 1, exactly one dispatch"
+
+# One writer per receipt (ASK-3829): on the road the order's close writes it, and converge's own line,
+# which never had a verify behind it, stays only where the road is off.
+for road in report on off; do
+  KIPI_ROAD="$road" run_case "receipt-$road" 101 "APPROVE;sha1" 4
+  grep -q "receipt: none written by converge; the order's close writes it" "$WORK/out" && by=close || by=converge
+  case "$road:$(slug_of_root)" in off:*) want=converge ;; *:*/kipi-system) want=close ;; *) want=converge ;; esac
+  [ "$by" = "$want" ] || fail "KIPI_ROAD=$road: the receipt of an approved PR is left to $by, want $want: $(cat "$WORK/out")"
+done
+ok "converge writes its own receipt only where the road is off"
 
 run_case nits-first 102 "APPROVE WITH NITS;sha1" 4
 [ "$RC" = "1" ] || fail "APPROVE WITH NITS must terminate as goal-met, got rc=$RC"

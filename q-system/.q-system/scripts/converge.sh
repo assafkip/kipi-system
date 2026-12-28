@@ -1439,7 +1439,15 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # It runs before the auto-merge report because auto-merge lands the PR the
     # moment `validate` goes green, and `validate` is the job that reads this
     # receipt.
-    receipt_ensure "$SHA" "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")" "$REVIEWED_SHA" "$PR"
+    #
+    # ONLY WHERE THE ROAD IS OFF (ASK-3829). On the road issue_runner.py's close writes the receipt,
+    # with the verify this one could never claim. A second writer would move the approved head and
+    # leave a line for the same ticket that no order stands behind.
+    if [ "$(road_mode "$TARGET_SLUG")" = off ]; then
+      receipt_ensure "$SHA" "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")" "$REVIEWED_SHA" "$PR"
+    else
+      say "receipt: none written by converge; the order's close writes it (prd_road.py seal)"
+    fi
 
     AMREC="$REVIEWS_DIR/$(artifact_key "$TARGET_SLUG" "$PR").automerge"
     AUTOMERGE="$(automerge_from_record "$AMREC")"

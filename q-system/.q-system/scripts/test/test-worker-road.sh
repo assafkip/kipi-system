@@ -135,7 +135,10 @@ for code in 75 2; do
   check "on: verify exit $code opens no PR and costs no attempt" 'grep -q verify "$WORK/road.calls" && ! pr_asked && [ "$(attempts)" = 0 ]'
 done
 run on-verify-3 o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_VERIFY=3
-check "on: a refused verify opens no PR and is one attempt" 'grep -q verify "$WORK/road.calls" && ! pr_asked && [ "$(attempts)" = 1 ]'
+check "on: a refused verify opens no PR and is one attempt" 'grep -q verify "$WORK/road.calls" && ! pr_asked && [ "$(attempts)" = 1 ] && [ ! -f "$WORK/drafter.calls" ] && grep -q "pr=order-refused" "$S"/*'
+mkdir -p "$WORK/on-verify-cap/state"; echo '{"ASK-811": {"count": 2}}' > "$WORK/on-verify-cap/state/linear-worker-attempts.json"
+run on-verify-cap o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_VERIFY=3
+check "on: the third refused verify starts the drafter for the ticket" '[ "$(attempts)" = 3 ] && grep -q -- "--issue ASK-811" "$WORK/drafter.calls"'
 
 for case in "o/chief on" "o/other on" "o/kipi-system off"; do
   run "off-${case// /-}" "${case% *}" "$GOOD" KIPI_ROAD="${case#* }" "$STUBBED"
