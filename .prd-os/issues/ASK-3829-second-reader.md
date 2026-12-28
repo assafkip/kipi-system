@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-second-reader
 title: An order that two readers approved can close
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -44,4 +44,4 @@ Live check: prd_road.py seal closes PR 1816, which two readers approved
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] An order that two readers approved can close
+- [x] An order that two readers approved can close
