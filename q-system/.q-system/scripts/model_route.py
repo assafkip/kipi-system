@@ -14,6 +14,8 @@ DoR-named files, ticket text) and returns the model the table gives that class.
                                                          (exit 0 allowed, 2 refused with the reason)
     model_route.py bedrock                               (prints "<profile> <region>")
     model_route.py codex-home primary|secondary          (prints the expanded login dir)
+    model_route.py seat ask|look|result --link L [--model M] [--rc N] [--why TEXT]
+                                                         (ASK-3829, exit 77 when ask|look skips)
 
 ROUTES (RULE-2026-12-19-ROUTE, ASK-7393). A job with a row under `routes.jobs`
 prints that route from the CLI `pick`, not its Claude class row: a build seat
@@ -40,12 +42,15 @@ test_model_routing.py fails when a governed site names a model again.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -57,6 +62,7 @@ FLOOR = "claude-opus-5"
 # both profile and region: `aws` stops at the unknown profile, `opencode` goes on without
 # one and stops at the region, whose host does not exist. Stand-ins ignore the name.
 TEST_ACCOUNT = "kipi-test-run"
+SEAT_SKIP_SECONDS = 1800  # One failed call per seat per 30 minutes (ASK-3829).
 
 CODE_EXT = re.compile(r"\.(py|sh|bash|js|mjs|ts|tsx|go|rb)$")
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test[_-][^/]*$|_test\.py$")
@@ -95,6 +101,81 @@ def _in_a_test_run() -> bool:
     # failure does not cost a real build its account.
     _say("cannot tell whether a test runs above; no real AWS account is handed out")
     return True
+
+
+def seat_outcome(rc: int, why: str) -> str:
+    """"down" for an outage of the seat, "up" when it answered, "" when this call cannot tell.
+
+    Only an outage closes a seat: Kimi refusing its own build, or a prompt too long for one
+    model, says nothing about the next review (ASK-3829)."""
+    if rc == 0:
+        return "up"
+    if rc not in (2, 75, 76, 77, 124, 137, 143) and re.match(r"^([0-9TZ:.-]+ )?ERROR\b", why, re.I):
+        return "up" if re.search(r"context window|too long|too large|flagged|invalid_prompt", why, re.I) else "down"
+    if rc == 75:
+        if "cut short after" in why:
+            return "up"
+        if "did not answer a probe" in why:
+            return "down"
+        if ("did not answer: converse exited" in why and "ValidationException" not in why
+                and "request is not valid" not in why):
+            return "down"
+    return ""
+
+
+def seat_memory(verb: str, link: str, model: str = "", rc: int = 0, why: str = "") -> str:
+    """The reason to skip `link`, or "". The one writer of seats-down.json (ASK-3829).
+
+    From 12-19 to 12-27 dead seats were called again 1,908 times, once a round. Now the first
+    failure writes the reason, everyone skips for 30 minutes, and then one `ask` probes. `look`
+    is for a caller that never reports a result, so it may not take the probe. A test that names
+    no state folder touches nothing: a stub's failure would close the real seat."""
+    if os.environ.get("KIPI_SEAT_MEMORY") == "0" or (not os.environ.get("KIPI_STATE_DIR") and _in_a_test_run()):
+        return ""
+    folder = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".config/kipi")
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "seats-down.json"
+    with (folder / "seats-down.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            rows = json.loads(path.read_text())
+            if not isinstance(rows, dict):
+                rows = {}
+        except (OSError, ValueError):
+            rows = {}
+        old = rows.get(link)
+        if not isinstance(old, dict):
+            old = {}
+        now = time.time()
+        if verb in ("ask", "look"):
+            if not old or (old.get("model") and old["model"] != model):
+                return ""
+            last = max(old.get("at") or 0, old.get("probe_at") or 0)
+            if 0 <= now - last < SEAT_SKIP_SECONDS:
+                since = time.strftime("%H:%M", time.localtime(old.get("since") or now))
+                return f"down since {since}: {old.get('reason', '')}"
+            if verb == "ask":
+                old["probe_at"] = now  # The lock lets one stale caller probe (ASK-3829).
+            else:
+                return ""
+        else:
+            outcome = seat_outcome(rc, why)
+            if outcome == "up":
+                if link in rows and not (old.get("model") and old["model"] != model):
+                    rows.pop(link)
+                else:
+                    return ""
+            elif outcome == "down":
+                # A model name this login does not serve says nothing about its other models.
+                named = link.startswith("codex:") and re.search(r"model is not supported|model_not_found|model.{0,60}does not exist", why, re.I)
+                rows[link] = {"reason": why[:240], "since": old.get("since") or now, "at": now,
+                              "probe_at": None, "model": model if named else ""}
+            else:
+                return ""
+        with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as tmp:
+            json.dump(rows, tmp)
+        os.replace(tmp.name, path)
+    return ""
 
 
 def dor_files(description: str) -> list:
@@ -468,11 +549,26 @@ def main(argv=None) -> int:
     f.add_argument("--job", required=True)
     h = sub.add_parser("codex-home")
     h.add_argument("name", choices=["primary", "secondary"])
+    s = sub.add_parser("seat")
+    s.add_argument("action", choices=["ask", "look", "result"])
+    s.add_argument("--link", required=True)
+    s.add_argument("--model", default="")
+    s.add_argument("--rc", type=int, default=0)
+    s.add_argument("--why", default="")
     c = sub.add_parser("classify")
     c.add_argument("--files", nargs="*", default=[])
     c.add_argument("--repo", default="")
     c.add_argument("--text", default="")
     a = ap.parse_args(argv)
+    if a.verb == "seat":
+        try:
+            reason = seat_memory(a.action, a.link, a.model, a.rc, a.why)
+            if reason:
+                print(reason)
+            return 77 if reason and a.action != "result" else 0
+        except Exception as exc:  # Memory must never stop a seat call (ASK-3829).
+            _say(f"seat memory failed ({type(exc).__name__}: {exc}); calling the seat")
+            return 0
     if a.verb == "classify":
         print(classify(a.repo, a.files, a.text))
         return 0

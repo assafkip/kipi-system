@@ -27,6 +27,7 @@
 #       loud hold is visible where a quiet Opus build is not (plan, Patterns).
 #   76  the Codex login is not provisioned on this machine (no auth.json in its
 #       home). The review chain skips to the next link; it is not an outage.
+#   77  seat memory skipped a recently dead seat, with its reason on stderr (ASK-3829).
 #   other  the model's own failure, passed through.
 #
 # Test seams: KIPI_OPENCODE_BIN, KIPI_CODEX_BIN, KIPI_BEDROCK_PROBE (a command that
@@ -49,6 +50,13 @@ unreachable() {  # unreachable <reason>
   mkdir -p "$(dirname "$log")" 2>/dev/null && printf '%s %s\n' "$(date -u +%FT%TZ)" "$1" >> "$log" 2>/dev/null
   echo "bedrock is unreachable"
   exit 75
+}
+
+seat_down() {  # seat_down <ask|look> <link> [codex-model] -> 0 and its skip reason (ASK-3829)
+  local why rc
+  why="$(python3 "$HERE/model_route.py" seat "$1" --link "$2" ${3:+--model "$3"})"; rc=$?
+  [ "$rc" = 77 ] || return 1
+  printf '%s\n' "$why"
 }
 
 fall_log() {  # fall_log <line>: one line per fall down the build chain (ASK-7844)
@@ -511,11 +519,18 @@ case "$verb:$MODEL" in
     for link in $links; do
       link_started=$SECONDS
       lid="${link#bedrock:}"
+      if down="$(seat_down ask "$link")"; then
+        why="${why:+$why; }$lid skipped, $down"
+        fall_log "$why; next link"
+        continue
+      fi
       if ! probe "$lid"; then
+        python3 "$HERE/model_route.py" seat result --link "$link" --rc 75 --why "$lid did not answer a probe on profile $AWS_PROFILE/$AWS_REGION" >/dev/null 2>&1
         why="${why:+$why; }$lid did not answer a probe on profile $AWS_PROFILE/$AWS_REGION"
         fall_log "$why; next link"
         continue
       fi
+      python3 "$HERE/model_route.py" seat result --link "$link" --rc 0 >/dev/null 2>&1
       OPENCODE_CONFIG_CONTENT="$base_config"
       OPENCODE_CONFIG_CONTENT="$(timeout_config "$timeout_shell" "$link")" || die "could not configure the shell timeout"
       export OPENCODE_CONFIG_CONTENT
@@ -589,6 +604,7 @@ case "$verb:$MODEL" in
     id="${MODEL#bedrock:}"
     [ -n "$PROMPT_FILE" ] && [ -f "$PROMPT_FILE" ] || die "review needs --prompt-file <file>"
     review_door
+    why="$(seat_down ask "$MODEL")" && { echo "fleet-run: $MODEL skipped, $why" >&2; exit 77; }
     bedrock_env
     _log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"; mkdir -p "$(dirname "$_log")" 2>/dev/null || _log=/dev/null
     # The review goes to stdout, the seat's own words to the log. When it gave no review they go
@@ -617,12 +633,14 @@ case "$verb:$MODEL" in
              -c 'permissions.review.network={enabled=false}') ;;
       *) die "--sandbox must be 'scratch', '-s read-only' or '-s workspace-write', got '$SANDBOX'" ;;
     esac
+    why="$(seat_down ask "$MODEL" "$CODEX_MODEL")" && { echo "fleet-run: $MODEL skipped, $why" >&2; exit 77; }
     CODEX_HOME="$home" exec "$CODEX" exec --ignore-user-config --skip-git-repo-check "${box[@]}" --model "$CODEX_MODEL" -C "$ROOT" "$1"
     ;;
   # The worker's link names its login (ASK-3817). The bare form used whatever ~/.codex held,
   # so a first login with no credits read as "Codex is down" while the second one answered.
   codex-exec:codex:primary|codex-exec:codex:secondary)
     home="$(codex_login_home "${MODEL#codex:}")" || exit $?
+    why="$(seat_down look "$MODEL")" && { echo "fleet-run: $MODEL skipped, $why" >&2; exit 77; }
     CODEX_HOME="$home" exec "$CODEX" exec "$@"
     ;;
   codex-exec:)
