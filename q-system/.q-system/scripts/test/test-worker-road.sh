@@ -48,10 +48,25 @@ printf '#!/usr/bin/env bash\nexit 0\n' | tee "$STUB/claude" > "$WORK/true.sh"
 cat > "$STUB/gh" <<SH
 #!/usr/bin/env bash
 echo "\$*" >> "$WORK/gh.calls"
-[ -f "$WORK/closed" ] || exit 0
+if [ -f "$WORK/closed" ]; then
+  case "\$*" in
+    *"/commits/"*) cat "$WORK/closed" ;;
+    *"--state closed"*) printf '[{"number": 55, "state": "CLOSED", "headRefName": "sana/ask-811", "headRefOid": "%s"}]' "\$(cat "$WORK/closed")" ;;
+  esac; exit 0
+fi
+head() { git --git-dir="\$(cat "$WORK/origin")" rev-parse refs/heads/sana/ask-811 2>/dev/null; }
 case "\$*" in
-  *"/commits/"*) cat "$WORK/closed" ;;
-  *"--state closed"*) printf '[{"number": 55, "state": "CLOSED", "headRefName": "sana/ask-811", "headRefOid": "%s"}]' "\$(cat "$WORK/closed")" ;;
+  "pr create"*) touch "$WORK/pr.open" ;;
+  "pr list"*"--head"*) [ ! -f "$WORK/pr.open" ] || echo 55 ;;
+  "pr merge --auto"*) touch "$WORK/armed"; echo merge >> "$WORK/events" ;;
+  "pr view"*"number,headRefOid"*) printf '{"number":55,"headRefOid":"%s","headRefName":"sana/ask-811","title":"built","body":"","baseRefName":"main"}' "\$(head)" ;;
+  "pr view"*"headRefOid"*) head ;;
+  "pr view"*"mergeStateStatus"*) echo CLEAN ;;
+  "pr view"*"autoMergeRequest"*) [ -f "$WORK/armed" ] && echo true || echo false ;;
+  "pr view"*"baseRefName"*) echo main ;;
+  "pr view"*"isDraft"*) echo false ;;
+  "api repos/"*"/commits/"*"/statuses") sha="\${2%/statuses}"; sha="\${sha##*/}"
+    if [ -f "$WORK/green.\$sha" ]; then printf '[{"context":"kipi/reviewer-approved","state":"success","description":"reviewed"}]'; else printf '[{"context":"kipi/reviewer-approved","state":"failure","description":"reviewer floor"}]'; fi ;;
 esac
 SH
 printf '#!/usr/bin/env bash\necho "$*" >> "%s/drafter.calls"\n' "$WORK" > "$STUB/drafter"
@@ -65,13 +80,41 @@ cat > "$WORK/road.py" <<PY
 import json, os, sys
 from pathlib import Path
 verb, code = sys.argv[1], int(os.environ.get("STUB_" + sys.argv[1].upper(), "0"))
-open("$WORK/road.calls", "a").write(verb + "\n")
-spec = Path(sys.argv[sys.argv.index("--repo-root") + 1], ".prd-os/issues/ASK-811.md")
+tree = Path(sys.argv[sys.argv.index("--repo-root") + 1]); order = sys.argv[sys.argv.index("--order") + 1]
+state = Path(sys.argv[sys.argv.index("--state-dir") + 1]); spec = tree / ".prd-os/issues" / (order + ".md")
+before = Path("$WORK/road.calls").read_text().count("seal ") if Path("$WORK/road.calls").exists() else 0
+open("$WORK/road.calls", "a").write(verb + " " + order + "\n"); open("$WORK/events", "a").write("road:" + verb + "\n")
+why = os.environ.get("STUB_" + verb.upper() + "_WHY", "stub")
 if verb == "open":   # on every code: the real one can die after the split
     spec.parent.mkdir(exist_ok=True); spec.write_text("status: in-progress\n")
-print(json.dumps({"result": {0: "passed", 3: "refused", 75: "machine", 2: "usage"}[code], "why": "stub"}))
-sys.exit(code)
+    if order != "ASK-811" and code == 2: code = 0
+if verb == "seal" and code == 2 and ((os.environ.get("STUB_SEAL_NEXT") and before) or ("verify" in why and before)):
+    code = 0
+if verb == "seal" and code == 0:
+    if not spec.exists(): spec.parent.mkdir(exist_ok=True); spec.write_bytes((state / "order.md").read_bytes())
+    spec.write_text("status: closed\n")
+    import subprocess
+    subprocess.run(["git", "-C", str(tree), "add", "--", str(spec)], check=True)
+    subprocess.run(["git", "-C", str(tree), "commit", "-qm", "seal", "--", str(spec)], check=True)
+answer = {"result": {0: "passed", 3: "refused", 75: "machine", 2: "usage"}[code], "why": why}
+if code == 2 and os.environ.get("STUB_SEAL_NEXT") and verb == "seal": answer["next"] = os.environ["STUB_SEAL_NEXT"]
+if code == 2 and os.environ.get("STUB_OPEN_NEXT_ORDER") and verb == "open": answer["next_order"] = os.environ["STUB_OPEN_NEXT_ORDER"]
+print(json.dumps(answer)); sys.exit(code)
 PY
+cat > "$WORK/reviewer.sh" <<SH
+#!/usr/bin/env bash
+pr="\$1"; while [ \$# -gt 1 ]; do [ "\$1" = --repo ] && repo="\$2"; shift; done
+head="\$(git -C "\$repo" rev-parse HEAD)"; echo review >> "$WORK/events"; touch "$WORK/green.\$head"
+mkdir -p "\$KIPI_STATE_DIR/pr-reviews"
+printf '{"verdict":"APPROVE","head_sha":"%s"}' "\$head" > "\$(cd "$SCRIPTS" && . ./repo-slug-lib.sh && verdict_record_path "\$KIPI_STATE_DIR/pr-reviews" o/kipi-system "\$pr")"
+SH
+REAL_GIT="$(command -v git)"
+cat > "$STUB/git" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do [ "\$a" != push ] || echo push >> "$WORK/events"; done
+exec "$REAL_GIT" "\$@"
+SH
+
 chmod +x "$STUB"/* "$WORK"/*.sh
 GOOD='## Definition of Ready
 - **Files:** `tool.txt`, `check.sh`
@@ -82,13 +125,13 @@ BAD="${GOOD%%- *}Outcome: x"
 run() {  # run <name> <slug> <ticket text> [VAR=value ...] ; sets S (state) and R (repository)
   local name="$1" slug="$2"; printf '%s' "$3" > "$WORK/ticket"; basename "$slug" | tr -d '\n' > "$WORK/project"; shift 3
   R="$WORK/$name/$(basename "$slug")"; S="$WORK/$name/state"; mkdir -p "$R/.prd-os" "$S"
-  rm -f "$WORK/prompt" "$WORK/gh.calls" "$WORK/drafter.calls" "$WORK/road.calls"
+  rm -f "$WORK/prompt" "$WORK/gh.calls" "$WORK/drafter.calls" "$WORK/road.calls" "$WORK/events" "$WORK/pr.open" "$WORK/armed" "$WORK/green."*
   O="$WORK/$name/$slug.git"; git init -q --bare -b main "$O"; git init -q -b main "$R"
   git -C "$R" config user.email t@t; git -C "$R" config user.name t; echo '{"config_schema_version": 1}' > "$R/.prd-os/config.json"
   printf '.linear-claims.json\n' > "$R/.gitignore"; echo old > "$R/tool.txt"; echo 'grep -q built tool.txt' > "$R/check.sh"
   git -C "$R" add -A; git -C "$R" commit -qm seed; git -C "$R" remote add origin "$O"; git -C "$R" push -q -u origin main 2>/dev/null
   printf '{"instances": [{"path": "%s", "dispatch": {"expected_remote": "https://github.com/%s.git"}}]}' "$R" "$slug" > "$WORK/registry.json"
-  work "$@"
+  printf '%s' "$O" > "$WORK/origin"; touch "$WORK/approved"; work "$@"
 }
 work() {  # one worker run on the repository and state that `run` made
   env PATH="$STUB:$PATH" HOME="$S/home" KIPI_SKEL="$R" KIPI_SLUG_REGISTRY="$WORK/registry.json" KIPI_STATE_DIR="$S" KIPI_PRD_ROAD="$REAL_ROAD" \
@@ -100,8 +143,8 @@ B=refs/heads/sana/ask-811
 log() { grep -aq -- "$1" "$S/linear-worker.log"; }
 attempts() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("ASK-811",{}).get("count",0))' "$S/linear-worker-attempts.json" 2>/dev/null || echo 0; }
 pr_asked() { grep -q '^pr create' "$WORK/gh.calls"; }
+merge_asked() { grep -q '^pr merge --auto --squash 55' "$WORK/gh.calls"; }
 STUBBED="KIPI_PRD_ROAD=$WORK/road.py"
-
 run report o/kipi-system "$GOOD"
 check "report: the order is kept for the seal, not in the branch, where the merge gate would hold the PR" \
   'grep -q "^status: in-progress" "$S/road/o-kipi-system/ASK-811/order.md" && ! git -C "$O" cat-file -e "$B:.prd-os/issues/ASK-811.md" 2>/dev/null && [ -z "$(git -C "$S/worktrees/ask-811" status --porcelain)" ]'
@@ -141,4 +184,24 @@ for case in "o/chief on" "o/other on" "o/kipi-system off"; do
   run "off-${case// /-}" "${case% *}" "$GOOD" KIPI_ROAD="${case#* }" "$STUBBED"
   check "KIPI_ROAD=${case#* } on ${case% *}: built, no road call, the old prompt" '[ ! -f "$WORK/road.calls" ] && pr_asked && grep -q "Open a PR\." "$WORK/prompt"'
 done
+run seal-ok o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+check "approved: seal, push, carry, then arm" '[ "$(uniq "$WORK/events" | tail -4 | tr "\n" " ")" = "road:seal push review merge " ] && merge_asked && git -C "$O" show "$B:.prd-os/issues/ASK-811.md" | grep -q "^status: closed"'
+for code in 3 75 2; do
+  run "seal-$code" o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_SEAL=$code KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+  want=0; [ "$code" != 3 ] || want=1
+  check "seal $code: not armed, refusal accounting" '! merge_asked && [ "$(attempts)" = "$want" ] && log "not sealed ("'
+done
+run seal-refused o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_SEAL=3 STUB_SEAL_WHY="no answer to finding-7" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+rm "$WORK/prompt"; work KIPI_ROAD=on "$STUBBED" STUB_SEAL=3 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+check "a refused seal goes back to the builder with the reason, charged once per head" 'grep -q "refused to close its order: no answer to finding-7" "$WORK/prompt" && ! merge_asked'
+run seal-next o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_SEAL=2 STUB_SEAL_NEXT="KIPI_REVIEW_LIGHT=0 bash pr-review-agent.sh 55" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+check "seal asks for a full read: one review, seal again, then arm" '[ "$(uniq "$WORK/events" | tail -6 | tr "\n" " ")" = "road:seal review road:seal push review merge " ] && merge_asked'
+run seal-order o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_OPEN=2 STUB_OPEN_NEXT_ORDER=ASK-811-r2 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+check "a closed order gives way to the next one, and that one is sealed" 'grep -q "^seal ASK-811-r2" "$WORK/road.calls" && merge_asked'
+run seal-verify o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_SEAL=2 STUB_SEAL_WHY="run verify first" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+check "seal usage asking for verify: verify, seal again, then arm" '[ "$(grep -E "^(seal|verify)" "$WORK/road.calls" | tail -3 | cut -d" " -f1 | tr "\n" " ")" = "seal verify seal " ] && merge_asked'
+run seal-report o/kipi-system "$GOOD" KIPI_ROAD=report "$STUBBED" STUB_SEAL=3 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+check "report: a refused seal still arms and costs no attempt" 'merge_asked && [ "$(attempts)" = 0 ]'
+run seal-off o/kipi-system "$GOOD" KIPI_ROAD=off "$STUBBED" STUB_SEAL=0 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+check "off: the old arm runs without a seal" 'merge_asked && ! grep -q "^seal" "$WORK/road.calls" 2>/dev/null'
 exit $FAIL
