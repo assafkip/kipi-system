@@ -394,6 +394,168 @@ check("... never tells anyone to run the merge the gate refused", "gh pr merge -
 check("... never says it sits forever", "forever" in log + paged, False)
 check("... and pages nobody: closeout is the expected next step", paged, "")
 
+print("-- the road judge (ASK-3829): GREEN, or WAITING with a reason, on a real small repository")
+hub = tmp / "hub"
+MANIFEST, OWN = "plugins/p/.claude-plugin/plugin.json", ".prd-os/issues/ASK-1-x.md"
+A = "".join(f"{n}\n" for n in range(1, 40))
+TIMES = {k: "2026-12-28T01:00:00Z" for k in ("verified_at", "reviewed_at", "findings_triaged_at")}
+posted: list = []
+
+
+def git(*args):
+    p = subprocess.run(["git", "-C", str(hub), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return p.stdout.strip()
+
+
+def commit(files, *flags):
+    for path, text in files.items():
+        (hub / path).parent.mkdir(parents=True, exist_ok=True)
+        (hub / path).write_text(text)
+    git("add", "-A")
+    git("commit", "-qm", "c", "--allow-empty", *flags)
+    return git("rev-parse", "HEAD")
+
+
+def order(status="closed", files=("a.py", "plugins/p/x.py")):
+    return f"---\nid: ASK-1-x\nstatus: {status}\nallowed_files:\n" + "".join(f"  - {f}\n" for f in files) + "---\n"
+
+
+def closing(sha, **over):
+    row = {"issue_id": "ASK-1-x", "commit_sha": sha, "closed_at": "2026-12-28T04:00:00Z", **TIMES, **over}
+    return {OWN: order(), ".prd-os/receipts.d/1-receipt-1.jsonl": json.dumps(row) + "\n"}
+
+
+def start(code=None):
+    """A branch from main with an open order and its code. Returns the commit that a review reads."""
+    git("checkout", "-qfB", "pr", "main")
+    return commit({OWN: order("in-progress"), **(code or {"a.py": A.replace("\n2\n", "\ntwo\n")})})
+
+
+def plugin(version, hook="h"):
+    return {MANIFEST: f'{{\n  "version": "{version}",\n  "hook": "{hook}"\n}}\n'}
+
+
+def hub_gh(args, cwd, until=None):
+    """The calls the judge may make, answered from `hub` in GitHub's own shapes. Any other one fails."""
+    if args[:2] == ["pr", "view"]:
+        return json.dumps({"headRefOid": git("rev-parse", "pr")})
+    if "repos/{owner}/{repo}/check-runs" in args:
+        posted.append(" ".join(args))
+        return "{}"
+    path = args[-1].removeprefix("repos/{owner}/{repo}/")
+    if path.startswith("compare/"):
+        one, two = (git("rev-parse", "main" if x == "HEAD" else x) for x in path[8:].split("..."))
+        fork = git("merge-base", one, two)
+        if not fork:
+            raise FileNotFoundError("HTTP 404")
+        files = [{"filename": f, "patch": "@@" + git("diff", "--no-renames", fork, two, "--", f).partition("\n@@")[2]}
+                 for f in git("diff", "--no-renames", "--name-only", fork, two).splitlines()]
+        ahead, behind = (int(git("rev-list", "--count", r)) for r in (f"{one}..{two}", f"{two}..{one}"))
+        said = "diverged" if ahead and behind else "ahead" if ahead else "behind" if behind else "identical"
+        return json.dumps({"status": said, "ahead_by": ahead, "merge_base_commit": {"sha": fork}, "files": files})
+    if path.startswith("git/trees/"):
+        rows = [line.split(None, 3) for line in git("ls-tree", "-r", path[10:].split("?")[0]).splitlines()]
+        return json.dumps({"truncated": False, "tree": [dict(zip(("mode", "type", "sha", "path"), r)) for r in rows]})
+    if path.startswith("git/blobs/"):
+        return git("cat-file", "blob", path[10:]) + "\n"
+    raise g.CannotTell(f"no such call: {args}")
+
+
+def road(name, word, *reasons):
+    """`word` and every reason have to be in the judge's line, and its exit code has to agree."""
+    rc, line = g.road("7", str(tmp))
+    says = "GREEN" if word == "GREEN" else "WAITING"
+    fits = {"GREEN": 0, "WAITING": 2, "UNREADABLE": 3}[word] == rc and all(w in line for w in (says, *reasons))
+    check(name, fits or (rc, line), True)
+
+
+hub.mkdir()
+git("init", "-qb", "main")
+commit({"a.py": A, "b.py": "b\n", "plugins/p/x.py": "x\n", **plugin(1), ".prd-os/issues/ASK-0.md": order()})
+g.gh = hub_gh
+try:
+    git("checkout", "-qB", "pr", "main")
+    commit({"a.py": "new\n"})
+    road("a code change with no order waits", "WAITING", "no order")
+    commit({".prd-os/issues/ASK-0.md": order() + "note\n"})
+    road("... and an order that another PR closed is not its own", "WAITING", "ASK-0")
+    c = start()
+    road("an open order waits", "WAITING", "ASK-1-x", "in-progress")
+    commit({OWN: order()})
+    road("`closed` typed by hand, with no receipt, waits", "WAITING", "receipt")
+    commit(closing(c))
+    road("its own order, closed with its receipt, is GREEN", "GREEN")
+    commit({".prd-os/receipts.d/2-receipt-2.jsonl": json.dumps(
+        {"issue_id": "ASK-1-x", "reopened_at": "2026-12-28T05:00:00Z", "commit_sha": c}) + "\n"})
+    road("... and a reopen after that close takes it back", "WAITING", "receipt")
+    for field in TIMES:
+        commit(closing(start(), **{field: None}))
+        road(f"a receipt without {field} waits", "WAITING", field)
+    for label, sha in (("main's own commit", git("rev-parse", "main")), ("an unknown commit", "e" * 40), ("none", "")):
+        start()
+        commit(closing(sha))
+        check(f"a receipt that names {label} is never GREEN", g.road("7", str(tmp))[0] in (2, 3), True)
+    commit(closing(start({"a.py": "new\n", "b.py": "new\n"})))
+    road("a file outside the order waits", "WAITING", "b.py", "outside")
+    commit({**closing(start()), OWN: order(files=("a.py", "b.py"))})
+    road("an order whose allowed files changed after the review waits", "WAITING", "allowed")
+    commit({**closing(start()), ".prd-os/config.json": "{}\n"})
+    road("the settings of PRD OS are not a record", "WAITING", "config.json")
+
+    commit(closing(start()))
+    commit({"a.py": "later\n"})
+    road("a code commit after the review waits", "WAITING", "a.py", "after")
+    commit({"a.py": A})
+    road("... also when it takes the reviewed change back out", "WAITING", "a.py", "after")
+    commit(closing(start()))
+    (hub / "a.py").chmod(0o755)
+    commit({})
+    road("... and when it only makes the file executable", "WAITING", "a.py", "after")
+
+    commit(closing(start()))
+    git("checkout", "-q", "main")
+    commit({"a.py": A.replace("30\n", "thirty\n"), "b.py": "main\n"})
+    git("checkout", "-q", "pr")
+    git("merge", "-q", "--no-edit", "main")
+    road("a merge of main into the same file keeps GREEN: the PR's own patch is the same", "GREEN")
+    commit({"b.py": "slipped in\n"}, "--amend")
+    road("... and a line slipped into that merge waits", "WAITING", "b.py")
+
+    commit(closing(start({"plugins/p/x.py": "new\n", **plugin(2)})))
+    road("a version number rides along with its plugin", "GREEN")
+    commit(plugin(3))
+    road("... also when it moves after the review", "GREEN")
+    commit(plugin(3, "other"))
+    road("... and nothing else in that file does", "WAITING", MANIFEST)
+
+    git("checkout", "-qfB", "pr", "main")
+    commit({".prd-os/issues/ASK-9.md": order("open"), ".prd-os/prds/p.md": "p\n"})
+    road("records only is GREEN: a split brings open orders and no code", "GREEN", "records only")
+
+    c = start()
+    check("the report of a waiting PR is neutral, which no script of ours reads as running or red",
+          (g.main(["7", "--road", "--post", "kipi/road-report"]),
+           [w in posted[-1] for w in ("conclusion=neutral", "name=kipi/road-report", c)]), (0, [True] * 3))
+    commit(closing(c))
+    g.main(["7", "--road", "--post", "kipi/road-report"])
+    check("... and of a GREEN one is success", "conclusion=success" in posted[-1], True)
+    g.gh = lambda args, cwd, until=None: hub_gh(args, cwd).replace('"truncated": false', '"truncated": true')
+    road("a list of files that GitHub cut short is WAITING", "UNREADABLE")
+
+    def down(args, cwd, until=None):
+        raise g.CannotTell("down")
+    g.gh = down
+    road("... and so is a GitHub that cannot be read", "UNREADABLE", "down")
+finally:
+    g.gh = real_gh
+
+flow = SCRIPTS.parents[2] / ".github/workflows/road.yml"
+said = flow.read_text() if flow.is_file() else ""
+check("road.yml runs main's judge and never fetches the PR's code",
+      ([w in said for w in ("pull_request_target:", "--road", "contents: read")],
+       [w for w in ("head.sha", "head.ref", "head_ref", "refs/pull", "statuses: write") if w in said]), ([True] * 3, []))
+
 print()
 if FAILS:
     print(f"FAIL: {len(FAILS)} check(s): " + "; ".join(FAILS))
