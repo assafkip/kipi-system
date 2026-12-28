@@ -72,7 +72,7 @@ class Stop(Exception):
     """The ticket or its change is at fault. The two below are not the ticket's."""
     code, result = 3, "refused"
 
-    def __init__(self, why, **more):   # `more` goes into the answer, for a caller that is a script
+    def __init__(self, why="", **more):   # `more` goes into the answer, for a caller that is a script
         super().__init__(why)
         self.more = more
 
@@ -403,11 +403,13 @@ def tiny_order(tree, ticket, *, pr, repo, order=None, linear_json=None) -> dict:
     if _closed(tree, order or ticket):   # the last run closed it and its commit failed
         return seal_order(tree, ticket, pr=pr, repo=repo, order=order)
     _clean_code(tree)
+    base = _git(tree, "merge-base", "HEAD", "origin/main")
+    if not _git(tree, "diff", "--name-only", base, "HEAD"):
+        raise Stop("the branch holds no change")
     if reason := check_budget.tiny_problem(tree):
         # No answer about the size or the risk is not the ticket's fault.
         unknown = re.search(r"could not c(heck|lassify)|strict numbers apply", reason)
         raise (Machine if unknown else Stop)(f"not a tiny change: {reason}; use open, verify and seal")
-    base = _git(tree, "merge-base", "HEAD", "origin/main")
     opened = open_order(tree, ticket, order=order, from_diff=base, linear_json=linear_json)
     return {**opened, **verify_order(tree, ticket, order=order),
             **seal_order(tree, ticket, pr=pr, repo=repo, order=order)}
