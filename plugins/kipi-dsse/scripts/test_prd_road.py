@@ -1,5 +1,6 @@
 """ASK-3829: the road classifies ticket, machine and usage failures in real scratch repos."""
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import pytest
 DSSE = Path(__file__).resolve().parent
 sys.path.insert(0, str(DSSE))
 import prd_road
+from test_import_review import APPROVE_BODY, CHANGES_BODY, PR, REPO, _env, _verdict
 from test_worker_ticket_road import CHANGE, _commit, _git, _run, _ticket_repo
 ROAD = DSSE / "prd_road.py"
 GOOD = ("## Definition of Ready\n- **Files:** `scripts/tool.py`, `tests/test_tool.py`\n"
@@ -22,10 +24,11 @@ def _setup(tmp_path, change, description=GOOD):
     return repo, payload
 
 
-def _road(repo, verb, payload=None):
+def _road(repo, verb, payload=None, env=None):
     args = [verb, "ASK-999", "--repo-root", str(repo)]
     if payload: args += ["--linear-json", str(payload)]
-    r = _run(repo, ROAD, *args)
+    if verb == "seal": args += ["--pr", str(PR), "--repo", REPO]
+    r = _run(repo, ROAD, *args, env_extra=env)
     assert r.stdout.splitlines(), r.stderr
     return r, json.loads(r.stdout.splitlines()[-1])
 
@@ -184,3 +187,116 @@ def test_road_walk_holds_no_second_copy():
     assert road_walk._step is prd_road._step
     text = (DSSE / "road_walk.py").read_text()
     assert '"split"' not in text and '"mutant"' not in text
+
+
+# --- seal ---------------------------------------------------------------------
+
+# reviewer-floor.sh posts this red on every head that nobody has read.
+FLOOR = re.search(r'^FLOOR_DESC="(.+)"', (DSSE.parents[2] / "q-system/.q-system/scripts/reviewer-floor.sh").read_text(), re.M)[1]
+CLEAN = "## Verdict: APPROVE\n\nFindings: 0 (blocker 0, major 0, minor 0, nit 0).\n"
+
+
+def _said(repo, tmp_path, state="success", body=CLEAN, **kw):
+    """The environment in which GitHub holds this review of the commit the tree is at."""
+    sha = _git(repo, "rev-parse", "HEAD")
+    fixture = {"head": sha, **_verdict(sha, state, body, **{"desc": "APPROVE", **kw})}
+    if kw.get("desc") == FLOOR:
+        del fixture["statuses"][sha][0]["target_url"]   # the floor links no comment
+    return _env(tmp_path, fixture)
+
+
+def _verified(tmp_path):
+    repo, payload = _setup(tmp_path, CHANGE)
+    assert _road(repo, "open", payload)[0].returncode == 0
+    r, _ = _road(repo, "verify")
+    assert r.returncode == 0, r.stdout + r.stderr
+    spec = repo / ".prd-os/issues/ASK-999.md"   # a later part's box is not this order's to tick
+    spec.write_text(spec.read_text().replace("## Deliverables", "- [ ] Part 2\n\n## Deliverables"))
+    return repo
+
+
+def _is_sealed(repo, read):
+    names = _git(repo, "show", "--name-only", "--format=", "HEAD").splitlines()
+    spec = (repo / ".prd-os/issues/ASK-999.md").read_text()
+    assert _git(repo, "rev-parse", "HEAD~1") == read, "more than one commit"
+    assert names and all(n.startswith(".prd-os/") for n in names), names
+    assert [n for n in names if "receipts" in n] and ".prd-os/reviews/ASK-999-standard-r1.md" in names, names
+    assert "status: closed" in spec and "- [ ]" not in spec.split("## Deliverables")[1]
+    return names
+
+
+def test_seal_closes_an_approved_change_in_one_commit_of_its_own_records(tmp_path):
+    repo = _verified(tmp_path)
+    env, read = _said(repo, tmp_path), _git(repo, "rev-parse", "HEAD")
+    gates = repo / ".prd-os/gates.d"   # close writes one for an order with a bypass_check
+    gates.mkdir()
+    for name, owner in (("mine", "ASK-999"), ("other", "ASK-999-part-2")):
+        (gates / f"{name}.jsonl").write_text(json.dumps({"issue_id": owner}) + "\n")
+    r, out = _road(repo, "seal", env=env)
+    assert r.returncode == 0 and out["commit"] == _git(repo, "rev-parse", "HEAD"), r.stdout + r.stderr
+    assert ".prd-os/gates.d/mine.jsonl" in _is_sealed(repo, read)
+    assert "- [ ] Part 2" in (repo / ".prd-os/issues/ASK-999.md").read_text()
+    assert _git(repo, "status", "--porcelain") == "?? .prd-os/gates.d/other.jsonl"
+    r, out = _road(repo, "seal", env=env)
+    assert r.returncode == 2 and "closed" in out["why"], r.stdout + r.stderr
+
+
+def test_a_review_of_an_older_commit_does_not_seal(tmp_path):
+    repo = _verified(tmp_path)
+    old = _git(repo, "rev-parse", "HEAD")
+    _commit(repo, {"README.md": "newer\n"})
+    head = _git(repo, "rev-parse", "HEAD")
+    r, out = _road(repo, "seal", env=_env(tmp_path, {"head": head, **_verdict(old, "success", CLEAN)}))
+    assert r.returncode == 2 and "no kipi/reviewer-approved verdict" in out["why"], r.stdout + r.stderr
+    assert _git(repo, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize("said, code, why", [
+    ({"state": "failure", "body": CHANGES_BODY}, 3, "was refused at"),
+    ({"state": "pending", "body": CLEAN}, 2, "is pending"),
+    ({"desc": "light lane, size S, no model review: APPROVE"}, 2, "no model review ran"),
+    ({"state": "failure", "desc": FLOOR}, 2, "no reviewer verdict at this head"),
+    (None, 75, "gh pr view")])
+def test_what_the_review_says_decides_who_is_at_fault(tmp_path, said, code, why):
+    repo = _verified(tmp_path)
+    env, read = _said(repo, tmp_path, **(said or {})), _git(repo, "rev-parse", "HEAD")
+    if said is None: (tmp_path / "bin/gh").write_text("#!/bin/sh\necho offline >&2\nexit 1\n")
+    r, out = _road(repo, "seal", env=env)
+    assert r.returncode == code and why in out["why"], r.stdout + r.stderr
+    assert _git(repo, "rev-parse", "HEAD") == read
+
+
+def test_a_finding_without_a_decision_refuses_the_seal_until_it_has_one(tmp_path):
+    repo = _verified(tmp_path)
+    env, read = _said(repo, tmp_path, body=APPROVE_BODY), _git(repo, "rev-parse", "HEAD")
+    for _ in range(2):
+        r, out = _road(repo, "seal", env=env)
+        assert r.returncode == 3 and "pending" in out["why"], r.stdout + r.stderr
+        assert _git(repo, "rev-parse", "HEAD") == read
+    r = _run(repo, DSSE / "issue_findings.py", "set-disposition", "ASK-999", "finding-1", "rejected",
+             "--rationale", "the name is clear", env_extra={"CLAUDE_PROJECT_DIR": str(repo)})
+    assert r.returncode == 0, r.stderr
+    r, _ = _road(repo, "seal", env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    _is_sealed(repo, read)
+
+
+def test_a_close_whose_commit_failed_is_finished_by_the_same_command(tmp_path):
+    repo = _verified(tmp_path)
+    env, read = _said(repo, tmp_path), _git(repo, "rev-parse", "HEAD")
+    hook = repo / ".git/hooks/pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    assert _road(repo, "seal", env=env)[0].returncode == 75
+    hook.unlink()
+    r, _ = _road(repo, "seal", env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    _is_sealed(repo, read)
+
+
+def test_an_order_that_was_not_verified_is_usage(tmp_path):
+    repo, payload = _setup(tmp_path, CHANGE)
+    assert _road(repo, "open", payload)[0].returncode == 0
+    r, out = _road(repo, "seal", env=_said(repo, tmp_path))
+    assert r.returncode == 2 and "run verify first" in out["why"], r.stdout + r.stderr

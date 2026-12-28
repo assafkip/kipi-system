@@ -94,12 +94,8 @@ def walk(root: Path, tree: Path, box: Path, repo: str, pr: int, ticket: str) -> 
     run = [str(RUNNER), "--repo-root", str(tree), "--state-dir", str(box)]
     prd_road.open_order(tree, ticket, state_dir=box, from_diff=base)
     prd_road.verify_order(tree, ticket, state_dir=box)
-    _step("import-review", [*run, "import-review", "--pr", str(pr), "--repo", repo], tree)
-    _step("triage", [*run, "triage"], tree)
-    # The splitter lists what the ticket asked for; the merge is what ticks it.
+    closed = prd_road.close_order(tree, ticket, run, pr, repo)
     spec = tree / ".prd-os/issues" / f"{ticket}.md"
-    spec.write_text(spec.read_text().replace("- [ ]", "- [x]"))
-    closed = json.loads(_step("close", [*run, "close"], tree))
     shutil.copy(spec, box / spec.name)
     return closed
 
