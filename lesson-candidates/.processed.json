@@ -3688,5 +3688,124 @@
     "status": "published",
     "date": "2026-12-25",
     "lesson_id": "cleanup-gates-should-check-facts-not-lists-of-known-names"
+  },
+  "b9773c40906813e8": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "lossy-sanitizers-decide-by-context-keep-the-original-audit-e"
+  },
+  "e0278bd7ce9b209c": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "define-a-uniform-exit-contract-for-partial-input-failures"
+  },
+  "62e79d91304508d7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "scope-verification-checks-to-the-exact-claim-test-against-re"
+  },
+  "2bcea601ebb65e14": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "gates-should-fail-closed-treat-missing-or-ambiguous-answers-"
+  },
+  "45449f8e596b57d7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "ask-for-the-state-not-for-a-page-that-might-hold-it"
+  },
+  "2369a5c0a5875d4d": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "place-decisions-where-all-their-inputs-are-visible-and-write"
+  },
+  "cdccacec6b92be94": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "classify-ambiguous-replies-by-structured-fields-not-wording"
+  },
+  "30c7c0d1bae3fb26": {
+    "instance": "redacted",
+    "status": "held",
+    "date": "2026-12-26"
+  },
+  "12dac69d0cd6abdf": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "name-the-source-of-truth-for-duplicated-data-before-patching"
+  },
+  "4796238cfeb7f7ea": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "guard-by-structure-not-by-word-list-when-the-bad-set-is-open"
+  },
+  "0eeec95d2c491707": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "carry-the-approved-artifact-through-every-stage-instead-of-r"
+  },
+  "158f3ec409f796b6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "don-t-gate-natural-language-intent-with-word-patterns-let-th"
+  },
+  "77a4c028206f9a81": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "making-a-final-state-recoverable-close-old-records-name-the-"
+  },
+  "df5e978845494db6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "provenance-guarantees-break-after-generation-test-the-full-p"
+  },
+  "6b61ba02559b5a58": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "resolve-event-attribution-at-write-time-not-by-inference-at-"
+  },
+  "dd29146ca220653e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "preserve-input-provenance-instead-of-inferring-it-from-proxi"
+  },
+  "fba1446b48104f28": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "readers-must-know-every-record-shape-a-writer-emits"
+  },
+  "d71b055f14f0fb21": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "carry-identity-out-of-band-never-re-derive-it-from-text"
+  },
+  "9ab1d429d95c0d15": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "capture-the-origin-timestamp-once-and-carry-it-with-the-requ"
+  },
+  "a8050b2a7f1feae5": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-26",
+    "lesson_id": "track-delivery-per-item-not-per-send-when-one-logical-unit-s"
   }
 }
