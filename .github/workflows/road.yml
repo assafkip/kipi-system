@@ -1,0 +1,34 @@
+name: road
+
+# pull_request_target is safe here: only main's code runs, and the PR is read
+# as data through the API. No PR-controlled checkout or script is executed.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+    branches: [main]
+
+concurrency:
+  group: road-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+
+jobs:
+  road:
+    name: road report ran
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+          persist-credentials: false
+      - run: python3 q-system/.q-system/scripts/spec-merge-gate.py "$PR" --road --post kipi/road-report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
