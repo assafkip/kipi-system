@@ -872,8 +872,9 @@ second_seat_run() {
     elif [ "${link#codex:}" != "$link" ]; then
       # A dead login is remembered through the one writer, or each ticket asks it again. This run
       # uses the login's own model; its refusal says nothing about the model the reviewer names.
+      # rmcp is the Canva sign-in, on every run: it is no reason to close a login.
       python3 "$SCRIPT_DIR/model_route.py" seat result --link "$link" --model default --rc "$rc" \
-        --why "$(grep -aE '^([0-9TZ:.-]+ )?ERROR' "$RUN_OUT_FILE" 2>/dev/null | tail -1)" >/dev/null 2>&1 || true
+        --why "$(grep -aE '^([0-9TZ:.-]+ )?ERROR' "$RUN_OUT_FILE" 2>/dev/null | grep -v rmcp | tail -1)" >/dev/null 2>&1 || true
     fi
     # The runner edits, the worker commits, before anything is scored on HEAD moving.
     # Only on a tree THIS link changed: leftovers are nobody's continuation (PR #912).

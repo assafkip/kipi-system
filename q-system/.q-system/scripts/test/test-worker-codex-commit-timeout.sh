@@ -208,6 +208,8 @@ REFUSED="ERROR: The 'gpt-x' model is not supported when using Codex"
 got="$(seat_run "ERROR: You have hit your usage limit.")"
 [ "$got" = "77 77" ] && ok "a login that is out of quota is skipped by the next caller" || bad "after an outage the callers read '$got', want 77 77"
 seat_env python3 "$SCRIPT_DIR/model_route.py" seat result --link codex:primary --model default --rc 0
+got="$(seat_run "2026-12-28T00:00:00Z ERROR rmcp::transport::worker: AuthRequired")"
+[ "$got" = "1 0" ] && ok "a crash after the Canva sign-in error closes no login" || bad "after an rmcp error: '$got', want 1 0"
 got="$(seat_run "$REFUSED")"
 [ "$got" = "77 0" ] && ok "a refused default model closes the login for the worker only" || bad "after a refused model: '$got', want 77 0"
 seat_env python3 "$SCRIPT_DIR/model_route.py" seat result --link codex:primary --model gpt-other --rc 1 --why "$REFUSED"
