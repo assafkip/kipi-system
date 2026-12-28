@@ -5037,7 +5037,7 @@ With no PR open it opens none for that WIP; the next attempt resumes from $BRANC
 open, the WIP lands on it and is reviewed as it stands. If a commit hook refuses the WIP commit, the
 edits stay uncommitted and your earlier commits get a PR as if no WIP was tried. With nothing
 uncommitted, nothing is saved.
-So: commit each finished step as you go, keep every commit one you would ship, $PR_WHEN, and do not start a command or a background task
+So: commit each finished step as you go, keep every commit one you would ship, ${PR_WHEN:-}, and do not start a command or a background task
 that will outlast the time left. Time spent waiting on background work after your turn ends still counts.
 
 1. Read the issue: \`python3 $SYNC progress $ISSUE\` is for REPORTING; to read it use the Linear MCP or
