@@ -8,8 +8,8 @@ never WHETHER: change-size.py stays the one picker.
 
 THREE STEPS, one per job in validate.yml:
   plan   capability-gate.py --diff-base B --plan-out plan.json. Picks once and calls
-         write_plan here. One pick, because four machines that each picked for
-         themselves could disagree, and a test all four leave to another runs nowhere.
+         write_plan here. One pick, because machines that each picked for
+         themselves could disagree, and a test they all leave to another runs nowhere.
   run    gate_parts.py run --plan plan.json --part K --out DIR. Runs part K through
          capability-gate.py's own runner and writes DIR/part-K.json.
   join   gate_parts.py join --plan plan.json --results DIR. The required check.
@@ -24,7 +24,8 @@ crashed before it wrote leaves no file, and no file is red.
 HOW IT DIVIDES. By the seconds in test-seconds.json, longest first onto the emptiest
 machine. A stale or missing number costs balance, never coverage. A `serial` test
 holds the whole machine, so its seconds count once per worker. A small pick gets
-fewer machines: open PRs share 40, and each part spends about 40 s on set-up.
+fewer machines: open PRs share 40, so about three full picks fit side by side, and each
+part spends about 40 s on set-up.
 """
 from __future__ import annotations
 
@@ -39,7 +40,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SECONDS_FILE = "q-system/.q-system/test-seconds.json"
-MAX_PARTS = 4
+# Four until 2026-12-28 (ASK-4617): a full pick then left 9.6 to 13.1 minutes of tests on
+# each machine, against the 240 s aimed for below.
+MAX_PARTS = 10
 # One machine's share before a second one is worth its set-up.
 PART_TARGET_S = 240
 # A test nobody has timed yet. The median of the 585 timed on 2026-12-23 is

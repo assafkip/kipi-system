@@ -114,10 +114,12 @@ def _entries(n, **kw):
 
 
 def test_every_test_lands_in_exactly_one_part_and_the_longest_starts_first():
+    # 45 minutes of work on a machine with four workers, about a full pick on 2026-12-28.
+    # The ten is written out: compared with MAX_PARTS it was green at four machines too.
     entries = _entries(50)
-    seconds = {e["path"]: 5.0 * i for i, e in enumerate(entries)}
+    seconds = {e["path"]: 45 * 60 * 4 * i / 1225 for i, e in enumerate(entries)}
     parts = gate_parts.divide(entries, seconds, 4)
-    assert len(parts) == gate_parts.MAX_PARTS
+    assert len(parts) == 10
     assert sorted(t for p in parts for t in p) == [e["path"] for e in entries]
     assert all(p == sorted(p, key=lambda t: -seconds[t]) for p in parts)
     loads = [sum(seconds[t] for t in p) for p in parts]
@@ -128,6 +130,12 @@ def test_a_small_pick_takes_one_machine():
     entries = _entries(20)
     assert len(gate_parts.divide(entries, {e["path"]: 2.0 for e in entries}, 4)) == 1
     assert gate_parts.divide([], {}, 4) == [[]]
+
+
+def test_a_middle_pick_takes_only_the_machines_it_needs():
+    # Three machines' shares of 240 s with four workers each.
+    entries = _entries(48)
+    assert len(gate_parts.divide(entries, {e["path"]: 60.0 for e in entries}, 4)) == 3
 
 
 def test_a_serial_test_counts_for_the_whole_machine():
