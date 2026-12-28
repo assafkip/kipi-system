@@ -212,6 +212,93 @@ GOT="$(verdict_from_findings "$W/many.md")"
 [ "$GOT" = "REQUEST CHANGES" ] || fail "2000 majors derived '$GOT', not REQUEST CHANGES"
 ok "2000 majors derive REQUEST CHANGES, the same as one"
 
+# --- 5c. A repair read has an end line (ASK-3829 S3) --------------------------
+# A later round could raise anything and block, so nothing said when round two was over.
+# Now a blocker or major blocks only when it is an earlier finding still live, or names a line
+# the repair changed and the review shows a command. The rest is filed as a follow-up.
+# Both directions are held here: what no longer blocks is FILED, and what must block still does.
+if [ -z "$REF" ]; then
+  SK="$W/skel"; mkdir -p "$SK/plugins/prd-os/scripts"
+  cat > "$SK/plugins/prd-os/scripts/prd_runner.py" <<'PY'
+import os, sys
+if os.path.exists(os.environ["FILED"] + ".refuse"): sys.exit(2)
+open(os.environ["FILED"], "a").write(" ".join(sys.argv[1:]) + "\n")
+PY
+  export FILED="$W/filed"
+  # The lib finds review_discipline.py from its own place, so it is loaded where it lives.
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/../pr-verdict-lib.sh"
+  SKEL="$SK"; ISSUE="ASK-1"; PR=7; HEAD_SHA=""; POST=1
+  printf 'FINDINGS:\nmajor|the guard skips a symlink and reports success|q/a.sh:40\nEND FINDINGS\n' > "$W/e1.md"
+  printf -- '--- a/q/c.sh\n+++ b/q/c.sh\n@@ -1,2 +1,3 @@\n x\n+y\n z\n' > "$W/e.diff"
+  : > "$W/none.md"
+  CMD="$(printf 'Reproducer:\n\n```\n$ bash q/c.sh\nrc=0\n```')"
+  # round <prose> <row>: one repair read. Sets V (verdict), F (what was filed), C (the counts).
+  round() {
+    local before n
+    : > "$FILED"
+    printf '## VERDICT: REQUEST CHANGES\n\n%s\n\nFINDINGS:\n%s\nEND FINDINGS\n' "$1" "$2" > "$W/e2.md"
+    before="$(verdict_from_findings "$W/e2.md")"
+    n="$(later_round_drop_apply "$W/e2.md" "${DIFF-$W/e.diff}" ${EARLIER:-$W/e1.md} 2>/dev/null)"
+    V="$(verdict_after_drops "$(extract_verdict "$W/e2.md")" "$(verdict_from_findings "$W/e2.md")" "$n" "$before")"
+    F="$(cat "$FILED")"; C="$(end_line_counts "$W/e2.md")"
+  }
+  FAR='major|an old function has an off-by-one|q/z.sh:900'
+  NEAR='major|the new line drops the exit code|q/c.sh:2'
+
+  round "$CMD" "$FAR"
+  [ "$V" = "APPROVE" ] || fail "a new major on an untouched line still blocks a repair read: '$V'"
+  case "$F" in "spillover add --source ASK-1 --severity major "*"off-by-one (q/z.sh:900)") ;;
+    *) fail "the new major on an untouched line left no follow-up: '$F'" ;; esac
+  [ "$C" = "blocked=0 follow-up=1" ] || fail "the counts read '$C'"
+  grep -q '^    follow-up (.*): major|an old function' "$W/e2.md" || fail "the follow-up is not named in the review"
+  ok "a new major on an untouched line does not block and is filed"
+
+  round "$CMD" "blocker|an old path deletes user data|q/z.sh:5"
+  case "$V $F" in "APPROVE "*"--severity blocker "*) ;; *) fail "a new blocker on an untouched line: '$V', filed '$F'" ;; esac
+  ok "a new blocker on an untouched line is filed as a blocker"
+
+  round "$CMD" "major|the guard still skips a symlink and reports success|q/a.sh:44"
+  [ "$V$F$C" = "REQUEST CHANGESblocked=1 follow-up=0" ] || fail "an earlier major still live: '$V', $C, filed '$F'"
+  ok "an earlier major still live blocks"
+
+  round "$CMD" "$NEAR"
+  [ "$V$F" = "REQUEST CHANGES" ] || fail "a major on a changed line with a command: '$V', filed '$F'"
+  round "I could not run the test, this is by reading." "$NEAR"
+  [ "$V" = "APPROVE" ] && [ -n "$F" ] || fail "a major on a changed line with no command: '$V', filed '$F'"
+  ok "a major on a changed line blocks with a command and is a follow-up without one"
+
+  # Round one raised it, round two closed it, and this repair brings it back on a changed line.
+  printf 'FINDINGS:\n%s\nEND FINDINGS\n' "$NEAR" > "$W/e0.md"
+  EARLIER="$W/e0.md $W/e1.md" round "$CMD" "$NEAR"
+  [ "$V$F" = "REQUEST CHANGES" ] || fail "a closed major brought back by the repair: '$V', filed '$F'"
+  DIFF="" EARLIER="$W/e0.md $W/e1.md" round "$CMD" "blocker${NEAR#major}"
+  [ "$V$F" = "BLOCK" ] || fail "a closed blocker in a full read: '$V', filed '$F'"
+  ok "a closed finding that the repair brings back blocks"
+
+  # The parser cannot tell, or the ticket could not be written: each of these blocks.
+  round "$CMD" "major|the whole change is unsafe|"
+  [ "$V$F" = "REQUEST CHANGES" ] || fail "a major that names no line did not block: '$V'"
+  DIFF="$W/missing.diff" round "By reading." "$FAR"
+  [ "$V$F" = "REQUEST CHANGES" ] || fail "unreadable changed lines did not block: '$V'"
+  DIFF="$W/none.md" round "By reading." "$FAR"
+  [ "$V$F" = "REQUEST CHANGES" ] || fail "an empty diff did not block: '$V'"
+  DIFF="" round "By reading." "$FAR"
+  [ "$V$F" = "REQUEST CHANGES" ] || fail "a full later read was held to changed lines: '$V'"
+  EARLIER="$W/none.md" round "By reading." "$FAR"
+  [ "$V$F" = "REQUEST CHANGES" ] || fail "with no earlier finding list the major did not block: '$V'"
+  : > "$FILED.refuse"; round "$CMD" "$FAR"; mv "$FILED.refuse" "$W/refused"
+  [ "$V" = "REQUEST CHANGES" ] && grep -qxF "$FAR" "$W/e2.md" || fail "a follow-up that could not be filed was lost: '$V'"
+  ok "no line, unreadable lines, a full read, no earlier list and a failed filing all block"
+
+  POST=0 round "$CMD" "$FAR"
+  [ "$V$F$C" = "APPROVEblocked=0 follow-up=1" ] || fail "a run without --post: '$V', $C, filed '$F'"
+  KIPI_REVIEW_END_LINE=0 round "$CMD" "blocker|an old path deletes user data|q/z.sh:5"
+  [ "$V$F" = "BLOCK" ] || fail "KIPI_REVIEW_END_LINE=0 did not give the old answer: '$V', filed '$F'"
+  ok "a run without --post files nothing, and KIPI_REVIEW_END_LINE=0 is the old behaviour"
+  grep -q 'end_line_counts "\$REVIEW"' "$SCRIPT_DIR/../pr-review-agent.sh" || fail "pr-review-agent.sh does not print the end line counts"
+fi
+
 # --- 6. STRUCTURAL: exactly one reader in the lib ----------------------------
 # The criterion this whole file exists to hold. Two readers of one input with
 # drifting semantics is the defect class the lib was created to close; it had

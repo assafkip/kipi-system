@@ -1155,7 +1155,63 @@ later_round_drop_rows() {
     echo "  WARN: later-round scope: $mod is missing, so no row is dropped" >&2
     return 0
   fi
-  KIPI_LRD_CUR="$cur" KIPI_LRD_PRIOR="$prior" python3 -I "$mod" "$diff"
+  if [ "${KIPI_REVIEW_END_LINE:-1}" = "0" ]; then
+    KIPI_LRD_CUR="$cur" KIPI_LRD_PRIOR="$prior" python3 -I "$mod" "$diff"; return
+  fi
+  # ASK-3829 S3: the end line admits a new repair finding only with changed-line evidence.
+  # A blocker is not exempt here. Missing lines and unreadable input still fail toward keeping.
+  if KIPI_LRD_CUR="$cur" KIPI_LRD_PRIOR="$prior" python3 -I - "$mod" "$diff" "$f" <<'PY'
+import importlib.util, os, re, sys
+spec = importlib.util.spec_from_file_location("review_discipline", sys.argv[1])
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+diff, review = sys.argv[2:4]; text = None
+raw_blocks = os.environ.get("KIPI_LRD_PRIOR", "").split("\n\x1e\n")
+blocks = [mod.parse_block_rows(b) for b in raw_blocks if b.strip()]
+if not blocks: sys.exit(0)
+if diff:
+    try: text = open(diff, encoding="utf-8", errors="replace").read()
+    except OSError:
+        print("  WARN: later-round scope: the delta diff is unreadable, so no row is dropped for scope", file=sys.stderr)
+if text is not None and not mod.read_delta(text)[1]: text = None  # an empty diff names no changed line
+cur = mod.parse_block_rows(os.environ.get("KIPI_LRD_CUR", ""))
+tagged = [(("major" if r[0].startswith("blocker|") else r[0].split("|", 1)[0]) + "|" + str(i), r[1], r[2]) for i, r in enumerate(cur)]
+def why_of(prior): return {int(r[0].split("|")[1]): why for r, why in mod.drop_rows(tagged, prior, text)}
+last = blocks[-1]; reasons = why_of(blocks)
+# A closed fault that the repair brings back on a changed line blocks, so closure alone does not
+# move a blocker or major. Without changed lines it cannot be told: a blocker stays, as before.
+placed = why_of([last]) if text is not None else reasons
+open_files = {p for o in last for p, _, _ in mod.locs(o[2])}
+prose = re.sub(r"(?ms)^FINDINGS:.*?^END FINDINGS[ \t]*$", "", open(review, encoding="utf-8", errors="replace").read())
+names = "python3|python|bash|sh|zsh|git|grep|rg|node|npm|npx|pytest|sed|awk|jq|gh|cd|printf|echo|cat|ls|find|make"
+start = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S+[ \t]+)*(?:" + names + r") ")
+def command(line):
+    s = line.lstrip(); return s.startswith(("```", "~~~", "$ ")) or start.match(s) or any(start.match(x) for x in re.findall(r"`([^`\n]*)`", line))
+shown = any(command(line) for line in prose.splitlines()); out = []
+for i, r in enumerate(cur):
+    sev = r[0].split("|", 1)[0]; high = sev in ("blocker", "major")
+    lined = any(a is not None for _, a, _ in mod.locs(r[2]))
+    if high and (not lined or (sev == "blocker" and text is None)): continue
+    why = (placed if high else reasons).get(i)
+    if why: out.append(r[0] + "\t" + why); continue
+    if not (high and lined and text is not None and not shown): continue
+    if mod._files(r[2], "") & open_files or any(mod._same(r, o, "") for o in last): continue
+    out.append(r[0] + "\tnames a changed line but the review shows no command")
+for line in out: print(line)
+PY
+  then
+    return 0
+  fi
+  echo "  WARN: repair-read end line failed, so no row is dropped" >&2
+}
+
+# review_followup_file <severity> <claim> <location>
+# Files one repair-read spillover, or prints the equivalent dry-run action (ASK-3829 S3).
+review_followup_file() {
+  local sev="$1" claim="$2" loc="$3" pr="${PR:-}" arg
+  [ "${POST:-0}" = "1" ] || { printf '    WOULD FILE (dry run): spillover add --severity %s -- %s (%s)\n' "$sev" "$claim" "$loc" >&2; return 0; }
+  local -a sha_args=(); while IFS= read -r arg; do sha_args+=("$arg"); done < <(reviewed_sha_args "${SKEL:-}" "${HEAD_SHA:-}")
+  # Bash 3.2 can read an empty array as unset under set -u; the + guard keeps it empty.
+  ( cd "${SKEL:-}" && python3 "${SKEL:-}/plugins/prd-os/scripts/prd_runner.py" spillover add --source "${ISSUE:-PR-$pr}" --severity "$sev" ${sha_args[@]+"${sha_args[@]}"} --desc "PR #$pr review, follow-up of a repair read: $claim ($loc)" ) </dev/null >&2
 }
 
 # later_round_drop_apply <review-file> <delta-diff-or-empty> [<earlier-review-file>...]
@@ -1163,23 +1219,65 @@ later_round_drop_rows() {
 # names each one and why, so the drop is printed IN the review a human reads (ASK-6756).
 # Prints the number dropped (0 when nothing is). A failed rewrite drops nothing and says so:
 # the rows stay and gate as before, which is the old behaviour, never a silent approval.
+# With the end line on, a blocking drop is filed first. A failed filing stays in the block.
 later_round_drop_apply() {
-  local f="$1" drops tmp n
+  local f="$1" drops tmp n row reason sev claim loc nb special arg ordinary="" follow=""
+  local -a parts=()
   drops="$(later_round_drop_rows "$@")"
   if [ -z "$drops" ]; then printf '0\n'; return 0; fi
+  if [ "${KIPI_REVIEW_END_LINE:-1}" != "0" ]; then
+    while IFS=$'\t' read -r row reason; do
+      parts=(); while IFS= read -r arg; do parts+=("$arg"); done < <(findings_row_parts "$row")
+      sev="${parts[0]}"; claim="${parts[1]}"; loc="${parts[2]}"; special=0
+      case "$(printf '%s' "$claim" | tr -d ' ' | tr '[:upper:]' '[:lower:]')" in '[security]'*|'[data-loss]'*) special=1 ;; esac
+      nb="$(printf '%s\n' "$row" | awk -F'|' "$_NB_MARK_AWK"'{ print nb() ? 1 : 0 }')"
+      if { [ "$sev" = "blocker" ] || [ "$sev" = "major" ]; } && { [ "$nb" = "0" ] || [ "$special" = "1" ]; }; then
+        if review_followup_file "$sev" "$claim" "$loc"; then
+          follow="$follow$row"$'\t'"$reason"$'\n'; continue
+        fi
+        echo "  WARN: follow-up filing failed; keeping $row in the findings block" >&2; continue
+      fi
+      ordinary="$ordinary$row"$'\t'"$reason"$'\n'
+    done <<< "$drops"
+    drops="${ordinary}${follow}"; drops="${drops%$'\n'}"
+    if [ -z "$drops" ]; then printf '0\n'; return 0; fi
+  else ordinary="$drops"$'\n'
+  fi
   tmp="$(mktemp "${f}.lrd.XXXXXX")" || { echo "  WARN: later-round scope could not write beside $f; nothing dropped" >&2; printf '0\n'; return 0; }
   printf '%s\n' "$drops" | awk -F'\t' '
     NR == FNR { drop[$1] = 1; next }
     ($0 in drop) { next }
     { print }' - "$f" > "$tmp" && cat "$tmp" > "$f" && rm -f "$tmp" || { rm -f "$tmp"; echo "  WARN: later-round scope could not rewrite $f; nothing dropped" >&2; printf '0\n'; return 0; }
   n="$(printf '%s\n' "$drops" | grep -c .)"
-  {
-    printf '\nDROPPED BY THE PARSER (ASK-6756): %s finding(s) removed before the verdict.\n' "$n"
-    printf 'A later round reviews only the delta and never reopens a finding an earlier round closed.\n'
-    printf '%s\n' "$drops" | awk -F'\t' '{ print "    dropped (" $2 "): " $1 }'
-  } >> "$f"
+  if [ -n "$ordinary" ]; then
+    local on="$(printf '%s' "$ordinary" | grep -c .)"
+    {
+      printf '\nDROPPED BY THE PARSER (ASK-6756): %s finding(s) removed before the verdict.\n' "$on"
+      printf 'A later round reviews only the delta and never reopens a finding an earlier round closed.\n'
+      printf '%s' "$ordinary" | awk -F'\t' '{ print "    dropped (" $2 "): " $1 }'
+    } >> "$f"
+  fi
+  if [ -n "$follow" ]; then
+    local fn="$(printf '%s' "$follow" | grep -c .)" verb="filed"
+    [ "${POST:-0}" = "1" ] || verb="would be filed"
+    {
+      printf '\nFOLLOW-UPS OF A REPAIR READ (ASK-3829): %s finding(s) %s in the PRD OS list, not blocking.\n' "$fn" "$verb"
+      printf 'A repair read is held by an earlier finding still live, or by a changed line with a command that shows the fault.\n'
+      printf '%s' "$follow" | awk -F'\t' '{ print "    follow-up (" $2 "): " $1 }'
+    } >> "$f"
+  fi
   printf '%s\n' "$drops" | awk -F'\t' '{ print "    scope drop (" $2 "): " $1 }' >&2
   printf '%s\n' "$n"
+}
+
+# end_line_counts <review-file>
+# Counts the live gate and the follow-ups from only the latest repair-read section.
+end_line_counts() {
+  local f="$1" block n m
+  block="$(findings_block "$f")"
+  n="$(printf '%s\n' "$block" | awk -F'|' "$_NB_MARK_AWK"'/^blocker[|]/{n++} /^major[|]/{if (!nb()) n++} END{print n+0}')"
+  m="$(awk '/^FOLLOW-UPS OF A REPAIR READ/{m=0;seen=1;next} seen && /^    follow-up \(/{m++} END{print m+0}' "$f")"
+  printf 'blocked=%s follow-up=%s\n' "$n" "$m"
 }
 
 # approval_carry_paths <repo> <base-ref> <approved-sha> <head-sha>
