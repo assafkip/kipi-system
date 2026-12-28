@@ -508,6 +508,17 @@ class BuildFallbackChain(unittest.TestCase):
         self.assertEqual((self.tmp / "probes").read_text().split().count("us.moonshotai.kimi-k3.1"), 1)
         self.assertIn("did not answer a probe", self.falls()[1])
 
+    def test_a_build_the_service_refuses_is_remembered_but_a_bad_request_is_not(self):
+        self.stub(ergo="refuse", kimi="refuse")
+        for state, says, calls in (("down", "Error: ServiceUnavailable", 1), ("bad-request", REFUSAL, 2)):
+            with self.subTest(says=says):
+                self.calls.write_text("")
+                self.opencode.write_text(self.opencode.read_text().replace(REFUSAL, says)
+                                         .replace("Error: ServiceUnavailable", says))
+                for _ in range(2):
+                    self.assertEqual(self.build(KIPI_STATE_DIR=str(self.tmp / state)).returncode, 75)
+                self.assertEqual(self.models().count(ERGO.replace("bedrock:", "amazon-bedrock/")), calls)
+
     def test_every_link_refusing_is_the_hold(self):
         self.stub(ergo="refuse", kimi="refuse")
         r = self.build()

@@ -111,7 +111,8 @@ def seat_outcome(rc: int, why: str) -> str:
     if rc == 0:
         return "up"
     if rc not in (2, 75, 76, 77, 124, 137, 143) and re.match(r"^([0-9TZ:.-]+ )?ERROR\b", why, re.I):
-        return "up" if re.search(r"context window|too long|too large|flagged|invalid_prompt", why, re.I) else "down"
+        one_prompt = r"context window|too long|too large|flagged|invalid_prompt|request is not valid|rejected this prompt"
+        return "up" if re.search(one_prompt, why, re.I) else "down"
     if rc == 75:
         if "cut short after" in why:
             return "up"
