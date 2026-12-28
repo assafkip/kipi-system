@@ -673,6 +673,22 @@ def test_a_second_seat_release_imports_the_held_verdict_and_names_both_seats(tmp
     assert imported["comment_url"] == _url(555) and imported["second_seat_url"] == _url(777)
 
 
+@pytest.mark.parametrize("state, said, code", [
+    ("success", "APPROVE", 0),            # PR 1816: normal risk, so no hold, and two readers were started together
+    ("failure", "REQUEST CHANGES", 2),    # the first reader's newest word counts, not an approval before it
+])
+def test_a_second_reader_that_answers_after_the_first_does_not_hide_its_verdict(tmp_path, state, said, code):
+    repo = _s_repo(tmp_path)
+    fx = _second_seat(repo, "## Verdict: APPROVE\n\nFindings: 0.\n")
+    rows = fx["statuses"][_head(repo)]
+    rows[2:] = [_row(state, said, _url(555)), _row("success", "APPROVE", _url(555))]
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == code, r.stdout + r.stderr
+    if code == 0:
+        imported = _state(repo)["review_completions"]["standard"]["imported"]
+        assert (imported["comment_url"], imported["second_seat_url"]) == (_url(555), _url(777))
+
+
 def test_a_second_seat_that_did_not_approve_is_refused(tmp_path):
     repo = _s_repo(tmp_path)
     r = _import(repo, _env(tmp_path, _second_seat(repo, CHANGES_BODY)))

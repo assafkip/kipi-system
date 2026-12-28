@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 plugins/kipi-dsse/scripts/issue_runner.py --repo-root ../ask-3829-r2 run-step --pr 1811 --repo assafkip/kipi-system 2>&1 | grep '\"'\"'load <order>'\"'\"''",
+  "output": "no active issue. run-step works on a loaded order: after a close, run `issue_runner.py load <order>` in a tree at the pull request's head first\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-28T19:59:57+00:00"
+}
