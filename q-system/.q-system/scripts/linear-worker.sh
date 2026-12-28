@@ -3174,22 +3174,6 @@ requeue_issue() {  # requeue_issue <issue> <exit> <why>
 # no PR over 300 lines, so without this step such a change ends as a printed refusal.
 CUT_SUBJECT="Start again from main, the change was too big for one PR"
 
-label_needs_scope() {  # the held state is reported only when its label is there
-  LABEL_LOST=""
-  python3 "$SYNC" label "$1" needs-scope >>"$LOG" 2>&1 </dev/null || {
-    LABEL_LOST="needs-scope"; say "WARN: $1 could not be labelled needs-scope; the next worker run builds it again from main"; }
-}
-
-hand_to_drafter() {  # hand_to_drafter <issue> <why> <note>
-  local issue="$1" why="$2" note="$3"
-  python3 "$SYNC" progress "$issue" "$note" --agent "$AGENT" >>"$LOG" 2>&1 </dev/null || true
-  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" refused_no_pr >>"$LOG" 2>&1 </dev/null || true
-  requeue_issue "$issue" park "$why"
-  if ! ${KIPI_DOR_DRAFTER:-python3 $SCRIPT_DIR/linear-dor-drafter.py} --issue "$issue" --limit 1 --apply </dev/null >>"$LOG" 2>&1; then
-    say "WARN: $issue immediate DoR drafting failed; its 03:00 run (com.kipi.linear-dor) takes the ticket"
-  fi
-}
-
 # THE PUSHED JOIN IS THE CUT (PR #1781 round 1, major): a failed push closed the PR and told the
 # drafter to go on while the branch still held the big change. So the label, the note and the
 # drafter come after it, and of two workers only the one whose push went in does them.
@@ -3226,10 +3210,23 @@ cut_too_big() {  # <issue> <branch> <sha> <why> [pr]
     say "WARN: $issue could not push the cut join; nothing was cut and the next worker run counts again"
     return 1
   fi
-  label_needs_scope "$issue"
-  note="**Refused as unexecutable by the autonomous worker: the built change is too big for one PR.** Label: needs-scope${LABEL_LOST:+ (did not apply)}. Sha: $sha. Branch: $branch. Why: $why. Largest files: ${files:-none}. The commits stay in the branch's history; a part may take files from them with \`git show <sha>:<path>\`. Next: linear-dor-drafter.py cuts the ticket into parts that each fit one PR, now or in its 03:00 run; no action from the founder."
-  hand_to_drafter "$issue" "$why" "$note"
+  hand_to_drafter "$issue" "$why" "the built change is too big for one PR." "Sha: $sha. Branch: $branch. Why: $why. Largest files: ${files:-none}. The commits stay in the branch's history; a part may take files from them with \`git show <sha>:<path>\`. Next: linear-dor-drafter.py cuts the ticket into parts that each fit one PR, now or in its 03:00 run; no action from the founder."
   say "$issue: too-big cut finished for $sha on $branch; linear-dor-drafter.py writes the parts"
+  return 0
+}
+
+hand_to_drafter() {  # hand_to_drafter <issue> <why> <headline> <the rest of the note>
+  local issue="$1" why="$2" note
+  LABEL_LOST=""   # a held state is reported only when its label is there (PR 1791)
+  python3 "$SYNC" label "$issue" needs-scope >>"$LOG" 2>&1 </dev/null || {
+    LABEL_LOST="needs-scope"; say "WARN: $issue could not be labelled needs-scope; the next worker run builds it again from main"; }
+  note="**Refused as unexecutable by the autonomous worker: $3** Label: needs-scope${LABEL_LOST:+ (did not apply)}. $4"
+  python3 "$SYNC" progress "$issue" "$note" --agent "$AGENT" >>"$LOG" 2>&1 </dev/null || true
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" refused_no_pr >>"$LOG" 2>&1 </dev/null || true
+  requeue_issue "$issue" park "$why"
+  if ! ${KIPI_DOR_DRAFTER:-python3 $SCRIPT_DIR/linear-dor-drafter.py} --issue "$issue" --limit 1 --apply </dev/null >>"$LOG" 2>&1; then
+    say "WARN: $issue immediate DoR drafting failed; its 03:00 run (com.kipi.linear-dor) takes the ticket"
+  fi
   return 0
 }
 
@@ -3271,7 +3268,6 @@ road_order_out() {  # the tree as it was before the order came in
 }
 
 road_open() {  # keep the order outside the tree until a real change can carry it
-  local note
   ROAD_KEPT=""; road_call open
   if [ "$ROAD_RC" = 0 ]; then
     if cp "$TREE/.prd-os/issues/$ROAD_ORDER.md" "$ROAD_BOX/order.md" >>"$LOG" 2>&1; then ROAD_KEPT="$ROAD_BOX/order.md"
@@ -3282,9 +3278,8 @@ road_open() {  # keep the order outside the tree until a real change can carry i
   [ "$ROAD" != report ] || return 0; case "$ROAD_RC" in
     0) return 0 ;;
     3)
-      label_needs_scope "$ISSUE"
-      note="**Refused as unexecutable by the autonomous worker: the order was refused before the build.** Label: needs-scope${LABEL_LOST:+ (did not apply)}. Why: $ROAD_WHY. No attempt was charged. Next: linear-dor-drafter.py re-scopes the order; no action from the founder."
-      hand_to_drafter "$ISSUE" "$ROAD_WHY" "$note"; return 1 ;;
+      hand_to_drafter "$ISSUE" "$ROAD_WHY" "the order was refused before the build." "Why: $ROAD_WHY. No attempt was charged. Next: linear-dor-drafter.py re-scopes the ticket, now or in its 03:00 run; no action from the founder."
+      return 1 ;;
     75|2)
       python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
       requeue_issue "$ISSUE" park "road open: ${ROAD_WHY:-no valid answer}"; return 1 ;;
