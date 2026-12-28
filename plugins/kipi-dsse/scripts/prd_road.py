@@ -18,7 +18,7 @@ captures any required runtime receipt, closes the order and commits its records;
 the worker's state/order but is not passed to the runner: receipts belong in the commit. Nothing is pushed;
 after a failed commit, the same command finishes it.
 `tiny` is the light road: open from the diff, verify and seal in one go, for an approved change of
-size S with no risk mark. Any other change is exit 2, before an order is written.
+size S with no risk mark. Any other change is exit 3, before an order is written.
 
 The exit code says who is at fault, because linear-worker.sh charges a ticket an attempt for one
 of them only:
@@ -28,13 +28,16 @@ of them only:
     2   USAGE: the caller asked wrong or too early: the order is closed, the commit is not pushed,
         no model has read this commit yet, or other work goes first
 Never 1: that is what Python gives a crash, and a crash is not the ticket's fault.
-The last line of stdout is one JSON object with the same answer.
+The last line of stdout is one JSON object with the same answer. Two exits 2 say there what goes on:
+`next_order` when the order is closed (open it with --order), `next` when a light approval, which no
+model wrote, needs a real read: the command, to run in a kipi-system checkout.
 """
 import argparse
 import contextlib
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -68,6 +71,10 @@ from tree_copy import moved, tree_copy  # noqa: E402
 class Stop(Exception):
     """The ticket or its change is at fault. The two below are not the ticket's."""
     code, result = 3, "refused"
+
+    def __init__(self, why, **more):   # `more` goes into the answer, for a caller that is a script
+        super().__init__(why)
+        self.more = more
 
 
 class Machine(Stop):
@@ -135,9 +142,18 @@ def _step(name: str, argv: list[str], tree: Path) -> str:
         stale = name == "close" and "Re-run `issue_runner.py verify`" in r.stderr
         kind = Machine if r.returncode != 2 or killed else Usage if other or stale else Stop
     why = f"{name}: {r.stderr[-600:].strip()}"
-    if name == "import-review" and "no model review ran" in r.stderr:
-        why += "; run pr-review-agent.sh again with KIPI_REVIEW_LIGHT=0"
     raise kind(why)
+
+
+def _next_order(tree: Path, order: str) -> str:
+    """The order that follows a closed one, whose own receipt stays. `reopen` cannot serve here: it
+    needs the repair as a commit, and the worker opens before the build. One that is open is used on."""
+    on_main = _git(tree, "ls-tree", "--name-only", "origin/main", ".prd-os/issues/").splitlines()
+    stem, n = re.sub(r"-again-\d+$", "", order), 2
+    while _closed(tree, name := f"{stem}-again-{n}") or (
+            (rel := f".prd-os/issues/{name}.md") in on_main and not (tree / rel).exists()):
+        n += 1
+    return name
 
 
 def _runner(tree: Path, state_dir) -> list[str]:
@@ -154,7 +170,8 @@ def open_order(tree, ticket, *, order=None, state_dir=None, from_diff=None, work
     if not made:
         status = re.search(r"(?m)^status:\s*(\S+)", spec.read_text())
         if status and status.group(1) == "closed":
-            raise Usage(f"{order} is closed: it belongs to an earlier change; name a new one with --order")
+            name = _next_order(tree, order)
+            raise Usage(f"{order} is closed: it belongs to an earlier change; go on with --order {name}", next_order=name)
         print(f"order {order} is there already; skipping split")
     else:
         try:
@@ -309,7 +326,15 @@ def _runtime_receipt(tree: Path, order: str) -> str:
 
 def close_order(tree, order, run, pr, repo) -> dict:
     tree = Path(tree)
-    _step("import-review", [*run, "import-review", "--pr", str(pr), "--repo", repo], tree)
+    try:
+        _step("import-review", [*run, "import-review", "--pr", str(pr), "--repo", repo], tree)
+    except Usage as exc:
+        if "no model review ran" not in str(exc):
+            raise
+        # A light approval is not taken: the receipt would say `reviewed`, and nobody read the change.
+        again = ("KIPI_REVIEW_LIGHT=0 bash q-system/.q-system/scripts/pr-review-agent.sh "
+                 f"{pr} --repo {shlex.quote(str(tree))} --issue {re.match(r'[A-Z]+-[0-9]+', order)[0]} --post")
+        raise Usage(f"{exc}; run: {again}", next=again) from exc
     _decide(tree, order)
     _step("triage", [*run, "triage"], tree)
     # The approval of this commit is what ticks the boxes. Only this section: a ticket's list of later
@@ -366,8 +391,11 @@ def tiny_order(tree, ticket, *, pr, repo, order=None, linear_json=None) -> dict:
     tree = Path(tree)
     if _closed(tree, order or ticket):   # the last run closed it and its commit failed
         return seal_order(tree, ticket, pr=pr, repo=repo, order=order)
+    _clean_code(tree)
     if reason := check_budget.tiny_problem(tree):
-        raise Usage(f"not a tiny change: {reason}; use open, verify and seal")
+        # No answer about the size or the risk is not the ticket's fault.
+        unknown = re.search(r"could not c(heck|lassify)|strict numbers apply", reason)
+        raise (Machine if unknown else Stop)(f"not a tiny change: {reason}; use open, verify and seal")
     base = _git(tree, "merge-base", "HEAD", "origin/main")
     opened = open_order(tree, ticket, order=order, from_diff=base, linear_json=linear_json)
     return {**opened, **verify_order(tree, ticket, order=order),
@@ -403,7 +431,7 @@ def main(argv=None) -> int:
         tree = args.repo_root or _git(Path.cwd(), "rev-parse", "--show-toplevel")
         got = args.func(Path(tree).resolve(), args.ticket, **options)
     except Stop as exc:
-        code, answer = exc.code, {**answer, "result": exc.result, "why": str(exc)}
+        code, answer = exc.code, {**answer, "result": exc.result, "why": str(exc), **exc.more}
     except Exception as exc:
         traceback.print_exc()
         code, answer = 75, {**answer, "result": "machine", "why": str(exc) or type(exc).__name__}
