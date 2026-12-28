@@ -723,10 +723,6 @@ def test_refuses_under_pytest():
     assert route.main(["--apply"]) == route.EXIT_REFUSED_FIXTURE
 
 
-if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q"]))
-
-
 @pytest.mark.parametrize("line", [
     "**Files.** q-system/a.py", "* Files: q-system/a.py", "**Files**\n\n* q-system/a.py",
     "**Allowed files:** `q-system/a.py`"])
@@ -738,3 +734,17 @@ def test_router_and_triage_read_the_forms_the_order_takes(line):
     assert route.dor_file_paths(body) == ["q-system/a.py"]
     assert "no-Files-line" not in triage.structural_flags(
         {"description": body, "comments": {"nodes": []}}, [])
+
+
+@pytest.mark.parametrize("line", [
+    f"{SHARED}, q-consult/canonical/crm.md (one line)", f"{SHARED} and q-consult/canonical/crm.md",
+    f"\n  * `{SHARED}`\n  * New: q-consult/canonical/crm.md"])
+def test_an_own_file_with_words_beside_it_keeps_the_ticket(board, line):
+    # The path was dropped and the ticket moved to kipi-system (PR 1837, first read).
+    ticket = issue("ASK-60", project="ASK Consulting", labels=("owner:sana",),
+                   body=f"## Definition of Ready\n\n* **Files:** {line}\n* **Check:** y\n")
+    assert moved(board, ticket) == []
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q"]))

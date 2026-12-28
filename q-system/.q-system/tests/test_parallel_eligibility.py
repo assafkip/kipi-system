@@ -384,3 +384,10 @@ def test_a_derived_set_meets_the_test_of_a_file_it_names(tmp_path, env):
     assert run(tmp_path, env, issues, "ASK-1", "ASK-2")[0] == 1
     issues["ASK-2"] = {"description": "update test_stall_check.py"}
     assert run(tmp_path, env, issues, "ASK-1", "ASK-2")[0] == 0
+
+
+def test_the_test_file_of_the_check_counts():
+    # The order takes it, so two tickets that share it share a file (PR 1837, first read).
+    files, _ = pe.dor_files("## Definition of Ready\n\n* **Files:** `a/one.py`\n"
+                            "* **Check:** `python3 -m pytest -q a/test_both.py`\n")
+    assert files == ["a/one.py", "a/test_both.py"]

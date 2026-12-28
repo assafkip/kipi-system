@@ -633,10 +633,14 @@ def _listed(front, key):
     ("* **Files:** `src/widget.py`\n" + CHECK, BOTH, [RUN]),
     ("* **Files:** `src/widget.py` and its test `tests/test_widget.py`\n" + CHECK, BOTH, [RUN]),
     ("* **Files:** `flat/`, `src/widget.py`\n" + CHECK, ["flat/**", *BOTH], [RUN]),
+    ("* **Files:** `src/widget.py`, `tests/test_widget.py` (its test)\n" + CHECK, BOTH, [RUN]),
+    ("* **Files:**\n  * Change: src/widget.py\n  * read only: `flat/one.py`\n" + CHECK, BOTH, [RUN]),
+    ("* **Files:** `src/widget.py`\n" + CHECK + "* **Not doing:** `tests/test_widget.py` stays.\n",
+     ["src/widget.py"], [RUN]),
 ], ids=["link", "period", "list-under-a-label", "no-bold", "words-after-the-label",
         "allowed-files-and-acceptance", "a-list-that-explains", "words-are-no-checks", "fence",
         "no-backticks", "a-script", "the-test-of-the-check", "its-test-with-a-path",
-        "flat-folder"])
+        "flat-folder", "its-test-after-the-path", "a-label-in-a-list", "a-protected-test"])
 def test_a_clear_form_becomes_an_order(fake_repo, write_config, run_prd_split, body, files, checks):
     result, front = _open_ticket(fake_repo, write_config, run_prd_split, body)
     assert result.returncode == 0, result.stderr
@@ -679,3 +683,18 @@ def test_a_command_that_proves_nothing_is_no_check_on_a_changed_branch_either(
     assert result.returncode == 0, result.stderr
     front = (fake_repo / ".prd-os/issues/ASK-999.md").read_text().split("\n---\n", 1)[0]
     assert _listed(front, "required_checks") == ["python3 -m pytest -q tests/test_tool.py"]
+
+
+def test_a_changed_branch_takes_no_wide_folder_and_no_explaining_file(fake_repo, write_config, run_prd_split):
+    # PR 1837, first read: the order from a diff read the Files line on its own.
+    _bootstrap(fake_repo, write_config)
+    for name in ("wide/deep/a.py", "flat/one.py"):
+        (fake_repo / name).parent.mkdir(parents=True)
+        (fake_repo / name).write_text("x = 1\n")
+    _git_repo(fake_repo)
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json", _payload(
+        fake_repo, description="## Definition of Ready\n\n* **Files:**\n  * `wide/`\n"
+                               "  * `scripts/tool.py`: like `flat/one.py`\n"))
+    assert result.returncode == 0, result.stderr
+    front = (fake_repo / ".prd-os/issues/ASK-999.md").read_text().split("\n---\n", 1)[0]
+    assert _listed(front, "allowed_files") == ["scripts/tool.py", "tests/test_tool.py"]

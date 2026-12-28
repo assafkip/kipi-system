@@ -380,8 +380,10 @@ def dor_file_paths(description: str) -> list:
     somewhere it was explicitly told not to go.
     """
     out = []
-    for token in _splitter()._split_candidates(_splitter().dor_files_value(description or "")):
-        token = token.strip().rstrip(".:")
+    # EVERY WORD, THE NOTES TOO: a path left out here can be the project's own file, and without it
+    # the ticket is moved to kipi-system (PR 1837, first read). One too many only keeps it in place.
+    for token in re.split(r"[\s,;`]+", _splitter().dor_files_value(description or "")):
+        token = token.strip("()[]\"'").rstrip(".:")
         if _looks_like_a_path(token) and token not in out:
             out.append(token)
     return out

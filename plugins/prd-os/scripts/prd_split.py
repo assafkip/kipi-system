@@ -612,9 +612,7 @@ _UNKNOWN_RE = re.compile(
 )
 # A path token: no whitespace, no shell/markdown punctuation.
 _PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.\-/]*")
-# "and its test", unless the path follows it.
-_UNPATHED_TEST_RE = re.compile(
-    r"\b(?:its|their)\s+(?:\w+\s+){0,2}?tests?\b(?![/.]\w|:?\s+(?:files?:?\s+)?`?[\w-]*[./]\w)", re.I)
+_ITS_TEST_RE = re.compile(r"\b(?:its|their)\s+(?:\w+\s+){0,2}?tests?\b", re.I)
 
 
 class LinearDoRError(Exception):
@@ -669,10 +667,48 @@ def _dor_field_values(section: str):
 
 
 def _files_value(fields: dict) -> str:
-    # In a list, what follows the colon explains the item and often names files it does not change.
-    return "\n".join(
-        _LIST_ITEM_RE.sub("", line).split(": ", 1)[0] if _LIST_ITEM_RE.match(line) else line
-        for line in (fields.get("files") or fields.get("allowed files", "")).splitlines())
+    return fields.get("files") or fields.get("allowed files", "")
+
+
+def _stated_paths(value: str) -> list[str]:
+    """The files a Files value asks for. In a list, what follows a file and a colon explains the
+    item and often names files it does not change; after a label (`New: x.py`) stands the file."""
+    lines = []
+    for line in value.splitlines():
+        item = _LIST_ITEM_RE.sub("", line)
+        head, colon, tail = item.partition(": ")
+        if item != line and colon:
+            line = head if _extract_paths(head) else "" if re.search(r"read.only", head, re.I) else tail
+        lines.append(line)
+    return _extract_paths("\n".join(lines))
+
+
+def _too_wide(path: str, exists) -> bool:
+    """A folder that holds folders: an order on it allows almost everything."""
+    return path.endswith("/") and any(
+        p.startswith(path) and "/" in p[len(path):] for p in _tracked(exists) or ())
+
+
+def _tracked(exists) -> Optional[list[str]]:
+    read = getattr(exists, "tracked", None)
+    return read() if callable(read) else None
+
+
+def _checked_tests(checks: list[str]) -> list[str]:
+    """The test files the checks run. They are part of the change: outside the order nobody could
+    write them. parallel_eligibility.py reads them too, or two orders share one unseen."""
+    out = []
+    for command in checks:
+        tokens, cwd = _command_parts(command)
+        for word in _target_words(tokens):
+            path = posixpath.normpath(posixpath.join(cwd or "", word.split("::", 1)[0]))
+            if _is_test_path(path) and path not in out:
+                out.append(path)
+    return out
+
+
+def _check_value(fields: dict) -> Optional[str]:
+    return next((fields[k] for k in ("check", "check that can fail", "acceptance") if k in fields), None)
 
 
 def dor_files_value(description: str) -> str:
@@ -1091,10 +1127,10 @@ def _entry_from_dor(
             f"({_flatten(files_value)[:120]!r}). An issue with no known files "
             "cannot produce a diff; do the recon pass first, then re-run."
         )
-    if _UNPATHED_TEST_RE.search(files_value):
+    stated = _stated_paths(files_value)
+    if _ITS_TEST_RE.search(files_value) and not any(_is_test_path(p) for p in stated):
         raise LinearDoRError(
             f"{issue_id}: DoR '**Files:**' names a test without its path; name every test file.")
-    stated = _extract_paths(files_value)
     if not stated:
         raise LinearDoRError(
             f"{issue_id}: DoR '**Files:**' names no path-shaped token "
@@ -1103,8 +1139,7 @@ def _entry_from_dor(
         )
     # Scope matches whole paths, so a bare name has to be one file here, or the order would
     # allow nothing.
-    read_tracked = getattr(exists, "tracked", None)
-    tracked = read_tracked() if callable(read_tracked) else None
+    tracked = _tracked(exists)
     if tracked is not None:
         placed = []
         for path in stated:
@@ -1116,8 +1151,7 @@ def _entry_from_dor(
                         f"{'in more than one folder: ' + ', '.join(matches) if matches else 'no file here'}. "
                         "Write its path from the repo root.")
                 path = matches[0]
-            if path.endswith("/") and any(
-                    p.startswith(path) and "/" in p[len(path):] for p in tracked):
+            if _too_wide(path, exists):
                 raise LinearDoRError(f"{issue_id}: DoR folder {path} is too wide; name its files.")
             placed.append(path)
         stated = placed
@@ -1126,26 +1160,20 @@ def _entry_from_dor(
     for path in stated:
         _add_allowed(allowed, seen, path)
 
-    check_label = next((k for k in ("check", "check that can fail", "acceptance") if k in fields), None)
-    if check_label is None:
+    check_value = _check_value(fields)
+    if check_value is None:
         raise LinearDoRError(f"{issue_id}: DoR has no '**Check:**' line; name one red-first test command.")
-    checks = _dor_checks(fields[check_label])
+    checks = _dor_checks(check_value)
     if not checks:
         raise LinearDoRError(
             f"{issue_id}: DoR '**Check:**' names no command; give one test command in backticks "
             "that is red today and green after, for example "
             "`python3 -m pytest -q path/to/test_x.py`.")
-    # The test the check runs is part of the change: outside the order nobody could write it.
-    for command in checks:
-        tokens, cwd = _command_parts(command)
-        for word in _target_words(tokens):
-            path = posixpath.normpath(word.split("::", 1)[0])
-            if cwd:
-                path = posixpath.normpath(posixpath.join(cwd, path))
-            if _is_test_path(path):
-                _add_allowed(allowed, seen, path)
-
     disallowed = _as_disallowed(_extract_paths(fields.get("not doing", "")))
+    for path in _checked_tests(checks):
+        if not any(fnmatch.fnmatchcase(path, p) or path == p.lstrip("*/") for p in disallowed):  # a protected test is only run
+            _add_allowed(allowed, seen, path)
+
     # `scope` tests disallowed BEFORE allowed, so a path in both would deny the
     # very files the issue must edit. That is a contradictory DoR, not something
     # to silently resolve.
@@ -1194,7 +1222,7 @@ def _entry_from_diff(
         for value in _dor_label_values(section, "files"):
             if not value or _UNKNOWN_RE.search(value):
                 continue
-            stated.extend(_extract_paths(value))
+            stated.extend(p for p in _stated_paths(value) if not _too_wide(p, exists))
 
     diff_paths: list[str] = []
     for row in rows:
