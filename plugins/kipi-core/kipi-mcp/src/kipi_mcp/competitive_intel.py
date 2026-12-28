@@ -972,18 +972,14 @@ def _collect_reddit_rss(source: dict[str, Any], limit: int, fetch_json: Any) -> 
 
 
 def _reddit_archive_posts(subreddit: str, after: str, limit: int, fetch_json: Any) -> list[dict[str, Any]]:
-    """Arctic Shift only. RAISE when it refuses.
+    """ScrapeCreators by default, or an injected Arctic Shift fetch. RAISE when it refuses.
 
     The raise is the behaviour change. This function used to return [] there,
     which made a dead mirror and a quiet subreddit the same value forever after.
     `collect_ai_raw_records` now names the source it lost instead of continuing
     in silence.
-
-    `fetch_json` is passed straight through as the transport's `_get` seam, so
-    every existing test double keeps working.
     """
-    raw, _mirror = _REDDIT.fetch_posts(subreddit, limit=limit, after=after,
-                                       _get=fetch_json)
+    seam = {} if fetch_json is _fetch_json else {"_get": fetch_json}; raw, _mirror = _REDDIT.fetch_posts(subreddit, limit=limit, after=after, **seam)
     return [post for post in (_reddit_archive_post(item) for item in raw) if post]
 
 

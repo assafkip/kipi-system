@@ -1,4 +1,5 @@
-"""One collector for every Reddit read, on the one Arctic Shift transport.
+"""ScrapeCreators, through the CLI's Firecrawl connection, is the source for Reddit rooms (ASK-7228). Threads by id and author histories still ask Arctic Shift until their part lands, and fail with its own reason while it is down.
+Founder-directed 2026-12-27: "make sure that is switcheed eveywhere so we can query and scrape reddit".
 
 The source list lives in `reddit_arctic.sources`. The fetch lives here. The
 transport lives in `reddit_arctic.transport`. A consumer picks a lane or passes
@@ -25,8 +26,9 @@ locally, so a row outside the day never counts as that day.
 from __future__ import annotations
 
 import datetime as dt
+import sys
 
-from reddit_arctic import sources, transport
+from reddit_arctic import headless, pages, sources, transport
 
 MAX_LIMIT = 100
 
@@ -148,15 +150,26 @@ def collect(subreddits=None, *, lane=None, day=None, max_items: int = 100,
     """
     if subreddits is None and subs is not None:
         subreddits = subs
-    t = transport_module or transport
+    t = transport if transport_module is None else transport_module; real = t is transport
+    rooms = resolve(subreddits, lane)
+    start = dt.datetime.fromisoformat(day).replace(tzinfo=dt.timezone.utc) if day else None
+    since = int(start.timestamp()) if start else None
+    if real:
+        try: pages.prefetch(rooms, limit=max_items, since=since)
+        except headless.ReadFailed: pass  # Each room names its own failure below.
     items: list[dict] = []
     statuses: dict[str, dict] = {}
     breaks: list[dict] = []
-    for sub in resolve(subreddits, lane):
-        key = "r/" + sub
+    for sub in rooms:
+        key = "r/" + sub; partial = ""
         try:
-            if day:
-                raw, mirror, pages = _page_day(
+            if day and real:
+                raw, partial = pages.posts(sub, limit=max_items * max_pages, since=since, before=since + 86400)
+                raw = [r for r in raw if (lambda stamp: stamp is not None and since <= stamp < since + 86400)(_epoch(r.get("created_utc") or r.get("created")))]
+                mirror, page_count = pages.MIRROR, 1
+                rows = [_normalise(r, sub, t) for r in raw]
+            elif day:
+                raw, mirror, page_count = _page_day(
                     sub, day, max_items=max_items, max_pages=max_pages,
                     transport_module=t)
                 rows = [_normalise(r, sub, t) for r in raw]
@@ -164,15 +177,20 @@ def collect(subreddits=None, *, lane=None, day=None, max_items: int = 100,
                 rows = [_normalise(r, sub, t)
                         for r in t.recent(sub, max_items=max_items)]
                 mirror = next((r.get("mirror") for r in rows if r.get("mirror")),
-                              "arctic")
-                pages = 1
+                              pages.MIRROR if real else "arctic")
+                page_count = 1
             for row in rows:
                 row = dict(row)
                 row.setdefault("source", "reddit")
                 row.setdefault("where", key)
                 row.setdefault("mirror", mirror)
                 items.append(row)
-            status = {"ok": True, "via": mirror, "n": len(rows), "pages": pages}
+            status = {"ok": True, "via": mirror, "n": len(rows), "pages": page_count}
+            if partial:
+                status["partial"] = partial; print(f"[reddit] {key}: {partial}", file=sys.stderr)
+            if not rows and partial:
+                # Zero rows of a day the read never reached says nothing about that day.
+                raise transport.RedditFetchFailed(partial)
             if not rows:
                 reason = ("%s returned 0 posts from %s. The mirror answered, "
                           "but the room gave no rows." % (key, mirror))

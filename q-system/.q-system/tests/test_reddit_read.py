@@ -704,41 +704,25 @@ def test_a_paged_read_has_a_whole_read_deadline(rr, monkeypatch):
     assert art["http_status"] == 200
 
 
-def test_read_listing_passes_the_paced_opener_it_builds(rr, monkeypatch):
-    """Round 6 fixed read_thread and left its sibling building a paced opener and
-    never passing it, so the production LISTING path stayed unpaced (review)."""
-    import json
-    import urllib.request as u
-
+def test_read_listing_paces_once_and_uses_the_new_source(rr, monkeypatch):
     waits, opens = [], []
 
     class CountingPacer:
         def wait(self):
             waits.append(1)
 
-    class Resp:
-        def __init__(self, payload):
-            self._b = json.dumps(payload).encode()
-
-        def read(self):
-            return self._b
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    def fake(req, timeout=None):
-        opens.append(req.full_url if hasattr(req, "full_url") else str(req))
-        return Resp({"data": [{"id": "a", "title": "t", "subreddit": "x",
+    def fake(*args, **kwargs):
+        opens.append(kwargs)
+        return [] if len(opens) > 2 else [{"id": "a", "title": "t", "subreddit": "x",
                                "permalink": "/r/x/comments/a/t/",
-                               "num_comments": 3, "created_utc": 1788136000}]})
+                               "num_comments": 3, "created_utc": 1788136000, "mirror": "new"}]
 
-    monkeypatch.setattr(u, "urlopen", fake)
+    monkeypatch.setattr(rr._ARCTIC, "recent", fake)
     rr.read_listing("x", pacer=CountingPacer())
     assert opens, "the fixture must actually fetch"
     assert len(waits) == len(opens), (len(waits), len(opens))
+    art = rr.read_listing("x", pacer=CountingPacer()); injected = rr.read_listing("x", transport=lambda *_: (200, {}), pacer=CountingPacer()); empty = rr.read_listing("x")
+    assert all(not {"_get", "_opener"}.intersection(kw) for kw in opens[:2]) and callable(opens[2]["_get"]) and opens[2]["_opener"] is None and (art["source"], injected["source"], empty["source"]) == ("new", "arctic", rr._ARCTIC.pages.MIRROR)
 
 
 def test_a_deadline_is_not_a_refusal(rr, monkeypatch):

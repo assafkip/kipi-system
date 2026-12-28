@@ -697,7 +697,7 @@ class TestDeliverablesCheck:
         for agent in [
             "agent:pipeline-followup", "agent:engagement-hitlist",
             "agent:outbound-detection", "agent:loop-review",
-            "agent:signals-content", "agent:value-routing",
+            "agent:signals-content", "agent:value-routing", "agent:content-intel",
         ]:
             self._store_agent_record(store, agent)
         result = deliverables_check(paths, harvest_store=store)
