@@ -171,6 +171,7 @@ grep -q 'DOR_MARKER for ASK-9' <<<"$NOTE" && ok "the note carries the issue the 
   && ok "both second-seat launches go through second_seat_run, rung 2 with wip" \
   || bad "expected 2 second_seat_run call sites, rung 2 with wip: $(grep -n '^ *second_seat_run "' "$WORKER" | tr '\n' ' ')"
 grep -q 'say "run-duration \$ISSUE secs=' "$WORKER" && ok "every run logs a run-duration line" || bad "no run-duration line"
+SCRIPT_DIR="$ROOT/q-system/.q-system/scripts"
 # The commit rule itself, with the run stubbed: $1 = edit the tree?, $2 = timed out?, $3 = wip
 seat_commits() {
   ( TREE="$WORK/seat-$1$2${3:-}"; mkdir -p "$TREE"; git init -q "$TREE"; G -C "$TREE" commit -q --allow-empty -m s
@@ -185,6 +186,26 @@ seat_commits() {
   || bad "second-seat commit rule: edited=$(seat_commits 1 0 wip) timed-out-wip=$(seat_commits 1 1 wip) timed-out=$(seat_commits 1 1), want 1 0 1"
 [ "$(seat_commits 0 0)" = "0" ] && ok "no second-seat commit on a tree the runner did not change" \
   || bad "a second-seat commit is not gated on the fingerprint"
+
+# 7b. A dead Codex login is remembered by the worker's own run, in the one store that every
+#     caller reads (ASK-3829). The login's own model is refused: the reviewer names another one.
+seat_run() {  # seat_run <error line>: one second-seat run of codex:primary, then what the next callers are told
+  ( export KIPI_STATE_DIR="$WORK/seats" CODEX_HOME="$WORK/login"; mkdir -p "$KIPI_STATE_DIR" "$CODEX_HOME"
+    TREE="$FP0"; ISSUE=ASK-9; LOG=/dev/null; RUN_OUT_FILE="$WORK/seat.out"; TIMEOUT_SECONDS=20; STATE_DIR="$WORK"
+    SECOND_RUNNER_CHAIN="codex:primary "; CODEX_CMD="bash '$WORK/codex.sh'"; say() { :; }; codex_env_reason() { return 1; }
+    printf '%s\n' "[ -z \"$1\" ] || { echo \"$1\"; exit 1; }" > "$WORK/codex.sh"
+    second_seat_run p "(label)" >/dev/null 2>&1
+    for m in default gpt-other; do
+      python3 "$SCRIPT_DIR/model_route.py" seat look --link codex:primary --model "$m" >/dev/null 2>&1; printf '%s ' "$?"
+    done )
+}
+FP0="$WORK/seat-tree"; git init -q "$FP0"; G -C "$FP0" commit -q --allow-empty -m s
+got="$(seat_run "ERROR: You have hit your usage limit.")"
+[ "$got" = "77 77 " ] && ok "a login that is out of quota is skipped by the next caller" || bad "after an outage the callers read '$got', want 77 77"
+got="$(seat_run "")"
+[ "$got" = "0 0 " ] && ok "a run that answered opens the login again" || bad "after an answer the callers read '$got', want 0 0"
+got="$(seat_run "ERROR: The 'gpt-x' model is not supported when using Codex")"
+[ "$got" = "77 0 " ] && ok "a refused default model closes the login for the worker only" || bad "after a refused model: '$got', want 77 0"
 
 # 8. The fingerprint: still on an untouched tree, moves on a real edit, blind to
 #    sentinels. Leftovers nobody touched must not score as a continuation.
