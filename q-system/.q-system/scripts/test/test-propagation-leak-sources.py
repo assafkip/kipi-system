@@ -454,6 +454,29 @@ def test_source_added_during_the_scan_is_refused(tmp_path):
     assert "set of sources" in str(refusal.value)
 
 
+@pytest.mark.parametrize(
+    "late", ["__pycache__/a.pyc", ".pytest_cache/a", ".venv/a", "a.pyc", ".env", ".env.x"]
+)
+def test_a_file_rsync_leaves_out_may_appear_during_the_scan(tmp_path, late):
+    """PR 1795 went red on it: a neighbour test imported a plugin module while the
+    live repo was scanned, and python wrote __pycache__. Nothing of it is copied."""
+    gate = load_gate()
+    repo = make_repo(tmp_path)
+    plugin = repo / "plugins" / "kipi-core"
+    plugin.mkdir(parents=True)
+    (plugin / "first.md").write_text("clean\n", encoding="utf-8")
+    seen = []
+
+    def add_then_classify(text, source_path=None):
+        seen.append(source_path)
+        (plugin / late).parent.mkdir(exist_ok=True)
+        (plugin / late).write_text("x", encoding="utf-8")
+        return []
+
+    assert gate.scan_propagation_sources(repo, classify=add_then_classify) == []
+    assert "plugins/kipi-core/first.md" in seen and (plugin / late).is_file()
+
+
 def test_tracked_generic_sources_are_still_scanned(tmp_path):
     """The dereferenced half is an addition, not a replacement."""
     gate = load_gate()
