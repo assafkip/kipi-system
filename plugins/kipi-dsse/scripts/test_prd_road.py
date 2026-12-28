@@ -186,6 +186,7 @@ def test_verify_without_an_open_order_is_usage(tmp_path):
 def test_road_walk_holds_no_second_copy():
     import road_walk
     assert road_walk._step is prd_road._step
+    assert str(prd_road.Stop()) == ""   # road_walk raises it bare, after it has said why
     text = (DSSE / "road_walk.py").read_text()
     assert '"split"' not in text and '"mutant"' not in text
 
@@ -464,7 +465,8 @@ def test_a_tiny_change_goes_from_ticket_to_sealed_in_one_command(tmp_path):
     ({**CHANGE, ".prd-os/gates.jsonl": "{}\n"}, "required check"),                   # a trigger
     ({**CHANGE, "scripts/other.py": "# the scar of ASK-1\n"}, "scar comment"),
     (CHANGE, "is a revert"),
-    (CHANGE, "could not classify")])
+    (CHANGE, "could not classify"),
+    ({}, "no change")])
 def test_tiny_refuses_a_change_that_is_not_tiny_and_writes_no_order(tmp_path, change, why):
     repo, payload = _setup(tmp_path, change)
     if why == "is a revert":
