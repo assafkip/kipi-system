@@ -15,7 +15,8 @@ of them only:
     0   passed
     3   REFUSED: the ticket or its change is at fault
     75  MACHINE: Linear, git, disk, a killed process, a crash. The same request can pass later.
-    2   USAGE: the caller asked wrong, for example for a closed order or a commit not pushed
+    2   USAGE: the caller asked wrong or too early: the order is closed, the commit is not pushed,
+        or other work goes first
 Never 1: that is what Python gives a crash, and a crash is not the ticket's fault.
 The last line of stdout is one JSON object with the same answer.
 """
@@ -36,7 +37,10 @@ HERE = Path(__file__).resolve().parent
 RUNNER, SPLIT = HERE / "issue_runner.py", HERE.parents[1] / "prd-os/scripts/prd_split.py"
 SHOWN = 1500   # characters of a step's output that are printed
 KILLED = (75, 137, 143)   # with a negative code: a check stopped from outside
-UNPUSHED = "so GitHub cannot run"   # issue_runner._github_repeats; a test holds the two equal
+# The tools exit 2 for these too, and they are about other work, an open PRD, an older order or an
+# order this one depends on, or a commit GitHub does not have yet. A test holds each text to the tool that says it.
+OTHER_WORK = (" is active (status=", "oldest work comes first", "is not closed yet",
+              "so GitHub cannot run")
 sys.path.insert(0, str(SPLIT.parent))
 import prd_split  # noqa: E402
 from tree_copy import moved, tree_copy  # noqa: E402
@@ -101,11 +105,10 @@ def _step(name: str, argv: list[str], tree: Path) -> str:
     r = _tool(name, argv, tree)
     if r.returncode == 0:
         return r.stdout
-    kind = Stop if r.returncode == 2 else Machine
-    if name == "verify" and re.search(r"check FAILED \(rc=(-\d+|75|137|143)\)", r.stderr):
-        kind = Machine   # killed from outside, which says nothing about the ticket
-    elif name == "verify" and UNPUSHED in r.stderr:
-        kind = Usage   # long checks repeat on GitHub, and the caller has not pushed the commit yet
+    other = any(text in r.stderr for text in OTHER_WORK)
+    # A check killed from outside says nothing about the ticket.
+    killed = name == "verify" and re.search(r"check FAILED \(rc=(-\d+|75|137|143)\)", r.stderr)
+    kind = Machine if r.returncode != 2 or killed else Usage if other else Stop
     raise kind(f"{name}: {r.stderr[-600:].strip()}")
 
 
@@ -145,11 +148,9 @@ def open_order(tree, ticket, *, order=None, state_dir=None, from_diff=None, work
     try:
         loaded = json.loads(_step("load", [*run, "load", order], tree))
         _step("approve", [*run, "approve"], tree)
-    except Stop as exc:
+    except Stop:
         if made:
             spec.unlink()   # or the next open skips the split and misses the repaired ticket
-        if " is active (status=" in str(exc):   # another PRD holds the runner, not this ticket
-            raise Usage(str(exc)) from exc
         raise
     # This reports and never refuses: a ticket often names a test file that is green on main until
     # its new case is written. `verify` is what proves the test can fail.
@@ -161,11 +162,8 @@ def open_order(tree, ticket, *, order=None, state_dir=None, from_diff=None, work
             r = _run(["bash", "-c", moved(command, str(tree), copy)], Path(copy), _env())
             on_main.append({"command": command, "returncode": r.returncode})
             print(f"on main: {'RED' if r.returncode else 'green'} (rc={r.returncode}): {command}")
-    red = any(r["returncode"] for r in on_main)
-    if not red:
-        print("NOTE: every check is green on main; verify must still prove the test can fail.")
     return {"order": order, "spec": str(spec.relative_to(tree)), "base": base,
-            "on_main": on_main, "red_on_main": red}
+            "on_main": on_main, "red_on_main": any(r["returncode"] for r in on_main)}
 
 
 def verify_order(tree, ticket, *, order=None, state_dir=None) -> dict:
