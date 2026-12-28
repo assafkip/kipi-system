@@ -4777,11 +4777,15 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
     say "$ISSUE: $TREE lacks skeleton guard hooks its settings predate; the agent gets those hooks through --settings, not the deny rules (ASK-3957, ASK-3979)"
   fi
 
-  ROAD="$(road_mode "$TARGET_SLUG")"; ROAD_KEPT=""; ROAD_PR_STEP=""; ROAD_HEAD="$(git -C "$TREE" rev-parse HEAD 2>/dev/null)"; ROAD_ANSWER=""; ROAD_ORDER="$ISSUE"
+  ROAD="$(road_mode "$TARGET_SLUG")"; ROAD_KEPT=""; ROAD_HEAD="$(git -C "$TREE" rev-parse HEAD 2>/dev/null)"; ROAD_ANSWER=""; ROAD_ORDER="$ISSUE"
   ROAD_PART="${PART_TAG#part }"; [ -z "$PART_TAG" ] || ROAD_ORDER="$ISSUE-p${ROAD_PART%% *}"
   ROAD_BOX="$STATE_DIR/road/${TARGET_SLUG//\//-}/$ROAD_ORDER"
+  PR_STEP="Open a PR. DO NOT MERGE. DO NOT close the issue - closeout runs through /issue-verify and /issue-closeout.
+   OPEN IT BEFORE YOUR TURN ENDS. Never finish on \"I'll open the PR once X finishes\" -- your turn
+   ends there and the PR never exists, so the review never runs and the work is stranded (observed
+   on ASK-184). If a check is still running, open the PR FIRST and post the result as a comment."
   if [ "$ROAD" != off ]; then
-    ROAD_PR_STEP="Do NOT open a PR, do not push, DO NOT MERGE, and DO NOT close the issue. Commit your work before your turn ends: the worker pushes it, runs the order's checks and opens the PR after you exit."
+    PR_STEP="Do NOT open a PR. DO NOT MERGE. DO NOT close the issue. Commit your work before your turn ends: the worker pushes it, runs the order's checks and opens the PR after you exit."
     mkdir -p "$ROAD_BOX" >>"$LOG" 2>&1 || true
     if ! road_open; then
       ( cd "$TREE" && python3 "$CLAIM" release "$ISSUE" --agent "$AGENT" --session "$SESSION" ) >/dev/null 2>&1 || true
@@ -5032,10 +5036,7 @@ that will outlast the time left. Time spent waiting on background work after you
 3. Follow this repo's discipline: reproducer first and observed RED before green, then the real command output.
 4. Commit on branch $BRANCH with the issue id $ISSUE in the message (the commit-msg gate requires it).
 5. Post progress with: bash $SKEL/kipi linear progress $ISSUE \"<what happened>\" --agent sana --evidence \"<command and its real output>\"
-6. ${ROAD_PR_STEP:-Open a PR. DO NOT MERGE. DO NOT close the issue - closeout runs through /issue-verify and /issue-closeout.
-   OPEN IT BEFORE YOUR TURN ENDS. Never finish on \"I will open the PR once X finishes\" -- your turn
-   ends there and the PR never exists, so the review never runs and the work is stranded (observed
-   on ASK-184). If a check is still running, open the PR FIRST and post the result as a comment.}
+6. ${PR_STEP:-}
 7. If you cannot finish, REFUSE IN A FILE, not only in prose. TWO different files, and
    picking the right one decides who acts next, so do not guess (and a third, c, when
    the right answer is not a repo change at all):
