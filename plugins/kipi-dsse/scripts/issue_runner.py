@@ -2459,7 +2459,8 @@ def cmd_run_step(paths: Paths, args: argparse.Namespace) -> int:
     state = _read_state(paths)
     issue_id = state.get("issue_id")
     if not issue_id:
-        sys.stderr.write("no active issue\n")
+        sys.stderr.write("no active issue. run-step works on a loaded order: after a close, run "
+                         "`issue_runner.py load <order>` in a tree at the pull request's head first\n")
         return 2
     command = state.get("run_step_snapshot")
     if not command:
