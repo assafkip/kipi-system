@@ -3263,19 +3263,22 @@ print(r+"\t"+" ".join(w.split())[:300])' "$answer" 2>/dev/null)" || parsed=""
   say "$ISSUE: road $verb $kind (mode $ROAD)${ROAD_WHY:+: $ROAD_WHY}"
 }
 
+road_order_out() {  # the tree as it was before the order came in
+  local rel=".prd-os/issues/$ROAD_ORDER.md"
+  if git -C "$TREE" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1; then
+    git -C "$TREE" checkout -q HEAD -- "$rel" >>"$LOG" 2>&1
+  else rm -f "$TREE/$rel"; fi
+}
+
 road_open() {  # keep the order outside the tree until a real change can carry it
-  local rel=".prd-os/issues/$ROAD_ORDER.md" note
+  local note
   ROAD_KEPT=""; road_call open
   if [ "$ROAD_RC" = 0 ]; then
-    if cp "$TREE/$rel" "$ROAD_BOX/order.md" >>"$LOG" 2>&1; then
-      ROAD_KEPT="$ROAD_BOX/order.md"
-      if git -C "$TREE" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1; then
-        git -C "$TREE" checkout -q -- "$rel" >>"$LOG" 2>&1 || { ROAD_RC=75; ROAD_WHY="could not restore the tracked order"; }
-      else
-        rm -f "$TREE/$rel" || { ROAD_RC=75; ROAD_WHY="could not remove the untracked order"; }
-      fi
+    if cp "$TREE/.prd-os/issues/$ROAD_ORDER.md" "$ROAD_BOX/order.md" >>"$LOG" 2>&1; then ROAD_KEPT="$ROAD_BOX/order.md"
     else ROAD_RC=75; ROAD_WHY="could not copy the order to $ROAD_BOX/order.md"; fi
   fi
+  # On every answer: an open killed after the split leaves the order behind, and the builder's commit takes it.
+  road_order_out || { ROAD_KEPT=""; ROAD_RC=75; ROAD_WHY="could not take the order out of $TREE"; }
   [ "$ROAD" != report ] || return 0; case "$ROAD_RC" in
     0) return 0 ;;
     3)
@@ -3288,12 +3291,26 @@ road_open() {  # keep the order outside the tree until a real change can carry i
   esac
 }
 
+# Did this round leave something an order belongs to? Not when the head is where the round found it
+# and a PR has it, open (the order would move a reviewed head) or closed (closed_head_why would then
+# see a head no closed PR had, and the same code gets a second PR: the ASK-7323 shape).
+road_round_built() {
+  local head; head="$(git -C "$TREE" rev-parse HEAD 2>/dev/null)"
+  [ "$head" = "$ROAD_HEAD" ] || return 0
+  [ -z "$PR_NUM" ] || return 1
+  [ "$(git -C "$TREE" rev-parse -q --verify "origin/$BRANCH" 2>/dev/null)" != "$head" ] || closed_head_why "$BRANCH" >/dev/null
+}
+
+# ONLY `on` COMMITS THE ORDER. spec-merge-gate.py refuses a PR whose order is not closed, so an order
+# in the branch would hold every PR, and report mode refuses nothing. There it is in the tree for
+# verify only and stays in $ROAD_BOX/order.md, for the step that seals it.
 road_commit_order() {  # commit only the kept order; never sweep the builder's other paths along
   [ -n "$ROAD_KEPT" ] || return 0; local rel=".prd-os/issues/$ROAD_ORDER.md"
   if ! mkdir -p "$TREE/.prd-os/issues" >>"$LOG" 2>&1 || ! cp "$ROAD_KEPT" "$TREE/$rel" >>"$LOG" 2>&1 \
      || ! git -C "$TREE" add -- "$rel" >>"$LOG" 2>&1; then
     say "WARN: $ISSUE: could not stage the order $ROAD_ORDER"; git -C "$TREE" reset -q -- "$rel" >>"$LOG" 2>&1 || true; return 1
   fi
+  if [ "$ROAD" = report ]; then git -C "$TREE" reset -q -- "$rel" >>"$LOG" 2>&1; return 0; fi
   if ! git -C "$TREE" diff --cached --quiet HEAD -- "$rel" 2>>"$LOG"; then
     git -C "$TREE" commit -q -m "The order of $ISSUE ($ISSUE)" -- "$rel" >>"$LOG" 2>&1 || {
       say "WARN: $ISSUE: could not commit the order $ROAD_ORDER"; git -C "$TREE" reset -q -- "$rel" >>"$LOG" 2>&1 || true; return 1; }
@@ -5020,8 +5037,8 @@ With no PR open it opens none for that WIP; the next attempt resumes from $BRANC
 open, the WIP lands on it and is reviewed as it stands. If a commit hook refuses the WIP commit, the
 edits stay uncommitted and your earlier commits get a PR as if no WIP was tried. With nothing
 uncommitted, nothing is saved.
-So: commit each finished step as you go, keep every commit one you would ship, open the PR (or push to
-the existing one) right after the first green commit, and do not start a command or a background task
+So: commit each finished step as you go, keep every commit one you would ship, push right after the
+first green commit (step 6 says who opens the PR), and do not start a command or a background task
 that will outlast the time left. Time spent waiting on background work after your turn ends still counts.
 
 1. Read the issue: \`python3 $SYNC progress $ISSUE\` is for REPORTING; to read it use the Linear MCP or
@@ -5903,11 +5920,9 @@ $REFUSE_NOTE"
   if { [ -n "${PART_NOTE:-}" ] || { [ -n "${CUT_TIP:-}" ] && [ -z "$PR_NUM" ]; }; } \
      && git -C "$TREE" diff --quiet "origin/$DEFAULT_BRANCH...HEAD" 2>/dev/null; then AHEAD=0; fi
 
-  # A round that added nothing to a PR's branch must not move its reviewed head with an order.
   # No kept order means open did not pass (report mode): there is nothing to commit or verify.
   ROAD_GO=""; ROAD_COMMIT_FAILED=""
-  if [ -n "$ROAD_KEPT" ] && [ "${AHEAD:-0}" -gt 0 ] && [ -z "$RUN_WIP" ] \
-     && { [ -z "$PR_NUM" ] || [ "$(git -C "$TREE" rev-parse HEAD 2>/dev/null)" != "$ROAD_HEAD" ]; }; then
+  if [ -n "$ROAD_KEPT" ] && [ "${AHEAD:-0}" -gt 0 ] && [ -z "$RUN_WIP" ] && road_round_built; then
     ROAD_GO=1; road_commit_order || ROAD_COMMIT_FAILED=1
   fi
 
@@ -5946,7 +5961,7 @@ $REFUSE_NOTE"
     fi
   fi
 
-  [ -z "$ROAD_GO" ] || road_call verify
+  [ -z "$ROAD_GO" ] || { road_call verify; [ "$ROAD" = on ] || road_order_out; }
 
   # A WIP SAVED AT THE WALL CLOCK IS NOT A PR (ASK-5847). It is pushed above so it
   # survives the tree, but opening a PR would hand half a build to the reviewer
@@ -5980,8 +5995,11 @@ $REFUSE_NOTE"
       case "$CLOSED_WHY" in *"already had head"*) ;; *) CLOSED_HEAD_FAULT=1 ;; esac
     elif [ "${AHEAD:-0}" -gt 0 ]; then
       say "$ISSUE: $AHEAD commit(s) pushed but no PR; opening it (the agent left it unopened)"
+      # Not the order's own commit, and never one of main's (a records-only change has no other).
+      PR_TITLE="$(git -C "$TREE" log -1 --pretty=%s "origin/$DEFAULT_BRANCH..HEAD" -- . ':!.prd-os' 2>/dev/null)"
+      [ -n "$PR_TITLE" ] || PR_TITLE="$(git -C "$TREE" log -1 --pretty=%s)"
       (cd "$TREE" && gh pr create --head "$BRANCH" --base "$DEFAULT_BRANCH" \
-         --title "$(git log -1 --pretty=%s -- . ':!.prd-os')${PART_TAG:+ ($PART_TAG)}" \
+         --title "$PR_TITLE${PART_TAG:+ ($PART_TAG)}" \
          --body "Autonomous worker (Sana) on $ISSUE. Opened by the worker because the run ended without opening it.
 
 Commits on this branch:

@@ -45,7 +45,15 @@ for _ in $(seq 1 100); do PORT="$(cat "$WORK/port")"; [ -n "$PORT" ] && break; s
 
 STUB="$WORK/stub"; mkdir -p "$STUB"
 printf '#!/usr/bin/env bash\nexit 0\n' | tee "$STUB/claude" > "$WORK/true.sh"
-printf '#!/usr/bin/env bash\necho "$*" >> "%s/gh.calls"\n' "$WORK" > "$STUB/gh"
+cat > "$STUB/gh" <<SH
+#!/usr/bin/env bash
+echo "\$*" >> "$WORK/gh.calls"
+[ -f "$WORK/closed" ] || exit 0
+case "\$*" in
+  *"/commits/"*) cat "$WORK/closed" ;;
+  *"--state closed"*) printf '[{"number": 55, "state": "CLOSED", "headRefName": "sana/ask-811", "headRefOid": "%s"}]' "\$(cat "$WORK/closed")" ;;
+esac
+SH
 printf '#!/usr/bin/env bash\necho "$*" >> "%s/drafter.calls"\n' "$WORK" > "$STUB/drafter"
 cat > "$STUB/opencode" <<SH
 #!/usr/bin/env bash
@@ -59,7 +67,7 @@ from pathlib import Path
 verb, code = sys.argv[1], int(os.environ.get("STUB_" + sys.argv[1].upper(), "0"))
 open("$WORK/road.calls", "a").write(verb + "\n")
 spec = Path(sys.argv[sys.argv.index("--repo-root") + 1], ".prd-os/issues/ASK-811.md")
-if verb == "open" and code == 0:
+if verb == "open":   # on every code: the real one can die after the split
     spec.parent.mkdir(exist_ok=True); spec.write_text("status: in-progress\n")
 print(json.dumps({"result": {0: "passed", 3: "refused", 75: "machine", 2: "usage"}[code], "why": "stub"}))
 sys.exit(code)
@@ -83,7 +91,10 @@ run() {  # run <name> <slug> <ticket text> [VAR=value ...] ; sets S (state) and 
   git -C "$R" add -A; git -C "$R" commit -qm seed; git -C "$R" remote add origin "$O"
   git -C "$R" push -q -u origin main 2>/dev/null
   printf '{"instances": [{"path": "%s", "dispatch": {"expected_remote": "https://github.com/%s.git"}}]}' "$R" "$slug" > "$WORK/registry.json"
-  env PATH="$STUB:$PATH" HOME="$WORK/$name/home" KIPI_SKEL="$R" KIPI_SLUG_REGISTRY="$WORK/registry.json" KIPI_STATE_DIR="$S" KIPI_PRD_ROAD="$REAL_ROAD" \
+  work "$@"
+}
+work() {  # one worker run on the repository and state that `run` made
+  env PATH="$STUB:$PATH" HOME="$S/home" KIPI_SKEL="$R" KIPI_SLUG_REGISTRY="$WORK/registry.json" KIPI_STATE_DIR="$S" KIPI_PRD_ROAD="$REAL_ROAD" \
     KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" KIPI_LINEAR_API_KEY=fixture KIPI_PR_REVIEWER="$WORK/true.sh" \
     KIPI_CODEX_RUNNER="$WORK/true.sh" KIPI_SECOND_RUNNER_FALLBACK="" KIPI_NOTIFY="$WORK/true.sh" KIPI_DOR_DRAFTER="$STUB/drafter" \
     KIPI_OPENCODE_BIN="$STUB/opencode" KIPI_BEDROCK_PROBE=true "$@" bash "$WORKER" --apply --limit 1 > "$S/out" 2>&1
@@ -95,14 +106,25 @@ pr_asked() { grep -q '^pr create' "$WORK/gh.calls"; }
 STUBBED="KIPI_PRD_ROAD=$WORK/road.py"
 
 run report o/kipi-system "$GOOD"
-check "report: the order is in the pushed branch" 'git -C "$O" show "$B:.prd-os/issues/ASK-811.md" | grep -q "^status: in-progress"'
-check "report: the build is in the branch, verify passed, the worker opens the PR" 'git -C "$O" show "$B:tool.txt" | grep -q built && log "road verify passed" && pr_asked && ! grep -q "title The order of" "$WORK/gh.calls"'
-check "the builder is not told to open a PR" '[ -s "$WORK/prompt" ] && ! grep -q "Open a PR\." "$WORK/prompt" && grep -q "Do NOT open a PR" "$WORK/prompt"'
+check "report: the order is kept for the seal, not in the branch, where the merge gate would hold the PR" \
+  'grep -q "^status: in-progress" "$S/road/o-kipi-system/ASK-811/order.md" && ! git -C "$O" cat-file -e "$B:.prd-os/issues/ASK-811.md" 2>/dev/null && [ -z "$(git -C "$S/worktrees/ask-811" status --porcelain)" ]'
+check "report: the build is in the branch, verify passed, the worker opens the PR" 'git -C "$O" show "$B:tool.txt" | grep -q built && log "road verify passed" && pr_asked'
+check "the builder is not told to open a PR" '[ -s "$WORK/prompt" ] && ! grep -v -e "Do NOT open a PR" -e "^RUNNER NOTE" "$WORK/prompt" | grep -Eiq "open (a|the) PR"'
 
 run report-bad o/kipi-system "$BAD"
 check "report: a refused open is logged and the build goes on" 'log "road open refused" && [ -s "$WORK/prompt" ] && pr_asked && [ ! -f "$WORK/drafter.calls" ]'
 
-touch "$WORK/no-edit"; run idle o/kipi-system "$GOOD"; rm "$WORK/no-edit"
+run on o/kipi-system "$GOOD" KIPI_ROAD=on
+check "on: the order is in the pushed branch beside the build, verify passed, the worker opens the PR" \
+  'git -C "$O" show "$B:.prd-os/issues/ASK-811.md" | grep -q "^status: in-progress" && log "road verify passed" && pr_asked && ! grep -q "title The order of" "$WORK/gh.calls"'
+
+touch "$WORK/no-edit"
+git -C "$O" update-ref "$B" "$B~1"; git -C "$S/worktrees/ask-811" reset -q --keep "$(git -C "$O" rev-parse "$B")"
+git -C "$O" rev-parse "$B" | tr -d '\n' > "$WORK/closed"; rm -f "$WORK/gh.calls"; work KIPI_ROAD=on; rm "$WORK/closed"
+check "on: a round that built nothing at a closed PR's head opens no second PR" 'log "closed PR #55 already had head" && ! pr_asked && ! git -C "$O" cat-file -e "$B:.prd-os/issues/ASK-811.md" 2>/dev/null'
+run late o/kipi-system "$GOOD" "$STUBBED" STUB_OPEN=75
+check "an open that dies after the split leaves no order to a run that changed nothing" 'log "road open machine" && [ "$(git -C "$R" rev-parse "$B")" = "$(git -C "$R" rev-parse main)" ] && ! pr_asked'
+run idle o/kipi-system "$GOOD" KIPI_ROAD=on; rm "$WORK/no-edit"
 check "a run that changed nothing leaves no order and no PR" 'log "road open passed" && [ "$(git -C "$R" rev-parse "$B")" = "$(git -C "$R" rev-parse main)" ] && ! pr_asked'
 
 run on-bad o/kipi-system "$BAD" KIPI_ROAD=on
