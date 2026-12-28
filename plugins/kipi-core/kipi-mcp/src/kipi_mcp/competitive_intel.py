@@ -979,9 +979,7 @@ def _reddit_archive_posts(subreddit: str, after: str, limit: int, fetch_json: An
     `collect_ai_raw_records` now names the source it lost instead of continuing
     in silence.
     """
-    seam = {} if fetch_json is _fetch_json else {"_get": fetch_json}
-    raw, _mirror = _REDDIT.fetch_posts(subreddit, limit=limit, after=after,
-                                       **seam)
+    seam = {} if fetch_json is _fetch_json else {"_get": fetch_json}; raw, _mirror = _REDDIT.fetch_posts(subreddit, limit=limit, after=after, **seam)
     return [post for post in (_reddit_archive_post(item) for item in raw) if post]
 
 

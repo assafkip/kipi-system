@@ -1,8 +1,6 @@
 """The provider-backed reads, with invented rooms and no process or network."""
-import datetime as dt
-import json, sys, time
-from pathlib import Path
-import pytest
+import datetime as dt; import json, sys, time
+from pathlib import Path; import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from reddit_arctic import collector, headless, pages, transport as t  # noqa: E402
 NOW = int(time.time()); DAY = "2027-01-02"
