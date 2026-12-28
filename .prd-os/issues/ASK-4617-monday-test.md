@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-monday-test
 title: The test of the morning deliverables is green on Mondays too
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
