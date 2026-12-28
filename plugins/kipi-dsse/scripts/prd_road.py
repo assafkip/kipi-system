@@ -4,6 +4,7 @@
     prd_road.py open ASK-n [--order ID] [--repo-root DIR] [--state-dir DIR]
                    [--from-diff BASE] [--work-order FILE] [--linear-json FILE]
     prd_road.py verify ASK-n [--order ID] [--repo-root DIR] [--state-dir DIR]
+    prd_road.py seal ASK-n --pr N --repo OWNER/NAME [--order ID] [--repo-root DIR] [--state-dir DIR]
 
 `open` makes the order from the ticket, a stated work order or an existing diff, loads it, approves
 it, and runs its checks once on clean main in a copy. `verify` takes the committed change away in a
@@ -11,6 +12,8 @@ copy, where the checks have to go red, then runs the runner's verify. A change t
 alone holds no code to take away: it passes with "nothing to break" in the answer, as the runner
 does it, and whether such a test can fail is the review's question. Neither commits anything, and
 neither sends anything to Linear or GitHub.
+`seal` imports the review of this very commit, closes the order and makes one commit of that order's
+records. It pushes nothing. After a commit that failed, the same command finishes it.
 
 The exit code says who is at fault, because linear-worker.sh charges a ticket an attempt for one
 of them only:
@@ -18,7 +21,7 @@ of them only:
     3   REFUSED: the ticket or its change is at fault
     75  MACHINE: Linear, git, disk, a killed process, a crash. The same request can pass later.
     2   USAGE: the caller asked wrong or too early: the order is closed, the commit is not pushed,
-        or other work goes first
+        no model has read this commit yet, or other work goes first
 Never 1: that is what Python gives a crash, and a crash is not the ticket's fault.
 The last line of stdout is one JSON object with the same answer.
 """
@@ -43,6 +46,9 @@ KILLED = (75, 137, 143)   # with a negative code: a check stopped from outside
 # order this one depends on, or a commit GitHub does not have yet. A test holds each text to the tool that says it.
 OTHER_WORK = (" is active (status=", "oldest work comes first", "is not closed yet",
               "so GitHub cannot run")
+# What import-review says when this commit has no answer from a model yet.
+TOO_EARLY = ("no kipi/reviewer-approved verdict on", "but this tree is at", "is pending (",
+             "head moved during the import", "no model review ran")
 sys.path.insert(0, str(SPLIT.parent))
 import prd_split  # noqa: E402
 from tree_copy import moved, tree_copy  # noqa: E402
@@ -110,8 +116,17 @@ def _step(name: str, argv: list[str], tree: Path) -> str:
     other = any(text in r.stderr for text in OTHER_WORK)
     # A check killed from outside says nothing about the ticket.
     killed = name == "verify" and re.search(r"check FAILED \(rc=(-\d+|75|137|143)\)", r.stderr)
-    kind = Machine if r.returncode != 2 or killed else Usage if other else Stop
-    raise kind(f"{name}: {r.stderr[-600:].strip()}")
+    if name == "import-review" and r.returncode == 2:
+        # The runner exits 2 also for a GitHub that does not answer. Only a reviewer's no is the ticket's.
+        kind = (Stop if "was refused at" in r.stderr or "is failure (" in r.stderr
+                else Usage if any(text in r.stderr for text in TOO_EARLY) else Machine)
+    else:
+        stale = name == "close" and "Re-run `issue_runner.py verify`" in r.stderr
+        kind = Machine if r.returncode != 2 or killed else Usage if other or stale else Stop
+    why = f"{name}: {r.stderr[-600:].strip()}"
+    if name == "import-review" and "no model review ran" in r.stderr:
+        why += "; run pr-review-agent.sh again with KIPI_REVIEW_LIGHT=0"
+    raise kind(why)
 
 
 def _runner(tree: Path, state_dir) -> list[str]:
@@ -170,6 +185,11 @@ def open_order(tree, ticket, *, order=None, state_dir=None, from_diff=None, work
             "on_main": on_main, "red_on_main": any(r["returncode"] for r in on_main)}
 
 
+def _clean_code(tree: Path) -> None:
+    if dirty := _git(tree, "status", "--porcelain", "--", ".", ":!.prd-os"):
+        raise Usage(f"uncommitted change, commit it first: {dirty[:300]}")
+
+
 def verify_order(tree, ticket, *, order=None, state_dir=None) -> dict:
     tree, order = Path(tree), order or ticket
     run = _runner(tree, state_dir)
@@ -178,8 +198,7 @@ def verify_order(tree, ticket, *, order=None, state_dir=None) -> dict:
         raise Usage(f"no open order {order}; run open first")
     base, own = _git(tree, "merge-base", "HEAD", "origin/main"), ("--", ".", ":!.prd-os")
     # The checks run on the tree and the receipt names the commit, so the two have to be the same.
-    if dirty := _git(tree, "status", "--porcelain", *own):
-        raise Usage(f"uncommitted change, commit it first: {dirty[:300]}")
+    _clean_code(tree)
     if not _git(tree, "diff", "--name-only", base, "HEAD", *own):
         raise Stop("the branch holds no change")
     # Judged here: the runner insists on a break only for an order with `work_order:`. One split
@@ -201,17 +220,78 @@ def verify_order(tree, ticket, *, order=None, state_dir=None) -> dict:
     return {"order": order, "break": result, "verified": verified["at"]}
 
 
+def _records(tree: Path, order: str, receipt=None) -> tuple[list[str], str | None]:
+    paths = [f".prd-os/issues/{order}.md"]
+    rx = re.compile(rf"{re.escape(order)}-(?:standard|adversarial)-r\d+\.md")
+    paths += [f".prd-os/reviews/{p.name}" for p in (tree / ".prd-os/reviews").glob("*.md")
+              if rx.fullmatch(p.name)]
+    if receipt is None:   # A failed commit cleared the runner's state, but its receipt row remains.
+        dirty = _git(tree, "status", "--porcelain", "--untracked-files=all", "--",
+                     ".prd-os/receipts.d", ".prd-os/receipts.jsonl")
+        for name in (row.split(maxsplit=1)[1] for row in dirty.splitlines()):
+            with contextlib.suppress(OSError, ValueError):
+                lines = (tree / name).read_text().splitlines()
+                if any(json.loads(line).get("issue_id") == order for line in lines if line.strip()):
+                    receipt = name
+    return sorted(set(paths + ([receipt] if receipt else []))), receipt
+
+
+def _closed(tree: Path, order: str) -> bool:
+    spec = tree / ".prd-os/issues" / f"{order}.md"
+    return spec.exists() and bool(re.search(r"(?m)^status:\s*closed\s*$", spec.read_text()))
+
+
+def _uncommitted_close(tree: Path, order: str) -> bool:
+    return _closed(tree, order) and bool(_git(tree, "status", "--porcelain", "--", *_records(tree, order)[0]))
+
+
+def close_order(tree, order, run, pr, repo) -> dict:
+    tree = Path(tree)
+    _step("import-review", [*run, "import-review", "--pr", str(pr), "--repo", repo], tree)
+    _step("triage", [*run, "triage"], tree)
+    # The approval of this commit is what ticks the boxes. Only this section: a ticket's list of later
+    # parts has boxes too, and those did not ship.
+    spec = tree / ".prd-os/issues" / f"{order}.md"
+    spec.write_text(re.sub(r"(?ms)^## Deliverables[ \t]*\n.*?(?=^## |\Z)",
+                  lambda m: re.sub(r"(?m)^- \[ \]", "- [x]", m.group()), spec.read_text(), count=1))
+    return json.loads(_step("close", [*run, "close"], tree))
+
+
+def seal_order(tree, ticket, *, pr, repo, order=None, state_dir=None) -> dict:
+    tree, order = Path(tree), order or ticket
+    run = _runner(tree, state_dir)
+    state = json.loads(_step("status", [*run, "status"], tree))
+    if state.get("issue_id") != order:
+        if not _closed(tree, order):
+            raise Usage(f"no open order {order}; run open first")
+        if not _uncommitted_close(tree, order):
+            raise Usage(f"{order} is closed already")
+        paths, receipt = _records(tree, order)
+    else:
+        _clean_code(tree)
+        if not state.get("receipts", {}).get("verified"):
+            raise Usage(f"{order} is not verified; run verify first")
+        paths, receipt = _records(tree, order, close_order(tree, order, run, pr, repo).get("receipt"))
+    _git(tree, "add", "--", *paths)
+    _git(tree, "commit", "-q", "-m", f"Order closed: {order} ({ticket})", "--", *paths)
+    return {"order": order, "commit": _git(tree, "rev-parse", "HEAD"),
+            **({"receipt": receipt} if receipt else {})}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="road", required=True)
     path = lambda p: str(Path(p).resolve())
-    for name, func in (("verify", verify_order), ("open", open_order)):   # open last: it takes more
+    for name, func in (("verify", verify_order), ("seal", seal_order), ("open", open_order)):
         p = sub.add_parser(name)
         p.set_defaults(func=func)
         p.add_argument("ticket", metavar="ASK-n")
         p.add_argument("--order", help="the order's id when it is not the ticket's")
         p.add_argument("--repo-root", type=path)
         p.add_argument("--state-dir", type=path)
+        if name == "seal":
+            p.add_argument("--pr", type=int, required=True)
+            p.add_argument("--repo", required=True, metavar="OWNER/NAME")
     p.add_argument("--from-diff", metavar="BASE", help="make the order from the diff since BASE")
     p.add_argument("--work-order", type=path, metavar="FILE")
     p.add_argument("--linear-json", type=path, metavar="FILE", help="the ticket, without asking Linear")
