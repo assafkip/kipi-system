@@ -418,26 +418,55 @@ def judge_at_head(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str, str]:
         # WHY: a crashed judge gave no answer, and a red job reads as a failed test.
         return 3, f"road: WAITING PR #{n} at {head[:8]}: {exc}", head
 
-def report(n: str, cwd: str, name: str, only: str = "") -> str:
-    """Write the answer on the judged head as the check run `name`. Returns the line for the job's log.
+def report(n: str, cwd: str, name: str, only: str = "", last: bool = True) -> tuple[bool, str]:
+    """Write the answer on the judged head as the check run `name`. Returns (did GitHub answer, the job's line).
+    `only`: the one head to write on. Not `last`: what GitHub did not let us read is not written yet.
 
     WHY neutral for WAITING, and not a pending status (ASK-3829, step C1). pr-owner.py's ci_state and
     light_ci_state in pr-review-agent.sh read any pending status as "checks still running", so a report
     would have held every arm. GitHub counts neutral as passed for a REQUIRED check: before step C4
     requires this name, WAITING has to become pending and those readers have to skip it."""
     code, line, head = judge_at_head(n, cwd)
-    if only and head != only:
-        return (f"{line}\nroad: a push came in while it was read, so nothing was written; "
-                "verify's end on the new head asks again.")
     if not head:
-        return f"{line}\n::warning::road: no head to write on, so nothing was written"
+        return False, f"{line}\n::warning::road: no head to write on, so nothing was written"
+    if code == 3 and not last:
+        return False, line
     try:
+        # Read again: the judge takes seconds, and a push may have landed since it read the head.
+        if only and (head != only or Hub(cwd, "HEAD").ask("pr", "view", n, "--json", "headRefOid").find(only) < 0):
+            return True, f"{line}\nroad: a push came in, so nothing was written; verify's end on the new head asks again"
         gh(["api", "repos/{owner}/{repo}/check-runs", "-f", f"name={name}", "-f", f"head_sha={head}",
             "-f", "status=completed", "-f", f"conclusion={'success' if code == 0 else 'neutral'}",
             "-f", f"output[title]={line[:120]}", "-f", f"output[summary]={line}"], cwd)
     except (CannotTell, FileNotFoundError) as exc:
-        return f"{line}\n::warning::road: the answer could not be written: {exc}"
-    return line
+        return False, f"{line}\n::warning::road: the answer could not be written: {exc}"
+    return code != 3, line
+
+
+PAUSE = 10
+
+
+def report_commit(sha: str, cwd: str, name: str, tries: int = 3) -> int:
+    """Judge the open pull requests into the default branch whose head is `sha`. 75 when GitHub did not answer:
+    road.yml shows that step as failed, so a run without an answer can be told from one with."""
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        print("::warning::road: --run-head is no commit id, so nothing was asked")
+        return 0
+    for left in reversed(range(tries)):
+        try:
+            # Not github.event.workflow_run.pull_requests: GitHub leaves that empty for a fork.
+            rows = [x.split("\t") for x in gh(
+                ["api", "--paginate", "repos/{owner}/{repo}/pulls?state=open&per_page=100", "--jq",
+                 ".[] | [.number, .head.sha, .base.ref, .base.repo.default_branch] | @tsv"], cwd).splitlines()]
+            found = [n for n, head, base, default in rows if head == sha and base == default]
+            said = [report(n, cwd, name, sha, not left) for n in found]
+            print("\n".join(line for _, line in said) or f"road: {sha} is no open pull request's head, nothing written")
+            if all(done for done, _ in said):
+                return 0
+        except (CannotTell, FileNotFoundError, ValueError) as exc:
+            print(f"::warning::road: the open pull requests could not be read: {exc}")
+        time.sleep(PAUSE if left else 0)
+    return 75
 
 
 def in_ci(n: str, rc: int, line: str, armed: bool) -> tuple[int, str]:
@@ -474,26 +503,7 @@ def main(argv=None) -> int:
     if a.run_head is not None and not (a.road and a.post):
         ap.error("--run-head needs --road and --post")
     if a.run_head is not None:
-        if not re.fullmatch(r"[0-9a-f]{40}", a.run_head):
-            print("::warning::road: --run-head must be 40 lowercase hexadecimal characters; nothing was written")
-            return 0
-        try:
-            # Read open pull requests: GitHub leaves github.event.workflow_run.pull_requests empty for a fork.
-            listed = gh(["api", "--paginate", "repos/{owner}/{repo}/pulls?state=open&per_page=100", "--jq",
-                         ".[] | [.number, .head.sha, .base.ref, .base.repo.default_branch] | @tsv"], a.dir)
-        except (CannotTell, FileNotFoundError) as exc:
-            print(f"::warning::road: open pull requests could not be read: {exc}")
-            return 0
-        found = []
-        for row in listed.splitlines():
-            n, head, base, default = row.split("\t")
-            if head == a.run_head and base == default:
-                found.append(n)
-        if not found:
-            print(f"road: commit {a.run_head} is no open pull request's head any more, so nothing was written")
-        for n in found:
-            print(report(n, a.dir, a.post, only=a.run_head))
-        return 0
+        return report_commit(a.run_head, a.dir, a.post)
     # lessons-daily.sh holds the PR as the URL gh pr create printed.
     m = re.fullmatch(r"https://github\.com/[^/]+/[^/]+/pull/(\d+)/?", a.pr)
     if m:
@@ -504,7 +514,7 @@ def main(argv=None) -> int:
     if a.post and not a.road:
         ap.error("--post needs --road")
     if a.road and a.post:
-        print(report(a.pr, a.dir, a.post))
+        print(report(a.pr, a.dir, a.post)[1])
         return 0
     if a.road:
         rc, line = road(a.pr, a.dir)

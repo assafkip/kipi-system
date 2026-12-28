@@ -476,7 +476,7 @@ def road(name, word, *reasons):
 hub.mkdir()
 git("init", "-qb", "main")
 commit({"a.py": A, "b.py": "b\n", "plugins/p/x.py": "x\n", **plugin(1), ".prd-os/issues/ASK-0.md": order()})
-g.gh = hub_gh
+g.gh, g.PAUSE = hub_gh, 0
 try:
     git("checkout", "-qB", "pr", "main")
     commit({"a.py": "new\n"})
@@ -573,6 +573,27 @@ try:
     check("... nor does the old or the new head when a push lands while the judge reads",
           (g.main([*done, c]), posted), (0, []))
     check("... and a head that is no commit id asks GitHub nothing", (g.main([*done, "$(id)"]), posted), (0, []))
+    open_prs[:] = [("7", head, "main", "main")]
+    heads = iter([head, c])
+    g.gh = lambda args, cwd, until=None: (json.dumps({"headRefOid": next(heads)}) if args[:2] == ["pr", "view"]
+                                          else hub_gh(args, cwd))
+    check("... also when the push lands after the judge read the head", (g.main([*done, head]), posted), (0, []))
+    for what, call in (("list", "pulls?state=open"), ("answer to be read", "compare/"), ("write", "/check-runs")):
+        for times, want in ((2, (0, 1)), (99, (75, 0))):
+            left = [times]
+
+            def flaky(args, cwd, until=None):
+                if left[0] and any(call in a for a in args):
+                    left[0] -= 1
+                    raise g.CannotTell("HTTP 503")
+                return hub_gh(args, cwd)
+            g.gh = flaky
+            posted.clear()
+            rc = g.main([*done, head])
+            said = [p for p in posted if "conclusion=success" in p]
+            check(f"GitHub fails {times} times at the {what}: asked again, and in the end exit 75, not 0",
+                  (rc, len(said)), want)
+    g.gh = hub_gh
     g.gh = lambda args, cwd, until=None: hub_gh(args, cwd).replace('"truncated": false', '"truncated": true')
     road("a list of files that GitHub cut short is WAITING", "UNREADABLE")
 
@@ -593,9 +614,9 @@ if (SCRIPTS.parents[2] / "instance-registry.json").is_file():
     check("road.yml runs main's judge when verify ends on a PR, and never fetches the PR's code",
           ([w in said for w in ("  workflow_run:\n    workflows: [verify]\n    types: [completed]\n", "--road",
                                 "github.event.workflow_run.event == 'pull_request'", "contents: read",
-                                "HEAD_SHA: ${{ github.event.workflow_run.head_sha }}")],
+                                "HEAD_SHA: ${{ github.event.workflow_run.head_sha }}", "continue-on-error: true")],
            [w for w in ("pull_request_target:", "head_branch", "head_ref", "refs/pull", "display_title", "artifact",
-                        "statuses: write", "contents: write") if w in said], said.count("head_sha")), ([True] * 5, [], 1))
+                        "statuses: write", "contents: write") if w in said], said.count("head_sha")), ([True] * 6, [], 1))
     check("... and it cancels no run, because a cancelled job reads as red CI", "cancel-in-progress" in said, False)
 
 print()
