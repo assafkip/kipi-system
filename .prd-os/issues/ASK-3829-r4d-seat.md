@@ -7,6 +7,7 @@ parent_prd: linear:ASK-3829
 allowed_files:
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/scripts/fleet-run.sh
+  - q-system/.q-system/scripts/model_route.py
   - q-system/.q-system/scripts/test/test-worker-codex-commit-timeout.sh
 disallowed_files: []
 required_checks:

@@ -144,33 +144,39 @@ def seat_memory(verb: str, link: str, model: str = "", rc: int = 0, why: str = "
                 rows = {}
         except (OSError, ValueError):
             rows = {}
-        old = rows.get(link)
-        if not isinstance(old, dict):
-            old = {}
-        now = time.time()
+        # A refused model name has a row of its own: in one slot per login the worker's refused
+        # default and the reviewer's refused model erased each other (review of PR 1830).
+        by_model, now = f"{link} {model}", time.time()
         if verb in ("ask", "look"):
-            if not old or (old.get("model") and old["model"] != model):
+            stale = []
+            for key in (link, by_model):
+                old = rows.get(key)
+                if not isinstance(old, dict) or not old or (old.get("model") and old["model"] != model):
+                    continue
+                last = max(old.get("at") or 0, old.get("probe_at") or 0)
+                if 0 <= now - last < SEAT_SKIP_SECONDS:
+                    since = time.strftime("%H:%M", time.localtime(old.get("since") or now))
+                    return f"down since {since}: {old.get('reason', '')}"
+                stale.append(old)
+            if verb == "look" or not stale:
                 return ""
-            last = max(old.get("at") or 0, old.get("probe_at") or 0)
-            if 0 <= now - last < SEAT_SKIP_SECONDS:
-                since = time.strftime("%H:%M", time.localtime(old.get("since") or now))
-                return f"down since {since}: {old.get('reason', '')}"
-            if verb == "ask":
+            for old in stale:
                 old["probe_at"] = now  # The lock lets one stale caller probe (ASK-3829).
-            else:
-                return ""
         else:
             outcome = seat_outcome(rc, why)
             if outcome == "up":
-                if link in rows and not (old.get("model") and old["model"] != model):
-                    rows.pop(link)
-                else:
+                mine = [k for k in (link, by_model) if isinstance(rows.get(k), dict) and rows[k].get("model") in ("", None, model)]
+                if not mine:
                     return ""
+                for key in mine:
+                    rows.pop(key)
             elif outcome == "down":
                 # A model name this login does not serve says nothing about its other models.
-                named = link.startswith("codex:") and re.search(r"model is not supported|model_not_found|model.{0,60}does not exist", why, re.I)
-                rows[link] = {"reason": why[:240], "since": old.get("since") or now, "at": now,
-                              "probe_at": None, "model": model if named else ""}
+                named = model and link.startswith("codex:") and re.search(r"model is not supported|model_not_found|model.{0,60}does not exist", why, re.I)
+                old = rows.get(by_model if named else link)
+                since = old.get("since") if isinstance(old, dict) else None
+                rows[by_model if named else link] = {"reason": why[:240], "since": since or now, "at": now,
+                                                     "probe_at": None, "model": model if named else ""}
             else:
                 return ""
         with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as tmp:
