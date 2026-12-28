@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# linear-worker.sh takes a ticket down the PRD OS road: `prd_road.py open` before the build,
+# `verify` after the push and before the PR (ASK-3829).
+#
+# The REAL linear-worker.sh, prd_road.py, prd_split.py and issue_runner.py run against a fixture
+# Linear server on 127.0.0.1 and a throwaway repository. gh, opencode, claude and the drafter are
+# stubs. Where a case needs a given exit code, KIPI_PRD_ROAD points at a stub that gives it.
+# KIPI_WORKER_UNDER_TEST points at another copy of the worker, for a broken-copy run.
+set -uo pipefail
+unset KIPI_ROUTE_SEAT KIPI_ROAD
+export KIPI_FLEET_API_KEYS=0 KIPI_AWS_BIN=/usr/bin/false
+SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WORKER="${KIPI_WORKER_UNDER_TEST:-$SCRIPTS/linear-worker.sh}"
+REAL_ROAD="$(cd "$SCRIPTS/../../.." && pwd)/plugins/kipi-dsse/scripts/prd_road.py"
+FAIL=0
+check() { if eval "$2"; then echo "  ok   $1"; else FAIL=1; echo "  FAIL $1"; grep -a 'ASK-811' "$S/linear-worker.log" 2>/dev/null | tail -8 | cut -c1-400; fi; }
+
+WORK="$(mktemp -d)"
+trap 'kill "${SRV_PID:-}" 2>/dev/null; rm -rf "$WORK"' EXIT
+printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"; export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
+cat > "$WORK/server.py" <<'PY'
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+work = Path(sys.argv[1])
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        one = {"id": "ASK-811", "identifier": "ASK-811", "title": "Fix the tool", "description": (work / "ticket").read_text(),
+               "state": {"name": "backlog", "type": "backlog"}, "project": {"name": (work / "project").read_text()},
+               "labels": {"nodes": [{"name": "owner:sana"}]}, "comments": {"nodes": []}}
+        data = ({"teams": {"nodes": [{"id": "t"}]}} if "teams(" in body else {"issue": one} if "issue(" in body else
+                {"issues": {"nodes": [one], "pageInfo": {"hasNextPage": False, "endCursor": None}}})
+        out = json.dumps({"data": data}).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+
+srv = HTTPServer(("127.0.0.1", 0), H)
+print(srv.server_port, flush=True)
+srv.serve_forever()
+PY
+python3 "$WORK/server.py" "$WORK" > "$WORK/port" 2>/dev/null & SRV_PID=$!
+for _ in $(seq 1 100); do PORT="$(cat "$WORK/port")"; [ -n "$PORT" ] && break; sleep 0.1; done
+
+STUB="$WORK/stub"; mkdir -p "$STUB"
+printf '#!/usr/bin/env bash\nexit 0\n' | tee "$STUB/claude" > "$WORK/true.sh"
+cat > "$STUB/gh" <<SH
+#!/usr/bin/env bash
+echo "\$*" >> "$WORK/gh.calls"
+[ -f "$WORK/closed" ] || exit 0
+case "\$*" in
+  *"/commits/"*) cat "$WORK/closed" ;;
+  *"--state closed"*) printf '[{"number": 55, "state": "CLOSED", "headRefName": "sana/ask-811", "headRefOid": "%s"}]' "\$(cat "$WORK/closed")" ;;
+esac
+SH
+printf '#!/usr/bin/env bash\necho "$*" >> "%s/drafter.calls"\n' "$WORK" > "$STUB/drafter"
+cat > "$STUB/opencode" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$WORK/prompt"
+while [ \$# -gt 1 ]; do [ "\$1" = "--dir" ] && dir="\$2"; shift; done
+[ -f "$WORK/no-edit" ] || echo built > "\$dir/tool.txt"
+SH
+cat > "$WORK/road.py" <<PY
+import json, os, sys
+from pathlib import Path
+verb, code = sys.argv[1], int(os.environ.get("STUB_" + sys.argv[1].upper(), "0"))
+open("$WORK/road.calls", "a").write(verb + "\n")
+spec = Path(sys.argv[sys.argv.index("--repo-root") + 1], ".prd-os/issues/ASK-811.md")
+if verb == "open":   # on every code: the real one can die after the split
+    spec.parent.mkdir(exist_ok=True); spec.write_text("status: in-progress\n")
+print(json.dumps({"result": {0: "passed", 3: "refused", 75: "machine", 2: "usage"}[code], "why": "stub"}))
+sys.exit(code)
+PY
+chmod +x "$STUB"/* "$WORK"/*.sh
+GOOD='## Definition of Ready
+- **Files:** `tool.txt`, `check.sh`
+- **Check:** `bash check.sh`
+- **Outcome:** it works'
+BAD="${GOOD%%- *}Outcome: x"
+
+run() {  # run <name> <slug> <ticket text> [VAR=value ...] ; sets S (state) and R (repository)
+  local name="$1" slug="$2"; printf '%s' "$3" > "$WORK/ticket"; basename "$slug" | tr -d '\n' > "$WORK/project"; shift 3
+  R="$WORK/$name/$(basename "$slug")"; S="$WORK/$name/state"; mkdir -p "$R/.prd-os" "$S"
+  rm -f "$WORK/prompt" "$WORK/gh.calls" "$WORK/drafter.calls" "$WORK/road.calls"
+  O="$WORK/$name/$slug.git"; git init -q --bare -b main "$O"; git init -q -b main "$R"
+  git -C "$R" config user.email t@t; git -C "$R" config user.name t; echo '{"config_schema_version": 1}' > "$R/.prd-os/config.json"
+  printf '.linear-claims.json\n' > "$R/.gitignore"; echo old > "$R/tool.txt"; echo 'grep -q built tool.txt' > "$R/check.sh"
+  git -C "$R" add -A; git -C "$R" commit -qm seed; git -C "$R" remote add origin "$O"; git -C "$R" push -q -u origin main 2>/dev/null
+  printf '{"instances": [{"path": "%s", "dispatch": {"expected_remote": "https://github.com/%s.git"}}]}' "$R" "$slug" > "$WORK/registry.json"
+  work "$@"
+}
+work() {  # one worker run on the repository and state that `run` made
+  env PATH="$STUB:$PATH" HOME="$S/home" KIPI_SKEL="$R" KIPI_SLUG_REGISTRY="$WORK/registry.json" KIPI_STATE_DIR="$S" KIPI_PRD_ROAD="$REAL_ROAD" \
+    KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" KIPI_LINEAR_API_KEY=fixture KIPI_PR_REVIEWER="$WORK/true.sh" \
+    KIPI_CODEX_RUNNER="$WORK/true.sh" KIPI_SECOND_RUNNER_FALLBACK="" KIPI_NOTIFY="$WORK/true.sh" KIPI_DOR_DRAFTER="$STUB/drafter" \
+    KIPI_OPENCODE_BIN="$STUB/opencode" KIPI_BEDROCK_PROBE=true "$@" bash "$WORKER" --apply --limit 1 > "$S/out" 2>&1
+}
+B=refs/heads/sana/ask-811
+log() { grep -aq -- "$1" "$S/linear-worker.log"; }
+attempts() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("ASK-811",{}).get("count",0))' "$S/linear-worker-attempts.json" 2>/dev/null || echo 0; }
+pr_asked() { grep -q '^pr create' "$WORK/gh.calls"; }
+STUBBED="KIPI_PRD_ROAD=$WORK/road.py"
+
+run report o/kipi-system "$GOOD"
+check "report: the order is kept for the seal, not in the branch, where the merge gate would hold the PR" \
+  'grep -q "^status: in-progress" "$S/road/o-kipi-system/ASK-811/order.md" && ! git -C "$O" cat-file -e "$B:.prd-os/issues/ASK-811.md" 2>/dev/null && [ -z "$(git -C "$S/worktrees/ask-811" status --porcelain)" ]'
+check "report: the build is in the branch, verify passed, the worker opens the PR" 'git -C "$O" show "$B:tool.txt" | grep -q built && log "road verify passed" && pr_asked'
+check "the builder is not told to open a PR" '[ -s "$WORK/prompt" ] && ! grep -v -e "Do NOT open a PR" -e "^RUNNER NOTE" "$WORK/prompt" | grep -Eiq "open (a|the) PR"'
+
+run report-bad o/kipi-system "$BAD"
+check "report: a refused open is logged and the build goes on" 'log "road open refused" && [ -s "$WORK/prompt" ] && pr_asked && [ ! -f "$WORK/drafter.calls" ]'
+
+run on o/kipi-system "$GOOD" KIPI_ROAD=on
+check "on: the order is in the pushed branch beside the build, verify passed, the worker opens the PR" \
+  'git -C "$O" show "$B:.prd-os/issues/ASK-811.md" | grep -q "^status: in-progress" && log "road verify passed" && pr_asked && ! grep -q "title The order of" "$WORK/gh.calls"'
+
+touch "$WORK/no-edit"
+git -C "$O" update-ref "$B" "$B~1"; git -C "$S/worktrees/ask-811" reset -q --keep "$(git -C "$O" rev-parse "$B")"
+git -C "$O" rev-parse "$B" | tr -d '\n' > "$WORK/closed"; rm -f "$WORK/gh.calls"; work KIPI_ROAD=on; rm "$WORK/closed"
+check "on: a round that built nothing at a closed PR's head opens no second PR" 'log "closed PR #55 already had head" && ! pr_asked && ! git -C "$O" cat-file -e "$B:.prd-os/issues/ASK-811.md" 2>/dev/null'
+run late o/kipi-system "$GOOD" "$STUBBED" STUB_OPEN=75
+check "an open that dies after the split leaves no order to a run that changed nothing" 'log "road open machine" && [ "$(git -C "$R" rev-parse "$B")" = "$(git -C "$R" rev-parse main)" ] && ! pr_asked'
+run idle o/kipi-system "$GOOD" KIPI_ROAD=on; rm "$WORK/no-edit"
+check "a run that changed nothing leaves no order and no PR" 'log "road open passed" && [ "$(git -C "$R" rev-parse "$B")" = "$(git -C "$R" rev-parse main)" ] && ! pr_asked'
+
+run on-bad o/kipi-system "$BAD" KIPI_ROAD=on
+check "on: a refused open builds nothing and costs no attempt" 'log "road open refused" && [ ! -f "$WORK/prompt" ] && [ "$(attempts)" = 0 ]'
+check "on: a refused open starts the drafter for the ticket" 'grep -q -- "--issue ASK-811" "$WORK/drafter.calls"'
+
+for code in 75 2; do
+  run "on-open-$code" o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_OPEN=$code
+  check "on: open exit $code holds the ticket: no build, no attempt, no drafter" '[ -s "$WORK/road.calls" ] && [ ! -f "$WORK/prompt" ] && [ "$(attempts)" = 0 ] && [ ! -f "$WORK/drafter.calls" ]'
+  run "on-verify-$code" o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_VERIFY=$code
+  check "on: verify exit $code opens no PR and costs no attempt" 'grep -q verify "$WORK/road.calls" && ! pr_asked && [ "$(attempts)" = 0 ]'
+done
+run on-verify-3 o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_VERIFY=3
+check "on: a refused verify opens no PR and is one attempt" 'grep -q verify "$WORK/road.calls" && ! pr_asked && [ "$(attempts)" = 1 ]'
+
+for case in "o/chief on" "o/other on" "o/kipi-system off"; do
+  run "off-${case// /-}" "${case% *}" "$GOOD" KIPI_ROAD="${case#* }" "$STUBBED"
+  check "KIPI_ROAD=${case#* } on ${case% *}: built, no road call, the old prompt" '[ ! -f "$WORK/road.calls" ] && pr_asked && grep -q "Open a PR\." "$WORK/prompt"'
+done
+exit $FAIL
