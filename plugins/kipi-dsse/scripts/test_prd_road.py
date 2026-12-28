@@ -319,9 +319,13 @@ def test_a_tiny_change_goes_from_ticket_to_sealed_in_one_command(tmp_path):
     (_long(21), "21 changed lines"),
     ({**CHANGE, "requirements.txt": "x\n"}, "requirements.txt"),                    # sizes as L
     ({**CHANGE, "scripts/billing.py": "A = 1\n"}, "billing"),                       # a risk class
-    ({**CHANGE, "scripts/other.py": "# the scar of ASK-1\n"}, "scar comment")])     # a trigger
+    ({**CHANGE, ".prd-os/gates.jsonl": "{}\n"}, "required check"),                   # a trigger
+    ({**CHANGE, "scripts/other.py": "# the scar of ASK-1\n"}, "scar comment"),
+    (CHANGE, "is a revert")])
 def test_tiny_refuses_a_change_that_is_not_tiny_and_writes_no_order(tmp_path, change, why):
     repo, payload = _setup(tmp_path, change)
+    if why == "is a revert":
+        _git(repo, "commit", "-q", "--amend", "-m", 'Revert "the answer"')
     r, out = _road(repo, "tiny", payload, _said(repo, tmp_path))
     assert r.returncode == 2 and why in out["why"], r.stdout + r.stderr
     assert not (repo / ".prd-os/issues/ASK-999.md").exists()
