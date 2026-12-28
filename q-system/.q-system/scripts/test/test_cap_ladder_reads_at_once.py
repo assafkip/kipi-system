@@ -58,6 +58,11 @@ def mark(kind):
     os.write(fd, line.encode())
     os.close(fd)
 mark("start")
+# The clock alone was red twice on GitHub (run 52382501442): children start up to 10 s apart there,
+# so reads of 1.5 s never overlapped. Hold until REVIEW_HOLD of them have started.
+until = time.time() + 20
+while open(log).read().count("start ") < int(os.environ.get("REVIEW_HOLD", "0")) and time.time() < until:
+    time.sleep(0.05)
 time.sleep(1.5)
 mark("end")
 if os.environ.get("REVIEW_FAIL_ISSUE") == issue:
@@ -216,6 +221,7 @@ def climbed(env: dict) -> set:
 def case_room_for_three() -> None:
     with tempfile.TemporaryDirectory() as td:
         env = make_world(td, room=9)
+        env["REVIEW_HOLD"] = "3"
         out = T.ladder(env, "--apply")
         got = starts(env)
         if not got:
