@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-leak-scan-race
 title: The leak scan is not refused by a file the updater never copies
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
