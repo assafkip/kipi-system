@@ -316,10 +316,9 @@ def _runtime_receipt(tree: Path, order: str) -> str:
         # A public receipt must not disclose the temporary checkout or the user's home.
         data["output"] = data["output"].replace(str(copy), "<tree>").replace(str(Path.home()), "~")
         kept.write_text(json.dumps(data, indent=2) + "\n")
-    # The receipt keeps the last 8000 characters. The whole output of this command, at these bytes,
-    # is what `verify` has judged.
-    failed = r.returncode or issue_runner._shell_cases(data["output"], "")[1]
-    if not failed: return kept.relative_to(tree).as_posix()
+    # Judged by its exit code, as `verify` judges the same check. FAIL lines are not read: the receipt
+    # holds the last 8000 characters, so the length of the output would decide (review of PR 1822).
+    if not r.returncode: return kept.relative_to(tree).as_posix()
     kept.unlink(missing_ok=True)
     if any(c < 0 or c in KILLED for c in (r.returncode, data.get("exit_code", r.returncode))):
         raise Machine(f"runtime receipt command was killed (exit {data.get('exit_code', r.returncode)}): {command}")
@@ -380,9 +379,11 @@ def seal_order(tree, ticket, *, pr, repo, order=None, state_dir=None) -> dict:
         _clean_code(tree)
         if not state.get("receipts", {}).get("verified"):
             raise Usage(f"{order} is not verified; run verify first")
-        close_order(tree, order, run, pr, repo)
-        if answers and ledger.exists():
-            answers.write_bytes(ledger.read_bytes())
+        try:
+            close_order(tree, order, run, pr, repo)
+        finally:   # a seal that stopped is tried again too, and maybe in a new tree
+            if answers and ledger.exists():
+                answers.write_bytes(ledger.read_bytes())
     elif not _closed(tree, order):
         raise Usage(f"no open order {order}; run open first")
     paths, receipt = _records(tree, order)

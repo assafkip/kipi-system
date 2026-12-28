@@ -394,6 +394,10 @@ def test_seal_takes_the_order_from_the_workers_state_folder(tmp_path):
     r = _run(repo, DSSE / "issue_findings.py", "set-disposition", "ASK-999", "finding-1", "rejected",
              "--rationale", "the input is never empty", env_extra={"CLAUDE_PROJECT_DIR": str(repo)})
     assert r.returncode == 0, r.stderr
+    assert _road(repo, "seal", env=_said(repo, tmp_path, "pending"), box=box)[0].returncode == 2   # stops
+    env = _said(repo, tmp_path, body=APPROVE_BODY)
+    _found(tmp_path, "major|breaks on empty input|scripts/tool.py:1")
+    next(repo.glob(".prd-os/**/ASK-999-findings.jsonl")).unlink()
     for _ in range(2):   # the worker's tree was lost before the push: the folder still holds the order
         r, out = _road(repo, "seal", env=env, box=box)
         assert r.returncode == 0 and out["receipt"].startswith(".prd-os/receipts"), r.stdout + r.stderr
