@@ -924,10 +924,8 @@ def pr_owner_set():
         raise RuntimeError(str(exc)) from None
     out = set()
     for _name, path, _remote in rows:
-        if (pathlib.Path(path) / ".kipi-no-dispatch").exists():
-            continue  # pr-owner skips a repo behind its kill switch
         slug = mod.slug_for(mod.ROOT, path, targets)
-        if slug:
+        if slug and not mod.pause_file(path, slug):   # pr-owner skips a paused repo: ask its own question
             out.add(slug.lower())
     return out
 
