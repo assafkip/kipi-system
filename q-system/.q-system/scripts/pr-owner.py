@@ -534,16 +534,15 @@ def owed_orders(slug, path, state, now, apply) -> int:
         view = gh_json(["pr", "view", str(n), "-R", slug, "--json", "state"]) or {}
         current = view.get("state") if isinstance(view, dict) else "OPEN"
         if current != "MERGED":
-            if current == "CLOSED" and apply:
-                state.setdefault("owed", {})[key] = {"at": now, "closed": True}
-                save_state(state_path(), state)
+            # Not settled: a closed PR can be reopened and merged (PR 1890 round 1).
             outcome = "closed without a merge" if current == "CLOSED" else "still open"
             print(f"OWED {key}: {outcome}" + ("" if apply else " (dry run)"))
             continue
         if not fetched:   # origin/main and not this checkout, which may stand anywhere (ASK-3829)
             git("fetch", "-q", "origin", "main")
             fetched = True
-        order, says = "", rf"(PR ?#?|#|/pull/){n}([^0-9]|$)"
+        # A line of its own: orders name other PRs in passing, and five real ones did (PR 1890 round 1).
+        order, says = "", rf"^Owed for: PR #{n}([^0-9]|$)"
         for name in git("grep", "-lE", "-e", says, "origin/main", "--", ".prd-os/issues/*.md", ok=(0, 1)).splitlines():
             front = git("show", name).split("---")[1:2]
             if front and re.search(r"(?m)^status:\s*closed\s*$", front[0]):
@@ -558,7 +557,7 @@ def owed_orders(slug, path, state, now, apply) -> int:
             print(f"OWED {key}: merged without a PRD OS order; would alert owner:sana (dry run)"); continue
         text = (f"pr-owner: {slug} PR #{n} (https://github.com/{slug}/pull/{n}) was merged on the repair road "
                 "without a PRD OS order. owner:sana: open an order in a fresh tree with `prd_road.py open`, "
-                f"whose outcome names PR #{n}, and close it on main. Dedup key {alert_ref(key + '/owed')}.")
+                f"whose outcome begins with `Owed for: PR #{n}.`, and close it on main. Dedup key {alert_ref(key + '/owed')}.")
         notify = os.environ.get("KIPI_NOTIFY") or str(SCRIPTS / "slack-notify.sh")
         rc, msg, err = run(["bash", notify, text])
         ticket = filed_ticket(msg) if rc == 0 else ""

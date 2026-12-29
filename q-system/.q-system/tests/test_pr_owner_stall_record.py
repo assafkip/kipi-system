@@ -19,6 +19,12 @@ HEAD = "a" * 40
 BASE_TIP = "b" * 40
 
 
+@pytest.fixture(autouse=True)
+def no_pause_of_this_mac(tmp_path, monkeypatch):
+    """pr-owner.py asks for the pause file under HOME, and this Mac has a real one (ASK-3829)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+
 def _load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)

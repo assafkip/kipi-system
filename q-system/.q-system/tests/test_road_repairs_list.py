@@ -91,7 +91,7 @@ def owed(owner, tmp_path, monkeypatch):
         assert argv[1] == "view", argv
         return {"state": states[int(argv[2])]}
     owner.said = "alert-to-linear: filed ASK-3829"
-    order("ASK-1", "closed", "an order of PR #31, and of 13, and of ASK-3")
+    order("ASK-1", "closed", "Owed for: PR #31.\nThe scar of PR #3 is https://github.com/o/r/pull/3. Not Owed for: PR #3")
     monkeypatch.setattr(owner, "run", run)
     monkeypatch.setattr(owner, "gh_json", gh_json)
     rows = [{"repo": "o/r", "pr": 3, "head": "3" * 40, "state": "OPEN", "url": "u/3", "title": "t; $(touch x)"},
@@ -107,6 +107,7 @@ def test_a_merged_repair_without_an_order_is_one_case_for_sana(owed):
     assert len(owed.sent) == 1 and owed.sent[0][1].endswith("slack-notify.sh")
     text = owed.sent[0][2]
     assert "PR #3" in text and "owner:sana" in text and "prd_road.py open" in text and "$(" not in text
+    assert "Owed for: PR #3." in text
 
 
 def test_a_row_seen_open_is_asked_again_until_it_is_merged(owed):
@@ -118,16 +119,17 @@ def test_a_row_seen_open_is_asked_again_until_it_is_merged(owed):
     assert len(owed.sent) == 1
 
 
-def test_a_repair_closed_without_a_merge_owes_nothing(owed):
+def test_a_repair_closed_without_a_merge_owes_nothing_until_it_is_reopened_and_merged(owed):
     owed.states[3] = "CLOSED"
     owed.ask()
+    assert owed.sent == []
     owed.states[3] = "MERGED"
     owed.ask()
-    assert owed.sent == []
+    assert len(owed.sent) == 1
 
 
-@pytest.mark.parametrize("text", ["the order of PR #3", "https://github.com/o/r/pull/3", "for PR 3."])
-def test_a_closed_order_on_main_that_names_the_pr_settles_it(owed, text):
+def test_a_closed_order_on_main_that_says_it_is_owed_settles_it(owed):
+    text = "## Acceptance\n\nOwed for: PR #3. What it changed."
     owed.order("ASK-2", "in-progress", text)
     owed.ask(False)
     assert owed.sent == [] and not owed.state.get("owed")

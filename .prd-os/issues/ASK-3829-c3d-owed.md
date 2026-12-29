@@ -9,9 +9,10 @@ allowed_files:
   - q-system/.q-system/tests/test_road_repairs_list.py
   - q-system/.q-system/scripts/stall-check.py
   - q-system/.q-system/tests/test_stall_check.py
+  - q-system/.q-system/tests/test_pr_owner_stall_record.py
 disallowed_files: []
 required_checks:
-  - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_repairs_list.py q-system/.q-system/tests/test_stall_check.py
+  - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_repairs_list.py q-system/.q-system/tests/test_stall_check.py q-system/.q-system/tests/test_pr_owner_stall_record.py
   - python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py
 required_reviews: []
 work_order: stated
@@ -28,14 +29,14 @@ Parent PRD: `https://linear.app/ask-consulting/issue/ASK-3829`
 
 ## Acceptance
 
-A pull request that was merged on the repair road without an order is not forgotten. For each row of road-repairs.jsonl pr-owner asks GitHub for the state now. A merged one is looked up on origin/main: a closed order that names the pull request settles it, else one alert hands the case to Sana, once. Open rows are asked again, a pull request closed without a merge owes nothing, and a main that cannot be read hands out no case.
+A pull request that was merged on the repair road without an order is not forgotten. For each row of road-repairs.jsonl pr-owner asks GitHub for the state now. A merged one is looked up on origin/main: a closed order with the line 'Owed for: PR #n' settles it, else one alert hands the case to Sana, once. Open rows are asked again, a pull request closed without a merge owes nothing, and a main that cannot be read hands out no case.
 
 The PR stays under 300 changed lines, tests counted. When a review names a fault, look for the same fault
 everywhere and answer each place.
 
 ## Work order
 
-Outcome: A pull request that was merged on the repair road without an order is not forgotten. For each row of road-repairs.jsonl pr-owner asks GitHub for the state now. A merged one is looked up on origin/main: a closed order that names the pull request settles it, else one alert hands the case to Sana, once. Open rows are asked again, a pull request closed without a merge owes nothing, and a main that cannot be read hands out no case.
+Outcome: A pull request that was merged on the repair road without an order is not forgotten. For each row of road-repairs.jsonl pr-owner asks GitHub for the state now. A merged one is looked up on origin/main: a closed order with the line 'Owed for: PR #n' settles it, else one alert hands the case to Sana, once. Open rows are asked again, a pull request closed without a merge owes nothing, and a main that cannot be read hands out no case.
 Readers: owed_orders() reads road-repairs.jsonl, which list_repairs() writes, linear-alert-triage.py takes the alert's ticket
 Writers: pr-owner.py writes state.json, map owed
 Callers: com.kipi.pr-owner.plist runs pr-owner.py --apply every hour
