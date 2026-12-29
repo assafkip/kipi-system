@@ -23,6 +23,8 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  # The runner way in reads verify's step results.
+  actions: read
   # statuses for kipi/road, checks for kipi/road-report and kipi/road-repair.
   checks: write
   statuses: write
@@ -49,7 +51,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
       - if: github.event_name == 'workflow_run'
-        # The judge's samples run first; only a broken judge uses the road-files repair.
+        # Samples run first; a broken judge uses files, and a good judge's WAITING can use the measured runner way in.
         # GitHub gave no answer: this step is red and the job is not, because a red job reads as a failed test.
         continue-on-error: true
         run: python3 q-system/.q-system/scripts/road-repair.py --run-head "$HEAD_SHA"
