@@ -261,7 +261,8 @@ def _late_close(repo, approved, between=lambda r: None, start=None, named=None):
     (repo / ".prd-os/issues").mkdir(parents=True, exist_ok=True)
     (repo / ORDER).write_text(git(repo, "show", f"{approved}:{ORDER}").replace("- [ ] ", "- [x] ") + "\n")
     between(repo)
-    git(repo, "add", "-A", "-f", ".")
+    git(repo, "add", "-A")   # without -f: the runner's ignored state files would refuse every case by themselves
+    git(repo, "add", "-A", "-f", ".prd-os/issues")
     git(repo, "commit", "-qm", "tick the box")
     ticked = git(repo, "rev-parse", "HEAD")
     if start or named == "beside":
@@ -284,6 +285,7 @@ def _add_and_take_back(repo):
     _amend(repo, "README.md", lambda t: t + "one more\n")
     git(repo, "commit", "-qm", "a code line", "README.md")
     git(repo, "checkout", "HEAD~1", "--", "README.md")
+    git(repo, "commit", "-qm", "taken back", "README.md")
 
 
 def _order_text(old, new):
@@ -303,6 +305,7 @@ BETWEEN = {
     "other words": _order_text("## Deliverables", "## Deliverable"),
     "a tick with other words": lambda r: _amend(r, ORDER, lambda t: re.sub(r"(?m)^- \[x\] ", "- [x] not ", t)),
     "a line end": lambda r: (r / ORDER).write_bytes((r / ORDER).read_bytes().replace(b"\n", b"\r\n", 1)),
+    "the last line end": lambda r: (r / ORDER).write_bytes((r / ORDER).read_bytes().rstrip(b"\n")),
     "the order may run": lambda r: (r / ORDER).chmod(0o755),
     "a deleted file": lambda r: (r / "README.md").unlink(),
     "a renamed file": lambda r: (r / "README.md").rename(r / "READ.md"),
