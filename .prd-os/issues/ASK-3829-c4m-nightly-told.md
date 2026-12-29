@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-c4m-nightly-told
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -49,4 +49,21 @@ Live check: gh workflow run gates.yml on main, and the reporter that fits its en
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T12:05:15Z
+Reason: Review round 1: the reader of the issues and the clock table belong to the change
+
+Before:
+- allowed_files: ['.github/workflows/gates.yml', 'q-system/.q-system/scripts/gates-red-filer.py', 'q-system/.q-system/tests/test_gates_red_filer.py', 'q-system/.q-system/tests/test_gates_workflow.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_red_filer.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_workflow.py']
+- disallowed_files: []
+- run_step: gh workflow run gates.yml on main, and the reporter that fits its end ran
+
+After:
+- allowed_files: ['.github/workflows/gates.yml', 'q-system/.q-system/scripts/gates-red-filer.py', 'q-system/.q-system/tests/test_gates_red_filer.py', 'q-system/.q-system/tests/test_gates_workflow.py', 'q-system/.q-system/scripts/fleet-health-daily.py', 'q-system/.q-system/scripts/test/test-fleet-health-daily.py', 'q-system/.q-system/hold-label-consumers.json']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_red_filer.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_workflow.py']
+- disallowed_files: []
+- run_step: gh workflow run gates.yml on main, and the reporter that fits its end ran
