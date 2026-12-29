@@ -1234,10 +1234,15 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     quiet = now - (pr["pushed"] or pr["created"] or now)
     # The take-in alone passes a browser PR's age gates, after 15 quiet minutes (ASK-3829). The merge
     # state is not asked: with kipi/road required, an approved PR without an order reads BLOCKED for good.
-    take_in = (pr.get("no_order") and not pr["draft"] and pr["mergeable"] == "MERGEABLE"
+    # `own` answers where the judge was not asked, and in wait-has-consumer.py (PR 1891 round 1).
+    own = (state.get("orders") or {}).get(key) or {}
+    ended = own.get("head") == pr["head"]
+    take_in = (pr.get("no_order", own.get("error") if ended else own.get("commented") and not own.get("order")) and not pr["draft"] and pr["mergeable"] == "MERGEABLE"
                and (pr["ci"] == "green" or (pr["ci"] == "none" and pr.get("no_ci") is True))
                and pr.get("reviewer", ("unreviewed", ""))[0] in ("unreviewed", "approved"))
     browser = take_in and not session_branch(pr["branch"]) and quiet >= BROWSER_QUIET_S
+    # Our own push is the last one: a review that broke off is asked again now, not after 48 hours.
+    browser = browser or (ended and own.get("order") and pr.get("reviewer", ("unreviewed", ""))[0] in ("unreviewed", "approved"))
     if age < AGE_S and not sync and not browser:
         return {"action": "young", "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; whatever opened it still owns it"}
     if quiet < QUIET_S and not sync and not browser:
@@ -1301,20 +1306,21 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     ci_ok = pr["ci"] == "green" or (pr["ci"] == "none" and no_ci is True)
     ci_said = ("CI green" if pr["ci"] == "green"
                else f"no CI check at this head and no workflow file on {pr['base']}, so the review is this repo's one check")
-    # Draft, red and conflict keep their answers; the take-in stands before merge, review and "waits on GitHub".
     if take_in:
-        rec = (state.get("orders") or {}).get(key) or {}
-        if rec.get("head") == pr["head"]:
-            return {"action": "wait", "reason": f"order take-in already ended at this head: {rec.get('error') or rec.get('order')}"}
+        if ended:
+            return {"action": "wait", "reason": f"order take-in already ended at this head: {own.get('error') or own.get('order')}"}
         ticket, err = resolve_ticket(pr, load_ticket)
         if err:
             return {"action": "hold", "reason": err}
         if not ticket or ticket["state_type"] in ("completed", "canceled", "duplicate"):
             found = f" Found {ticket['id']}, but it is closed ({ticket['state_name'] or ticket['state_type']})." if ticket else ""
             body = ("pr-owner (ASK-3829): this PR needs an open Linear ticket named in its title, like (ASK-123), before pr-owner can open its PRD OS order." + found)
-            if rec.get("commented"):
+            if own.get("commented"):
                 return {"action": "wait", "ticket": ticket, "reason": body + " The PR was told already."}
             return {"action": "take-in", "ticket": ticket, "comment": body, "reason": body}
+        if session_branch(pr["branch"]) and ticket["state_type"] == "started" and (   # as for update-branch below
+                ticket.get("claim") or now - (ticket.get("started") or 0) < ticket["lane_hours"] * 3600):
+            return {"action": "wait", "ticket": ticket, "reason": f"no order of its own, but {ticket['id']} is in a live lane"}
         if review_left <= 0:
             return {"action": "wait", "ticket": ticket, "reason": "no order of its own, but this run's one review is spent"}
         return {"action": "take-in", "ticket": ticket, "reason": f"no order of its own; open {ticket['id']}-pr{pr['number']} from this diff, then review its new head"}
@@ -1646,15 +1652,11 @@ def record_stall_action(pr: dict, action: str):
 
 def open_an_order(pr, ticket):
     """Open, verify and push one order made from the PR's diff. (ok, detail, new head, at fault: the change).
-
-    Every command is a fixed argv, and the PR's title and body reach none of them: an outsider's text is data
-    (ASK-3829). The work happens in a worktree of its own.
-    """
+    Every argv is fixed, and title and body reach none: an outsider's text is data (ASK-3829)."""
     n, head, branch, base = str(pr["number"]), pr["head"], pr["branch"], pr["base"]
     order = f"{ticket['id']}-pr{n}"
     box = state_path().parent / "orders" / f"{pr['slug'].replace('/', '_')}-pr-{n}"
-    tmp = Path(tempfile.mkdtemp(prefix="pr-owner-order-"))
-    tree = tmp / "tree"
+    tree = Path(tempfile.mkdtemp(prefix="pr-owner-order-"), "tree")
 
     def git(where, *argv):
         rc, out, err = run(["git", "-C", str(where), *argv], timeout=300)
@@ -1682,16 +1684,15 @@ def open_an_order(pr, ticket):
                 return False, why.replace(str(tree), ".").replace(str(Path.home()), "~")[:400], "", True
             if rc:
                 raise RuntimeError(f"prd_road.py {verb} exited {rc}: {why[:200]}")
-        rel = f".prd-os/issues/{order}.md"
-        git(tree, "add", "--", rel)
-        git(tree, "commit", "-q", "-m", f"Order opened: {order} ({ticket['id']})", "--", rel)
+        git(tree, "add", "--", f".prd-os/issues/{order}.md")
+        git(tree, "commit", "-q", "-m", f"Order opened: {order} ({ticket['id']})")
         git(tree, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
         return True, f"opened and verified {order}", git(tree, "rev-parse", "HEAD"), False
     except (OSError, RuntimeError) as exc:
         return False, str(exc), "", False
     finally:
         run(["git", "-C", pr["path"], "worktree", "remove", "--force", str(tree)])
-        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(tree.parent, ignore_errors=True)
 
 
 def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool]:
@@ -1706,8 +1707,7 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
     key = f"{slug}#{n}"
     short = head[:8]
     if d["action"] == "take-in":
-        # One comment for a PR that names no open ticket, one per head whose order failed its check. A machine
-        # fault gets no record, so the next run asks again and its alert tells it.
+        # A machine fault gets no record, so the next run asks again and its alert tells it.
         rec, body, new_head = dict((state.get("orders") or {}).get(key) or {}), d.get("comment"), ""
         if not body:
             ok, what, new_head, at_fault = open_an_order(pr, d["ticket"])
@@ -2168,10 +2168,12 @@ def _run(argv=None) -> int:
                     and not pr["branch"].startswith((SYNC_PREFIX, LESSONS_PREFIX))
                     and now - (pr["pushed"] or now) >= (QUIET_S if owned else BROWSER_QUIET_S)
                     and (not owned or now - (pr["created"] or now) >= AGE_S)):
-                _rc, out, _err = run([sys.executable, str(SPEC_GATE), "--road", str(pr["number"])], cwd=path)
+                rc, out, err = run([sys.executable, str(SPEC_GATE), "--road", str(pr["number"])], cwd=path)
+                if rc not in (0, 2):   # no answer is not "it has one" (PR 1891 round 1)
+                    n_unreadable += 1
+                    print(f"hold {tag}: the road judge gave no answer ({' '.join((out or err).split())[-160:]})")
+                    continue
                 pr["no_order"] = "no order of its own" in out
-            elif rec.get("head") == pr["head"]:
-                pr["no_order"] = bool(rec.get("error"))
             # BASE TIP IS READ LIVE, LIKE act() RECORDS IT (PR #1531 round 3, major). gh's
             # baseRefOid is a snapshot on the PR record, not the base branch's live
             # tip, so comparing it with state["restacks"][key]["main"] (written by
@@ -2201,6 +2203,8 @@ def _run(argv=None) -> int:
                 # decide() saw a write of ours that did not take; asking again can land, but this run did not prove it.
                 ok, what, write = False, f"held, not closed (the reason says why); {what}", write or d.get("held_write") or "held"
             recount(counts, d["action"], ok, write)
+            if write == "take-in" and not d.get("comment"):
+                review_left += 1   # no review ran, so the next PR gets it, every hour (PR 1891 round 1)
             if not ok:
                 n_failed += 1
                 if d["action"] not in ("outside", "sync-red"):  # an alert failing is its own retry, at act()

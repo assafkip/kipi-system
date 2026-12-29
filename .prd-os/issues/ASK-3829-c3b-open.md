@@ -7,10 +7,12 @@ parent_prd: linear:ASK-3829
 allowed_files:
   - q-system/.q-system/scripts/pr-owner.py
   - q-system/.q-system/scripts/test/test-pr-owner.py
+  - q-system/.q-system/hold-label-consumers.json
 disallowed_files: []
 required_checks:
   - python3 q-system/.q-system/scripts/test/test-pr-owner.py
   - python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py
+  - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_hold_label_consumers.py
 required_reviews: []
 work_order: stated
 new_files: []
