@@ -194,6 +194,10 @@ def case_1861() -> None:
             put(t, f"{KEY}__pr-1861.verdict.json", prim)
             put(t, f"codex/{KEY}__pr-1861.verdict.json", {**fx("pr-1861.second.json"), **changed})
             stamp(t, 1861, pr["headRefOid"], dead_pid(), starts)
+            if restored:
+                dry = sweep(load(), pr, False)
+                check("E10: the dry line names no start of a reader",
+                      len(dry) == 1 and "would restore" in dry[0] and "start the" not in dry[0], dry)
             out = sweep(load(), pr, True)
             now, r = rec(t, f"{KEY}__pr-1861.verdict.json"), runs(t)
             ok = (now.get("verdict") == "APPROVE" and "verdict_from" not in now

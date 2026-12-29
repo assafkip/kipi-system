@@ -3702,8 +3702,9 @@ def risk_sweep(listed: list, tgts: list, apply: bool, state: dict | None = None,
         what = ("restore the held approval and re-run the gate" if demoted else "re-run the gate")
         if not apply:
             out.append(f"[dry] {issue}: PR #{n} held at {head[:10]}, seat start {starts} of "
-                       f"{SEAT_MAX_STARTS} and not running: would start the {seat} seat and {what} "
-                       "(--gate-only, no model call)")
+                       f"{SEAT_MAX_STARTS} and not running: would "
+                       + (f"{what}, two models approved this head " if both else f"start the {seat} seat and {what} ")
+                       + "(--gate-only, no model call)")
             continue
         if not path:
             out.append(f"{issue}: PR #{n} held at {head[:10]}: no checkout path for {slug}; not re-run")
