@@ -1447,13 +1447,13 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # and so does a PR without an order: one opened before the road was on gets no close either.
     PR_ORDERS=""; PR_ORDERS_RC=0
     if [ "$(road_mode "$TARGET_SLUG")" = on ]; then
-      PR_ORDERS="$(cd "$TARGET_REPO" && gh api "repos/$TARGET_SLUG/contents/.prd-os/issues?ref=$SHA" --jq '.[].name' 2>>"$LOG" </dev/null)" || PR_ORDERS_RC=1
+      PR_ORDERS="$(cd "$TARGET_REPO" && gh api --paginate "repos/$TARGET_SLUG/pulls/$PR/files" --jq '.[].filename' 2>>"$LOG" </dev/null)" || PR_ORDERS_RC=1
     fi
     if [ "$PR_ORDERS_RC" != 0 ]; then
       say "receipt: could not read whether PR #$PR carries an order, so none was written"
       RECEIPT_MISS="GitHub did not say whether this PR carries an order"
       RECEIPT_FIX="run converge.sh for $ISSUE again"
-    elif ! grep -qE "^$ISSUE(-[a-z0-9-]+)?\.md$" <<<"$PR_ORDERS"; then
+    elif ! grep -qE "^\.prd-os/issues/$ISSUE(-[a-z0-9-]+)?\.md$" <<<"$PR_ORDERS"; then
       receipt_ensure "$SHA" "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")" "$REVIEWED_SHA" "$PR"
     else
       say "receipt: none written by converge; the order's close writes it"
