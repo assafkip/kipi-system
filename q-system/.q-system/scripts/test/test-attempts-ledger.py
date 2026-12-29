@@ -432,6 +432,39 @@ def case_ops_round_trip(tmp: str) -> None:
     ok("every op round-trips through the guarded writer")
 
 
+# --- ONE CHARGE PER WORKER RUN (ASK-3829) -------------------------------------
+# PR 1839 needed three review rounds because each new charge in linear-worker.sh
+# had to know every older one: a crashed build was charged twice in one run. The
+# worker's own bump_attempt is run here, so the rule cannot live in its callers.
+def case_one_charge_per_worker_run(tmp: str) -> None:
+    path = os.path.join(tmp, "attempts-one-run.json")
+    worker = (ROOT / "q-system/.q-system/scripts/linear-worker.sh").read_text()
+    lines = [x for x in worker.splitlines() if x.startswith(("ATTEMPT_RUN=", "bump_attempt()"))]
+    script = f'LEDGER="{LEDGER}"; ATTEMPTS="{path}"\n' + "\n".join(lines) + "\n"
+
+    def worker_run(*charges: str) -> dict:
+        proc = subprocess.run(["bash", "-c", script + "\n".join(f"( bump_attempt {c} )" for c in charges)],
+                              capture_output=True, text=True, timeout=60)
+        if proc.returncode or proc.stderr:
+            fail(f"bump_attempt exited {proc.returncode}: {proc.stderr!r}")
+        return read_ledger(path)
+
+    got = worker_run("ASK-20 'the first reason'", "ASK-20 'the last reason'", "ASK-21 other")
+    if got["ASK-20"]["count"] != 1 or got["ASK-21"]["count"] != 1:
+        fail(f"one worker run charged a ticket more than once: {got!r}")
+    if got["ASK-20"]["why"] != "the last reason":
+        fail(f"converge.sh routes on the newest reason, and it was lost: {got!r}")
+    for want in (2, 3):
+        got = worker_run("ASK-20 again")
+        if got["ASK-20"]["count"] != want:
+            fail(f"the next worker run has to charge again, wanted {want}: {got!r}")
+    run(path, "bump-attempt", "ASK-20", "converge")
+    run(path, "bump-attempt", "ASK-20", "converge")
+    if read_ledger(path)["ASK-20"]["count"] != 5:
+        fail(f"a caller that names no run is charged every time: {read_ledger(path)!r}")
+    ok("one worker run charges a ticket once, with the newest reason; the next run charges again")
+
+
 # --- 11. A BAD INVOCATION EXITS 2, NEVER 1 -----------------------------------
 # Codex round 1 on PR #67, finding 2, and the shape it does not name. Exit 1 is
 # claim-flag's "already claimed on an earlier run, stay quiet". `claim-flag ASK-1`
@@ -446,6 +479,7 @@ def case_usage_errors_exit_two(tmp: str) -> None:
     for args in (
         ("claim-flag", "ASK-11"),                       # flag omitted
         ("bump-attempt", "ASK-11"),                     # why omitted
+        ("bump-attempt", "ASK-11", "why", "run", "extra"),
         ("bump-conflict",),                             # issue omitted
         ("clear-automerge", "ASK-11", "extra"),         # one too many
         ("not-an-op", "ASK-11"),                        # unknown op
@@ -992,6 +1026,7 @@ def main() -> int:
         case_holder_death_releases(tmp)
         case_lock_taken_is_the_lock_at_the_path(tmp)
         case_ops_round_trip(tmp)
+        case_one_charge_per_worker_run(tmp)
         case_usage_errors_exit_two(tmp)
         case_timeout_is_the_documented_budget(tmp)
         case_write_failure_is_not_already_claimed(tmp)
