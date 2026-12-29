@@ -30,7 +30,7 @@ dispatch_targets_default() are cut out of kipi-dispatch.sh and run here, the way
 rearm-degraded-approvals.sh does it. A second copy of "dispatch-enabled" is the
 drift this repo keeps paying for, so there is no copy of the rule in this file.
 Then, per repo: a `.kipi-no-dispatch` in its path or its dispatch copy (repo-preflight.sh's kill switch)
-leaves one "ready" line per open PR and nothing else, and the archived engagement (RULE-2026-10-23-B) is asked of the founder's
+leaves one "ready" line per open PR and no write on GitHub or Linear, and the archived engagement (RULE-2026-10-23-B) is asked of the founder's
 hook ps-archive-deny.sh before anything reads the repo. A missing hook refuses the
 run. Client repos are in (RULE-2026-10-30-A).
 
@@ -129,7 +129,8 @@ for LGTM) had no consumer, so chief PR #217 sat unreviewed from 2026-10-22 to 11
 No prefix filter: a dev/ head gets the same review and merge as any other.
 test-pr-owner.py test_dev_prefix_pr_in_chief_is_selected holds it.
 
-Exit: 0 clean, including paused projects and told open orders; 2 unread/action failed, 3 refused, 64 usage.
+Exit: 0 clean, 2 a repo could not be read or an action failed, 3 refused, 64 usage. A paused
+project and an open order that Sana was told about are clean.
 """
 
 from __future__ import annotations
@@ -645,7 +646,7 @@ def pause_file(path: str, slug: str = "") -> str:
     """The .kipi-no-dispatch that holds a project off, in its path or its dispatch copy, or "".
 
     The home project can be paused in its dispatch copy alone (2026-12-25), so callers
-    that know the slug pass it; _run() does, then only names the ready PRs.
+    pass the slug when they know it. _run() does, and names each open PR as ready.
     """
     folders = [Path(path)] if path else []
     if slug:
@@ -2009,7 +2010,7 @@ def _run(argv=None) -> int:
             try:
                 list_repairs(slug, raw or [], args.apply)
             except (RuntimeError, ValueError) as exc:
-                n_unreadable += 1
+                n_unreadable += not paused   # a paused project is no failure; the next hour lists them
                 print(f"UNREADABLE {name} ({slug}): could not list road repairs: {exc}")
         if paused:
             for item in sorted(raw or [], key=lambda r: int(r["number"])):

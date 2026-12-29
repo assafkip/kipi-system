@@ -91,7 +91,8 @@ promise("P01", "dry by default: it prints and writes nothing, not even its state
         "writes nothing, not even its state", "--apply acts")
 promise("P02", "hourly, from its own pinned checkout; the job never sets the clock",
         "Hourly as com.kipi.pr-owner", "the job never does")
-promise("P03", "a .kipi-no-dispatch file skips the repo", "`.kipi-no-dispatch` file skips it", "(kill switch)")
+promise("P03", "a .kipi-no-dispatch file pauses the repo: one ready line per open PR, no write",
+        "a `.kipi-no-dispatch` in its path or its dispatch copy", "(kill switch)", 'one "ready" line per open PR')
 promise("P04", "the archive guard is asked before anything reads the repo",
         "before anything reads the repo", "the archive guard refuses it")
 promise("P05", "a missing archive hook refuses the run", "A missing hook refuses the", "REFUSED: the archive guard")
@@ -257,6 +258,7 @@ EXEMPT = [
     ("counts only `sana/` heads", "history: the audit"),
     ("human-shaped PR was never selected", "history: the audit"),
     ("wip_release moves a PR only when", "history: the audit"),
+    ("spec-merge-gate: REFUSED PR #\\d+", "the gate's own text, matched by a regex"),
     ("in front of closes only", "history: the first design, replaced by 'it gates every write' (P08)"),
 ]
 
@@ -1055,9 +1057,9 @@ SLUG_ASKED.clear()
 HOOK.write_text(DENY_STAND_IN)
 rc, D = run_main("D", ["--apply"], NOW)
 HOOK.write_text(HOOK_TEXT)
-holds("P03", "the kill-switched repo: no gh call names it, its slug is never looked up, the log says why",
-      ([a for a in D if KS in " ".join(a)], REPOS[KS]["path"] in SLUG_ASKED, "is present (kill switch)" in OUT["D"]),
-      ([], False, True))
+holds("P03", "the kill-switched repo: its open PRs are listed and nothing else is asked, the log says why",
+      ([a[:3] for a in D if KS in " ".join(a)], "is present (kill switch)" in OUT["D"], OUT["D"].count(f"ready {KS}#1 ")),
+      ([["gh", "pr", "list"]], True, 1))
 holds("P04", "the archived repo: no gh call names it, and the guard is asked before its slug is looked up",
       ([a for a in D if PS in " ".join(a)], REPOS[PS]["path"] in SLUG_ASKED), ([], False))
 holds("P04", "the guard's refusal is in the log, and the third repo is still owned",

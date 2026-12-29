@@ -108,8 +108,11 @@ def fake_pr(wc, monkeypatch, *, state="OPEN", cross=False, in_fleet=True, killed
     po = wc.pr_owner()
     repo = wc.tmp / "kipi-system"
     repo.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(wc.tmp))   # the home project is paused in its dispatch copy alone
+    copy = wc.tmp / ".local/state/kipi/dispatch/kipi-system"
+    copy.mkdir(parents=True, exist_ok=True)
     if killed:
-        (repo / ".kipi-no-dispatch").write_text("")
+        ((copy if killed == "copy" else repo) / ".kipi-no-dispatch").write_text("")
     rows = [("kipi-system", str(repo), "")] if in_fleet else []
     created = stamp(datetime.now(timezone.utc) - timedelta(hours=age_h))
     head = "a" * 40
@@ -192,6 +195,7 @@ def test_each_refusal_names_its_reason(wc, ident, word):
     ({"cross": True}, "outside"),
     ({"in_fleet": False}, "fleet"),
     ({"killed": True}, "kill switch"),
+    ({"killed": "copy"}, "kill switch"),
     ({"archived": True}, "archive"),
 ])
 def test_a_pr_pr_owner_does_not_own_refuses(wc, monkeypatch, kw, word):
