@@ -440,7 +440,7 @@ def report(n: str, cwd: str, name: str, only: str = "", last: bool = True) -> tu
     that the job's token posted, and it did count the status (proof on a throwaway branch, 2026-12-28). The newest
     status counts, so WAITING writes pending over an older green. Check readers skip the road names:
     pr-owner.py's ci_state, light_ci_state in pr-review-agent.sh, and ci-redrive.py's is_not_ci."""
-    code, line, head = judge_at_head(n, cwd)
+    code, line, head = judge_at_head(n, cwd, "sana/ask-3829-c4-probe")
     if not head:
         return False, f"{line}\n::warning::road: no head to write on, so nothing was written"
     if code == 3 and not last:
