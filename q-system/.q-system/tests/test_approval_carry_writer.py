@@ -1,0 +1,98 @@
+"""The reviewer's carry of an approval names the head it now stands on (ASK-3829).
+
+The real pr-review-agent.sh runs its real carry here, and the real converge.sh reads the record after it,
+against a GitHub with one pull request (fixtures/one_pr_gh.py). No model is asked, nothing leaves the machine.
+"""
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+SCRIPTS = HERE.parent / "scripts"
+RECORD = "o_kipi-system__pr-7.verdict.json"
+
+
+def sh(*args, cwd=None, env=None):
+    return subprocess.run([str(a) for a in args], cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
+
+
+def git(repo, *args):
+    done = sh("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", *args)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def approved(tmp_path):
+    """An approved PR whose head then moved by an empty commit: a clean carry."""
+    repo, reviews = tmp_path / "repo", tmp_path / "home/.config/kipi/pr-reviews"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", "origin.git")
+    git(tmp_path, "init", "-q", "-b", "main", "repo")
+    git(repo, "config", f"url.{tmp_path}/origin.git.insteadOf", "https://github.com/o/kipi-system.git")
+    git(repo, "remote", "add", "origin", "https://github.com/o/kipi-system.git")
+    (repo / "tool.txt").write_text("old\n")
+    git(repo, "add", "-A"); git(repo, "commit", "-qm", "base"); git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-qb", "sana/ask-811")
+    (repo / "tool.txt").write_text("new\n")
+    git(repo, "commit", "-qam", "change"); read = git(repo, "rev-parse", "HEAD")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "close"); head = git(repo, "rev-parse", "HEAD")
+    git(repo, "push", "-q", "origin", "sana/ask-811"); git(repo, "push", "-q", "origin", "HEAD:refs/pull/7/head")
+    reviews.mkdir(parents=True)
+    (reviews / RECORD).write_text(json.dumps({"pr": 7, "issue": "ASK-811", "verdict": "APPROVE", "usable": True, "round": 1,
+                                              "head_sha": read, "degraded": False, "review": "", "ts": "2026-12-29T00:00:00Z"}))
+    (tmp_path / "gh.json").write_text(json.dumps({"branch": "sana/ask-811", "title": "Fix the tool (ASK-811)", "statuses": {
+        read: [{"context": "kipi/reviewer-approved", "state": "success", "description": "APPROVE"}]}}))
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/gh").symlink_to(HERE / "fixtures/one_pr_gh.py")
+
+    def review(*args):
+        env = {**os.environ, "HOME": str(tmp_path / "home"), "ONE_PR": str(tmp_path), "KIPI_NOTIFY": "/usr/bin/true",
+               "KIPI_STATE_DIR": str(tmp_path / "state"), "KIPI_FLEET_API_KEYS": "0", "KIPI_AWS_BIN": "/usr/bin/false",
+               "PATH": f"{tmp_path}/bin:{os.environ['PATH']}"}
+        return sh("bash", SCRIPTS / "pr-review-agent.sh", "7", "--repo", repo, "--issue", "ASK-811", *args, env=env)
+
+    return repo, reviews / RECORD, read, head, review
+
+
+def test_a_posted_carry_is_kept_in_the_record(approved):
+    repo, record, read, head, review = approved
+    before = json.loads(record.read_text())
+    done = review("--post")
+    after = json.loads(record.read_text())
+    assert "approval carried" in done.stdout, done.stdout + done.stderr
+    assert (after.pop("carried_head", None), after.pop("carried_from", None)) == (head, read)
+    assert after == before, "what a model read, its round and its time stay as they were"
+
+
+@pytest.mark.parametrize("how", ["dry run", "GitHub refuses the status"])
+def test_a_carry_that_did_not_reach_github_is_not_kept(approved, how):
+    repo, record, _, _, review = approved
+    before = record.read_text()
+    if how != "dry run":
+        (repo.parent / "no-status").touch()
+    done = review(*([] if how == "dry run" else ["--post"]))
+    assert "approval carried" in done.stdout, done.stdout + done.stderr
+    assert record.read_text() == before
+
+
+def test_converge_ends_at_a_carried_head_and_not_at_the_next_push(approved):
+    """PR 1839, round 4: converge.sh paged "unreviewed code" for a PR that was closed and approved."""
+    repo, record, _, _, review = approved
+    review("--post")
+
+    def converge():
+        work = repo.parent
+        env = {**os.environ, "HOME": str(work / "home"), "ONE_PR": str(work), "KIPI_STATE_DIR": str(record.parents[1]),
+               "KIPI_TARGET_REPO": str(repo), "KIPI_CONVERGE_WORKER": "/usr/bin/true", "KIPI_NOTIFY": "/usr/bin/true",
+               "PATH": f"{work}/bin:{os.environ['PATH']}"}
+        return sh("bash", SCRIPTS / "converge.sh", "--issue", "ASK-811", cwd=repo, env=env)
+
+    done = converge()
+    assert (done.returncode, "never reviewed" in done.stdout) == (1, False), done.stdout
+    git(repo, "commit", "-q", "--allow-empty", "-m", "one more")
+    git(repo, "push", "-q", "origin", "sana/ask-811")
+    done = converge()
+    assert (done.returncode, "never reviewed" in done.stdout) == (5, True), done.stdout
