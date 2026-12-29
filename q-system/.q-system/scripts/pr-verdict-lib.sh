@@ -1839,6 +1839,24 @@ try: print(json.load(open(sys.argv[1])).get("head_sha","") or "")
 except Exception: pass' "$f" 2>/dev/null || true
 }
 
+# approved_head_from_record <verdict-json>
+# The head an approval stands on, a carried one included (approved_waits.py approval_head, ASK-3829).
+# This feeds rework_gate; head_sha_from_record stays the start of a delta. Without the module beside
+# this file it answers head_sha: an empty answer would read as approved.
+approved_head_from_record() {
+  local f="$1"
+  [ -s "$f" ] || return 0
+  python3 "$_PV_LIB_DIR/approved_waits.py" approval-head "$f" 2>/dev/null || head_sha_from_record "$f"
+}
+
+# read_sum_from_record <verdict-json>: a checksum of what the reviewer read and said, without the
+# carry fields, so a carried approval is not counted as one more review round (ASK-3829).
+read_sum_from_record() {
+  python3 -c 'import json,sys
+d = json.load(open(sys.argv[1]))
+print(json.dumps({k: v for k, v in d.items() if k not in ("carried_head", "carried_from")}, sort_keys=True))' "$1" 2>/dev/null | cksum
+}
+
 # degraded_from_record <verdict-json>
 # THREE-VALUED, and the third value is the whole point:
 #   1   the record says degraded -- codex was down and the Opus fallback wrote

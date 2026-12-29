@@ -6055,7 +6055,7 @@ Road order: $ROAD_ORDER; mode: $ROAD; last answer: ${ROAD_ANSWER%%:*}}" >/dev/nu
     # record. The record's checksum before and after is the evidence a verdict
     # was written; pr-review-agent.sh keeps its own disk round count the same way.
     ROUND_RECORD="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR_NUM")"
-    ROUND_RECORD_BEFORE="$(cksum < "$ROUND_RECORD" 2>/dev/null || true)"
+    ROUND_RECORD_BEFORE="$(read_sum_from_record "$ROUND_RECORD")"
     ROUNDS_PREV="$(python3 -c "
 import json
 try: d=json.load(open('$ATTEMPTS'))
@@ -6136,7 +6136,7 @@ print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
     elif [ "$REVIEW_RC" != "0" ]; then
       say "WARN: the claude reviewer failed on PR #$PR_NUM (the PR stands, unreviewed)"
     fi
-    if [ -s "$ROUND_RECORD" ] && [ "$(cksum < "$ROUND_RECORD" 2>/dev/null)" != "$ROUND_RECORD_BEFORE" ]; then
+    if [ -s "$ROUND_RECORD" ] && [ "$(read_sum_from_record "$ROUND_RECORD")" != "$ROUND_RECORD_BEFORE" ]; then
       ROUNDS="$(python3 -c "
 import json
 try: d=json.load(open('$ATTEMPTS'))

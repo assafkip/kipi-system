@@ -15,12 +15,13 @@ A PR waits on GitHub when all of these hold:
 Anything else (head moved, conflict, CI red, no CI at all) is not waiting: the
 closer keeps its own exit for that state, so nothing is kept forever by this.
 
-Stdlib plus ci-redrive.py's slot rule; no I/O but the one verdict file read. Never a write.
+Stdlib plus ci-redrive.py's slot rule; the approval-head command reads one JSON file. Never a write.
 """
 from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 APPROVES = ("APPROVE", "APPROVE WITH NITS")
@@ -50,10 +51,23 @@ def is_not_ci(name: str) -> bool:
     return _SLOT[0].is_not_ci(name)
 
 
+def approval_head(rec: dict) -> str:
+    """The head this verdict stands on: the commit a model read, or the one its approval was carried to.
+
+    ASK-3829: PR 1839 used four review rounds because each reader compared head_sha by itself after an
+    order close moved the head. pr-verdict-lib.sh approved_head_from_record asks this for the shell.
+    """
+    rec = rec if isinstance(rec, dict) else {}
+    head = rec.get("head_sha") or ""
+    if head and rec.get("verdict") in APPROVES and rec.get("carried_from") == head:
+        return rec.get("carried_head") or head
+    return head
+
+
 def approved_at(rec: dict, head: str) -> bool:
     """A usable APPROVE recorded for exactly this head sha."""
     rec = rec if isinstance(rec, dict) else {}
-    return bool(head) and rec.get("verdict") in APPROVES and rec.get("head_sha") == head
+    return bool(head) and rec.get("verdict") in APPROVES and approval_head(rec) == head
 
 
 def record(reviews: Path | str | None, slug: str, pr_number) -> dict:
@@ -167,3 +181,11 @@ def waits_on(rec: dict, head: str, mergeable: str, ci: str, draft: bool = False,
         armed = "" if rollup is None else (", auto-merge armed" if auto_merge else ", auto-merge not armed")
         what = f"GitHub to merge it (CI green{armed})"
     return f"approved at its head {head[:8]} ({rec['verdict']}), no conflict, waiting on {what}"
+
+
+if __name__ == "__main__":   # approval-head <record>
+    try:
+        found = json.loads(Path(sys.argv[2]).read_text())
+    except (OSError, ValueError):
+        found = {}
+    print(approval_head(found))
