@@ -3,15 +3,20 @@
 
     cut-change.py plan  OWNER/NAME#N --clone DIR [--out DIR]
     cut-change.py prove OWNER/NAME#N --clone DIR [--out DIR]
+    cut-change.py apply OWNER/NAME#N --clone DIR [--out DIR] [--go] [--trees DIR]
 
 `plan` groups the changed files with cut_groups.py and writes each part as a patch in --out, taken
 from the original's head. A part that cannot get under the limit by whole files is "hand".
 `prove` applies all patches, the dropped ones too, to the merge base and compares the tree with the
-original's. No branch is made and no checkout changes.
+original's. Neither makes a branch.
 
-The last line of stdout is one JSON object. Exit codes: 0 ready or equal, 2 usage, 3 not equal,
-4 the archived engagement, 10 a hand cut is needed, 11 a conflict with main, 12 nothing left,
-75 the machine or git failed. Never 1, python's crash.
+`apply` gives every part its own branch from main, tree, order and pull request, and closes the
+original when all of them are open. Without --go it only says what it would do. A second run goes
+on where the first stopped. It solves no conflict, forces no push and deletes nothing.
+
+The last line of stdout is one JSON object. Exit codes: 0 ready, equal, dry or applied, 2 usage,
+3 not equal, 4 the archived engagement, 10 a hand cut is needed, 11 a conflict with main,
+12 nothing left, 13 a part is held, 75 the machine or git failed. Never 1, python's crash.
 """
 from __future__ import annotations   # launchd jobs run python 3.9
 
@@ -20,6 +25,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -27,7 +33,9 @@ from pathlib import Path
 
 RECORDS = re.compile(r"\.prd-os/(issues|reviews|receipts|gates|judgments|findings)\b")
 OUTCOMES = {"ready": 0, "equal": 0, "usage": 2, "not-equal": 3, "archived": 4,
-            "needs-a-hand-cut": 10, "conflict": 11, "nothing-left": 12, "machine": 75}
+            "needs-a-hand-cut": 10, "conflict": 11, "nothing-left": 12, "held": 13, "dry": 0,
+            "applied": 0, "machine": 75}
+HERE, KIMI = Path(__file__).resolve().parent, "bedrock:us.moonshotai.kimi-k3.1"
 
 
 def load(name):
@@ -45,7 +53,9 @@ class Repo:
         env = {**(env or os.environ), "GIT_LITERAL_PATHSPECS": "1"}   # a file may be called [id].py
         r = subprocess.run(["git", "-C", str(self.clone), *args], input=data, capture_output=True, env=env)
         if r.returncode not in ok:
-            raise RuntimeError(f"git {' '.join(args)[:200]}: {r.stderr.decode(errors='replace').strip()[:400]}")
+            said = RuntimeError(f"git {' '.join(args)[:200]}: {r.stderr.decode(errors='replace').strip()[:400]}")
+            said.code = r.returncode
+            raise said
         return r.stdout
 
     def git(self, *args, **kw):
@@ -146,18 +156,107 @@ def prove(repo, head, _main, out):
     for piece in cut["parts"] + cut["dropped"]:
         try:
             tree = repo.tree(tree, (out / piece["patch"]).read_bytes())
-        except (RuntimeError, OSError) as exc:
+        except (RuntimeError, FileNotFoundError) as exc:
+            if getattr(exc, "code", 1) != 1:   # 1 is "does not apply"; anything else is no answer
+                raise
             return {"outcome": "not-equal", "why": f"{piece['patch']} ({' '.join(piece['files'])}): {exc}"}
     wrong = repo.names("diff", "--no-renames", "--name-only", "-z", tree, head)
     return {"outcome": "not-equal" if wrong else "equal", "why": f"not as in the original: {wrong}" if wrong else ""}
 
 
+def call(*argv, **kw):
+    r = subprocess.run([str(a) for a in argv], capture_output=True, text=True, **kw)
+    if r.returncode:
+        said = (r.stderr.strip() or r.stdout.strip())[-600:]
+        raise RuntimeError(f"{' '.join(str(a) for a in argv[:5])[:160]}: exit {r.returncode}: {said}")
+    return r.stdout.strip()
+
+
+def ask_focus_gate(clone, branch):
+    """The gate reads the commands an agent types and would not see the ones in here. No gate, no go."""
+    asked = {"tool_name": "Bash", "cwd": str(clone), "tool_input": {"command": f"git worktree add -b {branch} x"}}
+    call(sys.executable, Path.home() / ".config/kipi/focus-gate/hooks/focus_gate.py", input=json.dumps(asked))
+
+
+def open_part(clone, main, ticket, name, tree, patch, title, body):
+    """The url of the part's new pull request. What stops it raises, and the next run goes on from there."""
+    git = "git", "-C", tree
+    if not tree.exists():
+        ask_focus_gate(clone, name)
+        known = call("git", "-C", clone, "branch", "--list", name)
+        call("git", "-C", clone, "worktree", "add", "-q", *([tree, name] if known else ["-b", name, tree, main]))
+    if call(*git, "rev-list", "--count", f"{main}..HEAD") == "0":
+        if call(*git, "status", "--porcelain"):
+            raise RuntimeError("its tree holds a repair that is not committed")
+        call(*git, "apply", "--index", "--3way", patch)
+        call(*git, "commit", "-q", "-m", title)
+    if (tree / ".prd-os/config.json").exists():
+        road = os.environ.get("KIPI_PRD_ROAD") or HERE.parents[2] / "plugins/kipi-dsse/scripts/prd_road.py"
+        order = name.split("/")[1].replace(ticket.lower(), ticket)
+        call(sys.executable, road, "open", ticket, "--order", order, "--repo-root", tree,
+             "--from-diff", call(*git, "merge-base", "HEAD", main))
+        call(*git, "add", "--", f".prd-os/issues/{order}.md")
+        if call(*git, "diff", "--cached", "--name-only"):
+            call(*git, "commit", "-q", "-m", f"Order opened: {order} ({ticket})")
+    call(*git, "push", "-q", "-u", "origin", name)
+    return call("gh", "pr", "create", "--title", title, "--body", body, "--head", name, cwd=tree).splitlines()[-1]
+
+
+def apply(repo, head, main, out, slug, number, go, trees):
+    proof = prove(repo, head, main, out)
+    if proof["outcome"] != "equal":
+        return proof
+    parts = json.loads((out / "plan.json").read_text())["parts"]
+    old = json.loads(call("gh", "pr", "view", number, "--repo", slug, "--json", "title,state,comments"))
+    named = re.search(r"ASK-\d+", old["title"])
+    if not named or not parts:
+        return {"outcome": "usage", "why": "the original's title names no ticket, or no part is left"}
+    ticket, held, done = named[0], [], []
+    # The count and a link. The text of a finding is not for a public page (pr-review-agent.sh).
+    reads = [f"{(re.findall('Findings:.*', c['body']) or [''])[0]} {c['url']}"
+             for c in old["comments"] if c["body"].startswith("## Verdict:")]
+    review = f"Open findings of its last review: {reads[-1] if reads else 'none on record'}"
+    for part in parts:
+        n, name = part["n"], f"sana/{ticket.lower()}-cut{number}-{part['n']}"
+        tree, patch = trees / name.replace("/", "-"), (out / part["patch"]).resolve()
+        found = json.loads(call("gh", "pr", "list", "--repo", slug, "--head", name, "--state", "all", "--json", "url"))
+        plain = re.sub(r" *\(ASK-[^)]*\)", "", old["title"])
+        title = f"{plain}, part {n} of {len(parts)} ({ticket})"
+        body = (f"Part {n} of {len(parts)} of #{number}, which is over the size limit. "
+                "The lines are the original's.\n\n"
+                f"Lands after: {', '.join(f'part {a}' for a in part['after']) or 'nothing'}.\n{review}\n\n"
+                "\N{ROBOT FACE} Generated with [Claude Code](https://claude.com/claude-code)")
+        if found:
+            done.append([n, found[0]["url"]])
+        elif part["state"] == "hand":
+            held.append({"part": n, "why": "needs a hand cut", "sizes": part["sizes"]})
+        elif not go:
+            print(f"would open part {n}, {part['state']}, {part['lines']} lines: {name}")
+        else:
+            try:
+                done.append([n, open_part(repo.clone, main, ticket, name, tree, patch, title, body)])
+            except RuntimeError as exc:
+                ask = (f"Repair this part of a change so that it works on main. The part: {patch}. "
+                       f"It stopped at: {exc}\n{review}")
+                build = shlex.join(["bash", str(HERE / "fleet-run.sh"), "build", "--model", KIMI,
+                                    "--dir", str(tree), "--", ask])
+                commit = shlex.join(["git", "-C", str(tree), "commit", "-a", "-m", title])
+                held.append({"part": n, "why": str(exc), "next": f"{build} && {commit}, then apply again"})
+    if go and not held and old["state"] == "OPEN":
+        listed = "\n".join(f"- part {n}: {url}" for n, url in done)
+        call("gh", "pr", "close", number, "--repo", slug, "--comment",
+             f"Over the size limit, so it goes on in parts. Together they are this change, line for line.\n{listed}")
+    return {"outcome": "held" if held else "applied" if go else "dry", "open": done, "held": held}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("verb", choices=("plan", "prove"))
+    ap.add_argument("verb", choices=("plan", "prove", "apply"))
     ap.add_argument("pr", metavar="OWNER/NAME#N")
     ap.add_argument("--clone", required=True, type=lambda p: Path(p).resolve())
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--go", action="store_true", help="apply: really open the parts")
+    ap.add_argument("--trees", type=Path, default=Path.home() / ".local/state/kipi/wt")
     args = ap.parse_args(argv)
     slug, _, number = args.pr.partition("#")
     out = args.out or Path.home() / ".local/state/kipi/cuts" / f"{slug.replace('/', '__')}-{number}"
@@ -176,7 +275,8 @@ def main(argv=None) -> int:
             refs = f"refs/kipi-cut/{number}", f"refs/remotes/origin/{branch}"
             repo.git("fetch", "-q", "origin", f"+refs/pull/{number}/head:{refs[0]}", f"+refs/heads/{branch}:{refs[1]}")
             commits = [repo.git("rev-parse", r) for r in refs]
-            answer.update((plan if args.verb == "plan" else prove)(repo, *commits, out))
+            more = (slug, number, args.go, args.trees.resolve()) if args.verb == "apply" else ()
+            answer.update({"plan": plan, "prove": prove, "apply": apply}[args.verb](repo, *commits, out, *more))
     except Exception as exc:   # noqa: BLE001 - a crash is the machine's answer, never exit 1
         answer.update(outcome="machine", why=f"{type(exc).__name__}: {exc}")
     print(json.dumps(answer))

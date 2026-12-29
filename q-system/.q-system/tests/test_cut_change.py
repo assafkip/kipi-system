@@ -119,6 +119,12 @@ def test_prove_goes_red_when_a_line_is_lost_or_added(rig, old, new):
     part.write_text(text.replace(old, new).replace("+1,100 @@\n+a_0", f"+1,{count} @@\n+a_0"))
     code, answer = rig.cut("prove")
     assert (code, answer["outcome"]) == (3, "not-equal") and "tool_a.py" in answer["why"]
+    part.unlink()
+    assert rig.cut("prove")[0] == 3
+    rig.cut("plan")
+    text = (rig.out / "plan.json").read_text()
+    (rig.out / "plan.json").write_text(text.replace(rig.plan["merge_base"], "0" * 40))
+    assert rig.cut("prove")[0] == 75   # git gave no answer, which is not "not equal"
 
 
 def test_what_cannot_get_under_the_limit_is_named_with_its_size(rig):
