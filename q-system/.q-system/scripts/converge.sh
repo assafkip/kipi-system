@@ -1453,7 +1453,7 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
       say "receipt: could not read whether PR #$PR carries an order, so none was written"
       RECEIPT_MISS="GitHub did not say whether this PR carries an order"
       RECEIPT_FIX="run converge.sh for $ISSUE again"
-    elif ! printf '%s\n' "$PR_ORDERS" | grep -qE "^$ISSUE(-[a-z0-9-]+)?\.md$"; then
+    elif ! grep -qE "^$ISSUE(-[a-z0-9-]+)?\.md$" <<<"$PR_ORDERS"; then
       receipt_ensure "$SHA" "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")" "$REVIEWED_SHA" "$PR"
     else
       say "receipt: none written by converge; the order's close writes it"
