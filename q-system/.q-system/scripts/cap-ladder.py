@@ -4025,8 +4025,8 @@ def unmoved(hours: int = 24) -> tuple:
                 if pushed is not None and (last is None or pushed > last):
                     last = pushed
                 if last is None or last < cutoff:
-                    age = f"{int((now() - last).total_seconds() // 3600)} hours" if last else "no recorded move"
-                    rows.append((f"{slug}#{number}", age))
+                    rows.append((f"{slug}#{number}", "no recorded move" if last is None else
+                                 f"{int((now() - last).total_seconds() // 3600)} hours"))
     return rows, set(UNREAD_REPOS)
 
 
