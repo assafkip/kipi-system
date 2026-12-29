@@ -13,6 +13,7 @@ allowed_files:
   - q-system/.q-system/terminal-states.json
   - q-system/.q-system/tests/fixtures/one_pr_gh.py
   - q-system/.q-system/tests/fixtures/road_world.py
+  - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_answers_findings.py.json
   - q-system/.q-system/tests/test_worker_answers_findings.py
 disallowed_files: []
 required_checks:
