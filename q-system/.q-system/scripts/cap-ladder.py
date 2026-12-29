@@ -82,8 +82,8 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
-import hashlib
 import functools
+import hashlib
 import json
 import os
 import re
@@ -407,16 +407,6 @@ def slug_of(remote: str) -> str:
     return m.group(1) if m else ""
 
 
-@functools.lru_cache(maxsize=1)
-def _pr_owner():
-    """Load the archive guard only when a non-skeleton target needs its decision."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("pr_owner_for_ladder", HERE / "pr-owner.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def _reviewed_slugs():
     """Review records prove coverage is needed even without a dispatch row."""
     reviewed = set()
@@ -477,7 +467,7 @@ def targets(left_out: list | None = None) -> list:
     for slug in sorted(reviewed - seen):
         row = by_slug.get(slug) or {}
         path = row.get("path", "") if Path(row.get("path") or "/nonexistent").is_dir() else ""
-        final.append({"slug": slug, "project": row.get("linear_project") or "",
+        final.append({"slug": slug, "project": linear_registry.linear_project(row) if row else "",
                       "path": path, "reviewed_only": True})
 
     guarded = []
@@ -560,9 +550,6 @@ def coverage_lines(tgts, listed) -> list:
             line = (
                 f"{slug}#{number}: a skeleton copy has no root cause and no rung; pr-owner.py "
                 "(com.kipi.pr-owner) moves it and the next kipi-update.sh run rebuilds it")
-            path = _target_path(slug, tgts)
-            if path and (Path(path) / ".kipi-no-dispatch").exists():
-                line += "; .kipi-no-dispatch holds pr-owner.py off it now"
             lines.append(line)
         else:
             lines.append(f"{slug}#{number}: this branch names no ticket, so no rung can run on it")
@@ -612,6 +599,16 @@ def review_cap_rounds() -> int:
 def _rounds_mod():
     import importlib.util
     spec = importlib.util.spec_from_file_location("review_rounds_ladder", str(HERE / "review-rounds.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@functools.lru_cache(maxsize=1)
+def _pr_owner():
+    """pr-owner.py, the one reader of the pause file and of the archive guard."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pr_owner_ladder", str(HERE / "pr-owner.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -1834,7 +1831,7 @@ def _reopen_for_finish(issue: str, pr: dict, slug: str, row: dict, state: dict,
         write_state(state)
     if not mark.get("commented"):
         note = (f"**Reopened by {JOB}**: PR #{n} on {branch} at {head} is still open "
-                f"and its work is not on main. {reason} Rung 4 (finish) takes it from here.")
+                f"and its work is not on main. {reason} The ladder takes it from here.")
         rc, out = run(SYNC + ["progress", issue, note, "--agent", "sana"])
         if rc != 0:
             return False, f"the reopen comment could not be posted ({out[-120:]})"
@@ -3972,14 +3969,10 @@ def _last_move(slug, number, issue, state, runs):
                        for sig in history.get("sigs") or [])
         if same_pr or same_sig:
             stamps.append(history.get("at"))
-
     for run_row in runs:
-        if run_row.get("slug") != slug or str(run_row.get("pr")) != str(number):
-            continue
-        if run_row.get("outcome", "ran") != "ran":
-            continue
-        stamps.append(run_row.get("at"))
-
+        same_pr = run_row.get("slug") == slug and str(run_row.get("pr")) == str(number)
+        if same_pr and run_row.get("outcome", "ran") == "ran":
+            stamps.append(run_row.get("at"))
     moves = [_at_time(value) for value in stamps]
     return max((move for move in moves if move is not None), default=None)
 
@@ -4004,10 +3997,10 @@ def unmoved(hours: int = 24) -> tuple:
     rows = []
     for target in targets():
         slug = target["slug"]
+        if _pr_owner().pause_file(target.get("path", ""), slug):
+            continue                    # not started: its changes are ready, and nobody has to move them
         for pr in open_prs(slug):
-            number = pr["number"]
-            head = pr.get("headRefOid")
-            branch = pr.get("headRefName") or ""
+            number, head, branch = pr["number"], pr.get("headRefOid"), pr.get("headRefName") or ""
             issue = issue_of_pr(branch, pr.get("title", ""))
             sigs = review_sigs(slug, number, REVIEWS, head, branch=branch, issue=issue)
             issue_row = state.get(issue) or {}
@@ -4021,12 +4014,8 @@ def unmoved(hours: int = 24) -> tuple:
                 if pushed is not None and (last is None or pushed > last):
                     last = pushed
                 if last is None or last < cutoff:
-                    if last is None:
-                        detail = "no recorded move"
-                    else:
-                        age = int((now() - last).total_seconds() // 3600)
-                        detail = f"{age} hours"
-                    rows.append((f"{slug}#{number}", detail))
+                    age = f"{int((now() - last).total_seconds() // 3600)} hours" if last else "no recorded move"
+                    rows.append((f"{slug}#{number}", age))
     return rows, set(UNREAD_REPOS)
 
 
@@ -4649,28 +4638,12 @@ def _reviewed_only(slug: str, tgts: list) -> bool:
     return any(t.get("reviewed_only") for t in tgts if t.get("slug") == slug)
 
 
-def no_worker_wait(issue: str, pr: dict | None, slug: str, row: dict, tgts: list, report: list,
-                   finish: bool = False) -> str:
-    """The wait of a capped PR in a repository no worker enters, or "".
-
-    Every rung hands its change to linear-worker.sh, and the dispatcher enters only
-    repositories with a dispatch row. Without this the ladder asked three times for a
-    finish that nobody could run, read the silence as "finish is over" and closed the
-    PR with no work done on it (PR #1858 round 1). So each head gets its cause once,
-    and finish, the last step before a close, is never asked for there.
-    """
-    if not pr or not _reviewed_only(slug, tgts):
-        return ""
-    head = pr.get("headRefOid") or ""
-    taken = any(isinstance(e, dict) and head and head in (e.get("head"), e.get("round_head"))
-                for e in row.get("history") or [])
-    if not taken and not finish:
-        return ""
-    wait = (f"PR #{pr['number']} waits for a builder: no worker enters {slug}, it has no dispatch row; "
-            "its cause is on the ticket and the PR stays open")
-    enter(report, row, "waits_for_rework", issue, pr, slug, wait, wait=True, own_used=0,
-          actor="the builder start of cap-ladder.py (ASK-3829)")
-    return f"{issue}: {wait}, {NO_RUNG}"
+def cause_given(row: dict, pr: dict | None) -> bool:
+    """True when a rung already ran at this head, or for this ticket when no PR is open."""
+    head = (pr or {}).get("headRefOid") or ""
+    return any(isinstance(e, dict) and (head in (e.get("head"), e.get("round_head")) if head
+                                        else not e.get("pr") and not e.get("head"))
+               for e in row.get("history") or [])
 
 
 def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: dict,
@@ -4705,9 +4678,17 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         # Its one delta review is spent, or its tries are used: a cap like any
         # other. After the tries, the unread head takes the normal path.
         sigs = [f"reviewcap:{slug}#{pr['number']}"]
-    unserved = no_worker_wait(issue, pr, slug, row, tgts, report)
-    if unserved:
-        return unserved
+    # NO WORKER, NO LATER RUNG (PR #1858 round 1). Rungs 2 to 4 hand their change to
+    # linear-worker.sh, and the dispatcher enters only repositories with a dispatch row. The
+    # ladder asked three times for a finish nobody could run, read the silence as "finish is
+    # over" and closed the PR unworked. So there each head gets its cause, rung 1, once.
+    unserved = _reviewed_only(slug, tgts)
+    if unserved and cause_given(row, pr):
+        wait = (f"{'PR #' + str(pr['number']) if pr else 'it'} waits for a builder: no worker enters {slug}, "
+                "it has no dispatch row; its cause is on the ticket and nothing is closed")
+        enter(report, row, "waits_for_rework", issue, pr, slug, wait, wait=True, own_used=0,
+              actor="the builder start of cap-ladder.py (ASK-3829)")
+        return f"{issue}: {wait}, {NO_RUNG}"
     if _no_mover_after_rung(issue, pr, row, sigs):
         force_rung = 4
     if force_rung and finish_over(row, pr, slug) and not finish_taken(row, pr, slug):
@@ -4744,7 +4725,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             return shown
     # The close gate runs before ANY write for decide, including a pending close
     # retry. Scheduled runs report the refusal as a wait, not a spent rung.
-    r = int(force_rung) if force_rung else next_rung(row, pr, merged_at, slug)
+    r = 1 if unserved else int(force_rung) if force_rung else next_rung(row, pr, merged_at, slug)
     if r >= CLOSE_RUNG:
         refusal = close_gate(issue, pr, slug, row, r, "", False)
         if refusal:
@@ -4852,9 +4833,6 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         if unread and not spared(row, slug, pr):
             row.pop("pending_close", None)     # a close decided at another head
             row.pop("pending_close_head", None)
-    unserved = no_worker_wait(issue, pr, slug, row, tgts, report, finish=True) if r >= CLOSE_RUNG - 1 else ""
-    if unserved:
-        return unserved
     rec = review_record(REVIEWS, slug, pr["number"]) if pr else {}
     approved = bool(head) and ((rec.get("head_sha") == head and rec.get("verdict") in APPROVES)
                                or head_approved(slug, head))
@@ -5069,9 +5047,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # finds that suffix lane and the requeue belongs to it.
     # Nor is a PR in a repository no worker enters: the requeued ticket would reach a
     # worker of another repository, which starts a new branch there.
-    unserved = _reviewed_only(slug, tgts)
-    suffix = (r != 4 and bool(pr) and bool(new_pr or kept_pr)
-              and (unserved or (not title_mapped(pr) and branch.lower() != lane)))
+    suffix = unserved or (r != 4 and bool(pr) and bool(new_pr or kept_pr)
+                          and not title_mapped(pr) and branch.lower() != lane)
     reviewed = (review_successor(issue, slug, new_pr, tgts, report, r) if new_pr else
                 f"none at {head[:10]}, the head already reviewed; the next commit gets the ladder round"
                 ) if suffix else ""
@@ -5097,13 +5074,13 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                f"attempt beside this PR. Review of the new PR: {reviewed}. If that review asks for changes, "
                f"pr-owner.py takes the PR after 48h and may close it and requeue {issue} on {lane}. "
                if suffix and not unserved else "")
-            + (f"Not requeued: no worker enters {slug}, so this PR waits for a builder. " if unserved else "")
+            + (f"Not requeued: no worker enters {slug}, so it waits for a builder. " if unserved else "")
             + ("The next attempt runs on the other runner (Codex). " if act == 2 else "")
             + ("The Definition of Ready is rewritten by linear-dor-drafter.py in this run. " if act == 3 else "")
             + (f"Opus with tools finishes this PR on its own branch, lands it or cuts it to the part "
                f"that is ready; if it caps again the ladder takes decide, which can close it. "
                if r == 4 else "")
-            + next_step_line(r))
+            + ("" if unserved else next_step_line(r)))
     run(SYNC + ["progress", issue, note, "--agent", "sana"])
     # The state is written LAST: a run that dies above leaves the rung unspent.
     mark_handled(state, issue, row, sigs, rung=r, handled_head=head)
@@ -5315,6 +5292,27 @@ def main(argv=None) -> int:
     project_slug = {t["project"]: t["slug"] for t in tgts if t.get("project")}
     prs_by_issue, slug_by_pr = {}, {}
     listed = [(tg["slug"], pr) for tg in tgts for pr in open_prs(tg["slug"])]
+    # A PROJECT THAT HAS NOT STARTED COSTS NOTHING. Founder, 2026-12-28: "The stuck tickets
+    # should be read to work when I start their projects". So a paused project's change is
+    # named and nothing else: a cause or a review is spend too. Nothing is recorded, so the
+    # first run after the file goes works it as a new cap.
+    paused = {t["slug"]: file for t in tgts
+              if (file := _pr_owner().pause_file(t.get("path", ""), t["slug"]))}
+    ledger_now = read_ledger()
+    resting, started = {}, []
+    for slug, pr in listed:
+        file = paused.get(slug, "")
+        if not file:
+            started.append((slug, pr))
+            continue
+        issue = issue_of_pr(pr.get("headRefName", ""), pr.get("title", ""))
+        if issue and not title_mapped(pr):     # a title only names a ticket; its own project decides
+            resting[issue] = file
+        if (not args.issue or args.issue == issue) and cap_sigs(
+                ledger_now.get(issue) or {}, slug, pr["number"], head=pr.get("headRefOid", ""),
+                branch=pr.get("headRefName", ""), issue=issue):
+            say(f"{slug}#{pr['number']}: ready, waits for the project start: {file}")
+    listed = started
     if not args.issue:
         for line in left + coverage_lines(tgts, listed):
             say(line)
@@ -5328,7 +5326,6 @@ def main(argv=None) -> int:
     # then the other own-cap lane PRs (bare, suffix), then the bare lane, then a
     # suffix lane, then a title-mapped PR. The sort is stable, so list order breaks
     # ties (ASK-7973). gh's list order never decides (round 1, 3).
-    ledger_now = read_ledger()
     state_now = read_state()
     own_capped = set()                 # ASK-7973: rank() runs once per PR, in the sort key
 
@@ -5368,6 +5365,8 @@ def main(argv=None) -> int:
     if args.issue:
         pr = prs_by_issue.get(args.issue)
         if not pr:
+            if args.issue in resting:
+                return 0
             say(f"{args.issue}: no open PR; there is no PR for a rung to close")
         else:
             slug = slug_by_pr[(args.issue, pr["number"])]
@@ -5418,6 +5417,20 @@ def main(argv=None) -> int:
     if fixture_mode:
         for issue, check in refusal_causes.items():
             caps.setdefault(issue, [f"worker-refusal:{check}"])
+    if paused:
+        for issue in list(caps):
+            if prs_by_issue.get(issue):
+                continue
+            if issue in resting:
+                caps.pop(issue)
+                continue
+            t = ticket(issue)
+            if not t or t.get("state_type") in DEAD_TYPES:
+                continue
+            file = paused.get(project_slug.get(t.get("project", ""), ""), "")
+            if file:
+                say(f"{issue}: ready, waits for the project start: {file}")
+                caps.pop(issue)
     fleet_groups = fleet_refusal_groups(refusal_causes, tests=refusal_tests)
     # None = the log was not read: then no fleet hold is released on its account.
     # (PR #1381 review, minor: an existing file that fails to read is unread too.)
@@ -5802,6 +5815,9 @@ def main(argv=None) -> int:
         # Silent when none is labelled: a quiet night prints nothing new
         # (held_stays_quiet in test_cap_ladder.py pins that).
         labelled = step0_labelled()
+        if labelled and paused:
+            labelled = [row for row in labelled if project_slug.get(
+                (ticket(row["id"]) or {}).get("project", "")) not in paused]
         if labelled:
             for line in step0().sweep(labelled, LEDGER + [str(ATTEMPTS)], SYNC, args.apply):
                 say(line)
@@ -5831,6 +5847,8 @@ def main(argv=None) -> int:
                 continue
             d = row.get("decision") or {}
             slug = project_slug.get(t.get("project", "")) or (tgts[0]["slug"] if tgts else "")
+            if slug in paused or issue in resting:
+                continue
             # UNREADABLE IS NOT OWNERLESS (PR #662 round 4, minor). ticket() is None on a
             # failed read and owned_open(None) is False, so the row went red as "lost its
             # owner" and named linear-owner-sweep.py for a fault it cannot fix. A failed
