@@ -25,6 +25,11 @@ deliverables_count: 3
 ---
 <!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-53 at=2026-12-24T08:30:39Z -->
 
+> **REPLACED on 2026-12-28 by steps S1 and S3 of the plan of 2026-12-27. Do not build this issue.**
+> They shorten the read. The limit of 90 seconds for one command is not taken over: PR 1735 put a limit of 180 seconds on main.
+> The status above still says open, because the merge check knows no word for replaced. The text below is history.
+> See "Sixth amendment" in `.prd-os/prds/prd-one-road-2026-12-23.md`.
+
 # No test runs twice in a review, and no command runs past 90 seconds
 
 ## Context
