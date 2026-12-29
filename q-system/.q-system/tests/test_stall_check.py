@@ -1115,21 +1115,26 @@ def test_a_failed_escalation_files_nothing_and_counts_as_a_failure(
 def test_a_paused_repos_old_prs_are_ready_not_stalled(tmp_path, monkeypatch, capsys):
     """pr-owner.py writes nothing in a paused project (ASK-3829), so it moves none of its PRs."""
     sc = _load("stall_check_paused_repo", CHECK)
-    old = {"number": 7, "createdAt": "2026-01-01T00:00:00Z", "headRefName": "x", "headRefOid": "a" * 40}
-    monkeypatch.setattr(sc, "read_repo", lambda repo, fixture: ([], [old]))
+    repo = "assafkip/kipi-system"
+    monkeypatch.setattr(sc, "read_repo", lambda repo, fixture: ([], [{"number": 7}]))
+    monkeypatch.setattr(sc, "slim_pr", lambda p: p)
     monkeypatch.setattr(sc, "read_issues", lambda fixture: [])
     monkeypatch.setattr(sc, "schedule_drift", lambda apply: ([], []))
     monkeypatch.setattr(sc, "read_worker_outcomes", lambda *a: {})
     monkeypatch.setattr(sc, "consumer_failure", lambda outcome: None)
     seen = []
-    monkeypatch.setattr(sc, "decide", lambda repos, *a, **k: seen.append(repos) or ([], {}))
+    row = {"age_h": 9.0, "bar_h": 1.0, "consumer": "x", "note": ""}
+    monkeypatch.setattr(sc, "decide", lambda repos, *a, **k: seen.append(repos) or (
+        [{**row, "item": f"{repo}#7", "kind": "pr"}, {**row, "item": "ASK-3829", "kind": "in-progress"}], {}))
     monkeypatch.setenv("HOME", str(tmp_path))
     stop = tmp_path / ".local/state/kipi/dispatch/kipi-system/.kipi-no-dispatch"
     stop.parent.mkdir(parents=True)
     stop.write_text("not started")
-    sc.main(["run", "--repo", "assafkip/kipi-system"])
-    assert seen[-1]["assafkip/kipi-system"][1] == []
-    assert "1 open PR(s) wait for the project start" in capsys.readouterr().out
+    sc.main(["run", "--repo", repo])
+    out = capsys.readouterr().out
+    assert "1 open PR(s) wait for the project start" in out
+    assert "STALLED pr" not in out and "STALLED in-progress ASK-3829" in out
+    assert len(seen[-1][repo][1]) == 1   # decide() reads the PR's commit for its ticket
     stop.unlink()
-    sc.main(["run", "--repo", "assafkip/kipi-system"])
-    assert len(seen[-1]["assafkip/kipi-system"][1]) == 1
+    sc.main(["run", "--repo", repo])
+    assert f"STALLED pr {repo}#7" in capsys.readouterr().out

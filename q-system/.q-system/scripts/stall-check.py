@@ -873,14 +873,14 @@ def cmd_run(args) -> int:
     if args.apply and (fixture or os.environ.get("PYTEST_CURRENT_TEST")):
         print("stall-check: --apply refused under a fixture or pytest", file=sys.stderr)
         return EXIT_USAGE
-    repos, incomplete = {}, []
+    repos, incomplete, paused = {}, [], set()
     for repo in args.repo or DEFAULT_REPOS:
         try:
             merged, opened = read_repo(repo, fixture)
             stop = "" if fixture else paused_by(repo)
             if stop:
                 print(f"PAUSED {repo}: {len(opened)} open PR(s) wait for the project start: {stop}")
-                opened = []
+                paused.add(repo)
         except (Exception, SystemExit) as exc:  # noqa: BLE001 - one repo must not hide the others
             incomplete.append(f"{repo}: {str(exc)[:160]}")
             continue
@@ -903,6 +903,8 @@ def cmd_run(args) -> int:
     now = _now()
     stalled, bars = decide(repos, issues, read_actions(), now, table,
                            lane=lane_holder())
+    # After decide(): a fresh commit on a paused repo's PR still clears its ticket (PR 1886 round 2).
+    stalled = [r for r in stalled if r["kind"] != "pr" or r["item"].rsplit("#", 1)[0] not in paused]
     failure = consumer_failure(read_worker_outcomes(
         worker_log_for(fixture), now, worker_results_for(fixture)))
     for repo, bar in bars.items():
