@@ -209,6 +209,7 @@ def restack_next(now: int, pr: dict | None = None) -> str:
 QUIET_S = 12 * 3600
 # A browser PR has no fleet script or session behind it, so 15 minutes after its last push is enough (ASK-3829).
 BROWSER_QUIET_S = 15 * 60
+ROAD_ANSWER_S = 15 * 60   # how long the road judge may take after verify ended before it is asked again (ASK-3829)
 # 30 days: how long a record outlives its PR's last appearance in an open list.
 # The close comment says this number in words; the contract test reads both.
 KEEP_DAYS = 30
@@ -793,7 +794,7 @@ def ask_unread_road(slug, raw, state, now, apply):
         roll = item.get("statusCheckRollup") or []
         ended = [iso_s(c.get("completedAt")) for c in roll if c.get("name") == "verify" and c.get("status") == "COMPLETED"]
         answered = any({"kipi/road", "kipi/road-report"} & {c.get("name"), c.get("context")} for c in roll)
-        if not answered and any(at is not None and now - at >= 15 * 60 for at in ended):
+        if not answered and any(at is not None and now - at >= ROAD_ANSWER_S for at in ended):
             unread.append(item)
     if not unread:
         return False

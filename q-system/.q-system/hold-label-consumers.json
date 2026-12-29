@@ -1070,6 +1070,11 @@
       "reason": "The same, counted from the last push.",
       "clears_on": "12h with no push, or no lane on a fleet branch"
     },
+    "pr-owner.py:ROAD_ANSWER_S": {
+      "holds": true,
+      "reason": "GitHub starts the road judge when verify ends; asked sooner, the answer may still be on its way.",
+      "clears_on": "15 minutes after verify ended, then road.yml is started again"
+    },
     "pr-owner.py:RESTACK_EVERY_S": {
       "holds": true,
       "reason": "Only when main's tip cannot be read: with no tip, 'same heads' cannot be asked, and a blind restack repeats the same merge (ASK-7759).",
