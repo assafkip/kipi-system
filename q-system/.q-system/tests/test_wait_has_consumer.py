@@ -328,6 +328,12 @@ def test_local_projects_is_the_dispatch_set_minus_kill_switches(wc, monkeypatch)
     mod = load("wait-has-consumer.py", "wait_has_consumer_lp")
     mod._MODS.update({"po": po, "lr": lr})
     assert mod.local_projects() == {"ProjOn"}
+    # The home project is paused in its dispatch copy alone (PR 1886 round 1).
+    monkeypatch.setenv("HOME", str(wc.tmp))
+    monkeypatch.setattr(po, "slug_for", lambda root, path, targets: "o/on")
+    (wc.tmp / ".local/state/kipi/dispatch/on").mkdir(parents=True)
+    (wc.tmp / ".local/state/kipi/dispatch/on/.kipi-no-dispatch").write_text("")
+    assert mod.local_projects() == set()
 
 
 def test_hold_does_not_erase_an_end_that_lands_during_the_check(lm, monkeypatch):

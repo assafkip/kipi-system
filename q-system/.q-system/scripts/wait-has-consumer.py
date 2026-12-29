@@ -117,7 +117,7 @@ def local_projects() -> set:
     by_path = {os.path.realpath(r["path"]): r["project"] for r in facts.get("local_repos") or [] if r.get("project")}
     out = set()
     for _name, path, _remote in rows:
-        if Path(path, ".kipi-no-dispatch").exists():
+        if po.pause_file(path, po.slug_for(po.ROOT, path, targets)):
             continue
         proj = by_path.get(os.path.realpath(path))
         # The home row is the checkout running this (a worktree has a different
