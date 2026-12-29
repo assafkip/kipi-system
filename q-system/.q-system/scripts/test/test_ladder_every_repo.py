@@ -8,6 +8,7 @@ Run: python3 -m pytest -q q-system/.q-system/scripts/test/test_ladder_every_repo
 """
 import importlib.util
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -178,18 +179,27 @@ def test_a_repository_github_or_the_guard_did_not_answer_for_is_unread(cl, tmp_p
 @pytest.fixture
 def wd(tmp_path, monkeypatch):
     mod = load("wd_every_repo", "launchd-health-check.py")
-    w = mod.world = {"status": ("ok", 0), "overrides": {}, "problems": [], "rows": [], "unread": set(), "sent": True}
+    w = mod.world = {"status": ("ok", 0), "overrides": {}, "problems": [], "rows": [], "unread": set(), "sent": True,
+                     "refused": (), "targets": [{"slug": "o/a", "project": "Alpha"}, {"slug": "o/b", "project": "Beta Two"},
+                                                {"slug": "o/new", "project": ""}]}
     pings = mod.pings = []
+    sent_to = mod.sent_to = []
 
     class Fake:
         read_overrides = staticmethod(lambda: w["overrides"])
         unmoved = staticmethod(lambda: (w["rows"], w["unread"]))
+        targets = staticmethod(lambda: w["targets"])
+
+    def ping(message, project=""):
+        pings.append(message)
+        sent_to.append(project)
+        return w["sent"] and project not in w["refused"]
     monkeypatch.setattr(mod, "STATE_FILE", tmp_path / "state.json")
     monkeypatch.setattr(mod, "job_status", lambda label: w["status"])
     monkeypatch.setattr(mod, "_intent_module", lambda: Fake)
     monkeypatch.setattr(mod, "_ladder", lambda: Fake, raising=False)
     monkeypatch.setattr(mod, "discover_problems", lambda: list(w["problems"]))
-    monkeypatch.setattr(mod, "send_ping", lambda m: (pings.append(m), w["sent"])[1])
+    monkeypatch.setattr(mod, "send_ping", ping)
     monkeypatch.setattr(mod, "file_linear_findings", lambda p, apply=True: {"created": 0, "existing": 0, "owed": 0})
     for name in ("run_intent_check", "publish_heartbeat_pauses", "close_recovered_tickets", "retire_legacy_alerts"):
         monkeypatch.setattr(mod, name, lambda *a, **k: None)
@@ -217,10 +227,10 @@ def test_the_ladder_off_alerts_once_per_state_change(wd, off):
 
 
 def test_stuck_changes_alert_once_also_with_the_ladder_off(wd):
-    wd.world.update(status=("not_loaded", None), rows=[("o/a#1", "30 hours"), ("o/b#2", "40 hours")])
+    wd.world.update(status=("not_loaded", None), rows=[("o/a#1", "30 hours"), ("o/a#2", "40 hours")])
     wd.run(False)
     stuck = [m for m in wd.pings if "no-mover" in m]
-    assert len(wd.pings) == 2 and len(stuck) == 1 and "o/a#1" in stuck[0] and "o/b#2" in stuck[0]
+    assert len(wd.pings) == 2 and len(stuck) == 1 and "o/a#1" in stuck[0] and "o/a#2" in stuck[0]
     wd.world["rows"] = wd.world["rows"] + [("o/c#3", "25 hours")]
     wd.run(False)
     assert len(wd.pings) == 3 and "o/c#3" in wd.pings[2] and "o/a#1" not in wd.pings[2]
@@ -250,3 +260,74 @@ def test_a_check_that_could_not_look_says_so_once(wd, monkeypatch):
     wd.run(False)
     wd.run(False)
     assert len(wd.pings) == 1 and "could not run" in wd.pings[0]
+
+
+# --- a stuck change is filed in the project of its own repository (ASK-3829-c4p-mover) ---
+
+TWO = [("o/a#1", "30 hours"), ("o/b#2", "40 hours"), ("o/a#3", "50 hours")]
+
+
+def test_two_repositories_give_two_tickets_in_their_own_projects(wd):
+    wd.world["rows"] = TWO
+    wd.run(False)
+    assert wd.sent_to == ["Alpha", "Beta Two"]
+    alpha, beta = wd.pings
+    assert "o/a#1" in alpha and "o/a#3" in alpha and "o/b#2" not in alpha
+    assert "o/b#2" in beta and "o/a#" not in beta
+    assert all("paused project keeps" in m for m in wd.pings)
+    atl = load("atl_every_repo", "alert-to-linear.py")
+    prints = {atl.fingerprint("[kipi-system] " + m) for m in wd.pings}
+    assert len(prints) == 2, "one fingerprint would count the second project on the first one's ticket"
+
+
+def test_a_repository_without_a_known_project_says_so(wd):
+    wd.world["rows"] = [("o/new#7", "30 hours"), ("o/unlisted#8", "30 hours"), ("o/a#1", "30 hours")]
+    wd.run(False)
+    assert sorted(wd.sent_to) == ["", "Alpha"]
+    lost = wd.pings[wd.sent_to.index("")]
+    assert "o/new#7" in lost and "o/unlisted#8" in lost and "no Linear project is known" in lost
+    assert "no Linear project" not in wd.pings[wd.sent_to.index("Alpha")]
+
+
+def test_one_project_failing_does_not_lose_the_other(wd):
+    wd.world.update(rows=TWO, refused=("Alpha",))
+    wd.run(False)
+    assert wd.sent_to == ["Alpha", "Beta Two"]
+    wd.world["refused"] = ()
+    wd.run(False)
+    assert wd.sent_to == ["Alpha", "Beta Two", "Alpha"], "only the refused project is sent again"
+
+
+def test_a_case_of_the_old_combined_ticket_is_not_filed_again(wd):
+    wd.STATE_FILE.write_text(json.dumps({
+        k: {"pinged_at": 1, "kind": "no_mover", "detail": d} for k, d in TWO}))
+    wd.world["rows"] = TWO
+    wd.run(False)
+    assert wd.pings == []
+
+
+def test_a_dry_run_shows_project_and_changes_per_ticket(wd, capsys):
+    wd.STATE_FILE.write_text(json.dumps({"o/b#2": {"pinged_at": 1, "kind": "no_mover", "detail": "x"}}))
+    wd.world["rows"] = TWO + [("o/new#7", "30 hours")]
+    wd.run(True)
+    lines = [x for x in capsys.readouterr().out.splitlines() if x.startswith("[dry] no-mover ticket")]
+    assert len(lines) == 3 and wd.pings == []
+    assert "Alpha" in lines[0] and "o/a#1" in lines[0] and "o/a#3" in lines[0] and "already told" not in lines[0]
+    assert "Beta Two" in lines[1] and "o/b#2 (already told)" in lines[1]
+    assert "no known project" in lines[2] and "o/new#7" in lines[2]
+
+
+def test_send_ping_states_the_project_to_the_notifier_and_only_for_that_call(monkeypatch):
+    mod = load("wd_send_project", "launchd-health-check.py")
+    seen = []
+
+    def send(message, notify=None):
+        seen.append(os.environ.get("KIPI_ALERT_PROJECT"))
+        return {"delivered": True}
+    monkeypatch.setattr(mod, "notify_channel_configured", lambda: True)
+    monkeypatch.setattr(mod, "_notify_sender", lambda: send)
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", "before")
+    assert mod.send_ping("m", "Alpha") and mod.send_ping("m")
+    monkeypatch.delenv("KIPI_ALERT_PROJECT")
+    assert mod.send_ping("m", "Alpha") and mod.send_ping("m")
+    assert seen == ["Alpha", "before", "Alpha", None]

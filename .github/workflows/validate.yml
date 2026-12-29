@@ -7,6 +7,9 @@ on:
     branches: [main]
 
 jobs:
+  # EVERY CHECKOUT HAS ITS OWN LIMIT (ASK-3829): 3 minutes, where 12 seconds is the slowest
+  # normal one. A hung fetch held its machine 24 minutes; now it fails here, by name.
+
   # ASK-4230. PR #668 merged `def refusal(self) -> str | None` into
   # linear-sync.py and this workflow passed, because the job below runs Python
   # 3.12 where a PEP 604 union is legal syntax. launchd runs every job through
@@ -37,6 +40,7 @@ jobs:
       image: python:3.9-bookworm
     steps:
       - uses: actions/checkout@v6
+        timeout-minutes: 3
       # checkout inside a container leaves the tree owned by a different uid, so
       # git refuses it as dubious ownership and `git ls-files` returns nothing.
       # The collector would then walk the tree instead, which is a DIFFERENT list
@@ -69,6 +73,7 @@ jobs:
     steps:
       # The whole history: the step below resolves `before` and origin/<base>.
       - uses: actions/checkout@v6
+        timeout-minutes: 3
         with:
           fetch-depth: 0
 
@@ -178,6 +183,7 @@ jobs:
         part: ${{ fromJSON(needs.plan.outputs.parts) }}
     steps:
       - uses: actions/checkout@v6
+        timeout-minutes: 3
         with:
           # test-updater-issue-sequence.py proves the issue order from commit
           # ancestry against the REAL repo ("a closure commit unreachable from
@@ -263,6 +269,7 @@ jobs:
     steps:
       # The whole history: the version-bump guard below reads base.sha.
       - uses: actions/checkout@v6
+        timeout-minutes: 3
         with:
           fetch-depth: 0
 

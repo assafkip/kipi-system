@@ -1,0 +1,91 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/alert-to-linear.py",
+      "disposition": "accepted",
+      "finding": "b37abad3d332ac701e48f5348520682a7d7b642504decaa57d46d5e83dbd9af2",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: a queue entry keeps the project and the repo path its caller stated, and the retry sees only those; the alert about a stuck queue sees neither",
+            "path": "q-system/.q-system/scripts/alert-to-linear.py:1898",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: takes both variables away for the time of the retry",
+            "path": "q-system/.q-system/scripts/alert-to-linear.py:1509",
+            "sha": "c1f9d300093bd4af5dbc13d76e20c5e7b8728a22",
+            "text": "mine = {v: os.environ.pop(v, None) for v in _CALLER_FACTS.values()}"
+          },
+          {
+            "answer": "fixed: puts both back as they were",
+            "path": "q-system/.q-system/scripts/alert-to-linear.py:1515",
+            "sha": "c1f9d300093bd4af5dbc13d76e20c5e7b8728a22",
+            "text": "os.environ.pop(var, None)"
+          },
+          {
+            "answer": "fixed: the retry runs with what its own entry stated",
+            "path": "q-system/.q-system/scripts/alert-to-linear.py:1918",
+            "sha": "c1f9d300093bd4af5dbc13d76e20c5e7b8728a22",
+            "text": "code, line = file_alert(item[\"message\"], now=now)"
+          },
+          {
+            "answer": "fixed: the alert about the queue itself runs with neither, a case goes red without it",
+            "path": "q-system/.q-system/scripts/alert-to-linear.py:1944",
+            "sha": "c1f9d300093bd4af5dbc13d76e20c5e7b8728a22",
+            "text": "s_code, s_line = file_alert(stuck, now=now)"
+          },
+          {
+            "answer": "fixed: the watchdog states the project of its own message and takes it back; the path of its checkout is only the later fallback",
+            "path": "q-system/.q-system/scripts/launchd-health-check.py:699",
+            "sha": "388538e066fc053e7e98adf6ffca2d4c4570adf1",
+            "text": "os.environ.pop(\"KIPI_ALERT_PROJECT\", None)"
+          }
+        ],
+        "search": "KIPI_ALERT_PROJECT\", None\\)|file_alert\\((item\\[|stuck,)|os\\.environ\\.pop\\(v"
+      },
+      "resolved_at": "2026-12-29T15:00:46Z",
+      "review": "d267c9c2dbf86aed80cb92d77ea9612ac9c49378",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/alert-to-linear.py",
+      "disposition": "accepted",
+      "finding": "7d86df4f51a198b9f0cc1e8f44284df17c668b326d075b88fcc0ab45c81ec0ce",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: the note is written only when the ticket really fell back to the place of alerts without a project",
+            "path": "q-system/.q-system/scripts/alert-to-linear.py:2662",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the one place that writes the note, now behind that comparison",
+            "path": "q-system/.q-system/scripts/alert-to-linear.py:2679",
+            "sha": "c1f9d300093bd4af5dbc13d76e20c5e7b8728a22",
+            "text": "f\"The Linear project {stated!r} did not resolve, so this is filed where alerts \""
+          }
+        ],
+        "search": "did not resolve, so this is filed"
+      },
+      "resolved_at": "2026-12-29T15:00:28Z",
+      "review": "d267c9c2dbf86aed80cb92d77ea9612ac9c49378",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/alert-to-linear.py",
+      "disposition": "rejected",
+      "finding": "c3f367198f04c32b13ac765fcc22af7ea04385934b3f846b79cb0fc84515f689",
+      "id": "finding-3",
+      "rationale": "The ticket is not in kipi-system: it was moved to the project Chief on 2026-12-29 before this PR was opened, read back from Linear, and the first reader saw the same. So a later case of chief lands in Chief. Dropping the entry would file a case twice: the watchdog forgets its rows while a project is paused, and files them again when it starts. The two comments that still spoke of the old place are corrected.",
+      "resolved_at": "2026-12-29T15:08:37Z",
+      "review": "45492327da9fdf4f30deea883ca86be35ece978c",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-c4p-mover"
+}

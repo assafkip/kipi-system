@@ -3807,5 +3807,59 @@
     "status": "published",
     "date": "2026-12-26",
     "lesson_id": "track-delivery-per-item-not-per-send-when-one-logical-unit-s"
+  },
+  "b4a36e74b128f79a": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-29",
+    "lesson_id": "classify-by-positive-identification-ship-changes-small-and-i"
+  },
+  "0a5220dc5bc268e9": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-29",
+    "lesson_id": "give-every-outcome-its-own-exit-code-including-waiting"
+  },
+  "35bf9254aa141e33": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-29",
+    "lesson_id": "don-t-let-a-model-filled-field-decide-whether-the-user-s-own"
+  },
+  "e7e276e69ee9b509": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-29",
+    "lesson_id": "persist-what-you-showed-never-re-derive-it-for-user-referenc"
+  },
+  "4348f4d242f7508b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-29",
+    "lesson_id": "default-to-the-model-when-keyword-routing-free-form-input"
+  },
+  "dd19d5800c891830": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-29",
+    "lesson_id": "let-the-producer-declare-completion-don-t-infer-it-from-cont"
+  },
+  "d092987b1daaab32": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-29",
+    "lesson_id": "decide-answer-validity-in-one-place-using-provenance-as-well"
+  },
+  "382b0ec8ad786dab": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-29",
+    "lesson_id": "cleanup-jobs-that-never-delete-allowlists-ownerless-locks-an"
+  },
+  "c1f72460668eb3ab": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-29",
+    "lesson_id": "a-new-anti-forgery-rule-can-silently-starve-an-older-legitim"
   }
 }

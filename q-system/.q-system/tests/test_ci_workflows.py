@@ -38,6 +38,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = Path(os.environ.get("KIPI_WORKFLOWS_DIR") or ROOT / ".github" / "workflows")
@@ -302,6 +303,42 @@ def test_verify_unusable_push_base_falls_back_to_first_parent(tmp_path, repo, be
 def test_verify_pull_request_diffs_against_its_target(tmp_path, repo):
     r, _ = repo
     assert _drive_verify(tmp_path, r, "pull_request", base_ref="main") == "origin/main"
+
+
+# A HUNG FETCH HELD ITS MACHINE FOR THE WHOLE JOB LIMIT (ASK-3829): nightly run
+# 52531975318 stood 24 minutes in the checkout, PR run 52529036158 stood 9, and the
+# red named no cause. The other 762 checkouts read on 2026-12-29 took 12 s at most.
+def _bad_checkouts(text: str) -> list[str]:
+    bad, seen = [], 0
+    for name, job in yaml.safe_load(text)["jobs"].items():
+        job_limit = job.get("timeout-minutes", 360)   # GitHub's own default
+        for step in job.get("steps") or []:
+            if not str(step.get("uses", "")).startswith("actions/checkout@"):
+                continue
+            seen += 1
+            limit = step.get("timeout-minutes")
+            if type(limit) is not int or not 0 < limit < job_limit:
+                bad.append(f"{name}: checkout limit {limit!r}, job limit {job_limit}")
+            if "continue-on-error" in step:
+                bad.append(f"{name}: a checkout that timed out must fail its job")
+    return bad if seen else ["no checkout step found: this check reads nothing"]
+
+
+@pytest.mark.parametrize("wf", [NIGHTLY, "validate.yml"])
+def test_a_hung_checkout_ends_before_its_job(wf):
+    assert not _bad_checkouts((WORKFLOWS / wf).read_text())
+
+
+@pytest.mark.parametrize("job, step, ok", [
+    ({"timeout-minutes": 5}, {"timeout-minutes": 3}, True),
+    ({}, {"timeout-minutes": 3}, True),
+    ({"timeout-minutes": 5}, {}, False),
+    ({"timeout-minutes": 5}, {"timeout-minutes": 5}, False),
+    ({"timeout-minutes": 5}, {"timeout-minutes": 3, "continue-on-error": True}, False),
+])
+def test_the_checkout_check_can_fail(job, step, ok):
+    steps = [{"uses": "actions/checkout@v6", **step}]
+    assert (not _bad_checkouts(yaml.safe_dump({"jobs": {"a": {**job, "steps": steps}}}))) is ok
 
 
 if __name__ == "__main__":

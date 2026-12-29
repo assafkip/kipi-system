@@ -2,7 +2,7 @@
 """Watchdog for the founder's launchd jobs -- surfaces silent job deaths.
 
 The cap ladder is watched while paused or disabled because capped changes wait on it.
-Its no-mover findings page once per state change, with stuck changes in one message.
+Its no-mover findings page once per state change, with stuck changes grouped by project.
 
 Auto-discovers every ~/Library/LaunchAgents/<prefix>*.plist for the OS's base
 job families (WATCHED_PREFIXES) plus any instance-local families listed in
@@ -635,8 +635,11 @@ def notify_message(message):
     return f"[{notify_label()}] {message}"
 
 
-def send_ping(message):
+def send_ping(message, project=""):
     """Attempt the page. Returns True only when it could actually have LEFT.
+
+    A non-empty project is exposed as KIPI_ALERT_PROJECT for the notifier
+    call only; the previous environment is restored even when sending fails.
 
     Scar (PR #134 review, major): this returned None on every path, and
     `run_intent_check` recorded the run as seen regardless. slack-notify.sh is a
@@ -684,10 +687,18 @@ def send_ping(message):
     send = _notify_sender()
     if send is None:
         return False
+    before = os.environ.get("KIPI_ALERT_PROJECT")
+    if project:
+        os.environ["KIPI_ALERT_PROJECT"] = project
     try:
         return bool(send(message, notify=str(NOTIFY_SCRIPT))["delivered"])
     except Exception:  # noqa: BLE001
         return False
+    finally:
+        if project:
+            os.environ.pop("KIPI_ALERT_PROJECT", None)
+            if before is not None:
+                os.environ["KIPI_ALERT_PROJECT"] = before
 
 
 def is_dry_run(args):
@@ -987,6 +998,50 @@ def _ladder():
             module.GH = [gh] if gh else module.GH
         _LADDER = module
     return _LADDER
+
+
+def mover_tickets(rows):
+    """Return one no-mover alert per Linear project, with unknown projects last."""
+    if not rows:
+        return []
+    try:
+        projects = {t.get("slug"): t.get("project") or "" for t in _ladder().targets()}
+    except Exception as exc:  # noqa: BLE001 - an unknown project must not lose the alert
+        print(f"no-mover project lookup failed: {exc}", file=sys.stderr)
+        projects = {}
+
+    groups = {}
+    for row in rows:
+        slug = row[0].split("#", 1)[0]
+        groups.setdefault(projects.get(slug, ""), []).append(row)
+    ordered = [(project, group) for project, group in groups.items() if project]
+    if "" in groups:
+        ordered.append(("", groups[""]))
+
+    tickets = []
+    for project, group in ordered:
+        # The tail is part of the job label because alert-to-linear.py fingerprint()
+        # keeps only that label; without it the second project would be counted as
+        # a repeat on the first one's ticket (ASK-8247 held two changes of chief in
+        # the paused project kipi-system, until it was moved to Chief).
+        if project:
+            tail = re.sub(r"[^a-z0-9._-]+", "-", project.lower()).strip("-")
+            where = f"the project {project}"
+            sentence = ("A paused project keeps this case: the worker takes it after triage, "
+                        "when the founder starts that project.")
+        else:
+            tail = "unknown-project"
+            where = "repositories without a project"
+            sentence = ("For these repositories no Linear project is known, so this is filed "
+                        "where the watchdog's own alerts go.")
+        changes = ", ".join(f"{key} ({detail})" for key, _kind, detail in group)
+        message = (
+            f"launchd watchdog: {NO_MOVER_LABEL}.{tail} ({len(group)} change(s) in {where} "
+            f"used up their reviews and had no mover for 24 hours: {changes}; repair the open "
+            "findings of each or close it with the reason; all of them now: the NO_MOVER lines "
+            "in ~/.config/kipi/launchd-health.out). " + sentence)
+        tickets.append((project, message, group))
+    return tickets
 
 
 def ladder_problems(problems, state):
@@ -1342,21 +1397,20 @@ def run(dry_run):
 
     if dry_run:
         print(f"[dry] would ping {len(due)} job(s)")
+        due_keys = {key for key, _kind, _detail in due}
+        mover_rows = [row for row in problems if row[1] == "no_mover"]
+        for project, _message, rows in mover_tickets(mover_rows):
+            keys = ", ".join(key if key in due_keys else f"{key} (already told)" for key, _kind, _d in rows)
+            print(f"[dry] no-mover ticket in "
+                  f"{project or 'no known project (where alerts go today)'}: {keys}")
         return
 
     if due:
         unfiled = unfiled_count(filed)
         alert_outcomes = []
         mover_due = [row for row in due if row[1] == "no_mover"]
-        if mover_due:
-            # alert-to-linear.py only counts a repeat inside its quiet window, so the
-            # ticket has to say where the whole list is.
-            changes = ", ".join(f"{key} ({detail})" for key, _kind, detail in mover_due)
-            message = (
-                f"launchd watchdog: {NO_MOVER_LABEL} ({len(mover_due)} change(s) "
-                f"used up their reviews and had no mover for 24 hours: {changes}; all of them now: "
-                "the NO_MOVER lines in ~/.config/kipi/launchd-health.out)")
-            record_pings(state, mover_due, now, send_ping(message))
+        for project, message, rows in mover_tickets(mover_due):
+            record_pings(state, rows, now, send_ping(message, project))
         for label, kind, detail in (row for row in due if row[1] != "no_mover"):
             message = job_alert_message(label, kind, detail)
             failed = job_filing_failed(filed, label)
