@@ -70,7 +70,9 @@ def test_a_fake_green_goes_to_sana_once_and_again_while_no_ticket_was_named(owne
     fake = {**owner.pr(1), "statusCheckRollup": [{"context": "kipi/road-fake", "state": "SUCCESS"}]}
     owner.list_repairs("o/r", [fake], False)
     assert calls == []   # a dry run sends nothing
-    for _ in range(4):
+    with pytest.raises(RuntimeError, match="#1: its alert named no ticket"):   # the run says so and ends 2
+        owner.list_repairs("o/r", [fake, owner.pr(1, "kipi/road-repair")], True)
+    for _ in range(3):
         owner.list_repairs("o/r", [fake, owner.pr(1, "kipi/road-repair")], True)
     assert [c[0] for c in calls] == ["gh", "bash"] * 2 and "--disable-auto" in calls[0]
     assert "o/r PR #1" in calls[1][2] and "Auto merge is off" in calls[1][2]
@@ -102,10 +104,19 @@ def test_the_alert_names_the_check_that_was_faked(owner, monkeypatch, said, name
     assert ("ask-open" in text) == ("kipi/road " in name + " ") and ("a new push" in text) == ("verify" in name or "validate" in name), text
 
 
-def test_no_answer_about_the_name_sends_no_guess(owner, monkeypatch):
-    sent = []
+def test_no_answer_about_the_name_sends_no_guess_and_loses_no_other_alert(owner, monkeypatch):
+    sent, listing = [], owner.gh_json
     monkeypatch.setattr(owner, "run", lambda argv, **_: sent.append(argv) or (0, "", ""))
-    monkeypatch.setattr(owner, "gh_json", lambda argv: (_ for _ in ()).throw(RuntimeError("HTTP 502")))
-    with pytest.raises(RuntimeError):
-        owner.tell_fake("o/r", owner.pr(1))
-    assert ["--disable-auto" in a for a in sent] == [True]   # held, and the next hour asks again
+    monkeypatch.setattr(owner, "filed_ticket", lambda out: "ASK-1")
+
+    def answer(argv):
+        if "2" * 40 in argv[1]:
+            raise RuntimeError("HTTP 502")
+        return listing(argv)
+    monkeypatch.setattr(owner, "gh_json", answer)
+    fakes = [{**owner.pr(n), "statusCheckRollup": [{"context": "kipi/road-fake"}]} for n in (1, 2, 4)]
+    with pytest.raises(RuntimeError, match=r"#2: .*Auto merge is off\. HTTP 502$"):   # the run ends 2
+        owner.list_repairs("o/r", fakes, True)
+    assert ["--disable-auto" in a or a[-1].split()[3] for a in sent] == [True, "#1", True, True, "#4"]   # 2 is held
+    rows = [json.loads(x) for x in owner.out.read_text().splitlines()]
+    assert [r["pr"] for r in rows if r.get("what")] == [1, 4]   # 2 is asked again
