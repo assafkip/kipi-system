@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-r7-cut
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -47,4 +47,21 @@ Live check: python3 -m pytest -q q-system/.q-system/tests/test_cut_change.py
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T04:40:03Z
+Reason: The repairs of the first two reads do not fit under 300 lines beside prove. prove moves to its own order, this one is plan.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cut-change.py', 'q-system/.q-system/tests/test_cut_change.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_cut_change.py.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_cut_change.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_cut_change.py
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cut-change.py', 'q-system/.q-system/tests/test_cut_change.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_cut_change.py.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_cut_change.py']
+- disallowed_files: []
+- run_step: python3 -m pytest -q q-system/.q-system/tests/test_cut_change.py
