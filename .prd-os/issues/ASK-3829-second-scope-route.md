@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-second-scope-route
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -48,4 +48,21 @@ Live check: bash q-system/.q-system/scripts/test/test-worker-refusal.sh
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T19:29:35Z
+Reason: second reader of PR 1927: the registry of end states counts this exit, and rung 2 is held by the chain test
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/test/test-worker-refusal.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-worker-refusal.sh', 'bash q-system/.q-system/scripts/test/test-worker-rework-prompt.sh']
+- disallowed_files: []
+- run_step: bash q-system/.q-system/scripts/test/test-worker-refusal.sh
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/test/test-worker-refusal.sh', 'q-system/.q-system/scripts/test/test-worker-env-halt-bounds.sh', 'q-system/.q-system/scripts/test/env-halt-bounds/repro-second-runner-chain.sh', 'q-system/.q-system/terminal-states.json']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-worker-refusal.sh', 'bash q-system/.q-system/scripts/test/test-worker-rework-prompt.sh', 'bash q-system/.q-system/scripts/test/test-terminal-states.sh']
+- disallowed_files: []
+- run_step: bash q-system/.q-system/scripts/test/test-worker-refusal.sh
