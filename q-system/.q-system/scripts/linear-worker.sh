@@ -3331,8 +3331,7 @@ road_findings_note() {  # after a road_call findings that refused
   python3 -c 'import json,sys
 for f in json.loads(sys.argv[1])["findings"]: print("- {id} ({severity}, {affected_path}): {body} [{why}]".format(**f))' "$ROAD_SAID"
   printf '%s\n' "You repaired it: $tool set-disposition $ROAD_ORDER <finding id> accepted --search '<pattern of the fault>' --rationale '<what you repaired>'" \
-    "  The search names every other place with that pattern; each one gets its own --place, as the command says." \
-    "  It is taken only when the repair is committed. If you may not commit, leave it open: the worker commits your edits and asks you again." \
+    "  The search names every other place with that pattern; each one gets its own --place, as the command says. It is taken only when the repair is committed. If you may not commit, leave it open: the worker commits your edits and asks you again." \
     "It is not a fault: $tool set-disposition $ROAD_ORDER <finding id> rejected --rationale '<the file:line or the output that shows it>'" \
     "What is still open: $tool unready $ROAD_ORDER. An answer that is only not committed is fine: the worker commits it. Nobody answers for you."
 }
@@ -5468,15 +5467,15 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   RUN_STARTED=1
   primary_run; PRIMARY_RC=$?
   # ONE MORE TRY FOR AN ANSWER THAT WAS LEFT OUT, not a loop. Not after a run that stopped for another reason.
-  # `accepted` is taken only for a committed repair, and only the Claude seat commits. Every other builder gets its
-  # first chance to answer here, after the worker's commit, and the one more try after that.
+  # `accepted` needs a committed repair, and only the Claude seat commits: every other builder first answers here.
   if [ -n "$ROAD_REPAIR" ] && [ "$PRIMARY_RC" = 0 ] && [ "${RUN_TIMED_OUT:-0}" != 1 ] && [ -z "$COMMIT_REFUSED_WHY$SEAT_DOWN" ] \
      && [ -z "$(ls "${RUNNER_DISPATCH_CLEARED[@]/#/$TREE/}" 2>/dev/null)" ] && ! is_environmental "$(cat "$RUN_OUT_FILE" 2>/dev/null)"; then
-    BUILD_PROMPT="$PROMPT"; ANSWER_TRIES="answer the review, one more try"; [ -z "$RUN_TOKENS_SID" ] || ANSWER_TRIES="one more try"
+    BUILD_PROMPT="${PROMPT/"$ROAD_ASKED"/}"; ANSWER_TRIES="answer the review, one more try"; [ -z "$RUN_TOKENS_SID" ] || ANSWER_TRIES="one more try"
     while [ -n "$ANSWER_TRIES" ]; do
       road_answers; [ "$ROAD_RC" = 3 ] && [ "$PRIMARY_RC" = 0 ] || break
       say "$ISSUE: ${ANSWER_TRIES%%,*}, a finding has no answer: $ROAD_WHY"
-      PROMPT="$BUILD_PROMPT"$'\n\nYOUR EDITS ARE COMMITTED. ONLY ANSWERS ARE MISSING.'"$(road_findings_note)"; primary_run; PRIMARY_RC=$?
+      PROMPT="$BUILD_PROMPT"$'\n\nYOUR EDITS ARE COMMITTED. ONLY ANSWERS ARE MISSING.'"$(road_findings_note)"
+      flush_run_tokens "$EXISTING_PR"; primary_run; PRIMARY_RC=$?
       case "$ANSWER_TRIES" in *", "*) ANSWER_TRIES="${ANSWER_TRIES#*, }" ;; *) ANSWER_TRIES="" ;; esac
     done
   fi
