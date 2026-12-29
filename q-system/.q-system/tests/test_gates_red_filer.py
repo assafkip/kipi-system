@@ -337,3 +337,88 @@ def test_the_one_issue_count_can_fail(tmp_path, main_branch):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+
+
+# ---------------------------------------------------------------- a night on many machines (ASK-3829)
+MORNING = "test-failed: q-system/.q-system/tests/test_morning_init.py"
+
+
+@pytest.fixture
+def nights(tmp_path, main_branch):
+    """night(run id, {job: (conclusion, minutes, steps, log)}) over one open issue, as 1802 was."""
+    r, sha = main_branch
+    d = tmp_path / "gh"
+    d.mkdir()
+    (d / "issues.json").write_text(json.dumps([{
+        "number": 1802, "title": "gates-red: old", "state": "open", "comments": [],
+        "body": f"<!-- gates-red-group: {CAP}@{sha['C']} -->\n\nFindings:\n"
+                f"- `{MORNING}` <!-- gates-red-finding: {F.finding_id(CAP, MORNING)} -->\n"}]))
+
+    def night(run_id, **changed):
+        jobs = {"plan": ("success", 2, {CAP: "success"}, ""), "tests 1": ("success", 8, {}, ""),
+                "tests 2": ("success", 8, {}, ""), "gates": ("success", 2, {CAP: "success"}, ""),
+                "trees 1": ("success", 9, {QTESTS: "success", "prd-os tests": "success"}, ""),
+                "trees 2": ("success", 9, {QTESTS: "success", "prd-os tests": "success"}, "")}
+        jobs.update({k.replace("_", " "): v for k, v in changed.items()})
+        rows = [{"id": n, "name": name, "conclusion": c, "started_at": "2026-12-29T09:00:00Z",
+                 "completed_at": f"2026-12-29T09:{m:02d}:00Z",
+                 "steps": [{"name": s, "conclusion": x} for s, x in steps.items()]}
+                for n, (name, (c, m, steps, _)) in enumerate(jobs.items(), 1)]
+        rows.append({"id": 99, "name": "report-red", "conclusion": None, "steps": []})
+        (d / "jobs.json").write_text(json.dumps({"jobs": rows}))
+        for n, job in enumerate(jobs.values(), 1):
+            (d / f"log-{n}.txt").write_text(job[3])
+        F.run(F.FixtureGitHub(d), r, run_id, f"https://ci/run/{run_id}", "gates.yml", 30)
+        return {i["number"]: i for i in json.loads((d / "issues.json").read_text())}
+    return night
+
+
+def _lost(count):
+    return (f"  RED: part 2 of 2 left no result (cancelled, or never started): {count} tests did not run\n"
+            "  RED: picked but ran in no part: a.sh\n  RED: picked but ran in no part: b.sh\n")
+
+
+def test_a_night_that_lost_a_part_files_once_and_closes_nothing(nights):
+    """2026-12-29: GitHub cancelled the night at its limit and nobody was told."""
+    issues = nights("1", tests_2=("cancelled", 30, {}, ""), trees_1=("cancelled", 30, {QTESTS: "cancelled"}, ""),
+                    gates=("failure", 2, {CAP: "failure"}, _lost(2)))
+    assert sorted(issues) == [1802, 1803], "one issue per night, not one per lost test or per job"
+    assert issues[1802]["state"] == "open", "a night that lost a part proves nothing about an open finding"
+    assert "tests 2 (cancelled)" in issues[1803]["body"] and "trees 1 (cancelled)" in issues[1803]["body"]
+    # Another part is lost the next night, by a machine that failed before it wrote.
+    issues = nights("2", tests_2=("failure", 1, {"Install test dependencies": "failure"}, ""),
+                    gates=("failure", 2, {CAP: "failure"}, _lost(5)))
+    assert sorted(issues) == [1802, 1803] and issues[1803]["comments"] == ["Still red: https://ci/run/2"]
+    assert issues[1802]["state"] == "open"
+    issues = nights("3", plan=("success", 2, {}, ""), gates=("success", 2, {"Renamed": "success"}, ""))
+    assert {i["state"] for i in issues.values()} == {"closed"}, "a whole green night closes both, renamed step or not"
+
+
+def test_a_red_job_that_names_nothing_is_still_filed(nights):
+    issues = nights("1", tests_1=("failure", 8, {"Run actions/upload-artifact@v7": "failure"}, ""))
+    assert "tests 1 (failure)" in issues[1803]["body"] and issues[1802]["state"] == "open"
+
+
+def test_a_job_whose_log_is_gone_is_still_filed(nights, monkeypatch):
+    def gone(self, job_id):
+        raise RuntimeError("gh api: HTTP 404")
+    monkeypatch.setattr(F.FixtureGitHub, "job_log", gone)
+    assert "`step failed`" in nights("1", trees_1=("failure", 9, {"prd-os tests": "failure"}, ""))[1803]["body"]
+
+
+def test_a_job_near_its_limit_is_said_on_a_green_night(nights):
+    issues = nights("1", trees_2=("success", 22, {QTESTS: "success"}, ""))
+    assert sorted(issues) == [1802], "22 of 30 minutes is under 75 percent"
+    issues = nights("2", trees_2=("success", 23, {QTESTS: "success"}, ""))
+    assert "trees 2 took 23 of its 30 minutes" in issues[1803]["body"]
+    assert nights("3")[1803]["state"] == "closed"
+
+
+def test_two_machines_with_red_tests_file_each_file_once(nights):
+    q, p = "q-system/.q-system/tests/test_a.py", "plugins/prd-os/tests/test_b.py"
+    red = ("failure", 9, {QTESTS: "failure", "prd-os tests": "failure"}, f"FAILED {q}::test_x - boom\nFAILED {p}::test_y\n")
+    issues = nights("1", trees_1=red, trees_2=red)
+    bodies = "".join(i["body"] for i in issues.values())
+    assert bodies.count(f"`test-failed: {q}`") == 1 and bodies.count(f"`test-failed: {p}`") == 1
+    assert "tests/plugins/" not in bodies, "a file of one directory filed under the other"
+    assert issues[1802]["state"] == "closed", "the capability gate was whole and its finding is gone"
