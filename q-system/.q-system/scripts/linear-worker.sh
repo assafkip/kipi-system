@@ -3238,15 +3238,15 @@ hand_to_drafter() {  # hand_to_drafter <issue> <why> <headline> <the rest of the
   return 0
 }
 
-road_call() {  # road_call <open|verify>: only a matching JSON answer owns exits 0, 2 and 3
-  local verb="$1" out answer parsed rc=0 kind result
+road_call() {  # road_call <open|verify|seal> [more]: only a matching JSON answer owns exits 0, 2 and 3
+  local verb="$1" out answer parsed rc=0 kind result; shift
   local own_run="${RUN_ELAPSED:-}" own_cut="${RUN_TIMED_OUT:-0}"   # the build's own, read by write_run_records
-  ROAD_RC=75; ROAD_WHY=""; ROAD_ANSWER=""
+  ROAD_RC=75; ROAD_WHY=""; ROAD_ANSWER=""; ROAD_SAID=""
   out="$(mktemp "${TMPDIR:-/tmp}/kipi-road.XXXXXX" 2>/dev/null)" || out=""
   if [ -n "$out" ]; then
     run_bounded "$ROAD_SECONDS" python3 "$PRD_ROAD" "$verb" "$ISSUE" --order "$ROAD_ORDER" \
-      --repo-root "$TREE" --state-dir "$ROAD_BOX" </dev/null >"$out" 2>>"$LOG" || rc=$?
-    answer="$(tail -n 1 "$out" 2>/dev/null)"; cat "$out" >>"$LOG"; rm -f "$out"
+      --repo-root "$TREE" --state-dir "$ROAD_BOX" "$@" </dev/null >"$out" 2>>"$LOG" || rc=$?
+    answer="$(tail -n 1 "$out" 2>/dev/null)"; ROAD_SAID="$answer"; cat "$out" >>"$LOG"; rm -f "$out"
   else rc=75; answer=""; fi
   RUN_ELAPSED="$own_run"; RUN_TIMED_OUT="$own_cut"
   parsed="$(python3 -c 'import json,sys
@@ -3320,6 +3320,70 @@ road_commit_order() {  # commit only the kept order; never sweep the builder's o
     git -C "$TREE" commit -q -m "The order of $ISSUE ($ISSUE)" -- "$rel" >>"$LOG" 2>&1 || {
       say "WARN: $ISSUE: could not commit the order $ROAD_ORDER"; git -C "$TREE" reset -q -- "$rel" >>"$LOG" 2>&1 || true; return 1; }
   fi
+}
+
+# THE ORDER OF AN APPROVED PR CLOSES BEFORE THE ARM (ASK-3829). PR 1839 lost four review rounds, each on a
+# place with its own idea of the head, so nothing is remembered here: the PR's head says whether the order is
+# closed, and approved_head_from_record where the approval stands. Only the mode `on` writes.
+road_carry() {  # road_carry <pr>: the reviewer carries the approval to the live head; 0 when it stands there
+  local rec gate=0
+  KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$1" --issue "$ISSUE" --post --engine claude --repo "$TARGET_REPO" >>"$LOG" 2>&1 </dev/null || true
+  rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$1")"
+  rework_gate "$(verdict_from_record "$rec")" "" "$(approved_head_from_record "$rec")" "$(pr_head_sha "$1")" >/dev/null || gate=$?
+  [ "$gate" = 10 ]
+}
+
+road_only_closed() {  # road_only_closed <approved sha> <head sha>: a run died between the push and the carry
+  [ "$(road_mode "$TARGET_SLUG")" = on ] && [ -n "$1" ] && [ -n "$2" ] \
+    && git -C "$TARGET_REPO" fetch -q origin >>"$LOG" 2>&1 \
+    && git -C "$TARGET_REPO" diff --quiet "$1" "$2" -- . ':!.prd-os' 2>>"$LOG"
+}
+
+road_seal_push() {  # for road_close, in its tree: sets ROAD_RC and ROAD_WHY
+  local pr="$1" head end
+  road_call seal --pr "$pr" --repo "$TARGET_SLUG"
+  if [ "$ROAD_RC" = 2 ]; then   # a full read is missing, or the state was lost with a push that failed
+    case "$ROAD_SAID" in
+      *KIPI_REVIEW_LIGHT=0*) KIPI_REVIEW_LIGHT=0 road_carry "$pr" || true ;;
+      *) road_call open; [ "$ROAD_RC" != 0 ] || road_call verify ;;
+    esac
+    road_call seal --pr "$pr" --repo "$TARGET_SLUG"
+  fi
+  [ "$ROAD_RC" = 0 ] || return 0
+  ROAD_RC=75
+  if ! git -C "$TREE" push -q origin "HEAD:refs/heads/$BRANCH" >>"$LOG" 2>&1; then
+    ROAD_WHY="the push of the closed order to $BRANCH was refused"; return 0
+  fi
+  # GitHub's floor posts a red status on every new head and would bury a carry posted before it.
+  head="$(git -C "$TREE" rev-parse HEAD)"; end=$((SECONDS + ${KIPI_ROAD_FLOOR_SECONDS:-90}))
+  until gh api "repos/$TARGET_SLUG/commits/$head/statuses" --jq '.[].context' 2>/dev/null | grep -Fxq kipi/reviewer-approved \
+        || [ "$SECONDS" -ge "$end" ]; do sleep 5; done
+  if road_carry "$pr"; then ROAD_RC=0; else ROAD_WHY="the approval did not carry to the closed head $head"; fi
+}
+
+road_close() {  # road_close <pr>: 0 = arm now. 1 = held: ROAD_RC 3 needs a repair of the code, 75 only another run
+  local pr="$1" head files rel tmp TREE ROAD_ORDER="" ROAD_BOX
+  ROAD="$(road_mode "$TARGET_SLUG")"; ROAD_RC=75; ROAD_WHY="could not read the head or the orders of PR #$pr"
+  case "$ROAD" in off) return 0 ;; report) say "$ISSUE: the order of PR #$pr is not closed here (mode report)"; return 0 ;; esac
+  head="$(pr_head_sha "$pr")"
+  if [ -n "$head" ] && git -C "$TARGET_REPO" fetch -q origin >>"$LOG" 2>&1 \
+     && files="$(git -C "$TARGET_REPO" diff --name-only --diff-filter=AM "origin/$DEFAULT_BRANCH...$head" -- ".prd-os/issues/$ISSUE.md" ".prd-os/issues/$ISSUE-*.md" 2>>"$LOG")"; then
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      git -C "$TARGET_REPO" show "$head:$rel" 2>>"$LOG" | grep -q '^status:[[:space:]]*closed' || { ROAD_ORDER="$(basename "$rel" .md)"; break; }
+    done <<<"$files"
+    [ -n "$ROAD_ORDER" ] || return 0   # it brings no order, or a closed one
+    ROAD_BOX="$STATE_DIR/road/${TARGET_SLUG//\//-}/$ROAD_ORDER"; ROAD_WHY="could not check out $head to close $ROAD_ORDER"
+    if tmp="$(mktemp -d "${TMPDIR:-/tmp}/kipi-road-close.XXXXXX")" && TREE="$tmp/tree" \
+       && git -C "$TARGET_REPO" worktree add -q --detach "$TREE" "$head" >>"$LOG" 2>&1; then
+      road_seal_push "$pr"
+      git -C "$TARGET_REPO" worktree remove --force "$TREE" >>"$LOG" 2>&1 || true
+    fi
+    rmdir "$tmp" 2>/dev/null || true
+  fi
+  [ "$ROAD_RC" != 0 ] || return 0
+  say "$ISSUE: PR #$pr is approved and not armed, its order did not close: $ROAD_WHY. The next worker run asks again"
+  return 1
 }
 
 # THE VERIFIED NO-OP EXIT (ASK-7448). Returns 0 only when the issue is now Done
@@ -4383,7 +4447,7 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
 print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", [])
             if i.get("id") == sys.argv[1]), ""))
 ' "$ISSUE" 2>/dev/null)"
-  REWORK="$PART_NOTE"
+  REWORK="$PART_NOTE"; ROAD_REFUSED=""
   # The ticket report reads a planned cut from these words in the PR title.
   PART_TAG="$(sed -n 's/^Write "\(part [0-9]* of [0-9]*\)" in the PR title\.$/\1/p' <<<"$PART_NOTE")"
   CONFLICT_ROUND=""
@@ -4424,6 +4488,11 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
     PR_DEGRADED="$(degraded_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR")")"
     GATE_NOTE="$(rework_gate "$PR_VERDICT" "$MERGE_STATE" "$REVIEWED_SHA" "$CURRENT_SHA")"; GATE=$?
     [ -n "$GATE_NOTE" ] && say "$GATE_NOTE"
+    if [ "$GATE" = 40 ] && road_only_closed "$REVIEWED_SHA" "$CURRENT_SHA"; then
+      if road_carry "$EXISTING_PR"; then GATE=10
+      else say "$ISSUE: PR #$EXISTING_PR changed only its PRD OS order, but the approval did not carry; no build, drift round or attempt"; continue
+      fi
+    fi
     # THE DRIFT STREAK ENDS ON A STATED NON-DRIFT, and nothing less. Two halves,
     # both of them scars:
     #
@@ -4469,6 +4538,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
         say "$ISSUE: PR #$EXISTING_PR's only review is the degraded Opus fallback (codex was down). It is an approval and gets the same arm (RULE-2026-11-06-C)"
       # The PR number came from the tree's repo (the lookup above), so the arm
       # must run in that same repo. $TARGET_REPO can be a different checkout.
+      if road_close "$EXISTING_PR"; then
       arm_automerge "$EXISTING_PR" "$PR_SCOPE_DIR"
       # AND THE LINE SAYS WHO MERGES IT (round 3, finding 2 -- minor). Round 2
       # fixed this sentence at the closing line and at converge's and left this
@@ -4484,6 +4554,8 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
           say "skip $ISSUE: PR #$EXISTING_PR verdict is '$PR_VERDICT' -- nothing to rework; gh could not read its auto-merge state this run, so check it landed: gh pr merge --auto --squash $EXISTING_PR" ;;
       esac
       continue
+      elif [ "$ROAD_RC" != 3 ]; then continue; fi
+      ROAD_REFUSED="$ROAD_WHY"
     fi
     # Below gate 10: a second read refused as too big must not close an approved PR.
     if [ "$GATE" != "30" ] && cut_refused_pr "$ISSUE" "$BRANCH" "$EXISTING_PR"; then continue; fi
@@ -5036,6 +5108,10 @@ justify it. Silence bought by a fix is the most expensive kind.
 
 Push to the SAME branch $BRANCH. Do not open a second PR."
   fi
+  [ -z "$ROAD_REFUSED" ] || REWORK="$REWORK
+
+## THE PRD OS ORDER REFUSED TO CLOSE
+Repair the code so its order can close. Refusal: $ROAD_REFUSED"
 
   PROMPT="You are Sana, the kipi Systems Engineer, working Linear issue $ISSUE.$REWORK
 
@@ -6185,6 +6261,13 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # read, which is every healthy round.
     FINAL_GATE_NOTE="$(rework_gate "$FINAL_VERDICT" "" "$FINAL_REVIEWED_SHA" "$FINAL_CURRENT_SHA")"; FINAL_GATE=$?
     [ -n "$FINAL_GATE_NOTE" ] && say "$FINAL_GATE_NOTE"
+    if [ "$FINAL_GATE" = 10 ] && [ "$ROAD" = on ]; then
+      if road_close "$PR_NUM"; then
+        # The build tree follows the close, or converge.sh keeps it as unpushed work.
+        { git -C "$TREE" fetch -q origin "$BRANCH" && git -C "$TREE" merge -q --ff-only FETCH_HEAD; } >>"$LOG" 2>&1 || true
+        arm_automerge "$PR_NUM" "$TREE"
+      else AUTOMERGE=held; [ "$ROAD_RC" != 3 ] || bump_attempt "$ISSUE" "road close refused: $ROAD_WHY"; fi
+    fi
     # NO PAGE HERE, deliberately, and it is the one place in this pass that buys
     # silence: the NEXT scheduled run gates this same PR at 40, spends a drift
     # round, and pages once at the cap. Paging here too would double-page the same
@@ -6210,6 +6293,8 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
         case "$AUTOMERGE" in
           armed)
             say "$ISSUE converged: $FINAL_VERDICT after $ROUNDS round(s); PR #$PR_NUM has auto-merge armed -- GitHub merges it once every required check is green, no human merge needed" ;;
+          held)
+            say "$ISSUE: $FINAL_VERDICT after $ROUNDS round(s); PR #$PR_NUM is approved, not armed: the PRD OS order did not close (${ROAD_WHY:-no reason read})" ;;
           unarmed)
             say "$ISSUE converged: $FINAL_VERDICT after $ROUNDS round(s); PR #$PR_NUM is NOT armed and waits on a human merge: gh pr merge --auto --squash $PR_NUM" ;;
           *)

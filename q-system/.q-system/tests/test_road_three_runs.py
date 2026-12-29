@@ -15,9 +15,9 @@ def world(tmp_path):
         yield one
 
 
-@pytest.mark.parametrize("road", ["report"])
+@pytest.mark.parametrize("road", ["on", "report"])
 def test_converge_brings_an_approved_pr_home_and_leaves_it_there(world, road):
-    """PR 1839, round 4: the runs after an approval read the PR as unreviewed code. `report` closes no order."""
+    """PR 1839, round 4: the runs after an approval read the PR as unreviewed code. `on` closes the order, `report` does not."""
     seen = []
     for _ in range(3):
         code = world.run("converge.sh", "--issue", "ASK-811", road=road)
