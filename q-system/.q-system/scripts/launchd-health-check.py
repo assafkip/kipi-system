@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Watchdog for the founder's launchd jobs -- surfaces silent job deaths.
 
+The cap ladder is watched while paused or disabled because capped changes wait on it.
+Its no-mover findings page once per state change, with stuck changes in one message.
+
 Auto-discovers every ~/Library/LaunchAgents/<prefix>*.plist for the OS's base
 job families (WATCHED_PREFIXES) plus any instance-local families listed in
 EXTRA_PREFIXES_FILE, and Slack-pings (deduped) on TWO silent-death modes:
@@ -45,6 +48,8 @@ import traceback
 from pathlib import Path
 
 SELF_LABEL = "com.kipi.launchd-health"
+LADDER_LABEL = "com.kipi.cap-ladder"
+NO_MOVER_LABEL = LADDER_LABEL + ".no-mover"
 FAIL_PING_TTL_SECONDS = 6 * 3600  # re-ping a still-failing job at most this often
 HERE = Path(__file__).resolve().parent
 NOTIFY_SCRIPT = HERE / "slack-notify.sh"
@@ -964,6 +969,69 @@ def _intent_module():
     return _INTENT
 
 
+_LADDER = None
+
+
+def _ladder():
+    """Load the ladder only for the stuck-change check, not for every watchdog import."""
+    global _LADDER
+    if _LADDER is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "cap_ladder_for_health", HERE / "cap-ladder.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if not os.environ.get("CAP_LADDER_GH"):
+            gh = _fleet_health()._find_gh()
+            module.GH = [gh] if gh else module.GH
+        _LADDER = module
+    return _LADDER
+
+
+def ladder_problems(problems, state):
+    """Check the job and its stuck changes independently so one failure hides neither."""
+    if not isinstance(state, dict):
+        state = {}
+    carried = [
+        (key, "no_mover", row.get("detail", ""))
+        for key, row in state.items()
+        if isinstance(row, dict) and row.get("kind") == "no_mover"
+    ]
+    result = []
+    for label, kind, detail in problems:
+        if label == LADDER_LABEL and kind in ("paused", "paused_consumer"):
+            result.append((label, "ladder_off", "paused in a launchd pause ledger"))
+        else:
+            result.append((label, kind, detail))
+
+    if not any(label == LADDER_LABEL for label, _kind, _detail in result):
+        try:
+            detail = ""
+            if job_status(LADDER_LABEL)[0] == "not_loaded":
+                detail = "not loaded and no plist"
+            elif _intent_module().read_overrides().get(LADDER_LABEL) == "disabled":
+                detail = "disabled in launchd, so it does not come back at the next login"
+            if detail:
+                result.append((LADDER_LABEL, "ladder_off", detail))
+        except Exception as exc:  # noqa: BLE001 - the second check must still run
+            print(f"ladder launchd overrides could not be read: {exc}", file=sys.stderr)
+
+    try:
+        rows, unread = _ladder().unmoved()
+    except Exception as exc:  # noqa: BLE001 - a watchdog reports an unread check
+        unread_row = (NO_MOVER_LABEL, "ladder_unread", f"check could not run: {exc}")
+        return result + [unread_row] + carried
+
+    known = {key for key, _detail in rows}
+    result.extend((key, "no_mover", detail) for key, detail in rows)
+    result.extend(row for row in carried
+                  if row[0].split("#", 1)[0] in unread and row[0] not in known)
+    if unread:
+        print("ladder unread repositories: " + ", ".join(sorted(unread)), file=sys.stderr)
+    return result
+
+
 def file_intent_coverage(intent, findings, coverage_tuple, dry_run):
     """File the coverage gap as ONE Linear issue. Pages nobody. Returns nothing.
 
@@ -1148,7 +1216,12 @@ def problems_to_ping(problems, state, now):
         prev = state.get(label, {})
         kind_changed = prev.get("kind") != kind
         last_pinged = prev.get("pinged_at", 0)
-        if kind_changed or now - last_pinged >= FAIL_PING_TTL_SECONDS:
+        repeat = (
+            label != LADDER_LABEL
+            and kind not in ("ladder_off", "no_mover", "ladder_unread")
+            and now - last_pinged >= FAIL_PING_TTL_SECONDS
+        )
+        if kind_changed or repeat:
             due.append((label, kind, detail))
     return due
 
@@ -1232,7 +1305,7 @@ def close_recovered_tickets(dry_run):
 
 
 def run(dry_run):
-    problems = discover_problems()
+    problems = ladder_problems(discover_problems(), load_state())
 
     # BEFORE the early return below, not after. `problems` is empty exactly when
     # every watched job is loaded and healthy -- which is the state a job running
@@ -1274,7 +1347,17 @@ def run(dry_run):
     if due:
         unfiled = unfiled_count(filed)
         alert_outcomes = []
-        for label, kind, detail in due:
+        mover_due = [row for row in due if row[1] == "no_mover"]
+        if mover_due:
+            # alert-to-linear.py only counts a repeat inside its quiet window, so the
+            # ticket has to say where the whole list is.
+            changes = ", ".join(f"{key} ({detail})" for key, _kind, detail in mover_due)
+            message = (
+                f"launchd watchdog: {NO_MOVER_LABEL} ({len(mover_due)} change(s) "
+                f"used up their reviews and had no mover for 24 hours: {changes}; all of them now: "
+                "the NO_MOVER lines in ~/.config/kipi/launchd-health.out)")
+            record_pings(state, mover_due, now, send_ping(message))
+        for label, kind, detail in (row for row in due if row[1] != "no_mover"):
             message = job_alert_message(label, kind, detail)
             failed = job_filing_failed(filed, label)
             if failed is None:

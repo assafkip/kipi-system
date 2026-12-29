@@ -26,6 +26,7 @@ def _load(name, filename):
 atl = _load("atl_rework", "alert-to-linear.py")
 fh = _load("fh_rework", "fleet-health-daily.py")
 wd = _load("wd_rework", "launchd-health-check.py")
+wd.ladder_problems = lambda problems, _state: problems   # it reads the live launchd and GitHub
 
 failures = []
 

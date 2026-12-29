@@ -141,6 +141,7 @@ RUNNER_FLAG = "ladder_runner_codex"   # read by linear-worker.sh ladder_runner_f
 JOB = "cap-ladder.py (com.kipi.cap-ladder, every 2h)"
 LANE_PREFIX = "sana/"
 SYNC_PREFIX = "kipi-sync/"
+UNREAD_REPOS = set()                  # not listed by gh, or left out by a guard that gave no answer
 
 
 def env_path(name: str, default: Path) -> Path:
@@ -476,6 +477,7 @@ def targets(left_out: list | None = None) -> list:
             reason = "RULE-2026-10-23-B"
         except RuntimeError as exc:
             denied, reason = True, str(exc)
+            UNREAD_REPOS.add(target["slug"])     # no answer is not a clean answer
         if not denied:
             guarded.append(target)
         elif left_out is not None:
@@ -490,11 +492,13 @@ def open_prs(slug: str) -> list:
         if "Could not resolve to a Repository" in out:
             say(f"{slug} has review records, but GitHub knows no such repository: deleted or renamed, nothing to climb")
             return []
+        UNREAD_REPOS.add(slug)
         say(f"WARN gh could not list open PRs in {slug}; its caps wait for the next run")
         return []
     try:
         return json.loads(out or "[]")
     except ValueError:
+        UNREAD_REPOS.add(slug)
         return []
 
 
@@ -3961,6 +3965,71 @@ def _at_time(value):
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
 
 
+def _last_move(slug, number, issue, state, runs):
+    """Combine one PR's records without borrowing another issue's history."""
+    stamps = []
+    for directory in (REVIEWS, REVIEWS / "codex"):
+        try:
+            record = json.loads((directory / f"{slug.replace('/', '_')}__pr-{number}.verdict.json").read_text())
+        except (OSError, ValueError):
+            continue  # Only verdicts count. A refusal is not a move.
+        if isinstance(record, dict):
+            stamps.append(record.get("ts"))
+
+    issue_row = state.get(issue) or {}
+    for history in issue_row.get("history") or []:
+        if not isinstance(history, dict):
+            continue
+        same_pr = str(history.get("pr")) == str(number)
+        same_sig = any(str(sig).endswith(f"{slug}#{number}")
+                       for sig in history.get("sigs") or [])
+        if same_pr or same_sig:
+            stamps.append(history.get("at"))
+    for run_row in runs:
+        same_pr = run_row.get("slug") == slug and str(run_row.get("pr")) == str(number)
+        if same_pr and run_row.get("outcome", "ran") == "ran":
+            stamps.append(run_row.get("at"))
+    return max((move for move in map(_at_time, stamps) if move is not None), default=None)
+
+
+def unmoved(hours: int = 24) -> tuple:
+    """Find capped PRs stuck beyond the window so the watchdog can report them."""
+    UNREAD_REPOS.clear()
+    state = read_state()
+    runs = []
+    for line in RUNS.read_text().splitlines() if RUNS.exists() else []:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            runs.append(row)
+    cutoff = now() - timedelta(hours=hours)
+    rows = []
+    for target in targets():
+        slug = target["slug"]
+        if _pr_owner().pause_file(target.get("path", ""), slug):
+            continue                    # not started: its changes are ready, and nobody has to move them
+        for pr in open_prs(slug):
+            number, head, branch = pr["number"], pr.get("headRefOid"), pr.get("headRefName") or ""
+            issue = issue_of_pr(branch, pr.get("title", ""))
+            sigs = review_sigs(slug, number, REVIEWS, head, branch=branch, issue=issue)
+            issue_row = state.get(issue) or {}
+            if not sigs or issue_row.get("held"):
+                continue
+            last = _last_move(slug, number, issue, state, runs)
+            if last is None or last < cutoff:
+                rc, out = run(GH + [
+                    "api", f"repos/{slug}/commits/{head}", "--jq", ".commit.committer.date"])
+                pushed = _at_time(out) if rc == 0 else None
+                if pushed is not None and (last is None or pushed > last):
+                    last = pushed
+                if last is None or last < cutoff:
+                    rows.append((f"{slug}#{number}", "no recorded move" if last is None else
+                                 f"{int((now() - last).total_seconds() // 3600)} hours"))
+    return rows, set(UNREAD_REPOS)
+
+
 def _review_file_for_row(reviews: Path, row: dict):
     """The review file a work-round row names, in either record dir."""
     review = str(row.get("review") or "")
@@ -5282,6 +5351,8 @@ def main(argv=None) -> int:
         bare = b.lower() == f"{LANE_PREFIX}{issue.lower()}"
         if own:
             own_capped.add((slug, pr["number"]))
+            if _reviewed_only(slug, tgts) and cause_given(state_now.get(issue) or {}, pr):
+                return 6               # it only waits for a builder: the ticket's next change has the turn
             if read_first(state_now.get(issue) or {}, slug, pr):
                 return 0
             return 1 if bare else 2
