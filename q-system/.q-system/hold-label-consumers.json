@@ -1350,6 +1350,11 @@
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",
       "clears_on": "not a wait; the named clock's row holds it"
     },
+    "road-repair.py:recent": {
+      "holds": false,
+      "reason": "How far back the look by the clock asks about a reviewer green that a login posted.",
+      "clears_on": "not a wait"
+    },
     "spillover-linear-check.py:HOLD_MAX_DAYS": {
       "holds": true,
       "reason": "A finding from a PR still in flight is not a ticket yet: a merge files it, a cap puts it on the source ticket. Seven days is the backstop for a source parked for good. Measured 2026-12-22: 7 open rows held in kipi-system, 0 past 7 days.",
