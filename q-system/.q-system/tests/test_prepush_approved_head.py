@@ -249,7 +249,7 @@ def test_the_shipped_file_itself_refuses_and_lets_through(lane):
     ("BLOCK", False, None, False, "import-review --pr 7 --repo acme/widget"),
     ("REQUEST CHANGES", True, {"id": "finding-1", "disposition": "pending", "out_of_scope": False},
      False, "finding-1"),
-    ("REQUEST CHANGES", True, {"id": "finding-1", "disposition": "rejected", "rationale": "no", "out_of_scope": False},
+    ("REQUEST CHANGES", True, {"id": "finding-1", "disposition": "rejected", "review": "a" * 40},
      False, "not committed"),
     ("REQUEST CHANGES", True, {"id": "finding-1", "disposition": "pending", "out_of_scope": True}, True, ""),
 ], ids=["unread", "block", "pending", "answer not committed", "out of scope"])
@@ -260,6 +260,13 @@ def test_a_refusal_waits_for_its_findings_to_be_read_and_answered(lane, verdict,
     ok, said = lane.push()
     assert ok is through
     assert not needle or (needle in said and "cancels the approval" not in said)
+
+
+@pytest.mark.parametrize("refused", [True, False])
+def test_the_answers_alone_are_no_close_record(lane, refused):
+    if refused: lane.order([{"id": "finding-1", "disposition": "pending"}], refused_head=lane.approved)
+    lane.commit(".prd-os/reviews/ASK-1-x-answers.json", "{}\n", "one answer")
+    assert not lane.push()[0]
 
 
 @pytest.mark.parametrize("over,why", [

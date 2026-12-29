@@ -5,6 +5,8 @@ status: in-progress
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
+  - plugins/kipi-dsse/.claude-plugin/plugin.json
+  - plugins/kipi-dsse/commands/issue-closeout.md
   - plugins/kipi-dsse/scripts/issue_findings.py
   - plugins/kipi-dsse/scripts/issue_runner.py
   - plugins/kipi-dsse/scripts/prd_road.py

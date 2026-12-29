@@ -23,8 +23,7 @@ ALLOWED, each because a new read is needed anyway or is not needed at all:
 
 A SECOND RULE (ASK-4617). A repair pushed onto a head the reviewer refused waits until
 `issue_runner.py import-review` has read the refusal's findings into the work order and each one
-has an answer. The answers are committed too. A tree with no work order (a fleet worker, a restack)
-is never refused by this rule.
+has a committed answer. A tree with no work order (a fleet worker, a restack) is never refused by it.
 
 A PUSH IS NEVER REFUSED ON A GUESS. No record, no answer from GitHub, a commit that is not here:
 each one is said on stderr and the push goes through. This saves minutes; it guards no code.
@@ -49,8 +48,8 @@ FINDING_RE = re.compile(r"^Finding:\s*(sp-[0-9a-f]{8})\s*$", re.M)
 REFUSES = ("REQUEST CHANGES", "BLOCK")
 RUNNER = "plugins/kipi-dsse/scripts/issue_runner.py"
 # What issue_runner.py writes when it closes an order. `.prd-os/prds/` is NOT here: a plan is text
-# a reviewer reads (PR #1623 pushed 164 lines of it after an approval).
-ORDER_RE = re.compile(r"^\.prd-os/(issues/[^/]+\.md|receipts\.jsonl|receipts\.d/.+|reviews/.+|gates\.d/.+)$")
+# a reviewer reads (PR #1623 pushed 164 lines of it after an approval). So are the answers to a review.
+ORDER_RE = re.compile(r"^\.prd-os/(issues/[^/]+\.md|receipts\.jsonl|receipts\.d/.+|reviews/(?!.+-answers\.json$).+|gates\.d/.+)$")
 # plugin-bump-at-merge.py runs after the last round, on purpose.
 VERSION_RE = re.compile(r"^plugins/[^/]+/\.claude-plugin/plugin\.json$")
 
@@ -171,10 +170,7 @@ def _open_finding_ids(root: Path, issue_id: str) -> list[dict]:
                        env={**os.environ, "CLAUDE_PROJECT_DIR": str(root)})
     if p.returncode != 0:
         raise Unknown(f"the findings of {issue_id} could not be listed: {p.stderr.strip()[:120]}")
-    try:
-        return [{"id": row["id"], "why": row["why"]} for row in json.loads(p.stdout)]
-    except (ValueError, TypeError, KeyError) as e:
-        raise Unknown(f"the findings of {issue_id} could not be read: {e}") from e
+    return json.loads(p.stdout)
 
 
 def unanswered(root, slug: str, reviews: Path, new: str, old: str) -> tuple[bool, str]:
@@ -225,7 +221,7 @@ def unanswered(root, slug: str, reviews: Path, new: str, old: str) -> tuple[bool
         detail = ", ".join(f"{row['id']} ({row['why']})" for row in rows)
         return False, (f"{where}, and {len(rows)} finding(s) are not ready for the close: {detail}. "
                        "Answer each with issue_findings.py set-disposition, accepted with --search "
-                       "or rejected with the reason; commit the record, then push")
+                       "or rejected with the reason, then push")
     return True, ""
 
 

@@ -600,9 +600,8 @@ def test_tiny_refuses_a_change_that_is_not_tiny_and_writes_no_order(tmp_path, ch
 
 
 # --- the answers travel with the branch (ASK-3829) ---------------------------------------
-# PR 1894, 2026-12-29: refused twice, six findings repaired and answered, approved, and pr-owner.py
-# closed it from its own tree, where not one answer was. The severities and the two reviews are the
-# real ones; the texts are not, because a public repository does not get them.
+# PR 1894, 2026-12-29: refused twice, six findings answered, approved, and pr-owner.py closed it from its
+# own tree, without one answer. The severities are the real ones, the texts are not: this repository is public.
 
 RECORD = ".prd-os/reviews/ASK-999-answers.json"
 ROUNDS = [["major|a sealed change is sealed again|scripts/tool.py:1", "major|a read that never ran counts|scripts/tool.py:2",
@@ -643,45 +642,38 @@ def _refuse(repo, tmp_path, rnd):
 
 def _repaired(tmp_path, rounds=1):
     repo = _verified(tmp_path)
-    box = tmp_path / "box"; box.mkdir()
+    (box := tmp_path / "box").mkdir()
     (box / "active-issue.json").write_bytes((repo / ".claude/state/active-issue.json").read_bytes())
     with (repo / ".git/info/exclude").open("a") as f: f.write("*-findings.jsonl\n")   # the real repository ignores it
     _keep(repo, "the order")
-    done = 0
     for rnd in range(rounds):
         _refuse(repo, tmp_path, rnd)
         _commit(repo, {"scripts/tool.py": TOOL + f"# repair {rnd}\n"})
-        done += len(ROUNDS[rnd])
-        for n in range(1, done + 1): _answer(repo, n, "accepted" if n == 1 else "rejected")
+        for n in range(1, 1 + sum(map(len, ROUNDS[:rnd + 1]))): _answer(repo, n, "accepted" if n == 1 else "rejected")
         _keep(repo)
     return repo, box
 
 
-def _close_elsewhere(repo, box, tmp_path, rounds=1):
-    """What pr-owner.py seal_an_order does: a fresh tree at the approved head, and its own box."""
-    env, tree = _reviewed(repo, tmp_path, rounds), tmp_path / "second"
-    _git(repo, "worktree", "add", "-q", "--detach", str(tree), "HEAD")
-    r, _ = _road(tree, "verify", box=box)
-    assert r.returncode == 0, r.stdout + r.stderr
+def _close(repo, box, tmp_path, rounds=1):
+    """What pr-owner.py seal_an_order does: a fresh tree at the approved head, and its own box. No box: the repair's tree."""
+    env, tree = _reviewed(repo, tmp_path, rounds), tmp_path / "second" if box else repo
+    if box: _git(repo, "worktree", "add", "-q", "--detach", str(tree), "HEAD")
+    assert _road(tree, "verify", box=box)[0].returncode == 0
     return tree, *_road(tree, "seal", env=env, box=box)
 
 
 @pytest.mark.parametrize("rounds", [1, 2])
 def test_an_answer_reaches_the_close_in_another_tree(tmp_path, rounds):
     repo, box = _repaired(tmp_path, rounds)
-    read = _git(repo, "rev-parse", "HEAD")
-    tree, r, out = _close_elsewhere(repo, box, tmp_path, rounds)
+    tree, r, out = _close(repo, box, tmp_path, rounds)
     assert r.returncode == 0 and out["decided"] == [], r.stdout + r.stderr
-    names = _is_sealed(tree, read)
-    assert RECORD not in names, "the close may not write what the reviewer read"
-    kept = json.loads(_git(repo, "show", f"HEAD:{RECORD}"))
-    assert len(kept["answers"]) == sum(map(len, ROUNDS[:rounds]))
-    said = json.dumps(kept)
+    assert RECORD not in _is_sealed(tree, _git(repo, "rev-parse", "HEAD")), "the close may not write what the reviewer read"
+    kept = json.loads(said := _git(repo, "show", f"HEAD:{RECORD}"))
+    assert len([a for a in kept["answers"] if len(a["review"]) == 40]) == sum(map(len, ROUNDS[:rounds]))
     assert not [row for rnd in ROUNDS for row in rnd if row.split("|")[1] in said], "a finding's text is not public"
-    assert all(re.fullmatch("[0-9a-f]{40}", a["review"]) for a in kept["answers"])
 
 
-@pytest.mark.parametrize("harm", ["missing", "another finding", "another review", "not json"])
+@pytest.mark.parametrize("harm", ["missing", "another finding", "another review", "not json", "not committed"])
 def test_a_finding_without_its_own_answer_refuses_the_close_and_is_named(tmp_path, harm):
     repo, box = _repaired(tmp_path)
     kept = json.loads((repo / RECORD).read_text())
@@ -690,23 +682,22 @@ def test_a_finding_without_its_own_answer_refuses_the_close_and_is_named(tmp_pat
     if harm == "another finding": two["finding"] = next(a["finding"] for a in kept["answers"] if a["id"] == "finding-3")
     if harm == "another review": two["review"] = "a" * 40
     (repo / RECORD).write_text("{" if harm == "not json" else json.dumps(kept))
+    if harm == "not committed": (repo / RECORD).unlink()
     _keep(repo)
-    _, r, out = _close_elsewhere(repo, box, tmp_path)
+    _, r, out = _close(repo, box if harm != "not committed" else None, tmp_path)
     assert r.returncode == 3 and "finding-2 (major, scripts/tool.py)" in out["why"], r.stdout + r.stderr
     assert "next repair run" in out["why"] and RECORD in out["why"]
-    assert ("finding-3" in out["why"]) is (harm in ("not json", "another finding")), out["why"]
+    assert ("finding-3" in out["why"]) is (harm in ("not json", "another finding", "not committed")), out["why"]
 
 
 def test_an_answer_changed_after_the_approval_is_not_taken(tmp_path):
     repo, box = _repaired(tmp_path)
     read = _git(repo, "rev-parse", "HEAD")
-    env = _reviewed(repo, tmp_path, 1)
     _finding(repo, "set-disposition", "ASK-999", "finding-2", "rejected", "--rationale", "said after the approval")
     _road(repo, "verify")   # the tree of the repair itself: its ledger holds the late answer
-    r, _ = _road(repo, "seal", env=env)
+    r, _ = _road(repo, "seal", env=_reviewed(repo, tmp_path, 1))
     assert r.returncode == 0, r.stdout + r.stderr
-    rows = {f["id"]: f for f in json.loads(_finding(repo, "list", "ASK-999").stdout)}
-    assert rows["finding-2"]["rationale"] == "repaired in part 2"
+    assert "repaired in part 2" in _finding(repo, "list", "ASK-999").stdout
     delta = [sys.executable, str(DSSE.parents[2] / "q-system/.q-system/scripts/order-close-delta.py"), str(repo), read]
     assert subprocess.run([*delta, "HEAD"], capture_output=True, text=True).stdout == "order-close ASK-999\n"
     _keep(repo, "the late answer")   # committed, it is a change that nobody read
@@ -716,10 +707,12 @@ def test_an_answer_changed_after_the_approval_is_not_taken(tmp_path):
 def test_the_push_check_names_an_answer_that_is_not_committed_or_not_of_this_code(tmp_path):
     repo, _ = _repaired(tmp_path)
     ask = lambda: json.loads(_finding(repo, "unready", "ASK-999").stdout)
-    assert ask() == []
     _commit(repo, {"scripts/tool.py": TOOL + "# repair again\n"})
     assert [f["id"] for f in ask()] == ["finding-1"], "its line is in a file that changed"
     _answer(repo, 1, "accepted")
     assert [f["id"] for f in ask()] == ["finding-1"], "answered, and not committed"
     _keep(repo)
-    assert ask() == []
+    with next(repo.glob(".prd-os/**/ASK-999-findings.jsonl")).open("a") as f:   # as /issue-review adds one
+        f.write(json.dumps({**_ledger(repo)["minor"], "id": "finding-5", "body": "b", "review": None}) + "\n")
+    _answer(repo, 5)
+    assert ask() == [], "a finding from no review of the pull request is never asked for elsewhere"

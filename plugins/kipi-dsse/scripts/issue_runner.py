@@ -3780,8 +3780,7 @@ def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
                 "<finding id> accepted --search '<pattern of the fault>' --rationale '<what was "
                 "repaired>' (the search names every other place, each gets its own --place), or "
                 "rejected with the reason; then `issue_runner.py triage` has to exit 0. Commit "
-                f"`.prd-os/reviews/{state['issue_id']}-answers.json` with the repair: "
-                "a close from another tree has no other source.\n")
+                f"`.prd-os/reviews/{state['issue_id']}-answers.json` with the repair, for a close from another tree.\n")
             return 2
         head, found = _read_pr_verdict(repo, pr, _git_head_sha(paths.repo_root))
         status, comment = found["status"], found["comment"]

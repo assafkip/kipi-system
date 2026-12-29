@@ -272,26 +272,26 @@ def _closed(tree: Path, order: str) -> bool:
     return spec.exists() and bool(re.search(r"(?m)^status:\s*closed\s*$", spec.read_text()))
 
 
-def _finding_rows(tree: Path, order: str, pending=False) -> list[dict]:
-    r = _run([sys.executable, str(HERE / "issue_findings.py"), "list", order,
-              *(["--only-pending"] if pending else [])], tree, _env())
+def _finding_rows(tree: Path, order: str, verb="list") -> list[dict]:
+    r = _run([sys.executable, str(HERE / "issue_findings.py"), verb, order], tree, _env())
     if r.returncode: raise Machine(f"issue_findings: exit {r.returncode}: {r.stderr[-600:].strip()}")
     return json.loads(r.stdout)
 
 
 def _decide(tree: Path, order: str) -> None:
-    rows = _finding_rows(tree, order, True)
-    bad = [f for f in rows if f.get("severity") not in ("minor", "nit")]
+    rows, head = _finding_rows(tree, order), _git(tree, "rev-parse", "HEAD")
+    why = {f["id"]: f["why"] for f in _finding_rows(tree, order, "unready")}
+    # An answer to an earlier review is not the approval's: the reviewer has to have seen it.
+    bad = [f for f in rows if f["id"] in why and (f.get("severity") not in ("minor", "nit")
+           if f["disposition"] == "pending" else f.get("review") not in (None, head))]
     if bad:   # Decide nothing until every pending finding can be decided by the same rule.
         raise Stop("; ".join([
-            *(f"{f['id']} ({f.get('severity')}, {f.get('affected_path')}) has no committed answer"
-              for f in bad),
+            *(f"{f['id']} ({f.get('severity')}, {f.get('affected_path')}): {why[f['id']]}" for f in bad),
             f"the next repair run answers each with issue_findings.py set-disposition {order} <id> "
-            f"accepted|rejected and commits .prd-os/reviews/{order}-answers.json with the repair",
-        ]))
-    for f in rows:
+            f"accepted|rejected and commits .prd-os/reviews/{order}-answers.json with the repair"]))
+    for f in (f for f in rows if f["disposition"] == "pending"):
         r = _run([sys.executable, str(HERE / "issue_findings.py"), "set-disposition", order,
-                  f["id"], "rejected", "--rationale", RULE, "--by-rule"], tree, _env())
+                  f["id"], "rejected", "--rationale", RULE, "--after-approval"], tree, _env())
         if r.returncode:
             raise Machine(f"set-disposition {f['id']}: exit {r.returncode}: {r.stderr[-600:].strip()}")
 
