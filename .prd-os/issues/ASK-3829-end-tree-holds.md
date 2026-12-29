@@ -8,7 +8,7 @@ allowed_files:
   - q-system/.q-system/worktree-reaper.json
 disallowed_files: []
 required_checks:
-  - python3 -c "import json; c = json.load(open('q-system/.q-system/worktree-reaper.json')); assert c['held_until'] == {}, c['held_until']"
+  - python3 -c "import json, sys; held = json.load(open('q-system/.q-system/worktree-reaper.json'))['held_until']; print('FAIL' if held else 'PASS', 'no worktree is held by name', sorted(held)); sys.exit(bool(held))"
   - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_worktree_reaper_ends.py
 required_reviews: []
 work_order: stated
