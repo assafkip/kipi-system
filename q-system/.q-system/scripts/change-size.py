@@ -18,12 +18,12 @@ an agent's opinion of its own change:
         M   at most 150
         L   anything larger, or ANY escalator below
         The tier is the HUMAN ceremony: how much review the change earns.
-  tests every declared test that SCANS the tree (72 of 236 today: it reads files
-        nobody named, so no selection can be trusted to include it); plus the
-        declared test artifacts that name a changed file, or name a script
-        that uses it, one step out (an edge is a mention on a line that executes;
-        a comment that talks about a script does not run it); for a fixture, the
-        tests that name its directory; plus any changed or newly declared test.
+  tests every declared test that SCANS the tree OR works out the repository root
+        (750 of 965 on 2026-12-29: it reads files nobody named, so no selection
+        can be trusted to include it); plus declared test artifacts that name a
+        changed file, or a script that uses it, one step out (an edge is a mention
+        on a line that executes; a comment does not run it); for a fixture, tests
+        naming its directory; plus any changed or newly declared test.
 
 ESCALATORS force the FULL SUITE (and tier L) whatever the line count says. Line
 count alone never does: a large diff names more files, so it selects more tests,
@@ -58,8 +58,8 @@ THE ASYMMETRY. Everything uncertain resolves UPWARD. An unreadable diff, a
 missing base ref, a crash in here: the caller runs the FULL suite. This script can
 make a run cheaper only when it can name exactly why that is safe. Since
 2026-09-30 a push to main is scoped too, so the full suite runs only in the
-nightly gates.yml. That workflow is disabled as of 2026-09-30, and while it is
-off a selection that was too narrow is caught by no scheduled job at all.
+nightly gates.yml. It runs every night again and files its red as a GitHub issue
+labelled gates-red.
 
 It prints and exits 0 (2 on an unreadable diff). It enforces nothing by itself:
 capability-gate.py --diff-base is the caller that acts on it, and validate.yml
@@ -299,13 +299,32 @@ _GENERIC_DIRS = frozenset({"test", "tests", "fixtures", "fixture", "scripts", "d
 # count that says so.
 _SCAN_RE = re.compile(
     r"\b(?:r?glob|iterdir|listdir|scandir|walk|fnmatch)\b"
-    r"|\bfind\s+[\"\'$./]|\bls\s+[-\"\'$./]|git\s+ls-files"
+    r"|\bfind\s+[\"\'$./]|\bls\s+[-\"\'$./]|\bls-(?:files|tree)\b|\bgit[\"',\s]+grep\b"
     r"|\bgrep\s+(?:-\w+\s+)*-[A-Za-z]*r"
     r"|\bfor\s+\w+\s+in\s+[^\n]*\*")
 
+# PR 1870 merged green while test_lean_tree.py was red: it calls git with a list.
+# Many tests hand the root to a script that walks it, so the question is whether
+# the test knows the root. When it does nobody can tell what it reads and it is
+# picked; `covers` takes it off again. The steps up are counted, not spelled
+# (review of PR 1880); too many counted is the safe side. Not seen: a root from
+# an imported helper under another name.
+_ROOT_RE = re.compile(r"\bparents\[\d\]|show-toplevel|\bREPO_ROOT\b")
+_STEP_UP_RE = re.compile(r"\.parent\b|\bdirname\b|\bpardir\b|(?<![.\w])\.\.(?![.\w])")
 
-def scans_the_tree(text: str) -> bool:
-    return _SCAN_RE.search(text) is not None
+
+def knows_the_root(text: str, path: str) -> bool:
+    """Return whether the test knows the repository root."""
+    if _ROOT_RE.search(text) or "/" not in path:
+        return True
+    lines = executable_text(text).splitlines()
+    return (any(len(_STEP_UP_RE.findall(line)) >= 2 for line in lines)
+            or sum(len(_STEP_UP_RE.findall(line)) for line in lines) > path.count("/"))
+
+
+def scans_the_tree(text: str, path: str = "?/" * 9 + "test") -> bool:
+    # no path given means a test far from the root.
+    return _SCAN_RE.search(text) is not None or knows_the_root(text, path)
 
 
 def _segment_re(seg: str) -> str:
@@ -458,8 +477,8 @@ def dependents(path: str, index: tuple[dict, dict]) -> list[str]:
     and are used by almost everything, so the transitive walk reaches the width cap
     on most changes and IS the full suite. One step closes the case the review
     named, a lib with its own test plus a caller whose test breaks with it. A break
-    two steps out is caught only by the nightly full run (disabled as of
-    2026-09-30), never at merge."""
+    two steps out is caught only by the nightly full run (which files its red as a
+    GitHub issue labelled gates-red), never at merge."""
     return sorted(c for c in files_naming(path, index) if c != path)
 
 
@@ -532,7 +551,7 @@ def plan(changed: list[tuple[str, int]], declared: dict[str, str], code_texts: d
     # fragment at a time. They are excluded from the width cap below -- a fixed
     # floor is not evidence that THIS diff is suite-wide.
     declared_covers = {t: pats for t, pats in (covers or {}).items() if pats}
-    scanners = {t for t, text in declared.items() if scans_the_tree(text)}
+    scanners = {t for t, text in declared.items() if scans_the_tree(text, t)}
     always = {t for t in scanners if t not in declared_covers}
     live = name_index({c: executable_text(text) for c, text in code_texts.items()}) if code_texts else ({}, {})
     test_index = name_index(declared) if declared else ({}, {})
