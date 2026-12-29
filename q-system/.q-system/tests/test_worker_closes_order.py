@@ -1,5 +1,6 @@
 """A seal that does not come through holds the arm, and the runs after it bring the PR home (ASK-3829)."""
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -8,11 +9,37 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
 import road_world  # noqa: E402
 
+ANSWER = r"""tool="$(grep -o "python3 '[^']*issue_findings.py'" "$PROMPT" | head -1 | cut -d"'" -f2)"
+order="$(sed -n 's/.*set-disposition \([^ ]*\) <finding id>.*/\1/p' "$PROMPT" | head -1)"
+[ -n "$tool" ] && [ -n "$order" ] || exit 0
+grep -q '^- finding-1 ' "$PROMPT" || exit 0
+CLAUDE_PROJECT_DIR="$TREE" python3 "$tool" set-disposition "$order" finding-1 rejected --rationale "answered in build $BUILD"
+"""
+
 
 @pytest.fixture
 def world(tmp_path):
     with road_world.world(tmp_path) as one:
         yield one
+
+
+def refuse_live_head(world):
+    """The second reader's refusal arrives after the worker closed and armed the head."""
+    (world.top / "comment-90").write_text("## Verdict: REQUEST CHANGES\nFINDINGS:\nmajor|the second reader sees a fault|tool.txt:1\nEND FINDINGS\n")
+    record = world.state / "pr-reviews/o_kipi-system__pr-7.verdict.json"
+    record.write_text(json.dumps({**json.loads(record.read_text()), "verdict": "REQUEST CHANGES", "head_sha": world.head}))
+    pr = json.loads((world.top / "gh.json").read_text())
+    (world.top / "gh.json").write_text(json.dumps({**pr, "armed": False}))   # so `armed` below is the arm of the repair
+    subprocess.run([str(world.top / "bin/gh"), "api", "-X", "POST", f"repos/o/kipi-system/statuses/{world.head}",
+                    "-f", "state=failure", "-f", "context=kipi/reviewer-approved",
+                    "-f", "description=risk hold: second seat said REQUEST CHANGES at this head; rework from its findings",
+                    "-f", "target_url=https://github.com/o/kipi-system/pull/7#issuecomment-90"], env=world.env, check=True)
+
+
+def branch_orders(world):
+    world.git("fetch", "-q", "origin")
+    return sorted(world.git("diff", "--name-only", "--diff-filter=A", f"origin/main...origin/{road_world.BRANCH}",
+                            "--", ".prd-os/issues/*.md").splitlines())
 
 
 def test_a_machine_fault_holds_the_arm_and_costs_nothing(world):
@@ -57,3 +84,31 @@ def test_a_closed_order_longer_than_a_pipe_reads_as_closed(world, monkeypatch):
     pr = json.loads((world.top / "gh.json").read_text())
     (world.top / "gh.json").write_text(json.dumps({**pr, "armed": False}))
     assert (world.closed, world.work(), world.armed, world.count("builds")) == (True, 0, True, 1), world.said
+
+
+def test_a_repair_after_the_close_gets_its_next_order(world):
+    world.work()   # the first order closes and the PR arms
+    for n in (2, 3):
+        refuse_live_head(world)
+        assert world.work(edit=f"repair {n}", answers=ANSWER) == 0, world.said
+        names = branch_orders(world)
+        expected = sorted([road_world.ORDER, *[f".prd-os/issues/ASK-811-again-{i}.md" for i in range(2, n + 1)]])
+        assert (world.armed, names) == (True, expected), world.said
+        assert all("\nstatus: closed" in world.git("show", f"{world.head}:{name}") for name in names)
+
+
+def test_an_order_somebody_else_opened_is_continued(world):
+    world.work(seal_says="75")   # approved, and its order is still open
+    assert (world.armed, branch_orders(world)) == (False, [road_world.ORDER]), world.said
+    clone = world.top / "renamed"
+    world.git("clone", "-q", "-b", road_world.BRANCH, world.top / "origin.git", clone)
+    old, renamed = ["-C", clone], ".prd-os/issues/ASK-811-pr7.md"
+    world.git(*old, "mv", road_world.ORDER, renamed)
+    spec = clone / renamed
+    spec.write_text(spec.read_text().replace("id: ASK-811\n", "id: ASK-811-pr7\n"))
+    world.git(*old, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "rename the order")
+    world.git(*old, "push", "-q", "origin", road_world.BRANCH)
+    refuse_live_head(world)
+    assert world.work(edit="repaired", answers=ANSWER) == 0, world.said
+    assert (world.armed, branch_orders(world)) == (True, [renamed]), world.said
+    assert "\nstatus: closed" in world.git("show", f"{world.head}:{renamed}")
