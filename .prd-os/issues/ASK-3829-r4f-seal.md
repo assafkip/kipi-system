@@ -8,6 +8,9 @@ allowed_files:
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/scripts/test/test-worker-road.sh
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-road.sh.json
+  - q-system/.q-system/hold-label-consumers.json
+  - q-system/.q-system/terminal-states.json
+  - q-system/.q-system/scripts/test/test-severity-floor.sh
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-worker-road.sh

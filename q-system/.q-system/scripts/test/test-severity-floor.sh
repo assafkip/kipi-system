@@ -3327,7 +3327,7 @@ ARM_CALLS="$(grep -c 'arm_automerge "' "$WORKER" 2>/dev/null || true)"
       named for) and step 5 (a PR inside a round). One caller leaves a whole population unarmed
       while the report says otherwise."
 GATE10_SRC="$(grep -n 'GATE" = "10"' "$WORKER" | head -1 | cut -d: -f1)"
-GATE_ARM_SRC="$(awk -v s="$GATE10_SRC" 'NR>=s && /arm_automerge "/ {print NR; exit}' "$WORKER")"
+GATE_ARM_SRC="$(awk -v s="$GATE10_SRC" 'NR>=s && /(arm_automerge|road_land) "/ {print NR; exit}' "$WORKER")"
 CONT_SRC="$(awk -v s="$GATE10_SRC" 'NR>=s && /^ *continue$/ {print NR; exit}' "$WORKER")"
 [ -n "$GATE_ARM_SRC" ] && [ -n "$CONT_SRC" ] && [ "$GATE_ARM_SRC" -lt "$CONT_SRC" ] \
   || fail "the gate-10 branch \`continue\`s at line ${CONT_SRC:-none} before it arms (arm at

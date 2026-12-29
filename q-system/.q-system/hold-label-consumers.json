@@ -929,6 +929,9 @@
       "reason": "The worker's own time limit, handed to fleet-run.sh so a build ends before the worker does. It bounds one build, not a ticket.",
       "clears_on": "the build ends, or the worker's limit ends it"
     },
+    "linear-worker.sh:elapsed": {"holds": false, "reason": "Seconds the seal has waited for the reviewer floor in this run.", "clears_on": "ROAD_FLOOR_SECONDS"},
+    "linear-worker.sh:ROAD_FLOOR_SECONDS": {"holds": false, "reason": "How long one run waits for GitHub's reviewer floor on a head it pushed, so the carried approval is not buried.", "clears_on": "any reviewer status on that head, or the limit, and the reviewer runs"},
+    "linear-worker.sh:ROAD_HOLD": {"holds": true, "reason": "An approved PR whose order did not close stays unarmed while the road is on: refused, machine or wait.", "clears_on": "the next worker run asks for the seal again; refused goes to a build round"},
     "linear-worker.sh:ROAD_SECONDS": {"holds": false, "reason": "The time limit of one prd_road.py call. A call that reaches it is a machine fault: no attempt is charged.", "clears_on": "the call ends, or the next run of the ticket asks again"},
     "linear-worker.sh:ROUND_RECORD_BEFORE": {
       "holds": false,

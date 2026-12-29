@@ -116,7 +116,7 @@
       "id": "automerge-unarmed",
       "source": "linear-worker",
       "class": "transient",
-      "marker": "arm_automerge",
+      "marker": "road_land",
       "sites": 1,
       "what": "rework_gate returned 10: approved, clean, pinned to its own head. Nothing to rework. The branch arms auto-merge and skips.",
       "consumer": "com.kipi.dispatch -- the next worker run re-evaluates this PR and re-arms; GitHub merges once required checks are green",

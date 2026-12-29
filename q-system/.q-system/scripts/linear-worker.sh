@@ -3242,7 +3242,7 @@ road_call() {  # road_call <open|verify|seal> [pr]: only a matching JSON answer 
   local -a args=("$verb" "$ISSUE" --order "$ROAD_ORDER" --repo-root "$TREE" --state-dir "$ROAD_BOX")
   [ "$verb" != seal ] || args+=(--pr "$pr" --repo "$TARGET_SLUG")
   local own_run="${RUN_ELAPSED:-}" own_cut="${RUN_TIMED_OUT:-0}"   # the build's own, read by write_run_records
-  ROAD_RC=75; ROAD_WHY=""; ROAD_ANSWER=""; ROAD_NEXT=""; ROAD_NEXT_ORDER=""
+  ROAD_RC=75; ROAD_WHY=""; ROAD_ANSWER=""; ROAD_NEXT=""; ROAD_NEXT_ORDER=""; ROAD_VERIFY=""
   out="$(mktemp "${TMPDIR:-/tmp}/kipi-road.XXXXXX" 2>/dev/null)" || out=""
   if [ -n "$out" ]; then
     run_bounded "$ROAD_SECONDS" python3 "$PRD_ROAD" "${args[@]}" </dev/null >"$out" 2>>"$LOG" || rc=$?
@@ -3252,8 +3252,8 @@ road_call() {  # road_call <open|verify|seal> [pr]: only a matching JSON answer 
   parsed="$(python3 -c 'import json,sys
 d=json.loads(sys.argv[1]); r=d["result"]; w=d.get("why",""); n=d.get("next",""); no=d.get("next_order","")
 if not all(isinstance(x,str) for x in (r,w,n,no)): raise ValueError("bad road answer")
-print("\x1f".join(" ".join(x.split())[:300] for x in (r,w,n,no)))' "$answer" 2>/dev/null)" || parsed=""
-  IFS=$'\037' read -r result ROAD_WHY ROAD_NEXT ROAD_NEXT_ORDER <<< "$parsed"
+print("\x1f".join([" ".join(x.split())[:300] for x in (r,w,n,no)]+["1" if "verify" in w else ""]))' "$answer" 2>/dev/null)" || parsed=""
+  IFS=$'\037' read -r result ROAD_WHY ROAD_NEXT ROAD_NEXT_ORDER ROAD_VERIFY <<< "$parsed"
   [[ "$ROAD_NEXT_ORDER" =~ ^[A-Za-z0-9-]+$ ]] || ROAD_NEXT_ORDER=""
   case "$rc:$result" in 0:passed) ROAD_RC=0 ;; 2:usage) ROAD_RC=2 ;; 3:refused) ROAD_RC=3 ;; esac
   case "$ROAD_RC" in 0) kind=passed ;; 2) kind=usage ;; 3) kind=refused ;; *) kind=machine ;; esac
@@ -3346,13 +3346,29 @@ road_hold() {  # road_hold <pr> <refused|machine|wait> <why>: says who goes on; 
     git -C "$TREE" ls-files --others -z -- ".prd-os/reviews/$ROAD_ORDER-*" 2>>"$LOG" | (cd "$TREE" && xargs -0 rm -f --) >>"$LOG" 2>&1 || true
   fi
   [ "$ROAD_HOLD" != refused ] || who="the next worker run sends it back to the builder"
-  say "$ISSUE: PR #$pr is not sealed ($ROAD_HOLD): $3; $who"; return 1
+  say "$ISSUE: PR #$pr is not sealed ($ROAD_HOLD): $3; $who"
+  # Like a refused arm, a hold leaves the exit code alone and speaks up: once, at its third run in a row.
+  [ "$ROAD" = on ] || return 1
+  echo "$ROAD_HOLD" >> "$ROAD_BOX/holds"
+  [ "$(grep -c . "$ROAD_BOX/holds" 2>/dev/null)" != 3 ] \
+    || bash "$NOTIFY" "worker $ISSUE: PR #$pr is approved and its order did not close in 3 runs ($ROAD_HOLD): $3. The PR stays unmerged until prd_road.py seal passes; linear-worker.log has the road seal lines" 2>/dev/null || true
+  return 1
+}
+road_review() {  # road_review <pr> [VAR=value]: the reviewer in its own review tree, as at gate 20
+  local pr="$1" issue="$ISSUE"
+  env KIPI_REVIEW_INVOKER=worker ${2:+"$2"} $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude --repo "$TREE" >>"$LOG" 2>&1
 }
 road_refused() {  # the ticket's fault: charged once per head, then a build round gets the reason
   printf '%s\n%s\n' "$head" "$ROAD_WHY" > "$ROAD_BOX/refused"; [ "$ROAD" != on ] || bump_attempt "$ISSUE" "the road refused the seal: $ROAD_WHY"
   road_hold "$1" refused "${ROAD_WHY:-the road gave no reason}"
 }
 head_state() { bash "$SCRIPT_DIR/receipt-carry-approval.sh" --head-state "$TARGET_SLUG" "$head"; }
+road_approved() {  # road_approved <pr> <head>: 0 when the head is this road's own seal or carries the approval
+  local head="$2"
+  [ "$ROAD" != off ] && road_of_pr "$1" || return 1
+  grep -q '^status: closed' <<<"$(gh api -H "Accept: application/vnd.github.raw" "repos/$TARGET_SLUG/contents/.prd-os/issues/$ROAD_ORDER.md?ref=$BRANCH" 2>>"$LOG")" \
+    || [ "$(head_state 2>>"$LOG")" = success ]
+}
 # Every step can be repeated: a run that died after the commit or the push goes on from there.
 road_seal_pr() {  # road_seal_pr <pr>: close the order of an approved PR, push it, carry the approval onto it
   local remote changes pr="$1" rel=".prd-os/issues/$ROAD_ORDER.md" head pr_head state elapsed turn=0 light="" verified="" sealed=""
@@ -3363,10 +3379,18 @@ road_seal_pr() {  # road_seal_pr <pr>: close the order of an approved PR, push i
     fi
   fi
   git -C "$TREE" rev-parse --git-dir >/dev/null 2>&1 && [ "$(git -C "$TREE" symbolic-ref --short -q HEAD)" = "$BRANCH" ] || { road_hold "$pr" machine "$TREE is not a git tree with $BRANCH checked out"; return 1; }
+  # The PR can have moved elsewhere: a clean tree that is only behind follows it.
+  if [ -z "$(git -C "$TREE" status --porcelain 2>/dev/null)" ] && git -C "$TREE" fetch origin "$BRANCH" >>"$LOG" 2>&1; then
+    git -C "$TREE" merge -q --ff-only "origin/$BRANCH" >>"$LOG" 2>&1 \
+      || { git -C "$TREE" show "HEAD:$rel" 2>/dev/null | grep -q '^status: closed' \
+           && ! git -C "$TREE" merge -q --no-edit "origin/$BRANCH" >>"$LOG" 2>&1 && git -C "$TREE" merge --abort >>"$LOG" 2>&1; } || true
+  fi
   head="$(git -C "$TREE" rev-parse HEAD 2>/dev/null)"; pr_head="$(pr_head_sha "$pr")"
   if ! git -C "$TREE" show "HEAD:$rel" 2>/dev/null | grep -q '^status: closed'; then
     [ -n "$head" ] && [ "$head" = "$pr_head" ] || { road_hold "$pr" wait "HEAD $head is not the PR head $pr_head"; return 1; }
-    [ "$(sed -n '1p' "$ROAD_BOX/refused" 2>/dev/null)" != "$head" ] || { road_hold "$pr" refused "$(sed -n '2p' "$ROAD_BOX/refused")"; return 1; }
+    [ "$(sed -n '1p' "$ROAD_BOX/refused" 2>/dev/null)" != "$head" ] || {
+      ! rm -- "$ROAD_BOX/rebuilt" 2>/dev/null || bump_attempt "$ISSUE" "a build left the refused head as it was"
+      road_hold "$pr" refused "$(sed -n '2p' "$ROAD_BOX/refused")"; return 1; }
     while [ "$turn" -lt 4 ]; do
       turn=$((turn+1)); road_call seal "$pr"
       case "$ROAD_RC" in
@@ -3375,8 +3399,8 @@ road_seal_pr() {  # road_seal_pr <pr>: close the order of an approved PR, push i
         75) road_hold "$pr" machine "${ROAD_WHY:-the seal gave no answer}"; return 1 ;;
         2)
           if [ -n "$ROAD_NEXT" ] && [ -z "$light" ]; then
-            light=1; KIPI_REVIEW_LIGHT=0 KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$ISSUE" --post --engine claude --repo "$TREE" >>"$LOG" 2>&1
-          elif [[ "$ROAD_WHY" = *verify* ]] && [ -z "$verified" ]; then
+            light=1; road_review "$pr" KIPI_REVIEW_LIGHT=0
+          elif [ -n "$ROAD_VERIFY" ] && [ -z "$verified" ]; then
             verified=1
             if [ ! -f "$TREE/$rel" ]; then
               mkdir -p "$TREE/.prd-os/issues" >>"$LOG" 2>&1 && cp "$ROAD_BOX/order.md" "$TREE/$rel" >>"$LOG" 2>&1 || { road_hold "$pr" machine "could not restore the kept order for verify"; return 1; }
@@ -3410,14 +3434,14 @@ road_seal_pr() {  # road_seal_pr <pr>: close the order of an approved PR, push i
         || [ "$elapsed" -ge "$ROAD_FLOOR_SECONDS" ]; do
     sleep "$ROAD_FLOOR_POLL"; elapsed=$((elapsed+ROAD_FLOOR_POLL))
   done
-  KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$ISSUE" --post --engine claude --repo "$TREE" >>"$LOG" 2>&1
+  road_review "$pr"
   state="$(head_state 2>>"$LOG")"; [ "$state" = success ] && return 0
   road_hold "$pr" wait "the approval did not carry to $head"
 }
 road_land() {  # road_land <pr> <dir>: the one door that arms a PR after its approval; sets AUTOMERGE
   local pr="$1" dir="$2"; ROAD_HOLD=""
   if [ "$ROAD" = off ] || ! road_of_pr "$pr"; then arm_automerge "$pr" "$dir"; return; fi
-  if road_seal_pr "$pr"; then arm_automerge "$pr" "$dir"; return; fi
+  if road_seal_pr "$pr"; then rm -f -- "$ROAD_BOX/holds"; arm_automerge "$pr" "$dir"; return; fi
   if [ "$ROAD" = report ]; then say "$ISSUE: PR #$pr could not be sealed (${ROAD_HOLD:-machine}); report mode arms anyway"
     arm_automerge "$pr" "$dir"; return; fi
   AUTOMERGE="held"; return 1; }
@@ -4562,6 +4586,8 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
     if [ "$GATE" != "40" ] && [ -n "$REVIEWED_SHA" ] && [ -n "$CURRENT_SHA" ]; then
       clear_drift_rounds "$ISSUE"
     fi
+    # A carry leaves the verdict record at the old head, and so does a run that died after its seal.
+    if [ "$GATE" = "40" ] && road_approved "$EXISTING_PR" "$CURRENT_SHA"; then GATE=10; fi
     if [ "$GATE" = "10" ]; then
       # ARM BEFORE THE SKIP (PR #33 review round 3, finding 1 -- major). This
       # branch is the population the issue is named for: approved, clean, pinned
@@ -4576,7 +4602,8 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
       # The PR number came from the tree's repo (the lookup above), so the arm
       # must run in that same repo. $TARGET_REPO can be a different checkout.
       ROAD_HOLD=""
-      if ! road_land "$EXISTING_PR" "$PR_SCOPE_DIR" && [ "$ROAD_HOLD" = refused ]; then
+      if ! road_land "$EXISTING_PR" "$PR_SCOPE_DIR" && [ "$AUTOMERGE:$ROAD_HOLD" = held:refused ]; then
+          touch "$ROAD_BOX/rebuilt"
           REWORK="$REWORK
 
 PR #$EXISTING_PR was approved by review, but the road refused to close its order: $(sed -n '2p' "$ROAD_BOX/refused"). Repair it with a new commit on this PR."
@@ -4606,11 +4633,6 @@ PR #$EXISTING_PR was approved by review, but the road refused to close its order
       continue
     fi
     if [ "$GATE" = "40" ]; then
-      # The head that moved can be this road's own seal, from a run that died before the carry.
-      if road_of_pr "$EXISTING_PR" && grep -q '^status: closed' \
-           <<<"$(gh api -H "Accept: application/vnd.github.raw" "repos/$TARGET_SLUG/contents/.prd-os/issues/$ROAD_ORDER.md?ref=$BRANCH" 2>>"$LOG")"; then
-        road_land "$EXISTING_PR" "$PR_SCOPE_DIR" || true; continue
-      fi
       # STALE. The record approves a commit that is no longer the head, so nobody
       # has read the code that is actually there. Dispatch a RE-REVIEW round on
       # its OWN budget: the round ends in a review (step 5 below), and THAT review
@@ -5044,7 +5066,7 @@ Another writer may have pushed those commits (a founder push, GitHub's 'Update
 branch'). Treat them as work you did not write and must not silently rewrite.
 
 Push to the SAME branch $BRANCH. Do not open a second PR."
-  elif [ -n "$EXISTING_PR" ] && [ "$GATE" != 10 ]; then
+  elif [ -n "$EXISTING_PR" ] && [ "${GATE:-}" != 10 ]; then
     REWORK="
 
 ## THIS IS A REWORK, NOT A FRESH START
@@ -6298,6 +6320,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # read, which is every healthy round.
     FINAL_GATE_NOTE="$(rework_gate "$FINAL_VERDICT" "" "$FINAL_REVIEWED_SHA" "$FINAL_CURRENT_SHA")"; FINAL_GATE=$?
     [ -n "$FINAL_GATE_NOTE" ] && say "$FINAL_GATE_NOTE"
+    if [ "$FINAL_GATE" = 40 ] && road_approved "$PR_NUM" "$FINAL_CURRENT_SHA"; then FINAL_GATE=10; fi
     if [ "$FINAL_GATE" = 10 ] && [ "$ROAD" != off ] && road_of_pr "$PR_NUM"; then road_land "$PR_NUM" "$TREE" || true; fi
     # NO PAGE HERE, deliberately, and it is the one place in this pass that buys
     # silence: the NEXT scheduled run gates this same PR at 40, spends a drift

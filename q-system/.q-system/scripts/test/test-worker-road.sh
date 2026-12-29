@@ -222,14 +222,27 @@ for code in 3 75 2; do
   want=0; [ "$code" != 3 ] || want=1
   check "seal $code: not armed, refusal accounting" '! merge_asked && [ "$(attempts)" = "$want" ] && log "not sealed ("'
 done
+run seal-behind o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_SEAL=75 KIPI_PR_REVIEWER="$WORK/reviewer.sh"
+C="$WORK/seal-behind/other"; git clone -q -b sana/ask-811 "$O" "$C"; git -C "$C" -c user.name=o -c user.email=o@o commit -q --allow-empty -m "moved"; git -C "$C" push -q
+sha="$(git -C "$C" rev-parse HEAD)"; sed "s/\"head_sha\":\"[0-9a-f]*\"/\"head_sha\":\"$sha\"/" "$S"/pr-reviews/*.verdict.json > "$WORK/v"; cat "$WORK/v" > "$(ls "$S"/pr-reviews/*.verdict.json)"
+work KIPI_ROAD=on "$STUBBED" STUB_SEAL=75 KIPI_PR_REVIEWER="$WORK/reviewer.sh"
+check "the tree follows an approved PR that moved, and the seal is asked again" '[ "$(git -C "$S/worktrees/ask-811" rev-parse HEAD)" = "$sha" ] && [ "$(grep -c "^seal" "$WORK/road.calls")" = 2 ]'
+work KIPI_ROAD=on "$STUBBED" STUB_SEAL=75 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_NOTIFY="$STUB/drafter"
+check "the third hold in a row is said out loud" 'grep -q "did not close in 3 runs" "$WORK/drafter.calls"'
+touch "$WORK/green.$sha"; sed 's/"head_sha":"[0-9a-f]*"/"head_sha":"0000000"/' "$WORK/v" > "$(ls "$S"/pr-reviews/*.verdict.json)"; rm -f -- "$WORK/prompt"
+work KIPI_ROAD=on "$STUBBED" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+check "a carried approval is sealed and armed with no build" 'merge_asked && [ ! -f "$WORK/prompt" ]'
 run seal-refused o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_SEAL=3 STUB_SEAL_WHY="no answer to finding-7" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
 rm "$WORK/prompt"; work KIPI_ROAD=on "$STUBBED" STUB_SEAL=3 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
 check "a refused seal goes back to the builder with the reason, charged once per head" 'grep -q "refused to close its order: no answer to finding-7" "$WORK/prompt" && ! merge_asked'
+for i in 1 2 3 4; do work KIPI_ROAD=on "$STUBBED" STUB_SEAL=3 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0; done; rm -f -- "$WORK/prompt"
+work KIPI_ROAD=on "$STUBBED" STUB_SEAL=3 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+check "builds that leave the refused head as it was reach the attempt cap" '[ ! -f "$WORK/prompt" ] && [ "$(attempts)" = 3 ]'
 run seal-next o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_SEAL=2 STUB_SEAL_NEXT="KIPI_REVIEW_LIGHT=0 bash pr-review-agent.sh 55" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
 check "seal asks for a full read: one review, seal again, then arm" '[ "$(uniq "$WORK/events" | tail -6 | tr "\n" " ")" = "road:seal review road:seal push review merge " ] && merge_asked'
 run seal-order o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_OPEN=2 STUB_OPEN_NEXT_ORDER=ASK-811-r2 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
 check "a closed order gives way to the next one, and that one is sealed" 'grep -q "^seal ASK-811-r2" "$WORK/road.calls" && merge_asked'
-run seal-verify o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_SEAL=2 STUB_SEAL_WHY="run verify first" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+run seal-verify o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_SEAL=2 STUB_SEAL_WHY="$(printf 'a/long/path%.0s ' {1..40}) run verify first" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
 check "seal usage asking for verify: verify, seal again, then arm" '[ "$(grep -E "^(seal|verify)" "$WORK/road.calls" | tail -3 | cut -d" " -f1 | tr "\n" " ")" = "seal verify seal " ] && merge_asked'
 run seal-report o/kipi-system "$GOOD" KIPI_ROAD=report "$STUBBED" STUB_SEAL=3 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
 check "report: a refused seal still arms and costs no attempt" 'merge_asked && [ "$(attempts)" = 0 ]'
