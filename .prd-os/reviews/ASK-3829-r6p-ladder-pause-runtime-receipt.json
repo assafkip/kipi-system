@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 q-system/.q-system/scripts/cap-ladder.py | sed -E \"s/.*: ready, waits for the project start: .*/ready line for a paused project/; s/.*run complete/run complete/\" | grep -E \"^ready line|^run complete\" | sort | uniq -c'",
+  "output": "  31 ready line for a paused project\n   1 run complete: 7 capped, 4 climbed, 5 held, 0 asks resolved as moot (dry)\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-29T04:52:11+00:00"
+}

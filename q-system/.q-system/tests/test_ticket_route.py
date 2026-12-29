@@ -287,8 +287,8 @@ class Door(unittest.TestCase):
         r = self.door("review", "--model", "bedrock:us.moonshotai.kimi-k3.1", "--prompt-file", str(pf),
                       "--files-from", str(files), KIPI_AWS_BIN=str(aws))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.split("\n\n"), ["bedrock_review: us.moonshotai.kimi-k3.1 ran 0 commands, 0 tokens in "
-                                                  "(0 from the cache), 0 out", "VERDICT: APPROVE\n"])
+        self.assertEqual(r.stdout.split("\n\n"), ["bedrock_review: us.moonshotai.kimi-k3.1 ran 0 commands, "
+                                                  "tokens unknown for 1 of 1 calls", "VERDICT: APPROVE\n"])
 
     def test_the_door_refuses_a_code_review_to_a_seat_without_tools_before_any_call(self):
         # ASK-7844: 425 reviews of 2026-12-21/22 went to a seat that cannot run anything.
@@ -461,6 +461,59 @@ class BuildFallbackChain(unittest.TestCase):
             rows = [x for x in (self.state / "fleet-run.log").read_text().splitlines() if " seconds=" in x]
             self.assertEqual(len(rows), 1, rows)
             self.assertRegex(rows[0], rf"Z build model={link} seconds=\d+ rc={rc} edited={edited} ticket=")
+
+    def tokens(self):
+        """The token lines of fleet-run.log, one per call (ASK-3829 K1)."""
+        log = self.state / "fleet-run.log"
+        lines = log.read_text().splitlines() if log.exists() else []
+        return [dict(f.split("=", 1) for f in l.split()[2:]) for l in lines if l.split()[1:2] == ["tokens"]]
+
+    def usage(self, turn, **counts):
+        f = self.tmp / "turns" / str(turn)
+        f.write_text(json.dumps(dict(json.loads(f.read_text()), usage=counts)))
+
+    def test_each_call_of_a_build_writes_the_providers_own_token_counts(self):
+        self.stub(ergo="build", kimi="build")
+        self.usage(0, inputTokens=1000, cacheReadInputTokens=400, cacheWriteInputTokens=30, outputTokens=20)
+        self.usage(1, inputTokens=5, outputTokens=7)
+        self.assertEqual(self.build(model=KIMI).returncode, 0)
+        name = KIMI.split(":", 1)[1]
+        self.assertEqual(self.tokens(), [
+            {"model": name, "verb": "build", "in": "1000", "cache_read": "400", "cache_write": "30", "out": "20"},
+            {"model": name, "verb": "build", "in": "5", "cache_read": "0", "cache_write": "0", "out": "7"}])
+
+    def test_an_answer_without_counts_is_unknown_and_never_zero(self):
+        self.stub(ergo="build", kimi="build")
+        self.usage(1, inputTokens=5, outputTokens=7)
+        r = self.build(model=KIMI)
+        first, second = self.tokens()
+        self.assertEqual({first[k] for k in ("in", "cache_read", "cache_write", "out")}, {"unknown"})
+        self.assertEqual(second["in"], "5")
+        self.assertIn("ran 1 commands, tokens unknown for 1 of 2 calls", r.stdout)
+
+    def converse(self, aws, *more, **env):
+        """One review call with this aws -> its exit code. No fleet-run.sh, so no log line but its own."""
+        (self.tmp / "aws").write_text("#!/usr/bin/env bash\n" + aws)
+        (self.tmp / "aws").chmod(0o755)
+        (self.tmp / "p").write_text("review this")
+        env = {**os.environ, "HOME": str(self.tmp), "KIPI_AWS_BIN": str(self.tmp / "aws"), **env}
+        return subprocess.run([sys.executable, str(SCRIPTS / "bedrock_review.py"), "review", "--model", "m", "--prompt-file",
+                               str(self.tmp / "p"), *more], capture_output=True, text=True, env=env, timeout=30).returncode
+
+    def test_a_call_that_was_cut_off_is_unknown_and_a_refused_one_used_nothing(self):
+        state = {"KIPI_STATE_DIR": str(self.state)}
+        self.assertEqual(self.converse("echo 'An error occurred (ThrottlingException): Too many requests' >&2; exit 254\n", **state), 75)
+        self.assertEqual(self.tokens(), [])
+        self.assertEqual(self.converse("echo 'Read timeout on endpoint URL' >&2; exit 255\n", **state), 75)
+        self.assertEqual(self.converse("exec sleep 20\n", "--timeout", "1", **state), 75)
+        self.assertEqual([(t["verb"], t["in"], t["out"]) for t in self.tokens()], [("review", "unknown", "unknown")] * 2)
+        self.assertEqual(self.converse("kill -TERM $PPID; exec sleep 5\n", **state), 143)   # stopped from outside
+        self.assertEqual([t["in"] for t in self.tokens()], ["unknown"] * 3)
+
+    def test_a_test_without_a_state_folder_writes_no_line_in_the_real_log(self):
+        """KIPI_AWS_BIN is a fake provider: its numbers would be in the founder's daily sum."""
+        self.converse("""echo '{"usage": {"inputTokens": 9, "outputTokens": 9}}'\n""", KIPI_STATE_DIR="")
+        self.assertFalse((self.tmp / ".config" / "kipi" / "fleet-run.log").exists())
 
     def test_the_finished_build_line_is_the_record_the_review_door_reads(self):
         """Both ends for real: Kimi builds, the lane commits under its own subject, Kimi is refused as reader."""

@@ -307,6 +307,42 @@ def case_a_long_window_is_read_a_week_at_a_time(root: Path) -> None:
     check(len(rows) == 4, f"all pages are kept and a repeated run counts once: {len(rows)}")
 
 
+def case_two_misses_switch_the_sonnet_trial_off(root: Path) -> None:
+    """ASK-3829 S5. #1111 and #1136 were the first red commit of a streak on main, #887 was reverted."""
+    folder, table = reviews(root), root / "routing.json"
+
+    def count(start: str, by: dict[int, str], labels: Path | None = None, now: str = W51) -> dict:
+        for old in folder.glob("*.verdict.json"):
+            old.unlink()
+        for pr, model in by.items():
+            (folder / f"assafkip_kipi-system__pr-{pr}.verdict.json").write_text(json.dumps({"reviewed_by": model}))
+        table.write_text(json.dumps({"jobs": {"review": {"trial": {
+            "model": "claude-sonnet-5-6", "start": start, "max_misses": 2, "window_merges": 30}}}}))
+        out = run(root, now, labels=labels, extra=["--routing", str(table)])
+        check(out.returncode == 0, f"the run ends well: {out.stderr[-200:]}")
+        return json.loads((root / "state" / "review-trial.json").read_text())
+
+    s, opus = "claude-sonnet-5-6", "claude-opus-5-6"
+    one = count("2026-12-11", {1111: s, 1136: opus, 1089: s})
+    check(one["off"] is False and [m["pr"] for m in one["misses"]] == [1111], f"one miss leaves it on, a read by Opus is no miss: {one}")
+    shas = {p["number"]: p["mergeCommit"]["oid"] for p in json.loads((FX / "prs-merged.json").read_text())}
+    flaky = write_labels(root, {shas[1111]: "flaky"})
+    check(count("2026-12-11", {1111: s, 1136: s}, flaky)["off"] is False, "a red run labelled flaky is no miss")
+    check(count("2026-12-13", {1111: s, 1136: s})["off"] is False, "a merge before the start is not counted")
+    two = count("2026-12-11", {1111: s, 1136: s})
+    check(two["off"] is True and two["read"] == 2, f"two misses switch it off: {two}")
+    said = [a for a in alerts(root) if "trial" in a]
+    check(len(said) == 1, f"and one line is filed: {said}")
+    later = count("2026-12-11", {}, now="2026-12-24T00:00:00Z")
+    check(later["off"] is True and len([a for a in alerts(root) if "trial" in a]) == 1, "it stays off, and is said once")
+    check(count("2026-12-12", {})["off"] is False, "a new start is a new trial")
+    check([m["pr"] for m in count("2026-11-26", {887: s})["misses"]] == [887], "a reverted PR is a miss")
+    (root / "state" / "review-trial.json").write_text("{cut")
+    out = run(root, W51, extra=["--routing", str(table)])
+    check(out.returncode == 1 and (root / "state" / "review-trial.json").read_text() == "{cut",
+          "an unreadable count is an error, never a fresh start")
+
+
 def main() -> int:
     print("test_review_outcome_watch.py")
     for case in (case_replay_reads_worse_on_ci_red, case_labelled_flaky_first_red_stops_counting,
@@ -316,7 +352,8 @@ def main() -> int:
                  case_old_head_argument_still_runs, case_who_found_the_major, case_no_ledger_is_no_answer,
                  case_nightly_red_streak_files_once_per_workflow,
                  case_green_night_ends_the_streak, case_two_dates_one_evening_is_not_a_streak,
-                 case_unreadable_schedule_source_exits_1, case_a_long_window_is_read_a_week_at_a_time):
+                 case_unreadable_schedule_source_exits_1, case_a_long_window_is_read_a_week_at_a_time,
+                 case_two_misses_switch_the_sonnet_trial_off):
         with tempfile.TemporaryDirectory() as tmp:
             case(Path(tmp))
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")

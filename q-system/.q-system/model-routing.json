@@ -12,7 +12,8 @@
   "claude-opus-5-5",
   "claude-opus-5-6",
   "claude-sonnet-5",
-  "claude-sonnet-5-5"
+  "claude-sonnet-5-5",
+  "claude-sonnet-5-6"
  ],
  "client_path_markers": [
   "/consulting/projects/",
@@ -185,6 +186,28 @@
     ],
     "max_changed_lines": 30,
     "evidence": "ASK-6627, founder lean ruling 2026-12-08: a small change gets one cheap reviewer. HELD AT OPUS: RULE-2026-11-13-B allows a non-Opus review only with a both-models receipt (model-quality-receipts/review__small-diff.json, 10 samples, no-worse) and none exists. Risky classes (guards-hooks, dispatcher-worker, concurrency-locks, client-repo, unknown) are not in the classes list, and a diff that adds or removes a branch, loop, function, assert or boolean join fails small_diff(); test-only is not eligible, since a test edit can weaken the check; both are held by test_model_routing.py (SmallDiffRow). Flip = this model plus the receipt, nothing else."
+   },
+   "trial": {
+    "_": "ASK-3829 S5. While this row stands, model_route.py review_trial() gives the Claude seat's read of a normal change to this model. The class rows above stay on Opus. review-outcome-watch.py counts the misses each day and switches the trial off by itself.",
+    "model": "claude-sonnet-5-6",
+    "start": "2026-12-28",
+    "kinds": [
+     "single-code-file",
+     "multi-code-file",
+     "test-only",
+     "config-data",
+     "docs-text"
+    ],
+    "repos": [
+     "assafkip/kipi-system"
+    ],
+    "repos_why": "The count reads the main branch of this repo alone. A repo whose misses nobody counts stays on Opus.",
+    "max_misses": 2,
+    "window_merges": 30,
+    "max_count_age_days": 3,
+    "source": "The founder's go of 2026-12-28 for the plan of 2026-12-27, step S5 (RULE-2026-12-28-ONEPATH). A trial, not a quality receipt: RULE-2026-11-13-B asks for one, and none exists.",
+    "undo": "Delete this row. After a stop by the count, a new trial needs a new start date here.",
+    "evidence": "16 old changes read once by each model on 2026-12-27, 15 known faults, scored by the lead, not blind: Opus 5.6 about 12, $1.05 and 3.0 minutes a read; Sonnet 5.6 11, $0.47 and 3.1 minutes. No change of the 16 was tests, config or text alone, so nothing is shown for those three kinds."
    }
   },
   "second-runner": {
@@ -242,7 +265,19 @@
   "bedrock": {
    "profile": "ktlyst",
    "region": "us-east-1",
-   "why": "Measured 2026-12-19: this profile answers Ergo, Kimi K3/K3.1 and Nova; every Anthropic model is refused on the account, so Claude cannot move onto Bedrock."
+   "why": "Measured 2026-12-19: this profile answers Ergo, Kimi K3/K3.1 and Nova; every Anthropic model is refused on the account, so Claude cannot move onto Bedrock.",
+   "list_price": {
+    "_": "fleet-api-report.py reads these rows to price the Kimi token lines in fleet-run.log.",
+    "us.moonshotai.kimi-k3.1": {
+     "input": 4.40,
+     "output": 22.00,
+     "cache_read": 0.22,
+     "cache_write": 5.50,
+     "per": "1M tokens, US CRIS, Standard tier",
+     "source": "https://aws.amazon.com/bedrock/pricing/",
+     "read_on": "2026-12-28"
+    }
+   }
   },
   "codex_homes": {
    "primary": "~/.codex",

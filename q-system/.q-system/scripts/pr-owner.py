@@ -154,7 +154,8 @@ from zoneinfo import ZoneInfo
 SCRIPTS = Path(__file__).resolve().parent
 # scripts/ -> .q-system/ -> q-system/ -> repo root. KIPI_REPO is the dispatcher's
 # own name for the home checkout, so a test points both at one fixture.
-ROOT = Path(os.environ.get("KIPI_REPO") or SCRIPTS.parents[2])
+# Not parents[2]: a test copy in /tmp/<dir> is two folders deep, and the import died there.
+ROOT = Path(os.environ.get("KIPI_REPO") or SCRIPTS.parent.parent.parent)
 
 # 48 hours: two daily cycles of the worker, converge and both redrives. A PR older
 # than that with no mover is what the audit counted. 12 hours of quiet before any
@@ -640,6 +641,22 @@ def archived(path: str, label: str) -> bool:
     return '"permissionDecision":"deny"' in p.stdout.replace(" ", "")
 
 
+def pause_file(path: str, slug: str = "") -> str:
+    """The .kipi-no-dispatch that holds a project off, in its path or its dispatch copy, or "".
+
+    The home project is paused in its dispatch copy alone (2026-12-25). cap-ladder.py asks with
+    the slug and sees that; _run() asks with the path, as before, and keeps the open changes here.
+    """
+    folders = [Path(path)] if path else []
+    if slug:
+        folders.append(Path.home() / ".local/state/kipi/dispatch" / slug.rsplit("/", 1)[-1])
+    for folder in folders:
+        marker = folder / ".kipi-no-dispatch"
+        if marker.exists():
+            return str(marker)
+    return ""
+
+
 # ---------------------------------------------------------------- reading a PR
 
 PR_FIELDS = ("number,title,url,headRefName,headRefOid,baseRefName,baseRefOid,createdAt,isDraft,"
@@ -699,7 +716,7 @@ def ci_state(rollup) -> tuple[str, list]:
     red, running, seen = [], [], 0
     for c in rollup or []:
         name = c.get("name") or c.get("context") or "?"
-        if ci_redrive().is_reviewer_slot(name):
+        if ci_redrive().is_not_ci(name):
             continue
         seen += 1
         if c.get("__typename") == "CheckRun" or "conclusion" in c:
@@ -844,7 +861,7 @@ def normalize(slug: str, name: str, path: str, raw: dict) -> dict:
         "mergeable": raw.get("mergeable") or "UNKNOWN",
         "merge_state": raw.get("mergeStateStatus") or "UNKNOWN",
         "armed": bool(raw.get("autoMergeRequest")),
-        "ci": ci, "ci_names": ci_names,
+        "ci": ci, "ci_names": ci_names, "rollup": raw.get("statusCheckRollup") or [],
         "touches_ledger": any((f.get("path") or "") == LEDGER for f in raw.get("files") or []),
         "provenance": ci_redrive().head_provenance(raw),
     }
@@ -1245,7 +1262,8 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     aw = approved_waits()
     rec = aw.record(worker_state_dir() / "pr-reviews", pr["slug"], pr["number"])
     ci_now = "green" if pr["ci"] == "green" or (pr["ci"] == "none" and pr.get("no_ci") is True) else pr["ci"]
-    kept = aw.waits_on(rec, pr["head"], pr["mergeable"], ci_now, draft=pr["draft"])
+    kept = aw.waits_on(rec, pr["head"], pr["mergeable"], ci_now, draft=pr["draft"],
+                       rollup=pr.get("rollup"), auto_merge=pr.get("armed"))
 
     lv = pr.get("lessons")
     if lv and lv["batch"] and lv["on_base"] == lv["batch"] and not kept:
@@ -1944,7 +1962,7 @@ def _run(argv=None) -> int:
             n_excluded += 1
             print(f"EXCLUDED {name}: the archive guard refuses it (RULE-2026-10-23-B); not read")
             continue
-        if Path(path, ".kipi-no-dispatch").exists():
+        if pause_file(path):
             n_excluded += 1
             print(f"EXCLUDED {name}: {path}/.kipi-no-dispatch is present (kill switch)")
             continue
