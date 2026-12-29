@@ -19,7 +19,7 @@ an agent's opinion of its own change:
         L   anything larger, or ANY escalator below
         The tier is the HUMAN ceremony: how much review the change earns.
   tests every declared test that SCANS the tree OR works out the repository root
-        (656 of 965 on 2026-12-28: it reads files nobody named, so no selection
+        (750 of 965 on 2026-12-29: it reads files nobody named, so no selection
         can be trusted to include it); plus declared test artifacts that name a
         changed file, or a script that uses it, one step out (an edge is a mention
         on a line that executes; a comment does not run it); for a fixture, tests
@@ -299,22 +299,32 @@ _GENERIC_DIRS = frozenset({"test", "tests", "fixtures", "fixture", "scripts", "d
 # count that says so.
 _SCAN_RE = re.compile(
     r"\b(?:r?glob|iterdir|listdir|scandir|walk|fnmatch)\b"
-    r"|\bfind\s+[\"\'$./]|\bls\s+[-\"\'$./]|\bls-(?:files|tree)\b|\bgit\s+grep\b"
+    r"|\bfind\s+[\"\'$./]|\bls\s+[-\"\'$./]|\bls-(?:files|tree)\b|\bgit[\"',\s]+grep\b"
     r"|\bgrep\s+(?:-\w+\s+)*-[A-Za-z]*r"
     r"|\bfor\s+\w+\s+in\s+[^\n]*\*")
 
-# PR 1870 (2026-12-28) merged green while test_lean_tree.py was red: it calls
-# git with a list, and the pattern knew only one string. A longer list of tools
-# has the next gap waiting: many tests hand the repository root to a script that
-# walks it. So the question is whether the test knows the root. When it does,
-# nobody can tell what it reads, and it is picked. `covers` in its fragment takes
-# it off again. Not seen: a root that comes from an imported helper under another
-# name.
-_ROOT_RE = re.compile(r"\bparents\[\d\]|show-toplevel|\bREPO_ROOT\b|(?:\.parent){2}|\.\./\.\.")
+# PR 1870 merged green while test_lean_tree.py was red: it calls git with a list.
+# Many tests hand the root to a script that walks it, so the question is whether
+# the test knows the root. When it does nobody can tell what it reads and it is
+# picked; `covers` takes it off again. The steps up are counted, not spelled
+# (review of PR 1880); too many counted is the safe side. Not seen: a root from
+# an imported helper under another name.
+_ROOT_RE = re.compile(r"\bparents\[\d\]|show-toplevel|\bREPO_ROOT\b")
+_STEP_UP_RE = re.compile(r"\.parent\b|\bdirname\b|\bpardir\b|(?<![.\w])\.\.(?![.\w])")
 
 
-def scans_the_tree(text: str) -> bool:
-    return _SCAN_RE.search(text) is not None or _ROOT_RE.search(text) is not None
+def knows_the_root(text: str, path: str) -> bool:
+    """Return whether the test knows the repository root."""
+    if _ROOT_RE.search(text) or "/" not in path:
+        return True
+    lines = executable_text(text).splitlines()
+    return (any(len(_STEP_UP_RE.findall(line)) >= 2 for line in lines)
+            or sum(len(_STEP_UP_RE.findall(line)) for line in lines) > path.count("/"))
+
+
+def scans_the_tree(text: str, path: str = "?/" * 9 + "test") -> bool:
+    # no path given means a test far from the root.
+    return _SCAN_RE.search(text) is not None or knows_the_root(text, path)
 
 
 def _segment_re(seg: str) -> str:
@@ -541,7 +551,7 @@ def plan(changed: list[tuple[str, int]], declared: dict[str, str], code_texts: d
     # fragment at a time. They are excluded from the width cap below -- a fixed
     # floor is not evidence that THIS diff is suite-wide.
     declared_covers = {t: pats for t, pats in (covers or {}).items() if pats}
-    scanners = {t for t, text in declared.items() if scans_the_tree(text)}
+    scanners = {t for t, text in declared.items() if scans_the_tree(text, t)}
     always = {t for t in scanners if t not in declared_covers}
     live = name_index({c: executable_text(text) for c, text in code_texts.items()}) if code_texts else ({}, {})
     test_index = name_index(declared) if declared else ({}, {})

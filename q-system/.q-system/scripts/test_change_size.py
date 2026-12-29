@@ -283,15 +283,38 @@ def test_pr_1870_picks_the_test_that_was_red_on_main(cs):
 
 # Each form is from a declared test of this repo.
 GIT_LIST_FORMS = ('run(["git", "ls-files", "*.py"], cwd=top)', '_git(top, "ls-files", "lesson-candidates")',
-                  'run(["git", "ls-tree", "-r", "--name-only", ref])', "git -C x ls-files -- y", "git grep -n word")
+                  'run(["git", "ls-tree", "-r", "--name-only", ref])', "git -C x ls-files -- y", "git grep -n word",
+                  'run(["git", "grep", "-l", word])')
 ROOT_FORMS = ("ROOT = Path(__file__).resolve().parents[3]\nrun([PY, 'lint.py', str(ROOT)])",
               "ROOT = Path(__file__).resolve().parent.parent.parent", "from paths import REPO_ROOT",
               'ROOT="$(cd "$HERE/../../.." && pwd)"; bash lint.sh "$ROOT"', 'ROOT="$(git rev-parse --show-toplevel)"')
 
 
-def picks(cs, text):
-    v = cs.plan([(SCRIPT, 1)], dict(DECLARED, **{SCANNER: text}), CODE)
-    return SCANNER in v["selected_tests"]
+# Review of PR 1880: declared tests that build the root in other ways, each from a real file.
+STEP_FORMS = ('ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))',
+              "REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))",
+              "HERE = Path(__file__).resolve().parent\nDOTQ = HERE.parent\nQ = DOTQ.parent\nROOT = Q.parent")
+DEEP = "a/b/c/test_scans.py"        # three folders under the root
+REAL_ROOT_TESTS = ("q-system/.q-system/tests/test_ticket_admission.py", "q-system/.q-system/tests/test_ticket_consumer_gate.py",
+                   "q-system/.q-system/scripts/test_voiceloop_migrate.py", "automation/test_voice_refresh_schedule.py",
+                   "test_fleet_unblock.py", "test-kipi-update-target-gate-preflight.sh")
+
+
+def picks(cs, text, path=DEEP):
+    v = cs.plan([(SCRIPT, 1)], dict(DECLARED, **{path: text}), CODE)
+    return path in v["selected_tests"]
+
+
+def case_steps_up_reach_the_root(cs):
+    for form in STEP_FORMS:
+        assert picks(cs, form), form
+    root = Path(__file__).resolve().parents[3]
+    for rel in REAL_ROOT_TESTS:
+        assert picks(cs, (root / rel).read_text(), rel), rel
+
+
+def case_a_test_at_the_root_is_picked(cs):
+    assert picks(cs, "assert compute(2) == 4", "test_top.py") and not picks(cs, "assert compute(2) == 4")
 
 
 def case_git_lists_files_in_any_form(cs):
@@ -314,6 +337,7 @@ def case_a_root_test_with_covers_stays_off(cs):
 
 
 @pytest.mark.parametrize("case", (case_git_lists_files_in_any_form, case_a_test_that_knows_the_root_is_picked,
+                                  case_steps_up_reach_the_root, case_a_test_at_the_root_is_picked,
                                   case_a_root_test_with_covers_stays_off))
 def test_a_test_that_can_read_the_whole_repository(cs, case):
     case(cs)
@@ -661,8 +685,11 @@ def test_a_run_that_executes_nothing_is_never_silently_green(gate, repo):
 
 # --------------------------------------------------------------- the mutants
 CS_MUTANTS = [
-    ("git lists files in any form", r"\bls-(?:files|tree)\b|\bgit\s+grep\b", r"git\s+ls-files", case_git_lists_files_in_any_form),
-    ("a test that knows the root is picked", " or _ROOT_RE.search(text) is not None", "", case_a_test_that_knows_the_root_is_picked),
+    ("git lists files in any form", r"\bls-(?:files|tree)\b", r"git\s+ls-files", case_git_lists_files_in_any_form),
+    ("a test that knows the root is picked", " or knows_the_root(text, path)", "", case_a_test_that_knows_the_root_is_picked),
+    ("steps on more lines are added up", """> path.count("/"))""", "> 99)", case_steps_up_reach_the_root),
+    ("two steps on one line", ">= 2 for line in lines)", ">= 99 for line in lines)", case_a_test_that_knows_the_root_is_picked),
+    ("a test in the root folder", ' or "/" not in path:', ":", case_a_test_at_the_root_is_picked),
     ("the machinery escalator", "        if why:\n            escalators.append(why)", "        if False:\n            escalators.append(why)", case_escalator_beats_line_count),
     ("imports scoped to app code", 'if line.startswith("+++") or is_test_path(current) or not own(current):', 'if line.startswith("+++"):', case_import_scoping),
     ("a comment is not an edge", 'if not l.lstrip().startswith("#"))', "if True)", case_comment_is_not_a_caller),

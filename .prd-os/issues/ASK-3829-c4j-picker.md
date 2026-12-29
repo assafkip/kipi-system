@@ -6,6 +6,7 @@ priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
   - q-system/.q-system/scripts/change-size.py
+  - q-system/.q-system/scripts/covers-lint.py
   - q-system/.q-system/scripts/test_change_size.py
 disallowed_files: []
 required_checks:
