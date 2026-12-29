@@ -136,12 +136,47 @@ def _text(out: dict) -> str:
 
 # inputTokens leaves the cached part out: a build of 17 commands said "126 tokens in".
 USED = {"inputTokens": 0, "cacheReadInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 0}
+CALLS = UNKNOWN_CALLS = 0
+VERB = "review"
 
 
 def _line_one(model: str, ran: int) -> str:
     """Line 1 of every answer. review-rounds.py had_tools() reads the commands from it."""
+    if UNKNOWN_CALLS:
+        return f"bedrock_review: {model} ran {ran} commands, tokens unknown for {UNKNOWN_CALLS} of {CALLS} calls\n"
     return (f"bedrock_review: {model} ran {ran} commands, {sum(USED.values()) - USED['outputTokens']} tokens in "
             f"({USED['cacheReadInputTokens']} from the cache), {USED['outputTokens']} out\n")
+
+
+def _tokens(model: str, out: dict | None) -> None:
+    """Journal one call; absent or malformed usage is unknown, never a free call."""
+    global CALLS, UNKNOWN_CALLS
+    usage = out.get("usage") if isinstance(out, dict) else None
+    usage = usage if isinstance(usage, dict) else {}
+    missing = object()
+    values = [usage.get(k, missing) for k in USED]
+    known = (type(values[0]) is int and type(values[3]) is int
+             and all(v is missing or type(v) is int for v in values[1:3]))
+    counts = [0 if v is missing else v for v in values] if known else ["unknown"] * 4
+    CALLS += 1
+    if known:
+        for k, v in zip(USED, counts):
+            USED[k] += v
+    else:
+        UNKNOWN_CALLS += 1
+    state = os.environ.get("KIPI_STATE_DIR")
+    # A stand-in without an explicit state folder must never enter the real daily sum.
+    if "KIPI_AWS_BIN" in os.environ and not state:
+        return
+    folder = Path(state) if state else Path.home() / ".config" / "kipi"
+    line = (f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} tokens model={model} verb={VERB} "
+            f"in={counts[0]} cache_read={counts[1]} cache_write={counts[2]} out={counts[3]}\n")
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / "fleet-run.log").open("a") as fh:  # one append, so concurrent calls cannot interleave
+            fh.write(line)
+    except OSError as exc:
+        print(f"bedrock_review: could not write the token log: {exc}", file=sys.stderr)
 
 
 def _turn(req: dict, timeout: int) -> dict:
@@ -161,13 +196,22 @@ def _turn(req: dict, timeout: int) -> dict:
                             # is the real bound.
                             "--cli-read-timeout", str(timeout)],
                            capture_output=True, text=True, timeout=timeout)
+    except (subprocess.SubprocessError, SystemExit):
+        _tokens(req["modelId"], None)  # a timed-out or TERM-cut call may already have spent tokens
+        raise
     finally:
         os.unlink(req_path)
     if r.returncode != 0:
+        # The service refused before use; other failures may have spent tokens.
+        if "An error occurred (" not in r.stderr + r.stdout:
+            _tokens(req["modelId"], None)
         raise RuntimeError(f"converse exited {r.returncode}: {r.stderr.strip()[:300]}")
-    out = json.loads(r.stdout)
-    for k in USED:   # the only count there is: this login may not read CloudWatch (2026-12-24)
-        USED[k] += (out.get("usage") or {}).get(k) or 0
+    try:
+        out = json.loads(r.stdout)
+    except ValueError:
+        _tokens(req["modelId"], None)
+        raise
+    _tokens(req["modelId"], out)
     return out
 
 
@@ -350,6 +394,7 @@ def review_with_tools(model: str, prompt: str, box: Box, seconds: int = REVIEW_S
 
 
 def main(argv=None) -> int:
+    global VERB
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="verb", required=True)
     r = sub.add_parser("review")
@@ -370,6 +415,7 @@ def main(argv=None) -> int:
     p.add_argument("--model", required=True)
     p.add_argument("--timeout", type=int, default=60)
     a = ap.parse_args(argv)
+    VERB = a.verb
     if a.verb == "limit":
         try:
             print(not_all_read(Path(a.review).read_text(errors="replace")) if a.review else LIMIT_TEXT)
