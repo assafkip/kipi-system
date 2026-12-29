@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-c4e-wayin
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -50,4 +50,21 @@ Live check: after the merge, a throwaway pull request with a small repair of a r
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T06:36:59Z
+Reason: test_road_reverify.py runs every step of verify.yml it finds, and the new job road way-in has a worktree step of its own. The test now reads the job verify only; its assertions are unchanged.
+
+Before:
+- allowed_files: ['.github/workflows/road.yml', '.github/workflows/verify.yml', 'q-system/.q-system/road-files.json', 'q-system/.q-system/scripts/road-repair.py', 'q-system/.q-system/tests/test_road_repair.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_repair.py', 'python3 q-system/.q-system/scripts/test/test-spec-merge-gate.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_ci_workflows.py']
+- disallowed_files: []
+- run_step: after the merge, a throwaway pull request with a small repair of a road file and a red-then-green test gets the answer, and one with a file outside the list gets none; both closed, never merged
+
+After:
+- allowed_files: ['.github/workflows/road.yml', '.github/workflows/verify.yml', 'q-system/.q-system/road-files.json', 'q-system/.q-system/scripts/road-repair.py', 'q-system/.q-system/tests/test_road_repair.py', 'q-system/.q-system/tests/test_road_reverify.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_repair.py', 'python3 q-system/.q-system/scripts/test/test-spec-merge-gate.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_ci_workflows.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_reverify.py']
+- disallowed_files: []
+- run_step: after the merge, a throwaway pull request with a small repair of a road file and a red-then-green test gets the answer, and one with a file outside the list gets none; both closed, never merged
