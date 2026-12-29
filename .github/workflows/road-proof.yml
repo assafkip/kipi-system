@@ -21,6 +21,4 @@ jobs:
       - if: contains(github.event.pull_request.body, 'phase=open')
         run: gh api "$R/check-runs" -f name=kipi/road -f head_sha="$SHA" -f status=in_progress
       - if: contains(github.event.pull_request.body, 'phase=green')
-        run: |
-          id=$(gh api "$R/commits/$SHA/check-runs?check_name=kipi/road" --jq '.check_runs[0].id')
-          gh api -X PATCH "$R/check-runs/$id" -f status=completed -f conclusion=success
+        run: gh api "$R/check-runs" -f name=kipi/road -f head_sha="$SHA" -f status=completed -f conclusion=success
