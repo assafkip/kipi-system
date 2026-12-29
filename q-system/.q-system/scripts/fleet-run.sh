@@ -646,7 +646,7 @@ case "$verb:$MODEL" in
   # so a first login with no credits read as "Codex is down" while the second one answered.
   codex-exec:codex:primary|codex-exec:codex:secondary)
     home="$(codex_login_home "${MODEL#codex:}")" || exit $?
-    why="$(seat_down look "$MODEL")" && { echo "fleet-run: $MODEL skipped, $why" >&2; exit 77; }
+    why="$(seat_down look "$MODEL" default)" && { echo "fleet-run: $MODEL skipped, $why" >&2; exit 77; }
     CODEX_HOME="$home" exec "$CODEX" exec "$@"
     ;;
   codex-exec:)
