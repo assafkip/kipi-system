@@ -245,12 +245,14 @@ def thrice(call, what):
         time.sleep(PAUSE if left else 0)
 
 LOOK = """query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){defaultBranchRef{name}
-pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number headRefOid baseRefName
-commits(last:1){nodes{commit{status{context(name:"kipi/road"){state targetUrl createdAt}}
-statusCheckRollup{contexts(first:100){totalCount nodes{... on CheckRun{name}}}}}}}}}}}"""
+open:pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){...p}
+merged:pullRequests(states:MERGED,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){...p}}}
+fragment p on PullRequestConnection{nodes{number headRefOid baseRefName mergedAt commits(last:1){nodes{commit{
+status{context(name:"kipi/road"){state targetUrl createdAt} known:context(name:"kipi/road-fake"){state}}
+statusCheckRollup{contexts(first:100){totalCount nodes{... on CheckRun{name}}}}}}}}}"""
 
 def look(since):
-    """Take back every green on an open pull request that is not the judge's, and leave a record on the commit.
+    """Take back every green that is not the judge's, and leave a record on the commit, also after a merge.
     Too late when auto merge is on: GitHub merged 3 seconds after a fake (2026-12-29). This finds, it does not prevent."""
     def api(path):
         try: return json.loads(gh(["api", PREFIX + path]))
@@ -261,15 +263,20 @@ def look(since):
                                          "query=" + LOOK]))["data"]["repository"], "the greens could not be read")
     if repo is None: return 75
     main, missed = repo["defaultBranchRef"]["name"], 0
-    for pr in repo["pullRequests"]["nodes"]:
-        n, head, commit = pr["number"], pr["headRefOid"], pr["commits"]["nodes"][0]["commit"]
-        road = (commit["status"] or {}).get("context")
+    yesterday = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 26 * 3600))
+    for pr in repo["open"]["nodes"] + repo["merged"]["nodes"]:
+        n, head, merged, commit = pr["number"], pr["headRefOid"], pr["mergedAt"], pr["commits"]["nodes"][0]["commit"]
+        status = commit["status"] or {}
+        road = status.get("context")
         # The judge makes no check run of this name. Any job called so does, and GitHub counts it. Over 100 can hide it.
         checks = (commit["statusCheckRollup"] or {}).get("contexts") or {"totalCount": 0, "nodes": []}
         if not road and (checks["totalCount"] > 100 or {"name": "kipi/road"} in checks["nodes"]):
             road = {"state": "SUCCESS", "targetUrl": "", "createdAt": since}
-        if pr["baseRefName"] != main or not road or road["state"] != "SUCCESS" or road["createdAt"] < since: continue
-        answer = thrice(lambda: [fake(road["targetUrl"], road["createdAt"], head, main, api)], f"PR #{n}")
+        if pr["baseRefName"] != main or not road: continue
+        if max(road["createdAt"], merged or "") < (since or (yesterday if merged else "")): continue
+        # A fake can hide behind a later pending, so a merged one has to be green. Its record says it was seen.
+        if status.get("known") if merged else road["state"] != "SUCCESS": continue
+        answer = ["it was merged and is not green"] if road["state"] != "SUCCESS" else thrice(lambda: [fake(road["targetUrl"], road["createdAt"], head, main, api)], f"PR #{n}")
         missed += answer is None
         why = answer and answer[0]
         if not why: continue   # the judge's own, still running, or no answer: nothing is written
@@ -277,8 +284,8 @@ def look(since):
         said = f"road: this green was not the judge's: {why}. Find who posted it, then run road.yml with ask-open"
         to = ["api", f"{PREFIX}statuses/{head}", "-f"]
         # The record is a success, because readers take any other word for a failed test.
-        writes = [[*to, "context=kipi/road", "-f", "state=pending", "-f", f"description={said[:140]}"],
-                  [*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={why}"]]
+        writes = [] if merged else [[*to, "context=kipi/road", "-f", "state=pending", "-f", f"description={said[:140]}"]]
+        writes.append([*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={why}"])
         missed += sum(thrice(lambda: gh(args) or "done", f"PR #{n}") is None for args in writes)
     return 75 if missed else 0
 

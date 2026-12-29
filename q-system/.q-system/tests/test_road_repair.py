@@ -314,11 +314,11 @@ SAID = {"name": f"road {HEAD}", "status": "completed", "started_at": "2026-12-29
         "steps": [{"name": "kipi/road is green", "conclusion": "success"}]}
 
 
-def seen(url=URL, when=WHEN, run=ROAD_RUN, job=SAID, main="identical", state="SUCCESS", base="main", checks=()):
-    pull = {"number": 7, "headRefOid": HEAD, "baseRefName": base, "commits": {"nodes": [
-        {"commit": {"status": state and {"context": {"state": state, "targetUrl": url, "createdAt": when}},
+def seen(url=URL, when=WHEN, run=ROAD_RUN, job=SAID, main="identical", state="SUCCESS", base="main", checks=(), merged=None, known=None):
+    pull = {"number": 7, "headRefOid": HEAD, "baseRefName": base, "mergedAt": merged, "commits": {"nodes": [
+        {"commit": {"status": state and {"context": {"state": state, "targetUrl": url, "createdAt": when}, "known": known},
                     "statusCheckRollup": {"contexts": {"totalCount": len(checks), "nodes": [{"name": x} for x in checks[:100]]}}}}]}}
-    found = {"pullRequests": {"nodes": [pull]}, "defaultBranchRef": {"name": "main"}}
+    found = {"open": {"nodes": [] if merged else [pull]}, "merged": {"nodes": [pull] if merged else []}, "defaultBranchRef": {"name": "main"}}
     return {"graphql": json.dumps({"data": {"repository": found}}), "runs/5/jobs": json.dumps({"total_count": 1, "jobs": [job]}),
             "runs/5": json.dumps(run), "compare/": json.dumps({"status": main})}
 
@@ -353,6 +353,18 @@ def test_a_green_that_mains_judge_did_not_write_is_taken_back_and_recorded(road,
     ids=["real", "the button", "main moved on", "still running", "pending", "no answer", "not into main"])
 def test_a_real_green_stays_untouched(road, github):
     assert look(road, github)[0] == {}
+
+
+NOW = "2999-01-01T00:00:00Z"
+
+
+@pytest.mark.parametrize("github, recorded", [
+    (seen(url=None, merged=NOW), True), (seen(state="PENDING", merged=NOW), True),
+    (seen(state=None, checks=["kipi/road"], merged=NOW), True), (seen(merged=NOW), False), (seen(state=None, merged=NOW), False),
+    (seen(url=None, merged=NOW, known={"state": "SUCCESS"}), False), (seen(url=None, when="2020", merged="2020"), False)],
+    ids=["a fake", "hidden behind a pending", "a job called so", "real", "before the switch", "recorded before", "long ago"])
+def test_a_merged_pull_request_without_the_judges_green_is_recorded_once(road, github, recorded):
+    assert list(look(road, github)[0]) == (["kipi/road-fake"] if recorded else [])
 
 
 def test_an_older_green_is_not_asked_again_and_no_answer_changes_nothing(road):
