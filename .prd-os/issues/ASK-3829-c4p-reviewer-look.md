@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-c4p-reviewer-look
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -46,4 +46,21 @@ Live check: after the merge, main's look holds a throwaway draft PR that has a p
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T15:51:17Z
+Reason: The look's 2 hour window is a clock, and test_hold_label_consumers.py asks for its row in the register.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/road-repair.py', 'q-system/.q-system/tests/test_road_repair.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_repair.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_repairs_list.py']
+- disallowed_files: []
+- run_step: after the merge, main's look holds a throwaway draft PR that has a posted green and no review; the draft is closed, never merged
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/road-repair.py', 'q-system/.q-system/tests/test_road_repair.py', 'q-system/.q-system/hold-label-consumers.json']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_repair.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_repairs_list.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_hold_label_consumers.py']
+- disallowed_files: []
+- run_step: after the merge, main's look holds a throwaway draft PR that has a posted green and no review; the draft is closed, never merged
