@@ -43,7 +43,7 @@ def hub(tmp_path):
 
     origin.mkdir()
     git("init", "-qb", "main")
-    commit({"a.py": "a\n", "b.py": "b\n"})
+    commit({"a.py": "a\n" * 20, "b.py": "b\n"})
     git("clone", "-q", str(origin), str(here), at=tmp_path)
     return here, pull, git
 
@@ -70,6 +70,8 @@ CASES = {
                                      json.dumps({"issue_id": "ASK-1", "command": "x 'a b'"})}), True, ""),
     8: ((work(a="new\n"), close(), {".prd-os/gates.d/g.jsonl": '{"issue_id": "ASK-1", "command": "x"}'}),
         False, "gates.d"),
+    10: ((work(a="a\n" * 8 + "new\n" + "a\n" * 12), close(), {"a.py": "a\n" * 14 + "new\n" + "a\n" * 6}),
+         False, "after the review: a.py"),   # moved among equal lines: only the @@ line of the patch tells
 }
 
 

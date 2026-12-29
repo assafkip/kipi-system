@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Cut a change over the PR limit into parts, and prove that no line is lost (ASK-3829).
+
+    cut-change.py plan  OWNER/NAME#N --clone DIR [--out DIR]
+    cut-change.py prove OWNER/NAME#N --clone DIR [--out DIR]
+
+`plan` groups the changed files with cut_groups.py and writes each part as a patch in --out, taken
+from the original's head. A part that cannot get under the limit by whole files is "hand".
+`prove` applies all patches, the dropped ones too, to the merge base and compares the tree with the
+original's. No branch is made and no checkout changes.
+
+The last line of stdout is one JSON object. Exit codes: 0 ready or equal, 2 usage, 3 not equal,
+4 the archived engagement, 10 a hand cut is needed, 11 a conflict with main, 12 nothing left,
+75 the machine or git failed. Never 1, python's crash.
+"""
+from __future__ import annotations   # launchd jobs run python 3.9
+
+import argparse
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+RECORDS = re.compile(r"\.prd-os/(issues|reviews|receipts|gates|judgments|findings)\b")
+OUTCOMES = {"ready": 0, "equal": 0, "usage": 2, "not-equal": 3, "archived": 4,
+            "needs-a-hand-cut": 10, "conflict": 11, "nothing-left": 12, "machine": 75}
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), Path(__file__).with_name(f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Repo:
+    def __init__(self, clone):
+        self.clone, self.size = clone, load("change-size")
+
+    def raw(self, *args, data=None, env=None, ok=(0,)):
+        env = {**(env or os.environ), "GIT_LITERAL_PATHSPECS": "1"}   # a file may be called [id].py
+        r = subprocess.run(["git", "-C", str(self.clone), *args], input=data, capture_output=True, env=env)
+        if r.returncode not in ok:
+            raise RuntimeError(f"git {' '.join(args)[:200]}: {r.stderr.decode(errors='replace').strip()[:400]}")
+        return r.stdout
+
+    def git(self, *args, **kw):
+        return self.raw(*args, **kw).decode(errors="surrogateescape").strip()
+
+    def names(self, *args, **kw):
+        return [n for n in self.git(*args, **kw).split("\0") if n]
+
+    def patch(self, base, head, files):
+        # `apply` reads plain a/ and b/ names, whatever the machine's own diff settings are.
+        return self.raw("-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff", "--no-ext-diff",
+                        "--no-textconv", "--binary", "--full-index", "--no-renames", base, head, "--", *files)
+
+    def tree(self, start, patch):
+        """The tree that `patch` makes of `start`, in an index of its own. A conflict raises."""
+        with tempfile.TemporaryDirectory(prefix="kipi-cut-") as tmp:
+            env = {**os.environ, "GIT_INDEX_FILE": f"{tmp}/index"}
+            self.git("read-tree", start, env=env)
+            self.git("apply", "--cached", "--3way", data=patch, env=env)
+            return self.git("write-tree", env=env)
+
+    def lines_on(self, main, tree):
+        commit = self.git("-c", "user.name=cut", "-c", "user.email=cut@localhost",
+                          "commit-tree", tree, "-p", main, "-m", "cut")
+        return self.size.pr_size(self.clone, main, commit)["lines"]
+
+
+def plan(repo, head, main, out):
+    base = repo.git("merge-base", main, head)
+    size = repo.size.pr_size(repo.clone, base, head)
+    lines, limit = dict(size["files"]), size["limit"]
+    merged, *clash = repo.names("-c", "merge.renames=false", "merge-tree", "--write-tree", "-z", "--name-only",
+                                "--no-messages", main, head, ok=(0, 1))
+    differs = {*clash, *repo.names("diff", "--no-renames", "--name-only", "-z", main, merged)}
+    files, dropped = [], {}
+    for f in repo.names("diff", "--no-renames", "--name-only", "-z", base, head):
+        if RECORDS.match(f):
+            dropped.setdefault(("a record of the original's order, each part gets its own", None), []).append(f)
+            continue
+        touched = repo.git("log", "--format=%H", f"{base}..{main}", "--", f).split()
+        entry = {c: repo.git("ls-tree", c, "--", f) for c in {base, main, head, *touched}}   # mode and content
+        # Main had this very file once and went on with it. If main took it back, it is not there.
+        landed = [c for c in touched if entry[c] == entry[head] and entry[main] != entry[base]]
+        if f in differs and not landed:
+            files.append(f)
+        else:
+            commit = (landed[-1:] or touched[:1] or [None])[0]
+            dropped.setdefault(("main has it already", commit), []).append(f)
+
+    def text(f):   # what may name another file: all of a test, else the added lines and the imports
+        whole = repo.git("show", f"{head}:{f}", ok=(0, 128))
+        if repo.size.is_test_path(f):
+            return whole
+        # A new call can go through an import that the change does not touch.
+        old = [x for x in whole.splitlines() if re.match(r"\s*(from|import|source|\.)\s", x)]
+        diff = repo.patch(base, head, [f]).decode(errors="replace").splitlines()
+        return "\n".join(old + [x[1:] for x in diff if x.startswith("+") and not x.startswith("+++ ")])
+
+    status = repo.names("diff", "-M", "--diff-filter=R", "--name-status", "-z", base, head)
+    renames = [(a, b) for a, b in zip(status[1::3], status[2::3]) if a in files and b in files]
+    test = {f: repo.size.is_test_path(f) for f in files}
+    code = {f: repo.size.is_code(f) and not test[f] for f in files}
+    groups = load("cut_groups").group(lines, {f: text(f) for f in files}, renames, limit, test, code)
+    out.mkdir(parents=True, exist_ok=True)
+    for old in [*out.glob("part-*.patch"), *out.glob("drop-*.patch"), *out.glob("plan.json")]:
+        old.unlink()
+    parts, drops = [], []
+    for n, (own, after) in enumerate(groups, 1):
+        patch, total = repo.patch(base, head, own), sum(lines.get(f, 0) for f in own)
+        (out / f"part-{n}.patch").write_bytes(patch)
+        clean = not set(clash) & set(own)
+        if clean:   # counted on main, where the part is going to stand
+            total = repo.lines_on(main, repo.tree(main, patch))
+        state = "hand" if total >= limit else "ready" if clean else "conflict"
+        parts.append({"n": n, "state": state, "lines": total, "after": after, "patch": f"part-{n}.patch",
+                      "files": own, "sizes": sorted(([f, lines.get(f, 0)] for f in own), key=lambda s: -s[1])})
+        print(f"part {n}: {state}, {total} lines, after {after}: {' '.join(own)}")
+    for n, ((why, commit), own) in enumerate(dropped.items(), 1):
+        (out / f"drop-{n}.patch").write_bytes(repo.patch(base, head, own))
+        drops.append({"files": own, "commit": commit, "why": why, "patch": f"drop-{n}.patch"})
+        print(f"dropped, {why} {commit or ''}: {' '.join(own)}")
+    (out / "plan.json").write_text(json.dumps({"head": head, "main": main, "merge_base": base, "parts": parts,
+                                               "dropped": drops}, indent=1) + "\n")
+    hand = [s for p in parts if p["state"] == "hand" for s in p["sizes"] if s[1]]
+    clash = sorted(set(clash) & set(files))
+    return {"outcome": "conflict" if clash else "needs-a-hand-cut" if hand else "ready" if parts else "nothing-left",
+            "parts": len(parts), "dropped": sum(len(d["files"]) for d in drops),
+            "hand": sorted(hand, key=lambda s: -s[1]), "conflict": clash}
+
+
+def prove(repo, head, _main, out):
+    if not (out / "plan.json").exists():
+        return {"outcome": "usage", "why": "no plan here, run plan first"}
+    cut = json.loads((out / "plan.json").read_text())
+    if cut["head"] != head:
+        return {"outcome": "machine", "why": "the head moved since the plan, plan again"}
+    tree = cut["merge_base"]
+    for piece in cut["parts"] + cut["dropped"]:
+        try:
+            tree = repo.tree(tree, (out / piece["patch"]).read_bytes())
+        except (RuntimeError, OSError) as exc:
+            return {"outcome": "not-equal", "why": f"{piece['patch']} ({' '.join(piece['files'])}): {exc}"}
+    wrong = repo.names("diff", "--no-renames", "--name-only", "-z", tree, head)
+    return {"outcome": "not-equal" if wrong else "equal", "why": f"not as in the original: {wrong}" if wrong else ""}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("verb", choices=("plan", "prove"))
+    ap.add_argument("pr", metavar="OWNER/NAME#N")
+    ap.add_argument("--clone", required=True, type=lambda p: Path(p).resolve())
+    ap.add_argument("--out", type=Path)
+    args = ap.parse_args(argv)
+    slug, _, number = args.pr.partition("#")
+    out = args.out or Path.home() / ".local/state/kipi/cuts" / f"{slug.replace('/', '__')}-{number}"
+    answer = {"verb": args.verb, "pr": args.pr, "plan": str(out)}
+    try:
+        repo = Repo(args.clone)
+        if not (re.fullmatch(r"[\w.-]+/[\w.-]+", slug) and number.isdigit()):
+            answer.update(outcome="usage", why=f"{args.pr} is no OWNER/NAME#N")
+        # RULE-2026-10-23-B, asked before anything in the clone is read. A guard with no answer raises.
+        elif load("pr-owner").archived(str(args.clone), slug):
+            answer.update(outcome="archived", why="the archive guard refuses this repository")
+        elif not re.sub(r"\.git$", "", repo.git("remote", "get-url", "origin")).replace(":", "/").endswith(f"/{slug}"):
+            answer.update(outcome="usage", why=f"{args.clone} is no clone of {slug}")
+        else:
+            branch = re.search(r"refs/heads/(\S+)\s+HEAD", repo.git("ls-remote", "--symref", "origin", "HEAD"))[1]
+            refs = f"refs/kipi-cut/{number}", f"refs/remotes/origin/{branch}"
+            repo.git("fetch", "-q", "origin", f"+refs/pull/{number}/head:{refs[0]}", f"+refs/heads/{branch}:{refs[1]}")
+            commits = [repo.git("rev-parse", r) for r in refs]
+            answer.update((plan if args.verb == "plan" else prove)(repo, *commits, out))
+    except Exception as exc:   # noqa: BLE001 - a crash is the machine's answer, never exit 1
+        answer.update(outcome="machine", why=f"{type(exc).__name__}: {exc}")
+    print(json.dumps(answer))
+    return OUTCOMES[answer["outcome"]]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
