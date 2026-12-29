@@ -40,8 +40,14 @@ def is_reviewer_slot(name: str) -> bool:
                                                       str(Path(__file__).resolve().parent / "ci-redrive.py"))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        _SLOT.append(mod.is_reviewer_slot)
-    return _SLOT[0](name)
+        _SLOT.append(mod)
+    return _SLOT[0].is_reviewer_slot(name)
+
+
+def is_not_ci(name: str) -> bool:
+    if not _SLOT:
+        is_reviewer_slot(name)
+    return _SLOT[0].is_not_ci(name)
 
 
 def approved_at(rec: dict, head: str) -> bool:
@@ -66,7 +72,7 @@ def ci_word(rollup) -> str:
     """"green" | "pending" | "red" | "none" for a statusCheckRollup. Reviewer slots skipped."""
     red = running = seen = 0
     for c in rollup or []:
-        if is_reviewer_slot(c.get("name") or c.get("context") or ""):
+        if is_not_ci(c.get("name") or c.get("context") or ""):
             continue
         seen += 1
         if c.get("__typename") == "CheckRun" or "conclusion" in c:
@@ -116,7 +122,7 @@ def _running(rollup) -> list:
     out = []
     for c in rollup or []:
         name = c.get("name") or c.get("context") or ""
-        if is_reviewer_slot(name):
+        if is_not_ci(name):
             continue
         if c.get("__typename") == "CheckRun" or "conclusion" in c:
             if (c.get("status") or "COMPLETED") != "COMPLETED":
@@ -154,6 +160,9 @@ def waits_on(rec: dict, head: str, mergeable: str, ci: str, draft: bool = False,
     elif ci == "pending":
         names = _running(rollup)
         what = "CI to finish" + (f" ({', '.join(names[:3])})" if names else "")
+    elif any(c.get("name") == "kipi/road" and (c.get("status") or "") != "COMPLETED"
+             for c in rollup or []):
+        what = "its work order (kipi/road goes green when the order is closed)"
     else:
         armed = "" if rollup is None else (", auto-merge armed" if auto_merge else ", auto-merge not armed")
         what = f"GitHub to merge it (CI green{armed})"

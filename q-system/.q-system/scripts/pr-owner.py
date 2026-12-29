@@ -699,7 +699,7 @@ def ci_state(rollup) -> tuple[str, list]:
     red, running, seen = [], [], 0
     for c in rollup or []:
         name = c.get("name") or c.get("context") or "?"
-        if ci_redrive().is_reviewer_slot(name):
+        if ci_redrive().is_not_ci(name):
             continue
         seen += 1
         if c.get("__typename") == "CheckRun" or "conclusion" in c:
