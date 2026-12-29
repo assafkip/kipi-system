@@ -414,22 +414,26 @@ def tiny_order(tree, ticket, *, pr, repo, order=None, linear_json=None) -> dict:
     if not _git(tree, "diff", "--name-only", base, "HEAD", "--", ".", ":!.prd-os"):
         raise Stop("the branch holds no change")
     spec, rel = tree / ".prd-os/issues" / f"{order}.md", f".prd-os/issues/{order}.md"
+    paths = issue_runner.Paths(tree)
+    state = issue_runner._read_state(paths)
+    held = state.get("issue_id") == order and spec.exists()
     on_base = _git(tree, "ls-tree", "--name-only", base, "--", rel)
     if reason := check_budget.tiny_problem(tree, own_order=None if on_base else rel):
         # No answer about the size or the risk is not the ticket's fault.
         unknown = re.search(r"could not c(heck|lassify)|strict numbers apply", reason)
-        why = f"not a tiny change: {reason}; use open, verify and seal"
+        why = (f"not a tiny change: {reason}; use open, verify and seal, and commit the order's file before "
+               "the review: the road judge takes no order written after it")
         if unknown: raise Machine(why)
-        verb = "verify" if spec.exists() else "open"
+        verb = "verify" if held else "open"   # open takes an order file that is there, verify needs it loaded
         raise Stop(why, next=f"prd_road.py {verb} {ticket} --order {order}")
     step = f"git -C {shlex.quote(str(tree))} push origin HEAD && {_review_command(tree, order, pr)}"
-    paths = issue_runner.Paths(tree)
-    state = issue_runner._read_state(paths)
-    opened = state.get("issue_id") != order or not spec.exists()
-    if opened:
-        open_order(tree, ticket, order=order, from_diff=base, linear_json=linear_json)
-    if (opened or not state.get("receipts", {}).get("verified")
-            or issue_runner._verified_tree_drift(paths, state) != []):
+    # Every file counts, not only the allowed ones: verify refuses a file outside the order, and
+    # without it a whole review was paid before the close said so (review of PR 1850).
+    if not (held and state.get("receipts", {}).get("verified") and issue_runner._verified_tree_drift(paths, state) == []
+            and not _git(tree, "diff", "--name-only", state["verified_tree"], "HEAD", "--", ".", ":!.prd-os")):
+        # Said before the long work: a light approval, which this size gets by itself, closes nothing (PR 1846).
+        print(f"a model has to read the commit that holds the order; when this is done, run: {step}", flush=True)
+        if not held: open_order(tree, ticket, order=order, from_diff=base, linear_json=linear_json)
         verify_order(tree, ticket, order=order)
     committed = _git(tree, "show", f"HEAD:{rel}") if _git(tree, "ls-tree", "HEAD", "--", rel) else None
     now = issue_runner._parse_frontmatter(spec.read_text())
