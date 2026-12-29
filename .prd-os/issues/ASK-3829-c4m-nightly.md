@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-c4m-nightly
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -49,4 +49,36 @@ Live check: gh workflow run gates.yml on main ends in under 30 minutes and the j
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T12:51:48Z
+Reason: The problem-class gate placed the commit in C11 by one word; the ledger entry it asks for
+
+Before:
+- allowed_files: ['.github/workflows/gates.yml', 'q-system/.q-system/scripts/gates-red-filer.py', 'q-system/.q-system/tests/test_gates_red_filer.py', 'q-system/.q-system/tests/test_gates_workflow.py', 'q-system/.q-system/scripts/gate_parts.py', 'q-system/.q-system/scripts/test_gate_parts.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_workflow.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_red_filer.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_gate_parts.py']
+- disallowed_files: []
+- run_step: gh workflow run gates.yml on main ends in under 30 minutes and the join names every declared test
+
+After:
+- allowed_files: ['.github/workflows/gates.yml', 'q-system/.q-system/scripts/gates-red-filer.py', 'q-system/.q-system/tests/test_gates_red_filer.py', 'q-system/.q-system/tests/test_gates_workflow.py', 'q-system/.q-system/scripts/gate_parts.py', 'q-system/.q-system/scripts/test_gate_parts.py', 'q-system/.q-system/problem-classes.json']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_workflow.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_red_filer.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_gate_parts.py']
+- disallowed_files: []
+- run_step: gh workflow run gates.yml on main ends in under 30 minutes and the join names every declared test
+
+### 2026-12-29T12:53:31Z
+Reason: The ledger entry goes into the follow-up; this order is the approved commit again
+
+Before:
+- allowed_files: ['.github/workflows/gates.yml', 'q-system/.q-system/scripts/gates-red-filer.py', 'q-system/.q-system/tests/test_gates_red_filer.py', 'q-system/.q-system/tests/test_gates_workflow.py', 'q-system/.q-system/scripts/gate_parts.py', 'q-system/.q-system/scripts/test_gate_parts.py', 'q-system/.q-system/problem-classes.json']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_workflow.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_red_filer.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_gate_parts.py']
+- disallowed_files: []
+- run_step: gh workflow run gates.yml on main ends in under 30 minutes and the join names every declared test
+
+After:
+- allowed_files: ['.github/workflows/gates.yml', 'q-system/.q-system/scripts/gates-red-filer.py', 'q-system/.q-system/tests/test_gates_red_filer.py', 'q-system/.q-system/tests/test_gates_workflow.py', 'q-system/.q-system/scripts/gate_parts.py', 'q-system/.q-system/scripts/test_gate_parts.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_workflow.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_red_filer.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_gate_parts.py']
+- disallowed_files: []
+- run_step: gh workflow run gates.yml on main ends in under 30 minutes and the join names every declared test
