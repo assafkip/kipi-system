@@ -1854,7 +1854,7 @@ approved_head_from_record() {
 read_sum_from_record() {
   python3 -c 'import json,sys
 d = json.load(open(sys.argv[1]))
-print(json.dumps({k: v for k, v in d.items() if k not in ("carried_head", "carried_from")}, sort_keys=True))' "$1" 2>/dev/null | cksum
+print(json.dumps({k: v for k, v in d.items() if k not in ("carried_head", "carried_head_of")}, sort_keys=True))' "$1" 2>/dev/null | cksum
 }
 
 # degraded_from_record <verdict-json>

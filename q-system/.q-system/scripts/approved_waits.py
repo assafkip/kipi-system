@@ -59,7 +59,7 @@ def approval_head(rec: dict) -> str:
     """
     rec = rec if isinstance(rec, dict) else {}
     head = rec.get("head_sha") or ""
-    if head and rec.get("verdict") in APPROVES and rec.get("carried_from") == head:
+    if head and rec.get("verdict") in APPROVES and rec.get("carried_head_of") == head:
         return rec.get("carried_head") or head
     return head
 
