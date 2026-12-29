@@ -853,6 +853,45 @@ class SharedTemp(unittest.TestCase):
         d = self.folder("ask7001-live")
         self.assertFalse(self.gone(d, live=[os.path.join(d, "f.txt")]))
 
+    def user_temp(self, name, hours=30):
+        """The shape of 2026-12-27 in the per-user temp folder: copies of two repos with
+        no .git, and one document. Ten of them, 5 GB, and the rule looked elsewhere."""
+        d = os.path.join(self.e.tmpbase, "T", name)
+        for rel, text in (("site/tracked.pdf", "in git"), ("app/src/notes.md", "only copy"),
+                          ("out/draft.pdf", "a document")):
+            os.makedirs(os.path.dirname(os.path.join(d, rel)))
+            with open(os.path.join(d, rel), "w") as fh:
+                fh.write(text)
+        age(d, hours)
+        return d
+
+    def test_ticket_folders_in_the_user_temp_folder_go_and_are_saved(self):
+        draft, live = self.user_temp("ask-7261-draft.1Tkufy"), self.user_temp("ask-7261-live.3fz7")
+        other = self.user_temp("draft.1Tkufy")
+        self.assertTrue(self.gone(draft))
+        self.assertFalse(os.path.exists(live))
+        self.assertTrue(os.path.exists(other))
+        self.assertEqual(read_salvage(self.e.home),
+                         {"app/src/notes.md": b"only copy", "out/draft.pdf": b"a document"})
+
+    def test_a_user_temp_ticket_folder_in_use_or_just_put_there_stays(self):
+        d = self.user_temp("ask-7261-draft.1Tkufy")
+        self.assertFalse(self.gone(d, live=[os.path.join(d, "app", "src", "notes.md")]))
+        self.assertFalse(self.gone(d, ahead_h=2))       # old mtimes, put there 2 hours ago
+        self.assertEqual(read_salvage(self.e.home), {})
+        self.assertTrue(self.gone(d))                   # the control: the same folder, idle
+
+    def test_a_secret_in_a_user_temp_ticket_folder_stays_and_is_not_archived(self):
+        d = self.user_temp("ask-7261-draft.1Tkufy")
+        secret = os.path.join(d, "app", ".env")
+        with open(secret, "w") as fh:
+            fh.write("made up")
+        age(d, 30)
+        self.assertFalse(self.gone(d))
+        self.assertTrue(os.path.exists(secret))
+        self.assertFalse(os.path.exists(os.path.join(d, "site")))   # its other parts are proven
+        self.assertNotIn("app/.env", read_salvage(self.e.home))
+
     def test_an_idle_pytest_run_goes_and_its_parent_stays(self):
         d = self.folder("pytest-of-me", "pytest-41")
         self.assertTrue(self.gone(d, rule="systmp-pytest"))
