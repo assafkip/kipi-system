@@ -115,13 +115,13 @@ def test_an_order_somebody_else_opened_is_continued(world):
 
 
 
-def move_main(world):
+def move_main(world, delete=False):
     """Conflict the approved tool change; main also owns a mark-like fixture."""
     record = world.state / "pr-reviews/o_kipi-system__pr-7.verdict.json"
     record.write_text(json.dumps({**json.loads(record.read_text()), "head_sha": world.head}))
     clone = world.top / "main-change"
     world.git("clone", "-q", "-b", "main", world.top / "origin.git", clone)
-    (clone / "tool.txt").write_text("main\n")
+    (clone / "tool.txt").unlink() if delete else (clone / "tool.txt").write_text("main\n")
     (clone / "marks-fixture.txt").write_text("<<<<<<< already on main\n")
     world.git("-C", clone, "add", "-A")
     world.git("-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "move main")
@@ -182,6 +182,20 @@ def test_a_conflict_left_in_the_files_is_never_pushed(world):
     assert ledger["ASK-811"]["conflict_paged"] is True
 
 
+def test_a_deleted_file_nobody_decided_on_is_never_pushed(world):
+    """Git leaves no mark for it, so doing nothing looked like an answer."""
+    world.work()
+    old = world.head
+    move_main(world, delete=True)
+    disarm(world)
+    assert (world.work(no_edit=""), world.head) == (0, old), world.said
+    assert not merge_open(world) and not (world.state / "worktrees/ask-811/.sana-conflict-open").exists()
+    answers = 'grep -qx tool.txt "$TREE/.sana-conflict-open"; rm "$TREE/.sana-conflict-open"'
+    assert world.work(no_edit=None, edit="kept on purpose\n", answers=answers) == 0, world.said
+    assert_merged(world, old)
+    assert world.armed and ".sana-conflict-open" not in world.git("ls-tree", "-r", "--name-only", world.head), world.said
+
+
 def test_main_that_goes_in_clean_needs_no_build_but_an_order(world):
     """GitHub does not read merge=union, so it says DIRTY where the worker's merge has no conflict."""
     (world.repo / ".gitattributes").write_text("tool.txt merge=union\n")
@@ -192,7 +206,9 @@ def test_main_that_goes_in_clean_needs_no_build_but_an_order(world):
     old = world.head
     move_main(world)
     disarm(world)
-    assert (world.work(), world.count("builds"), world.armed) == (0, 1, True), world.said
+    paged = world.state / "env-alert.claim"   # an outage was paged; a run without a builder does not show its end
+    paged.mkdir()
+    assert (world.work(), world.count("builds"), world.armed, paged.exists()) == (0, 1, True, True), world.said
     assert_merged(world, old)
     assert branch_orders(world) == [".prd-os/issues/ASK-811-again-2.md", road_world.ORDER], world.said
 

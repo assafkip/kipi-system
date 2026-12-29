@@ -670,7 +670,7 @@ run_bounded() {  # run_bounded <seconds> <cmd...>
 # "the diff wins" and was charged (ASK-7669 escaped only by assume-unchanged).
 RUNNER_DISPATCH_CLEARED=(.sana-needs-scope .sana-blocked-capability .sana-already-done .sana-dispute.json)
 RUNNER_SENTINEL_EXCLUDES=()
-for _s in "${RUNNER_DISPATCH_CLEARED[@]}" .codex-blocked-capability .linear-claims.json; do
+for _s in "${RUNNER_DISPATCH_CLEARED[@]}" .codex-blocked-capability .linear-claims.json .sana-conflict-open; do
   RUNNER_SENTINEL_EXCLUDES+=(":(exclude)$_s*")
 done
 unset _s
@@ -689,7 +689,9 @@ stage_runner_edits() {
   [ -z "$staged_sentinels" ] || printf '%s\n' "$staged_sentinels" | while IFS= read -r f; do git -C "$tree" reset -q -- "$f" >>"$LOG" 2>&1; done
   return 0
 }
-# A mark already on either side is content, not an unresolved conflict.
+# What is not settled yet. A mark already on either side is content, not an unresolved conflict.
+# Git writes no mark for a file one side deleted or for a binary, and a builder that did nothing
+# there pushed one side's version (PR #1931 round 1). take_main_in lists those; the builder strikes them.
 conflict_marks() {
   local tree="$1" ours="$2" theirs="$3" f marks
   local re='^(<{7}|\|{7}|={7}|>{7})( |$)'
@@ -699,6 +701,7 @@ conflict_marks() {
     marks="$(grep -vxFf <(git -C "$tree" show "$theirs:$f" 2>/dev/null | grep -E "$re" || true) <<<"$marks")"
     [ -z "$marks" ] || printf '%s\n' "$f"
   done < <(git -C "$tree" grep -lzE "$re" -- 2>/dev/null)
+  grep . "$tree/.sana-conflict-open" 2>/dev/null || true
 }
 
 commit_runner_edits() {
@@ -710,7 +713,7 @@ commit_runner_edits() {
     marks="$(conflict_marks "$tree" HEAD MERGE_HEAD)"
     if [ -n "$marks" ]; then
       COMMIT_REFUSED_WHY="commit refused by conflict-marks"
-      COMMIT_REFUSED_OUT="conflict marks are left in: $marks"
+      COMMIT_REFUSED_OUT="conflict marks or lines of .sana-conflict-open are left for: $marks"
       say "WARN: $issue: $COMMIT_REFUSED_WHY; $COMMIT_REFUSED_OUT"
       return 2
     fi
@@ -725,6 +728,7 @@ commit_runner_edits() {
   commit_out="$(git -C "$tree" commit -q -m "$subject ($issue)" 2>&1)" || commit_rc=$?
   [ -z "$commit_out" ] || printf '%s\n' "$commit_out" >>"$LOG"
   if [ "$commit_rc" -eq 0 ]; then
+    rm -f "$tree/.sana-conflict-open"
     say "$issue: the worker committed the runner's edits: $subject"
     return 0
   fi
@@ -767,6 +771,7 @@ clear_refused_edits() {
     REFUSED_EDITS_REF="$ref"
     if git -C "$tree" read-tree --reset -u HEAD >>"$LOG" 2>&1 \
        && git -C "$tree" merge --quit >>"$LOG" 2>&1; then
+      rm -f "$tree/.sana-conflict-open"
       say "$issue: $REFUSED_FINAL_MARK: $reason; uncommitted edits kept on $ref, tree is clean"
       emit_private_refusal "$(printf '%s %s: %s: %s; uncommitted edits kept on %s, tree is clean' "$(TS)" "$issue" "$REFUSED_FINAL_MARK" "$reason" "$ref")"
       return 0
@@ -782,10 +787,14 @@ clear_refused_edits() {
 # both rounds ended where they began. So the worker merges and leaves the conflict in the files.
 # 0 = main is in, or its conflict waits in the files. A merge that a killed round left open goes on.
 take_main_in() {
-  local tree="$1"
+  local tree="$1" open="$1/.sana-conflict-open" marked
   git -C "$tree" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && return 0
+  rm -f "$open"
   git -C "$tree" merge -q --no-edit "origin/$DEFAULT_BRANCH" >>"$LOG" 2>&1 && return 0
-  git -C "$tree" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1
+  git -C "$tree" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || return 1
+  marked="$(conflict_marks "$tree" HEAD MERGE_HEAD)"
+  git -C "$tree" -c core.quotePath=false diff --name-only --diff-filter=U | sort -u \
+    | grep -vxFf <(printf '%s' "${marked:+$marked$'\n'}") >"$open" || rm -f "$open"
 }
 
 # tree_fingerprint <tree>: one line that changes when any edit a runner could
@@ -5048,12 +5057,7 @@ first green commit (step 6 says who opens the PR)"
   if [ -n "$CONFLICT_ROUND" ]; then
     bump_conflict_round "$ISSUE"
     say "$ISSUE: PR #$EXISTING_PR is '$PR_VERDICT' but $MERGE_STATE -- dispatching rebase round $CONFLICT_ROUND/$MAX_CONFLICT_ROUNDS"
-    if ! take_main_in "$TREE"; then
-      say "skip $ISSUE: could not take origin/$DEFAULT_BRANCH into $TREE (see $LOG); this conflict round is counted, the next run retries, and at the cap cap-ladder.py takes it"
-      ( cd "$TREE" && python3 "$CLAIM" release "$ISSUE" --agent "$AGENT" --session "$SESSION" ) >/dev/null 2>&1 || true
-      requeue_issue "$ISSUE" park "could not take origin/$DEFAULT_BRANCH into the conflict round; the next run retries, then cap-ladder.py takes the cap"
-      continue
-    fi
+    take_main_in "$TREE" || say "WARN: $ISSUE: could not take origin/$DEFAULT_BRANCH into $TREE (see $LOG); this conflict round is counted, and at the cap cap-ladder.py takes the PR"
     # What the PR has, not the tree: lean-tree.sh may have taken main in above, and that round needs its order too.
     ROAD_HEAD="$(git -C "$TREE" rev-parse -q --verify "origin/$BRANCH" || printf '%s' "$ROAD_HEAD")"
     CONFLICT_PATHS="$(git -C "$TREE" status --porcelain | awk '/^(DD|AU|UD|UA|DU|AA|UU) /')"
@@ -5105,16 +5109,17 @@ This is round $CONFLICT_ROUND of $MAX_CONFLICT_ROUNDS. The conflicting paths and
 ${CONFLICT_PATHS:-}
 
 UU or AA: settle every <<<<<<< ======= >>>>>>> block, keeping BOTH intents: yours and
-whatever landed on $DEFAULT_BRANCH. DU or UD: one side deleted the file; keep it or remove
-it on purpose. Edit files only: no merge, rebase, commit or push. The worker commits and
-pushes after you exit, and refuses while a mark is left. Run the tests this PR already ships.
+whatever landed on $DEFAULT_BRANCH. The file .sana-conflict-open in the tree's top folder, when it is
+there, lists the files git cannot mark: one side deleted it, or it is binary. Keep, change or
+remove each one on purpose, then delete its line. A line that stays means not settled. Edit files only: no merge, rebase, commit or push. The worker commits and
+pushes after you exit, and refuses while a mark or a line is left. Run the tests this PR already ships.
 
 DO NOT redesign, refactor, polish, or 'improve' the approved diff. DO NOT re-open
 the design. Any change beyond what resolving the conflict requires costs the PR
 its approval and starts the review over.
 
 If the conflict needs a real decision (the two sides changed the same behaviour on
-purpose), leave the marks in, say so on the issue via progress, and STOP:
+purpose), leave the marks or the line in, say so on the issue via progress, and STOP:
   bash $SKEL/kipi linear progress $ISSUE \"<the conflict and the decision it needs>\" --agent sana
 
 Do not open a second PR."
@@ -5464,12 +5469,12 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
     BEDROCK_ASKED=""
     SECOND_RUNNER_ASKED=""
     SECOND_RUNNER_LAST_ANSWER=""; SECOND_RUNNER_LAST_RC=0
-    SEAT_DOWN=""
+    SEAT_DOWN=""; NO_BUILDER=""
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
     if [ -n "$CONFLICT_ROUND" ] && ! git -C "$TREE" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
-      say "$ISSUE: origin/$DEFAULT_BRANCH merged without a conflict; no build is needed (GitHub does not apply .prd-os/receipts.jsonl merge=union)"
+      say "$ISSUE: no conflict with origin/$DEFAULT_BRANCH waits in the files, so no build (GitHub says DIRTY also where merge=union settles it)"
       : > "$RUN_OUT_FILE"
-      RUN_ELAPSED=0; RUN_TIMED_OUT=0
+      unset RUN_ELAPSED; RUN_TIMED_OUT=0; NO_BUILDER=1
       return 0
     fi
     # A finish runs on the Claude seat with tools. This guard is before both the
@@ -5560,7 +5565,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
         # A builder's own commit must not smuggle conflict marks to the PR.
         git -C "$TREE" reset -q --soft "$ROAD_HEAD"
         COMMIT_REFUSED_WHY="commit refused by conflict-marks"
-        COMMIT_REFUSED_OUT="conflict marks are left in: $CONFLICT_LEFT"
+        COMMIT_REFUSED_OUT="conflict marks or lines of .sana-conflict-open are left for: $CONFLICT_LEFT"
       fi
     fi
   fi
@@ -5626,7 +5631,8 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       say "$ISSUE: runner refusal read on a successful exit: $(environmental_reason "$AGENT_OUT")"
       ENV_FAIL="$(environmental_marker "$AGENT_OUT") (the rest of the line is in the worker log, not copied here)"
     else
-      : > "$RUNNER_OK_FILE" 2>/dev/null || true
+      # No builder was started, so nothing says that an outage is over.
+      [ -n "$NO_BUILDER" ] || : > "$RUNNER_OK_FILE" 2>/dev/null || true
       python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
       say "ok $ISSUE"
       # Not on a capability refusal: it says so itself below, and with every second runner

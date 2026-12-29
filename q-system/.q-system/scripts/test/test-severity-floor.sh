@@ -716,6 +716,7 @@ make_repo() {  # make_repo <dir> [clash]: with clash both sides wrote f, so a co
   mkdir -p "$d"
   git init -q --bare "$d/origin" && git -C "$d/origin" symbolic-ref HEAD refs/heads/main
   git init -q "$d/skel"
+  git -C "$d/skel" config user.email t@t.t; git -C "$d/skel" config user.name t   # the worker merges main here
   G -C "$d/skel" commit -q --allow-empty -m "base commit"
   git -C "$d/skel" branch -M main
   git -C "$d/skel" remote add origin "$d/origin"
