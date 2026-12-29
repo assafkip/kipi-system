@@ -1351,6 +1351,9 @@ _lane = {**ticket("ASK-3829", "started"), "claim": "a live claim"}
 _pr = {**pr(no_order=True, branch="sana/ask-3829", title="x", reviewer=("unreviewed", "")), "head": "a" * 40}
 _say = lambda p, st: po.decide(p, NOW, st, lambda i: _lane, 1)["reason"][:28]
 check("a live worker on the branch: no push under it", _say(_pr, {}), "no order of its own, but ASK")
+_ok = {**_pr, "no_order": False, "reviewer": ("approved", "APPROVE")}
+check("... and none for its close", _say(_ok, {"orders": {f"{_pr['slug']}#{_pr['number']}": {"order": "O", "head": "a" * 40}}}),
+      "O is ready to close, but ASK")
 del _pr["no_order"]
 _key = f"{_pr['slug']}#{_pr['number']}"
 check("the other caller of decide() is told of a refused order and of a missing ticket",

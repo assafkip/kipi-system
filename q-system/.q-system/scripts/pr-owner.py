@@ -848,6 +848,12 @@ def session_branch(branch: str) -> bool:
     return branch.startswith((OWN_PREFIX, SYNC_PREFIX, LESSONS_PREFIX)) or bool(ticket_candidates(branch, ""))
 
 
+def in_live_lane(pr, ticket, now) -> bool:
+    """A push of ours would cross a lane's or a worker's own next push, as for update-branch (ASK-3829)."""
+    return bool(ticket) and session_branch(pr["branch"]) and ticket["state_type"] == "started" and bool(
+        ticket.get("claim") or now - (ticket.get("started") or 0) < ticket["lane_hours"] * 3600)
+
+
 def worker_branch_issue(branch: str) -> str:
     # sana/ask-901 -> ASK-901, linear-worker.sh's rule. A lane branch
     # (sana/ask-901-slug) gives "": the worker commits only onto sana/<id>, so a
@@ -1342,6 +1348,11 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     ci_said = ("CI green" if pr["ci"] == "green"
                else f"no CI check at this head and no workflow file on {pr['base']}, so the review is this repo's one check")
     if seal:
+        ticket, err = resolve_ticket(pr, load_ticket)
+        if err:
+            return {"action": "hold", "reason": err}
+        if in_live_lane(pr, ticket, now):
+            return {"action": "wait", "ticket": ticket, "reason": f"{own['order']} is ready to close, but {ticket['id']} is in a live lane"}
         return {"action": "seal", "reason": f"approved with our open order {own['order']}; seal it, push and review the new head"}
     if take_in:
         if ended:
@@ -1355,8 +1366,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
             if own.get("commented"):
                 return {"action": "wait", "ticket": ticket, "reason": body + " The PR was told already."}
             return {"action": "take-in", "ticket": ticket, "comment": body, "reason": body}
-        if session_branch(pr["branch"]) and ticket["state_type"] == "started" and (   # as for update-branch below
-                ticket.get("claim") or now - (ticket.get("started") or 0) < ticket["lane_hours"] * 3600):
+        if in_live_lane(pr, ticket, now):
             return {"action": "wait", "ticket": ticket, "reason": f"no order of its own, but {ticket['id']} is in a live lane"}
         if review_left <= 0:
             return {"action": "wait", "ticket": ticket, "reason": "no order of its own, but this run's one review is spent"}
