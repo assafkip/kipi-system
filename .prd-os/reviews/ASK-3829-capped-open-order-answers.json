@@ -1,0 +1,43 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "5e1f92092fb2de5c216a4af2e7db23f7052bd88cfc773bb1563ca87c9b251eac",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The run now counts this end as one planned and failed effect, as done_not_landed does. fleet-health-daily.py reads that record; cap-ladder.py always ends with exit 0, so the record is the signal. The case checks failed=1 for it and 0 for the 11 others.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5728",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the four lines after it count the planned and failed effect",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5728",
+            "sha": "ed527add8600116c126c77762a5ed7d6e5b2caf6",
+            "text": "enter(report, row, \"approved_waits\", issue, pr, slug, kept, wait=True, red=stuck)"
+          },
+          {
+            "answer": "not the same: lines 5666 to 5668 count the effect already",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5665",
+            "sha": "ed527add8600116c126c77762a5ed7d6e5b2caf6",
+            "text": "f\"the reopen is not complete: {detail}\", wait=True, red=True)"
+          },
+          {
+            "answer": "not the same: lines 5752 to 5754 count the effect already",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5751",
+            "sha": "ed527add8600116c126c77762a5ed7d6e5b2caf6",
+            "text": "seen.get(\"note\", \"\"), wait=True, red=True)"
+          }
+        ],
+        "search": "wait=True, red="
+      },
+      "resolved_at": "2026-12-29T20:48:06Z",
+      "review": "ba70b6d6ec0e2bd248ff2f96e29d5dd3e724b018",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-capped-open-order"
+}
