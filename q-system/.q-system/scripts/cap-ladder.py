@@ -1272,6 +1272,20 @@ def ticket(issue: str) -> dict | None:
         return None
 
 
+def founder_release(issue: str) -> str:
+    # 2026-12-28: quoted founder words let a hand run work this one paused ticket.
+    try:
+        path = Path(os.environ.get("KIPI_FOCUS_GATE") or Path.home() / ".config/kipi/focus-gate/focus.json")
+        data = json.loads(path.read_text())
+        only = data.get("only") if isinstance(data, dict) else None
+        released = only.get("released") if isinstance(only, dict) else None
+        text = released.get(issue) if isinstance(released, dict) else None
+        quoted = re.search(r'"([^"]+)"', text) if isinstance(text, str) else None
+        return text if quoted and quoted.group(1).strip() else ""
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return ""
+
+
 def step0_labelled() -> list | None:
     """Open tickets carrying step0:already-built, as {id, text}; None when
     Linear cannot be read (the sweep then says so and changes nothing)."""
@@ -5317,11 +5331,18 @@ def main(argv=None) -> int:
             started.append((slug, pr))
             continue
         issue = issue_of_pr(pr.get("headRefName", ""), pr.get("title", ""))
+        capped = (not args.issue or args.issue == issue) and cap_sigs(
+            ledger_now.get(issue) or {}, slug, pr["number"], head=pr.get("headRefOid", ""),
+            branch=pr.get("headRefName", ""), issue=issue)
+        release_text = (founder_release(issue) if args.issue and args.issue == issue
+                        and not title_mapped(pr) and capped else "")
+        if release_text:
+            say(f"{slug}#{pr['number']}: released, this hand run works it: {release_text}")
+            started.append((slug, pr))
+            continue
         if issue and not title_mapped(pr):     # a title only names a ticket; its own project decides
             resting[issue] = file
-        if (not args.issue or args.issue == issue) and cap_sigs(
-                ledger_now.get(issue) or {}, slug, pr["number"], head=pr.get("headRefOid", ""),
-                branch=pr.get("headRefName", ""), issue=issue):
+        if capped:
             say(f"{slug}#{pr['number']}: ready, waits for the project start: {file}")
     listed = started
     if not args.issue:
