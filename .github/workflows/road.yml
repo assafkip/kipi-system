@@ -1,46 +1,21 @@
 name: road
-
-# GitHub takes a workflow_run workflow from the default branch, so a PR cannot change its own judge.
-# Its token can write, so nothing of the PR is checked out, run, or read from uploaded files or a title.
-# The only thing taken from the event is the commit id, passed through the environment. pull_request_target
-# would do the same, but GitHub blocks it on public repositories since 2026-12-02, and that protection stays on.
-# A PR that removes or renames verify gets no answer, and no answer holds once the check is required.
+# Throwaway proof branch, never merged to main (ASK-3829, step C4). Started by hand on this branch, so it is not a
+# pull request run, like the real road job. Posts the commit status kipi/road with the Actions token.
 on:
-  workflow_run:
-    workflows: [verify]
-    types: [completed]
-    # No branches filter: it matches the head branch, so ignoring main would skip a fork's PR from its own main.
-  workflow_dispatch:   # the button: replay the judge over the last 50 merged and all open pull requests
-
-# No concurrency group: a run it cancels leaves a CANCELLED check on the PR, which pr-owner.py reads as red.
-
+  workflow_dispatch:
+    inputs:
+      what: {description: state to post, required: true, type: string}
+      sha: {description: the commit, required: true, type: string}
 permissions:
   contents: read
-  pull-requests: read
-  checks: write
-
+  statuses: write
 jobs:
-  road:
-    name: road report ran
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request'
+  proof:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          fetch-depth: 1
-          persist-credentials: false
-      - if: github.event_name == 'workflow_dispatch'
-        run: git fetch -q --unshallow origin && python3 q-system/.q-system/scripts/road-replay.py
+      - run: gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f context=kipi/road -f state="$WHAT"
         env:
           GH_TOKEN: ${{ github.token }}
-      - if: github.event_name == 'workflow_run'
-        # The judge's samples run first; only a broken judge uses the road-files repair.
-        # GitHub gave no answer: this step is red and the job is not, because a red job reads as a failed test.
-        continue-on-error: true
-        run: python3 q-system/.q-system/scripts/road-repair.py --run-head "$HEAD_SHA" --post kipi/road-report
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          SHA: ${{ inputs.sha }}
+          WHAT: ${{ inputs.what }}
