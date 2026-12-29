@@ -6,8 +6,14 @@
 # workflow, so merging it added zero enforcement. The finding was correct.
 name: verify
 on:
-  workflow_dispatch:   # throwaway proof branch: no PR run (ASK-3829)
-
+  pull_request:
+    # edited: a PR body is checked again when it changes (ASK-4079). The WHOLE
+    # job runs on an edit, suites included: a run that skipped them would post a
+    # green `verify` that graded nothing, over a red one on the same head (PR #677
+    # round 1, major).
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -194,3 +200,30 @@ jobs:
         # as merged, not base.sha, which can go stale. The limit: verify.yml itself is still
         # the PR's own copy, and the road judge from main is what holds a merge.
         run: python3 plugins/kipi-dsse/scripts/ci_reverify.py --repo "$GITHUB_WORKSPACE" --base HEAD^1 --head HEAD^2
+  # The PR's code runs here, and nothing it does can reach another job's result.
+  # It is never red because most PRs do not ask this question. road-repair.py reads the last step from GitHub's record.
+  road-way-in:
+    name: road way-in
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Configure git identity for tests that spawn git
+        run: |
+          git config --global user.name "kipi-ci"
+          git config --global user.email "ci@kipi.invalid"
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -r q-system/.q-system/requirements-verify.txt
+      - run: git worktree add --detach "$RUNNER_TEMP/main" HEAD^1
+      - name: measure a test on main and on this merge
+        id: measure
+        continue-on-error: true
+        run: python3 "$RUNNER_TEMP/main/q-system/.q-system/scripts/road-repair.py" --measure "$GITHUB_WORKSPACE"
+      - name: a test is red on main and green here
+        if: steps.measure.outcome == 'success'
+        run: echo "GitHub measured a test red on main and green here"

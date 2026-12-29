@@ -82,6 +82,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -524,6 +525,16 @@ def _rounds_mod():
     return mod
 
 
+@functools.lru_cache(maxsize=1)
+def _pr_owner():
+    """pr-owner.py, the one reader of the pause file and of the archive guard."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pr_owner_ladder", str(HERE / "pr-owner.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def raise_one_round(slug: str, pr_number) -> None:
     """The ladder's ONE channel past the review cap (ASK-6627): a one-shot raise token.
 
@@ -676,7 +687,7 @@ def running_ci_checks(rollup) -> list:
     out = []
     for c in rollup or []:
         name = c.get("name") or c.get("context") or ""
-        if aw.is_reviewer_slot(name):
+        if aw.is_not_ci(name):
             continue
         if c.get("__typename") == "CheckRun" or "conclusion" in c:
             if (c.get("status") or "COMPLETED") != "COMPLETED":
@@ -3071,7 +3082,9 @@ def run_logged(argv: list, log: Path, env: dict, timeout: int = 2700) -> int:
         with open(log, "w") as fh:
             # Started and noted BEFORE the turn is let go: room() must count the memory of a
             # child that began a moment ago.
-            p = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
+            # The mark: a review this run started asks for no further run at its cap (kick_cap_ladder).
+            p = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                 env=dict(env, KIPI_CAP_LADDER_RUN="1"))
             if side is None:
                 return _ended(p, timeout)
             side.pids.add(p.pid)
@@ -3631,6 +3644,18 @@ def _usable_other_model(prim_rec: dict, head: str, slug: str, n) -> bool:
     return False
 
 
+def _both_approved(prim_rec: dict, head: str, slug: str, n) -> bool:
+    """A no-verdict demotion stands between two real approvals of this head by two models.
+
+    PR 1861, 2026-12-28: a start by hand was refused at the cap and took the approval back
+    while the script's own second reader was still reading; it approved, and nothing restored.
+    """
+    other = _record_at(REVIEWS / "codex" / f"{slug.replace('/', '_')}__pr-{n}.verdict.json", head)
+    return (_no_verdict_demotion(prim_rec) and prim_rec.get("primary_verdict") in APPROVALS
+            and other.get("verdict") in APPROVALS
+            and _different_model(prim_rec.get("reviewed_by"), other.get("reviewed_by")))
+
+
 def risk_sweep(listed: list, tgts: list, apply: bool, state: dict | None = None,
                report: list | None = None) -> list:
     """Every open fleet PR whose gate is held at its head while its second seat is dead or refused.
@@ -3681,16 +3706,18 @@ def risk_sweep(listed: list, tgts: list, apply: bool, state: dict | None = None,
             out.append(f"{issue}: PR #{n} held at {head[:10]}: second seat pid {st.get('pid')} still running; "
                        "its verdict decides, this sweep looks again next run")
             continue
-        if demoted and starts >= SEAT_MAX_STARTS:
+        both = _both_approved(d, head, slug, n)
+        if demoted and not both and starts >= SEAT_MAX_STARTS:
             continue          # the seat spent both starts here: the ladder's rungs own this cap
-        if demoted and _seat_answered(REVIEWS / "codex" / f"{key}__pr-{n}.verdict.json", head):
+        if demoted and not both and _seat_answered(REVIEWS / "codex" / f"{key}__pr-{n}.verdict.json", head):
             continue          # the seat answered here: no restore (the kick's own rule, see _seat_answered)
         path = next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
         what = ("restore the held approval and re-run the gate" if demoted else "re-run the gate")
         if not apply:
             out.append(f"[dry] {issue}: PR #{n} held at {head[:10]}, seat start {starts} of "
-                       f"{SEAT_MAX_STARTS} and not running: would start the {seat} seat and {what} "
-                       "(--gate-only, no model call)")
+                       f"{SEAT_MAX_STARTS} and not running: would "
+                       + (f"{what}, two models approved this head " if both else f"start the {seat} seat and {what} ")
+                       + "(--gate-only, no model call)")
             continue
         if not path:
             out.append(f"{issue}: PR #{n} held at {head[:10]}: no checkout path for {slug}; not re-run")
@@ -5104,6 +5131,27 @@ def main(argv=None) -> int:
     project_slug = {t["project"]: t["slug"] for t in tgts if t.get("project")}
     prs_by_issue, slug_by_pr = {}, {}
     listed = [(tg["slug"], pr) for tg in tgts for pr in open_prs(tg["slug"])]
+    # A PROJECT THAT HAS NOT STARTED COSTS NOTHING. Founder, 2026-12-28: "The stuck tickets
+    # should be read to work when I start their projects". So a paused project's change is
+    # named and nothing else: a cause or a review is spend too. Nothing is recorded, so the
+    # first run after the file goes works it as a new cap.
+    paused = {t["slug"]: file for t in tgts
+              if (file := _pr_owner().pause_file(t.get("path", ""), t["slug"]))}
+    ledger_now = read_ledger()
+    resting, started = {}, []
+    for slug, pr in listed:
+        file = paused.get(slug, "")
+        if not file:
+            started.append((slug, pr))
+            continue
+        issue = issue_of_pr(pr.get("headRefName", ""), pr.get("title", ""))
+        if issue and not title_mapped(pr):     # a title only names a ticket; its own project decides
+            resting[issue] = file
+        if (not args.issue or args.issue == issue) and cap_sigs(
+                ledger_now.get(issue) or {}, slug, pr["number"], head=pr.get("headRefOid", ""),
+                branch=pr.get("headRefName", ""), issue=issue):
+            say(f"{slug}#{pr['number']}: ready, waits for the project start: {file}")
+    listed = started
     # BRANCH FIRST, TITLE SECOND (PR #913 round 1, finding 3): a newer PR whose
     # title mentions ASK-1 must never shadow ASK-1's own sana/ask-1 PR.
     # WHICH LANE PR IS THE ISSUE'S (PR #982 rounds 1-2). Rungs act on sana/<id>-<suffix>
@@ -5114,7 +5162,6 @@ def main(argv=None) -> int:
     # then the other own-cap lane PRs (bare, suffix), then the bare lane, then a
     # suffix lane, then a title-mapped PR. The sort is stable, so list order breaks
     # ties (ASK-7973). gh's list order never decides (round 1, 3).
-    ledger_now = read_ledger()
     state_now = read_state()
     own_capped = set()                 # ASK-7973: rank() runs once per PR, in the sort key
 
@@ -5154,6 +5201,8 @@ def main(argv=None) -> int:
     if args.issue:
         pr = prs_by_issue.get(args.issue)
         if not pr:
+            if args.issue in resting:
+                return 0
             say(f"{args.issue}: no open PR; there is no PR for a rung to close")
         else:
             slug = slug_by_pr[(args.issue, pr["number"])]
@@ -5204,6 +5253,20 @@ def main(argv=None) -> int:
     if fixture_mode:
         for issue, check in refusal_causes.items():
             caps.setdefault(issue, [f"worker-refusal:{check}"])
+    if paused:
+        for issue in list(caps):
+            if prs_by_issue.get(issue):
+                continue
+            if issue in resting:
+                caps.pop(issue)
+                continue
+            t = ticket(issue)
+            if not t or t.get("state_type") in DEAD_TYPES:
+                continue
+            file = paused.get(project_slug.get(t.get("project", ""), ""), "")
+            if file:
+                say(f"{issue}: ready, waits for the project start: {file}")
+                caps.pop(issue)
     fleet_groups = fleet_refusal_groups(refusal_causes, tests=refusal_tests)
     # None = the log was not read: then no fleet hold is released on its account.
     # (PR #1381 review, minor: an existing file that fails to read is unread too.)
@@ -5588,6 +5651,9 @@ def main(argv=None) -> int:
         # Silent when none is labelled: a quiet night prints nothing new
         # (held_stays_quiet in test_cap_ladder.py pins that).
         labelled = step0_labelled()
+        if labelled and paused:
+            labelled = [row for row in labelled if project_slug.get(
+                (ticket(row["id"]) or {}).get("project", "")) not in paused]
         if labelled:
             for line in step0().sweep(labelled, LEDGER + [str(ATTEMPTS)], SYNC, args.apply):
                 say(line)
@@ -5617,6 +5683,8 @@ def main(argv=None) -> int:
                 continue
             d = row.get("decision") or {}
             slug = project_slug.get(t.get("project", "")) or (tgts[0]["slug"] if tgts else "")
+            if slug in paused or issue in resting:
+                continue
             # UNREADABLE IS NOT OWNERLESS (PR #662 round 4, minor). ticket() is None on a
             # failed read and owned_open(None) is False, so the row went red as "lost its
             # owner" and named linear-owner-sweep.py for a fault it cannot fix. A failed

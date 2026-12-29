@@ -260,6 +260,22 @@ REVERT_SUBJECT = re.compile(r"^\s*revert[:\s\"']", re.IGNORECASE)
 RISK_HIGH = "high"
 RISK_NORMAL = "normal"
 EXIT_RISK_HIGH = 11
+
+
+def _road_list():
+    """The modules the judge and the order close load, from the road's own list, so no second list can fall behind
+    (PR 1874: eleven of them were normal). A list that cannot be read makes every change HIGH; a copy of this file
+    without the list has the names in road_judge."""
+    path = pathlib.Path(__file__).resolve().parents[1] / "road-files.json"
+    if not path.exists():
+        return ""
+    try:
+        data = json.loads(path.read_text())
+        return "|(^|/)(" + "|".join(re.escape(x) for x in (*data["files"], *data["runner"])) + ")$"
+    except (OSError, ValueError, KeyError, TypeError):
+        return "|"   # matches every path
+
+
 RISK_CLASSES = {
     "billing": re.compile(
         r"(^|/)(fleet_door|fleet_api_key|fleet_api_spend|plan_usage_gate|budget_check"
@@ -291,6 +307,11 @@ RISK_CLASSES = {
         r"|cap-ladder\.py|pr-owner\.py"
         r"|repo-slug-lib\.sh|review-rounds\.py|review-redrive\.py|pr-verdict-lib\.sh"
         r"|reviewer-floor\.sh|review-cap-decide\.py|receipt-carry-approval\.sh)$"),
+    # What decides a merge on kipi/road, and what opens and closes the order it asks for (ASK-3829).
+    # Measured 2026-12-28: PR 1871, a way past the closed order, was graded normal and got one reader.
+    "road_judge": re.compile(
+        r"(^|/)\.github/workflows/(road|verify)\.yml$|(^|/)road-files\.json$"
+        r"|(^|/)(spec-merge-gate|road-repair|order-close-delta|prd_road|issue_runner)\.py$" + _road_list()),
     "destructive_ops": re.compile(
         r"destructive|merge-bypass-gate|rm-guard|force-push", re.IGNORECASE),
 }

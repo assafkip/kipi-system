@@ -27,6 +27,11 @@ deliverables_count: 5
 ---
 <!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-15 at=2026-12-23T11:58:48Z -->
 
+> **REPLACED on 2026-12-28 by steps R3 and R4 of the plan of 2026-12-27. Do not build this issue.**
+> R3 makes the worker open and verify. R4 makes it seal before auto merge. The 20 tickets in a row are no longer a condition. The proof set of the plan is.
+> The status above still says open, because the merge check knows no word for replaced. The text below is history.
+> See "Sixth amendment" in `.prd-os/prds/prd-one-road-2026-12-23.md`.
+
 # The fleet worker opens and verifies every ticket through the road commands
 
 ## Context

@@ -44,6 +44,11 @@ deliverables_count: 11
 ---
 <!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-16 at=2026-12-23T11:58:48Z -->
 
+> **REPLACED on 2026-12-28 by steps C1, C2 and C4 of the plan of 2026-12-27. Do not build this issue.**
+> The one light is the GitHub check of the road, judged by main's copy. The reviewer's own light stays beside it as it is.
+> The status above still says open, because the merge check knows no word for replaced. The text below is history.
+> See "Sixth amendment" in `.prd-os/prds/prd-one-road-2026-12-23.md`.
+
 # One script turns the reviewer light green, and only with all three receipts
 
 ## Context

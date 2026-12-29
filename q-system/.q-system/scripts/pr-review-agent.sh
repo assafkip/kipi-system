@@ -788,6 +788,12 @@ print(m.lane_marker(sys.argv[2]))' "$SCRIPT_DIR/linear-sync.py" "$ISSUE" 2>/dev/
 # to take the cap.
 kick_cap_ladder() {
   [ "$REPLAY" = "1" ] && return 0   # a replay moves nothing
+  # The ladder's own review asks for no further ladder (2026-12-28: 6 runs in 92 minutes, each
+  # started by the reviews of the one before). The run that started it, or the 2h one, takes the cap.
+  if [ "${KIPI_CAP_LADDER_RUN:-}" = 1 ]; then
+    echo "  cap ladder not started: PR #$PR was reviewed by a run of it"
+    return 0
+  fi
   if [ -n "${KIPI_CAP_LADDER_KICK:-}" ]; then
     $KIPI_CAP_LADDER_KICK >/dev/null 2>&1 || true
   else
@@ -2228,6 +2234,8 @@ REVIEW_SEAT="${KIPI_REVIEW_SEAT:-}"; unset KIPI_REVIEW_SEAT
 # This script still reads it below; a program the reader starts must not. A test run by the
 # second seat took itself for a second read and blocked PR #1508 on a red GitHub never had.
 export -n KIPI_RISK_SEAT_SHA 2>/dev/null || true
+# The same for the ladder's mark (PR 1868); risk_kick_second_seat hands it to the second seat.
+export -n KIPI_CAP_LADDER_RUN 2>/dev/null || true
 cp "$PR_CONTEXT_DIR/pr.files" "$PR_CONTEXT_DIR/pr.fork"
 REVIEW_CHAIN="$(review_chain --files-from "$PR_CONTEXT_DIR/pr.fork" --diff-from "$PR_CONTEXT_DIR/pr.diff")"
 # --name-only prints the new name of a rename only, and a delta round's pr.diff holds just the
@@ -2377,7 +2385,7 @@ light_ci_state() {
   fi
   state="$(printf '%s' "$rows" | python3 -c '
 import json, sys
-own = {"kipi/reviewer-approved", "kipi/codex-approved", "reviewer-floor", "reviewer-hosted"}
+own = {"kipi/reviewer-approved", "kipi/codex-approved", "reviewer-floor", "reviewer-hosted", "kipi/road", "kipi/road-report", "kipi/road-repair"}
 try:
     rows = [r for r in json.load(sys.stdin) if r.get("name") not in own]
 except Exception:
