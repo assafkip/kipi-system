@@ -122,6 +122,7 @@ class Base(unittest.TestCase):
             "FAKE_CHIEF_RECORD": self.chief_record,
             "KIPI_DISPATCH_RESET_HOUR": "7",
             "KIPI_FLEET_NOW": NOW,              # 2026-11-09 12:00 local
+            "KIPI_STATE_DIR": d,                # fleet-run.log, with Kimi's token lines
         })
         spend._WARNED.clear()
         # closed_today() would reach Linear; every case stubs it, and one case
@@ -140,6 +141,57 @@ class Base(unittest.TestCase):
             return []
         with open(self.chief_record) as fh:
             return [l.strip() for l in fh if l.strip()]
+
+
+class TestKimiUse(Base):
+    """How much Kimi is used, and what it costs once the credits end (ASK-3829 K1)."""
+    KIMI = "us.moonshotai.kimi-k3.1"
+
+    def log(self, *rows):
+        """rows: (hours after the suite's noon, model, in, cache_read, cache_write, out)."""
+        with open(os.path.join(self.tmp.name, "fleet-run.log"), "w") as fh:
+            fh.write("2026-11-09T20:00:00Z build model=bedrock:%s seconds=5 rc=0 edited=1\n" % self.KIMI)
+            for hours, *rest in rows:
+                at = (NOW_DT + dt.timedelta(hours=hours)).astimezone(dt.timezone.utc)
+                fh.write(at.strftime("%Y-%m-%dT%H:%M:%SZ") +
+                         " tokens model=%s verb=build in=%s cache_read=%s cache_write=%s out=%s\n" % tuple(rest))
+
+    def lines(self):
+        r = report.build()
+        return [next(l for l in r[k].splitlines() if l.startswith("Kimi today")) for k in ("text", "founder_text")]
+
+    def test_the_days_sum_and_its_list_price(self):
+        m = 1000000
+        self.log((0, self.KIMI, m, 10 * m, m, m), (1, self.KIMI, m, 0, 0, 0),
+                 (-6, self.KIMI, m, m, m, m), (0, "us.amazon.ergo-1.0", m, m, m, m))   # yesterday's, and not Kimi
+        text, founder = self.lines()
+        self.assertIn("2 calls, 13,000,000 tokens in (10,000,000 from the cache), 1,000,000 out", text)
+        # 2 x 4.40 + 10 x 0.22 + 1 x 5.50 + 1 x 22.00
+        for line in (text, founder):
+            self.assertIn("$38.50 at list price", line)
+            self.assertRegex(line, r"aws\.amazon\.com/bedrock/pricing.*read 20\d\d-\d\d-\d\d")
+        self.assertIn("13.0 million tokens in, 1.0 million out", founder)
+
+    def test_a_model_without_a_price_shows_its_tokens_and_says_so(self):
+        self.log((0, self.KIMI, 5, 0, 0, 5), (0, "us.moonshotai.kimi-k9", 2000000, 0, 0, 1000000))
+        for line in self.lines():
+            self.assertIn("price unknown", line)
+            self.assertNotIn("$", line)
+        self.assertIn("2,000,005 tokens in", self.lines()[0])
+
+    def test_calls_without_counts_make_the_sum_a_floor(self):
+        self.log((0, self.KIMI, 1000000, 0, 0, 0), (0, self.KIMI, *["unknown"] * 4))
+        for line in self.lines():
+            self.assertIn("at least", line)
+            self.assertIn("1 call without a count", line)
+            self.assertIn("$4.40", line)
+
+    def test_no_line_today_and_no_log_are_two_answers(self):
+        self.log()
+        self.assertEqual(self.lines(), ["Kimi today: no calls recorded"] * 2)
+        os.unlink(os.path.join(self.tmp.name, "fleet-run.log"))
+        for line in self.lines():
+            self.assertIn("could not read", line)
 
 
 class TestContent(Base):
