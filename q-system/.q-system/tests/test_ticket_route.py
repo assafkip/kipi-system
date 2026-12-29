@@ -507,6 +507,8 @@ class BuildFallbackChain(unittest.TestCase):
         self.assertEqual(self.converse("echo 'Read timeout on endpoint URL' >&2; exit 255\n", **state), 75)
         self.assertEqual(self.converse("exec sleep 20\n", "--timeout", "1", **state), 75)
         self.assertEqual([(t["verb"], t["in"], t["out"]) for t in self.tokens()], [("review", "unknown", "unknown")] * 2)
+        self.assertEqual(self.converse("kill -TERM $PPID; exec sleep 5\n", **state), 143)   # stopped from outside
+        self.assertEqual([t["in"] for t in self.tokens()], ["unknown"] * 3)
 
     def test_a_test_without_a_state_folder_writes_no_line_in_the_real_log(self):
         """KIPI_AWS_BIN is a fake provider: its numbers would be in the founder's daily sum."""
