@@ -8,6 +8,7 @@ allowed_files:
   - q-system/.q-system/scripts/cap-ladder.py
   - q-system/.q-system/scripts/linear-route-decide.py
   - q-system/.q-system/scripts/test/test_ladder_every_repo.py
+  - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_ladder_every_repo.py.json
   - q-system/canonical/decisions.md
 disallowed_files: []
 required_checks:
