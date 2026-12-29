@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-c3c-seal
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -48,4 +48,21 @@ Live check: a throwaway pull request with an order of pr-owner is approved, seal
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T10:49:11Z
+Reason: PR 1894 round 1: the other caller of decide() is read the same way, and its test is a check
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/wait-has-consumer.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/hold-label-consumers.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_hold_label_consumers.py']
+- disallowed_files: []
+- run_step: a throwaway pull request with an order of pr-owner is approved, sealed and pushed by seal_an_order(), and the road judge reads it green
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/wait-has-consumer.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/hold-label-consumers.json', 'q-system/.q-system/tests/test_wait_has_consumer.py']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_hold_label_consumers.py q-system/.q-system/tests/test_wait_has_consumer.py']
+- disallowed_files: []
+- run_step: a throwaway pull request with an order of pr-owner is approved, sealed and pushed by seal_an_order(), and the road judge reads it green
