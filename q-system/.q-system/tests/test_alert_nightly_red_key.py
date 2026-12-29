@@ -80,6 +80,29 @@ def test_a_stuck_change_lands_on_the_old_combined_ticket(fake):
     assert code == mod.EXIT_OK and fake.created == 0 and fake.asked[0] == "ASK-8247", line
 
 
+def test_a_retry_files_in_the_project_of_its_own_alert(fake, monkeypatch):
+    """The retry runs in a later process, which states its own project or none."""
+    monkeypatch.setenv("KIPI_ALERT_FALLBACK_PROJECT", "kipi-system")
+    stuck = "[x] launchd watchdog: com.kipi.cap-ladder.no-mover.{} (1 change(s): o/c#1)"
+    real, fake.graphql = fake.graphql, lambda q, v=None: {} if "issueCreate" in q else real(q, v)
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", "Chief")
+    assert mod.file_alert(stuck.format("one"), now=1000.0)[0] == mod.EXIT_FAILED
+    monkeypatch.delenv("KIPI_ALERT_PROJECT")
+    assert mod.file_alert(stuck.format("two"), now=1001.0)[0] == mod.EXIT_FAILED
+    filed = {}
+
+    def graphql(q, v=None):
+        if "issueCreate" in q:
+            filed[v["input"]["title"].split("no-mover.")[1][:3]] = v["input"]["projectId"]
+        return real(q, v)
+    fake.graphql = graphql
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", "kipi-system")
+    mod.drain_queued_alerts(limit=1, now=2000.0)
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", "Chief")
+    mod.drain_queued_alerts(limit=5, now=2001.0)
+    assert filed == {"one": "p-chief", "two": "p-kipi"} and os.environ["KIPI_ALERT_PROJECT"] == "Chief"
+
+
 @pytest.mark.parametrize("project, wants, note", [("Chief", "p-chief", False), ("Gone", "p-kipi", True)])
 def test_a_stated_project_that_is_not_on_the_board_is_named(fake, monkeypatch, project, wants, note):
     monkeypatch.setenv("KIPI_ALERT_PROJECT", project)

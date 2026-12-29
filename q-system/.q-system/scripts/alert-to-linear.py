@@ -502,7 +502,12 @@ _DOR_HEADING = re.compile(r"(?mi)^#{1,6}[ \t]+definition of ready\b")
 # tests agent works. A literal, like SUSTAINED_FINGERPRINT, so a change to the
 # normalizer turns test_the_chief_nightly_key_takes_over_its_old_ticket red
 # rather than re-pointing this. Read only while the key has no ticket of its own.
-_SUCCEEDS = {"a595d4c71444fc79": "ASK-7108"}
+_SUCCEEDS = {
+    "a595d4c71444fc79": "ASK-7108",
+    # The watchdog's no-mover ticket of chief continues the combined ticket
+    # filed before there was one per project (ASK-3829-c4p-mover).
+    "65e8ed9469eccff7": "ASK-8247",
+}
 
 
 def _successor_of(prior: dict, fp: str) -> dict:
@@ -1529,6 +1534,7 @@ def _queue_for_retry(message: str, fp: str, reason: str) -> tuple[str | None, st
                      f"<!-- kipi-alert-fingerprint: {fp} -->"),
             "state": "Backlog", "source": ALERT_QUEUE_SOURCE,
             "message": message, "fingerprint": fp, "reason": reason,
+            "project": (os.environ.get("KIPI_ALERT_PROJECT") or "").strip(),
         })
     except Exception as exc:
         return None, f"queue write failed ({exc})"
@@ -1886,10 +1892,20 @@ def drain_queued_alerts(limit: int = DRAIN_PER_RUN,
     out: list[tuple[bool, str]] = []
     for item in items[:max(0, limit)]:
         key = item["key"]
+        # The project THIS entry's caller stated, never the one of the alert that
+        # happens to run the drain: a case of chief retried under a kipi-system
+        # alert, or the other way round, landed in the wrong project.
+        own = os.environ.pop("KIPI_ALERT_PROJECT", None)
+        if item.get("project"):
+            os.environ["KIPI_ALERT_PROJECT"] = item["project"]
         try:
             code, line = file_alert(item["message"], now=now)
         except Exception as exc:
             code, line = EXIT_FAILED, f"unexpected {exc!r}"
+        finally:
+            os.environ.pop("KIPI_ALERT_PROJECT", None)
+            if own is not None:
+                os.environ["KIPI_ALERT_PROJECT"] = own
         filed = _FILED_LINE.match(line) if code == EXIT_OK else None
         if filed:
             _append_op(queue, {"op": "drain", "key": key,
@@ -2642,6 +2658,11 @@ def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]
         # this file already writes into the TITLE was that same fact, sitting in a
         # field no query can filter on.
         project_id = _project_id_for(ln, team_id, project_candidates(message))
+        stated = (os.environ.get("KIPI_ALERT_PROJECT") or "").strip()
+        if stated and not _project_id_for(ln, team_id, [stated]):
+            payload["description"] = (
+                f"The Linear project {stated!r} did not resolve, so this is filed where alerts "
+                "without a project go.\n\n" + payload["description"])
         if project_id:
             payload["projectId"] = project_id
 
