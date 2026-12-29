@@ -275,6 +275,10 @@ def foreign(checks):
         if not own and name not in found: found.append(name)
     return found
 
+def written(rows, what):
+    """Stops at the first one that fails. The record comes first: a held green is not looked at again (PR #1897)."""
+    return all(thrice(lambda: gh(args) or "done", what) is not None for args in rows)
+
 def look(since):
     """Take back every green that is not the judge's, and leave a record on the commit, also after a merge.
     Too late when auto merge is on: GitHub merged 3 seconds after a fake (2026-12-29). This finds, it does not prevent."""
@@ -305,7 +309,7 @@ def look(since):
             hold = [*to, f"context={name}", "-f", "state=pending", "-f",
                     f"description=this green is not from {OWN[name]}. Find who made it. A new push clears this"]
             mark = [*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={name} is not from {OWN[name]}"]
-            missed += sum(thrice(lambda: gh(args) or "done", f"PR #{n}") is None for args in ([mark] if merged else [hold, mark]))
+            missed += not written([mark] if merged else [mark, hold], f"PR #{n}")
         if not road: continue
         if max(road["createdAt"], merged or "") < (since or (lately if merged else "")): continue
         if status.get("known") if merged else road["state"] != "SUCCESS": continue
@@ -320,9 +324,9 @@ def look(since):
         print(f"road: FAKE GREEN on PR #{n} at {head[:8]}: {why}")
         said = f"road: this green was not the judge's: {why}. Find who posted it, then run road.yml with ask-open"
         # The record is a success, because readers take any other word for a failed test.
-        writes = [] if merged else [[*to, "context=kipi/road", "-f", "state=pending", "-f", f"description={said[:140]}"]]
-        writes.append([*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={why}"])
-        missed += sum(thrice(lambda: gh(args) or "done", f"PR #{n}") is None for args in writes)
+        writes = [[*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={why}"]]
+        if not merged: writes.append([*to, "context=kipi/road", "-f", "state=pending", "-f", f"description={said[:140]}"])
+        missed += not written(writes, f"PR #{n}")
     return 75 if missed else 0
 
 def heads():

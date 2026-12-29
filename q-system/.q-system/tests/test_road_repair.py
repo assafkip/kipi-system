@@ -385,10 +385,19 @@ FOREIGN = {"another workflow": [REAL, FAKE], "no workflow": [job()], "validate t
 def test_a_green_test_that_another_workflow_made_is_held_and_recorded(road, how):
     name = "validate" if "validate" in how else "verify"
     posts, said = look(road, seen(state=None, checks=FOREIGN[how]), "--since", NOW)
-    assert list(posts) == [name, "kipi/road-fake"] and posts[name]["state"] == "pending", said
+    assert list(posts) == ["kipi/road-fake", name] and posts[name]["state"] == "pending", said
     assert "new push" in posts[name]["description"] and len(posts[name]["description"]) <= 140
     (road.box / "posted").unlink()
     assert list(look(road, seen(state=None, checks=FOREIGN[how], merged=NOW))[0]) == ["kipi/road-fake"]
+
+
+@pytest.mark.parametrize("name, github", [("verify", seen(state=None, checks=[REAL, FAKE])), ("kipi/road", seen(url=None))])
+def test_a_fake_is_not_held_before_its_record_is_there(road, name, github):
+    """A held one is not looked at again, so without the record Sana never heard of it (PR #1897 r1)."""
+    (road.box / "refuse").write_text("kipi/road-fake")
+    assert look(road, github, code=75)[0] == {}
+    (road.box / "refuse").unlink()
+    assert list(look(road, github)[0]) == ["kipi/road-fake", name]
 
 
 @pytest.mark.parametrize("github", [
