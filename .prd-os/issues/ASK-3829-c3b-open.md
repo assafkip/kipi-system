@@ -8,6 +8,7 @@ allowed_files:
   - q-system/.q-system/scripts/pr-owner.py
   - q-system/.q-system/scripts/test/test-pr-owner.py
   - q-system/.q-system/hold-label-consumers.json
+  - q-system/.q-system/scripts/wait-has-consumer.py
 disallowed_files: []
 required_checks:
   - python3 q-system/.q-system/scripts/test/test-pr-owner.py
