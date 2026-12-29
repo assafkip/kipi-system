@@ -32,14 +32,14 @@ Parent PRD: `https://linear.app/ask-consulting/issue/ASK-3829`
 
 ## Acceptance
 
-The reviewer's carry of an approval over a clean order close writes into the verdict record which head the approval now stands on (carried_head), with the head it came from beside it (carried_from), once GitHub took the status. head_sha, the round and the time stay those of the read. The real converge.sh ends at a carried head and still stops at a push after it.
+The reviewer's carry of an approval over a clean order close writes into the verdict record which head the approval now stands on (carried_head), with the head it came from beside it (carried_head_of), once GitHub took the status. head_sha, the round and the time stay those of the read. The real converge.sh ends at a carried head and still stops at a push after it.
 
 The PR stays under 300 changed lines, tests counted. When a review names a fault, look for the same fault
 everywhere and answer each place.
 
 ## Work order
 
-Outcome: The reviewer's carry of an approval over a clean order close writes into the verdict record which head the approval now stands on (carried_head), with the head it came from beside it (carried_from), once GitHub took the status. head_sha, the round and the time stay those of the read. The real converge.sh ends at a carried head and still stops at a push after it.
+Outcome: The reviewer's carry of an approval over a clean order close writes into the verdict record which head the approval now stands on (carried_head), with the head it came from beside it (carried_head_of), once GitHub took the status. head_sha, the round and the time stay those of the read. The real converge.sh ends at a carried head and still stops at a push after it.
 Readers: every gate through approval_head in approved_waits.py (PR 1893)
 Writers: post_reviewer_status in pr-review-agent.sh, for a carry only
 Callers: the reviewer run by linear-worker.sh, cap-ladder.py, pr-owner.py and by hand

@@ -1836,9 +1836,9 @@ import json, os, sys
 rec, new, old = sys.argv[1:4]
 d = json.load(open(rec))
 read = d.get("head_sha")
-stands = d.get("carried_head") if read and d.get("carried_from") == read else read
+stands = d.get("carried_head") if read and d.get("carried_head_of") == read else read
 if old and old in (read, stands):
-    d.update(carried_head=new, carried_from=read)
+    d.update(carried_head=new, carried_head_of=read)
     with open(rec + ".carry.tmp", "w") as fh:
         json.dump(d, fh, indent=2)
     os.replace(rec + ".carry.tmp", rec)

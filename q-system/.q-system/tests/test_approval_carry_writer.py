@@ -63,7 +63,7 @@ def test_a_posted_carry_is_kept_in_the_record(approved):
     done = review("--post")
     after = json.loads(record.read_text())
     assert "approval carried" in done.stdout, done.stdout + done.stderr
-    assert (after.pop("carried_head", None), after.pop("carried_from", None)) == (head, read)
+    assert (after.pop("carried_head", None), after.pop("carried_head_of", None)) == (head, read)
     assert after == before, "what a model read, its round and its time stay as they were"
 
 
@@ -113,6 +113,6 @@ def test_converge_records_the_carry_over_its_own_receipt(approved):
     head = git(repo, "ls-remote", "origin", "refs/heads/sana/ask-811").split()[0]
     after = json.loads(record.read_text())
     assert head != at, first[2]
-    assert (after["head_sha"], after.get("carried_head"), after.get("carried_from")) == (at, head, at), first[2]
+    assert (after["head_sha"], after.get("carried_head"), after.get("carried_head_of")) == (at, head, at), first[2]
     assert converge(repo, record)[:2] == (1, False)
     assert git(repo, "ls-remote", "origin", "refs/heads/sana/ask-811").split()[0] == head, "a second receipt moved it again"
