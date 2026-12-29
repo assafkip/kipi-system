@@ -23,8 +23,9 @@ unscoped structure check runs nightly in gates.yml, whose red files an issue
 against the commit that broke it (gates-red-filer.py).
 
 --only <path> runs just that declared test: the nightly filer's bisect probe.
---plan-out <file> (with --diff-base) runs no test: it does the structure checks,
-picks the tests and writes who runs what. gate_parts.py runs the parts (ASK-7719).
+--plan-out <file> runs no test: it does the structure checks, picks the tests a
+--diff-base earns (every declared test without one) and writes who runs what.
+gate_parts.py runs the parts (ASK-7719).
 
 Exit codes: 0 green, 1 red, 3 refused (worktree copy).
 """
@@ -896,7 +897,7 @@ def run_tests(root, manifest, mode, errors, notes, only=None, recorded=None):
             continue
         if entry.get("os") == "mac" and sys.platform != "darwin":
             # Not in gate_parts.ACCOUNTED: a plan that sends it to a Linux machine is
-            # red at the join. The nightly has no parts, so there it is said by name.
+            # red at the join. A direct run has no plan to catch it, so it is said by name.
             rows.append({"path": path, "state": "needs-mac"})
             notes.append(f"NOT RUN, needs macOS: {path} ({entry['os_reason']})")
             continue
@@ -1302,12 +1303,11 @@ def main():
                     help="run only this declared test (repeatable). The nightly filer's "
                          "bisect probe; the structure checks still run in full")
     ap.add_argument("--plan-out", default="", metavar="FILE",
-                    help="with --diff-base: run no test, write which tests this diff earns "
-                         "and which machine runs each (gate_parts.py runs them)")
+                    help="run no test; write which tests this diff earns, or every declared "
+                         "test without --diff-base, and which machine runs each")
     args = ap.parse_args()
-    if args.plan_out and (not args.diff_base or args.check_only):
-        ap.error("--plan-out writes the tests a diff earns, so it needs --diff-base "
-                 "and not --check-only")
+    if args.plan_out and args.check_only:
+        ap.error("--plan-out writes a test plan, so it cannot be combined with --check-only")
     if args.only and args.diff_base:
         ap.error("--only and --diff-base pick the tests two different ways; pass one")
     root = Path(args.repo_root).resolve()
@@ -1367,9 +1367,8 @@ def main():
             only = select_for_diff(root, args.diff_base, notes) if args.diff_base else None
         if not args.plan_out:
             run_tests(root, manifest, mode, errors, notes, only)
-        elif not errors:
-            # A structure finding stops here: no plan, so no part starts, and the
-            # author reads it after one minute instead of twenty.
+        elif not errors or not args.diff_base:
+            # A diff finding suppresses its plan; the nightly still plans so one red hides no tests.
             import gate_parts
             gate_parts.write_plan(root, manifest, only, args.diff_base, args.plan_out, notes,
                                   capgate_workers()[0])

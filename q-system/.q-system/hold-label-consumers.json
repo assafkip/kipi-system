@@ -594,6 +594,11 @@
       "reason": "Bounds the probes of one run.",
       "clears_on": "not a wait"
     },
+    "gates-red-filer.py:minutes": {
+      "holds": false,
+      "reason": "How long a finished nightly job took, compared with its limit.",
+      "clears_on": "not a wait"
+    },
     "gates-red-filer.py:span": {
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",

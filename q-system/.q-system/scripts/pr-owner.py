@@ -470,11 +470,21 @@ def tell_fake(slug, pr):
     if state == "OPEN":
         rc, _, _ = run(["gh", "pr", "merge", str(n), "-R", slug, "--disable-auto"])
         off = f" Auto merge is {'off' if rc == 0 else 'not switched off, look at it'}."
+    try:
+        rows = gh_json(["api", f"repos/{slug}/commits/{pr['headRefOid']}/statuses?per_page=100"]) or []
+    except (RuntimeError, ValueError) as exc:
+        raise RuntimeError(f"GitHub did not say which check was faked.{off} {exc}") from exc
+    said = [str(row.get("description") or "") for row in rows if row.get("context") == ROAD_FAKE]
+    tests = [t for t in ("verify", "validate") if any(d.startswith(f"{t} is not from ") for d in said)]
+    road = not said or any(not d.startswith(("verify is not from ", "validate is not from ")) for d in said)
+    names, advice = " and ".join(["kipi/road"] * road + tests), "find the job that made it"
+    if state == "OPEN":   # after a merge nothing is held
+        advice += ", then run road.yml with ask-open" * road + ", then make a new push, which clears that test's hold" * bool(tests)
     notify = os.environ.get("KIPI_NOTIFY") or str(SCRIPTS / "slack-notify.sh")
     rc, out, _ = run(["bash", notify, (
-        f"pr-owner: {slug} PR #{n} ({pr.get('url')}, {state}) had a green kipi/road that main's judge did not write.{off} "
-        f"Decide: find the job that made it, then run road.yml with ask-open, or close or revert the PR, and record why "
-        f"on this ticket. Dedup key {alert_ref(f'{slug}#{n}@' + pr['headRefOid'])}.")])
+        f"pr-owner: {slug} PR #{n} ({pr.get('url')}, {state}) had a green {names} that was not made by its own job.{off} "
+        f"Decide: {advice}, or close or revert the PR, and record why on this ticket. "
+        f"Dedup key {alert_ref(f'{slug}#{n}@' + pr['headRefOid'])}.")])
     return rc == 0 and bool(filed_ticket(out))
 
 
@@ -498,7 +508,7 @@ def list_repairs(slug, open_prs, apply):
         except (ValueError, TypeError, KeyError):
             continue   # a line cut off by a full disk must not stop every later run
 
-    fresh = []
+    fresh, missed = [], []
     for pr in list(open_prs) + list(merged):
         checks = pr.get("statusCheckRollup") or []
         names = {c.get("name") or c.get("context") for c in checks if isinstance(c, dict)}
@@ -507,23 +517,32 @@ def list_repairs(slug, open_prs, apply):
                "url": pr.get("url") or ""}
         for mark, what in ((ROAD_REPAIR, None), (ROAD_FAKE, "fake green")):
             key = (row["repo"], row["pr"], row["head"], what)
-            if mark not in names or key in seen or (what and apply and not tell_fake(slug, pr)):
+            if mark not in names or key in seen:
                 continue
+            if what and apply:   # one that fails must not cost the rows and alerts of the others (PR 1900)
+                try:
+                    why = "" if tell_fake(slug, pr) else "its alert named no ticket"
+                except RuntimeError as exc:
+                    why = str(exc)
+                if why:
+                    missed.append(f"fake green on #{row['pr']}: {why}")
+                    continue
             seen.add(key)
             fresh.append({**row, "what": what} if what else row)
             print(f"{(what or 'repair').upper()} {slug}#{row['pr']}: {row['title']}" + ("" if apply else " (dry run)"))
 
-    if not apply or not fresh:
-        return
     try:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        with out.open("a") as fh:
-            if text and not text.endswith("\n"):
-                fh.write("\n")
-            for row in fresh:
-                fh.write(json.dumps(row, sort_keys=True) + "\n")
+        if apply and fresh:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with out.open("a") as fh:
+                if text and not text.endswith("\n"):
+                    fh.write("\n")
+                for row in fresh:
+                    fh.write(json.dumps(row, sort_keys=True) + "\n")
     except OSError as exc:
         raise RuntimeError(f"could not append {out}: {exc}") from exc
+    if missed:   # last, so the run ends 2 and the rows are written all the same
+        raise RuntimeError(f"asked again next hour: {'; '.join(missed)}")
 
 
 _FLOOR_RE = re.compile(r'^FLOOR_DESC="([^"]+)"', re.M)
