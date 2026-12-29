@@ -117,6 +117,22 @@ def main():
             rc, out = run(tmp, [path])
             check(f"road: {path} is HIGH", rc == 11 and "road_judge" in json.dumps(out), f"rc={rc} {out}")
             check(f"road: {path} exists", (root / path).is_file() or not (root / ROAD[0]).is_file())
+        # The modules those load decide the answer too (review of PR 1874): the road's own list is the source.
+        data = json.loads((HERE.parent / "road-files.json").read_text())
+        listed = [x for x in (*data["files"], *data["runner"]) if not pathlib.Path(x).name.startswith(("test_", "test-"))]
+        for path in listed:
+            rc, out = run(tmp, [path])
+            check(f"road: {path}, on the road's list, is HIGH", rc == 11 and "road_judge" in json.dumps(out), f"rc={rc} {out}")
+        check("road: the list names what the first review missed", {"plugins/kipi-dsse/scripts/issue_findings.py",
+              "plugins/kipi-dsse/scripts/concurrency.py", "plugins/prd-os/scripts/prd_split.py"} <= set(listed))
+        alone = tmp / "copy/scripts/review-tier.py"
+        alone.parent.mkdir(parents=True)
+        shutil.copy(TIER, alone)
+        shutil.copy(HERE / "review-outcome-watch.py", alone.parent)
+        for text, want in (("{", 11), ('{"files": []}', 11), (None, 0)):   # broken: every change is HIGH; no list: the names above
+            if text: (alone.parents[1] / "road-files.json").write_text(text)
+            else: (alone.parents[1] / "road-files.json").unlink()
+            check(f"road: a list of {text!r} makes an app change exit {want}", run(tmp, ["app/main.py"], script=alone)[0] == want)
         for path in (".github/workflows/gates.yml", "q-system/.q-system/scripts/road-replay.py",
                      "q-system/.q-system/tests/test_road_repair.py", "app/verify.yml"):
             rc, out = run(tmp, [path])
