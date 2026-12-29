@@ -95,3 +95,24 @@ def test_what_no_rung_can_do_is_named(cl, tmp_path):
     (tmp_path / "plain/.kipi-no-dispatch").write_text("")
     assert any("o/plain#5" in x and ".kipi-no-dispatch" in x for x in cl.coverage_lines(cl.targets(), listed))
     assert cl.issue_of_pr("kipi-sync/main", "carry ASK-1") == ""
+
+
+@pytest.mark.parametrize("branch", ["sana/ask-1", "sana/ask-1-own-files"])
+def test_no_worker_means_one_cause_and_never_a_close(tmp_path, branch):
+    """The real script over 9 days, on the fake GitHub, Linear and Fable of test_cap_ladder.py."""
+    world = load("ladder_world", "test/test_cap_ladder.py")
+    lane = load("ladder_lane", "test/test_cap_ladder_suffix_lane.py")
+    env = lane.suffix_world(world, str(tmp_path), [(10, branch)])
+    env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "", "path": "", "reviewed_only": True}])
+    (tmp_path / "reviews/o_r__pr-10.verdict.json").write_text(json.dumps(
+        {"usable": True, "usable_round": 3, "verdict": "REQUEST CHANGES"}))
+    out = []
+    for day in range(10, 19):
+        env["CAP_LADDER_NOW"] = f"2026-11-{day}T04:40:00+00:00"
+        out.append(world.ladder(env, "--apply"))
+    assert "rung 1 (rca) taken" in out[0] and "waits for a builder" in out[-1]
+    assert not [x for x in "".join(out).splitlines() if "taken on its" in x and "rung 1 " not in x]
+    assert not [x for x in world.log(env, "gh") if x[:2] == ["pr", "close"]]
+    sync = world.log(env, "sync")
+    assert not [x for x in sync if x[0] == "requeue"]
+    assert [x for x in sync if x[0] == "progress" and "no worker enters o/r" in x[2]]
