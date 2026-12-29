@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -627,6 +628,82 @@ class ReviewFork(unittest.TestCase):
             r = subprocess.run([sys.executable, str(QS / "scripts" / "model_route.py"), "pick", "--job", "worker",
                                 "--files-from", str(f)], capture_output=True, text=True, env=env)
         self.assertEqual(r.stdout.strip(), "bedrock:us.moonshotai.kimi-k3.1")
+
+
+class ReviewTrial(unittest.TestCase):
+    """ASK-3829 S5. Sonnet 5.6 reads normal changes while a marked trial row stands and its count of misses is live."""
+    SONNET, REPO, NOW = "claude-sonnet-5-6", "assafkip/kipi-system", 1_800_000_000
+    PLAIN = "q-system/x/plain.py"
+
+    def setUp(self):
+        self.t = json.loads(TABLE.read_text())
+        self.row = self.t["jobs"]["review"]["trial"]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        self.count()
+
+    def count(self, **change):
+        (self.state / "review-trial.json").write_text(json.dumps(
+            {"start": self.row["start"], "off": False, "counted_at": self.NOW - 3600, **change}))
+
+    def ask(self, *files, diff=None, repo=REPO):
+        diff = "".join(f"diff --git a/{f} b/{f}\n+x = 1\n" for f in files) if diff is None else diff
+        return model_route.review_trial("review", list(files), repo, diff, self.t, set(), self.state, self.NOW)[0]
+
+    def test_the_normal_kinds_are_read_by_sonnet(self):
+        for files in ([self.PLAIN], [self.PLAIN, "b/y.sh"], ["q/tests/test_x.py"], ["a/b.json"], ["docs/x.md"]):
+            self.assertEqual(self.ask(*files), self.SONNET, files)
+
+    def test_no_whole_row_no_sonnet(self):
+        for key in ("source", "start", "undo", "kinds", "repos", "max_misses", "window_merges", "max_count_age_days"):
+            row = dict(self.row)
+            row.pop(key)
+            self.t["jobs"]["review"]["trial"] = row
+            self.assertIsNone(self.ask(self.PLAIN), key)
+        del self.t["jobs"]["review"]["trial"]
+        self.assertIsNone(self.ask(self.PLAIN))
+
+    def test_a_risky_or_unknown_change_is_refused_with_the_row(self):
+        # A later edit of the row may not widen it either.
+        self.row["kinds"] = [c["name"] for c in self.t["classes"]] + ["unknown"]
+        for files in (["a/merge-gate.py"], ["q/linear-worker.sh"], ["a/lock.py"], ["a/pic.png"], [],
+                      ["a/install-x.sh"], ["a/x.plist"], [self.PLAIN, "a/oauth.py"]):
+            self.assertIsNone(self.ask(*files), files)
+        for repo in ("client-path", "", "o/other"):
+            self.assertIsNone(self.ask(self.PLAIN, repo=repo), repo)
+
+    def test_the_diff_is_read_too(self):
+        head = f"diff --git a/{self.PLAIN} b/{self.PLAIN}\n"
+        for diff in ("", head + "+    fcntl.flock(fh)  # one writer, no race\n",
+                     f"diff --git a/x/merge-gate.py b/{self.PLAIN}\n+x\n", head + 'diff --git "a/\\303.py" "b/\\303.py"\n'):
+            self.assertIsNone(self.ask(self.PLAIN, diff=diff), diff)
+
+    def test_no_live_count_no_sonnet(self):
+        for change in ({"off": True}, {"off": None}, {"start": "2026-01-01"}, {"counted_at": self.NOW - 4 * 86400},
+                       {"counted_at": self.NOW + 7200}, {"counted_at": None}):
+            self.count(**change)
+            self.assertIsNone(self.ask(self.PLAIN), change)
+        for text in ("{cut", "[]"):
+            (self.state / "review-trial.json").write_text(text)
+            self.assertIsNone(self.ask(self.PLAIN), text)
+        (self.state / "review-trial.json").unlink()
+        self.assertIsNone(self.ask(self.PLAIN))
+
+    def test_the_call_of_the_reviewer(self):
+        def cli(name, *more):
+            files, diff = self.state / "f", self.state / "d"
+            files.write_text(name + "\n")
+            diff.write_text(f"diff --git a/{name} b/{name}\n+x = 1\n")
+            r = subprocess.run([sys.executable, str(SCRIPTS / "model_route.py"), "pick", "--job", "review", "--seat", "claude",
+                                "--files-from", str(files), "--diff-from", str(diff), "--repo", self.REPO, *more],
+                               capture_output=True, text=True, env={**os.environ, "KIPI_STATE_DIR": str(self.state)})
+            return r.stdout.strip()
+        self.count(counted_at=time.time())
+        self.assertEqual(cli(self.PLAIN), self.SONNET)
+        self.assertEqual(cli("a/merge-gate.py"), "claude-opus-5-6")
+        # Two reads by one model are one read.
+        self.assertIn("opus", cli(self.PLAIN, "--not-model", self.SONNET))
 
 
 if __name__ == "__main__":

@@ -563,6 +563,7 @@ Founder, 2026-11-13, verbatim: "remember - every decision needs to be anchored i
 - **Held by:** `q-system/.q-system/tests/test_model_routing.py` (QualityReceipt), `q-system/.q-system/model-routing.json` (the ruling in `founder`, the receipt path in `quality_receipts`).
 - **Not yet:** ASK-4765 refuses an interactive build agent launched on Sonnet or Haiku with no receipt. ASK-4038's both-models test writes the receipts.
 - **Revisit:** When a receipt lands for a class.
+- **Amended:** 2026-12-28, for reviews of normal changes only: RULE-2026-12-28-SONNETTRIAL.
 
 ### RULE-2026-11-13-C: Nothing waits on the founder, and what reaches him goes through chief
 - **Origin:** [USER-DIRECTED] (founder, 2026-11-12, verbatim: "nothing should be waiting for me" and "I dont use the q-morning - I use chief")
@@ -960,3 +961,13 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Enforcement:** ADVISORY
 - **Advisory because:** it is an order of building, and neither step is built yet. The code that holds it comes with C3 and S6 themselves.
 - **Revisit:** when C3 is live.
+
+### RULE-2026-12-28-SONNETTRIAL: Sonnet 5.6 reads normal changes as a trial
+- **Origin:** [USER-DIRECTED] (founder, 2026-12-28): his go for all steps of the plan of 2026-12-27, here step S5 (RULE-2026-12-28-ONEPATH).
+- **Decision:** when a review falls to the Claude seat, Sonnet 5.6 reads it if the change is normal: one code file, several code files, tests, config or text. Risky kinds, client work, unknown changes and every change that needs two models stay on Opus 5.6. Builds stay under RULE-2026-11-13-B. It runs for kipi-system alone, the one repo whose misses are counted.
+- **Off switch:** a miss is a merged PR that Sonnet read last and that was reverted or was the first red commit on main. Two among its last 30 merges end the trial by script. Without a count from the last three days Opus reads too.
+- **Why:** 16 old changes, one read each: Sonnet 5.6 found 11 of 15 known faults for $0.47 a read, Opus 5.6 about 12 for $1.05. That is a hint and no receipt: not blind, and no change of tests, config or text alone was among them.
+- **Date:** 2026-12-28
+- **Enforcement:** CODE
+- **Held by:** `review_trial` in `q-system/.q-system/scripts/model_route.py`, `trial_count` in `q-system/.q-system/scripts/review-outcome-watch.py`, the `trial` row in `q-system/.q-system/model-routing.json`; `q-system/.q-system/tests/test_model_routing.py` (ReviewTrial).
+- **Revisit:** when the count ends the trial.

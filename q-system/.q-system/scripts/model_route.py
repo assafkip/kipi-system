@@ -23,6 +23,7 @@ prints one provider-qualified id (`bedrock:us.amazon.ergo-1.0`), the review job
 prints its chain, one link per line. `--seat claude` asks for the class row and
 is what the degraded reviewer uses. The Python `pick()` stays the Claude seat:
 its callers are the writer jobs (triage, DoR), which the ruling keeps on Claude.
+A marked review trial routes normal changes only while its independent miss count is live (ASK-3829).
 The review job forks on its files (needs_tools): any code gives `chain`, a
 text-only list gives `text_chain`, no list gives `chain`.
 Why the CLI and not a new verb: every build and review call site already calls
@@ -298,6 +299,46 @@ def size_route(job: str, cls: str, diff_text: str, t: dict) -> str | None:
     if not small_diff(diff_text or "", int(spec.get("max_changed_lines", 30))):
         return None
     return spec["model"]
+
+
+# THE TRIAL (ASK-3829 S5). The kinds stand here too, so an edit of the row cannot let a risky one in.
+NORMAL_KINDS = ("single-code-file", "multi-code-file", "test-only", "config-data", "docs-text")
+TRIAL_KEYS = ("model", "start", "source", "undo", "kinds", "repos", "max_misses", "window_merges", "max_count_age_days")
+
+
+def review_trial(job, files, repo, diff_text, t, hooks=None, state=None, now=None) -> tuple:
+    """(model, reason), or (None, reason) and the class row stands. Anything unknown is a refusal.
+
+    Stricter than the class row: a review has no ticket text, so a lock change shows only in the
+    diff, and so does the old name of a renamed guard. A trial nobody counts does not run."""
+    try:
+        now = time.time() if now is None else now
+        row = ((t.get("jobs") or {}).get(job) or {}).get("trial")
+        if not isinstance(row, dict) or not all(row.get(k) for k in TRIAL_KEYS):
+            return None, "review trial row is incomplete"
+        if repo not in row["repos"]:
+            return None, "review trial does not cover this repo"
+        if not files or not diff_text:
+            return None, "review trial class is unknown"
+        names = list(files) + diff_paths(diff_text)
+        if any(n.endswith(" (unread)") for n in names):
+            return None, "review trial cannot read a diff path"
+        words = "\n".join(l for l in diff_text.splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---")))
+        cls = classify(repo, names, words, t, hooks)
+        if cls not in NORMAL_KINDS or cls not in row["kinds"]:
+            return None, f"review trial refuses class {cls}"
+        if _load_script("review_tier", "review-tier.py").risk_classes(names):
+            return None, "review trial change needs two different models"
+        folder = Path(state or os.environ.get("KIPI_STATE_DIR") or Path.home() / ".local/state/kipi")
+        count = json.loads((folder / "review-trial.json").read_text())
+        stamp = count.get("counted_at") if isinstance(count, dict) else None
+        age = now - stamp if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) else float("inf")
+        if (not isinstance(count, dict) or count.get("start") != row["start"] or count.get("off") is not False
+                or not -60 <= age <= row["max_count_age_days"] * 86400):
+            return None, "review trial has no live count"
+        return row["model"], f"review trial {row['start']} is live"
+    except Exception as exc:  # A trial that cannot check every door stays on Opus (ASK-3829).
+        return None, f"review trial refused ({type(exc).__name__}: {exc})"
 
 
 def pick(job: str, cls: str = "*", table_path: Path | None = None) -> str:
@@ -656,14 +697,22 @@ def main(argv=None) -> int:
     hooks = wired_hooks(a.tree) if a.tree and Path(a.tree).is_dir() else None
     cls = classify(repo, files, text, t, hooks)
     model = pick(a.job, cls)
+    diff = ""
     if a.diff_from:
         try:
-            small = size_route(a.job, cls, Path(a.diff_from).read_text(errors="replace"), t)
+            diff = Path(a.diff_from).read_text(errors="replace")
+            small = size_route(a.job, cls, diff, t)
         except OSError:
             small = None  # an unreadable diff is not small: the class row stands
         if small:
             _say(f"small diff in class {cls}: {model} -> {small}")
             model = small
+    # A test that names no state folder must not read the live count.
+    if ("trial" in t["jobs"].get(a.job, {}) and a.files_from and a.diff_from
+            and (os.environ.get("KIPI_STATE_DIR") or not _in_a_test_run())):
+        trial_model, why = review_trial(a.job, files, repo, diff, t, hooks)
+        _say(f"review trial -> {trial_model}" if trial_model else why)
+        model = trial_model or model
     if a.not_model and a.not_model == model:
         # The second read of a HIGH change must be another model (ASK-7787). With both Codex
         # logins out the first read is Opus, and Kimi no longer stands in for the second one.
