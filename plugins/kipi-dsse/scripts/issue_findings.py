@@ -13,6 +13,8 @@ reads from `.prd-os/config.json` when present. Default storage is under the
 host instance's issues dir: `<issues_dir>/findings/<issue-id>-findings.jsonl`.
 When `findings_dir` is configured (shared with PRD findings), issue findings
 go under `<findings_dir>/issue/`.
+Answers to a review of a head (`add --review`) also go, without the body, to the committed
+`.prd-os/reviews/<issue-id>-answers.json`, not those given `--after-approval`. `unready` lists what is missing.
 
 Subcommands:
 
@@ -44,6 +46,7 @@ import argparse
 import contextlib
 import fcntl
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -154,6 +157,28 @@ def _now_iso() -> str:
 
 def _findings_path(repo_root: Path, issue_id: str) -> Path:
     return _findings_dir(repo_root) / f"{issue_id}-findings.jsonl"
+
+
+ANSWER_FIELDS = ("rationale", "places", "followup_issue_id")
+
+
+def answers_path(repo_root, issue_id: str) -> Path:
+    return Path(repo_root) / ".prd-os/reviews" / f"{issue_id}-answers.json"
+
+
+def finding_key(rec: dict) -> str:
+    return hashlib.sha256(json.dumps([rec.get(k) for k in ("issue_id", "severity", "body", "affected_path")]).encode()).hexdigest()
+
+
+def _write_answers(repo_root, issue_id: str, records) -> None:
+    """The answers as they travel with the branch. Never the finding's text: the repository is public."""
+    keys = ("id", "severity", "affected_path", "disposition", "review", "resolved_at", *ANSWER_FIELDS)
+    answers = [{"finding": finding_key(rec), **{k: rec[k] for k in keys if k in rec}} for rec in records
+               if rec.get("disposition") != "pending" and rec.get("review") and not rec.get("after_approval")]
+    path = answers_path(repo_root, issue_id)
+    if answers or path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"order": issue_id, "answers": answers}, indent=2, sort_keys=True) + "\n")
 
 
 def _load(path: Path) -> list[dict]:
@@ -385,6 +410,7 @@ def cmd_add(args: argparse.Namespace) -> int:
             "out_of_scope": out_of_scope,
             "created_at": _now_iso(),
         }
+        if args.review: rec["review"] = args.review
         # Only new rows carry the duty, so an open order is not turned red.
         if severity in ("blocker", "major", "minor") and not out_of_scope:
             rec["places_due"] = True
@@ -447,6 +473,51 @@ def cmd_list(args: argparse.Namespace) -> int:
         records = [r for r in records if not r.get("out_of_scope", False)]
     print(json.dumps(records, indent=2, sort_keys=True))
     return 0
+
+
+def committed_answers(repo_root, issue_id: str) -> dict:
+    """The answers at HEAD by finding. One that no review of this branch asked for is none, and of two
+    for the same finding nobody can say which is meant."""
+    rel = answers_path("", issue_id).as_posix()
+    try:
+        if not same_fault._git(repo_root, "ls-tree", "HEAD", "--", rel):
+            return {}
+        rows = [a for a in json.loads(same_fault._git(repo_root, "show", f"HEAD:{rel}"))["answers"]
+                if isinstance(a.get("finding"), str) and re.fullmatch("[0-9a-f]{40}", str(a.get("review")))]
+        ours = set(same_fault._git(repo_root, "rev-list", "HEAD").decode().split())
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        sys.stderr.write(f"issue_findings: cannot read {rel} at HEAD: {' '.join(str(exc).split())}\n")
+        return {}
+    keys = [a["finding"] for a in rows]
+    return {a["finding"]: a for a in rows if a["review"] in ours and keys.count(a["finding"]) == 1}
+
+
+def take_answers(repo_root, issue_id: str) -> None:
+    """A close in another tree has only what is committed. It wins over the ledger's own answer,
+    because it is the one the reviewer read (ASK-3829)."""
+    committed, path = committed_answers(repo_root, issue_id), _findings_path(repo_root, issue_id)
+    records, fields = _load(path), ("disposition", "review", "resolved_at", *ANSWER_FIELDS)
+    for n, rec in enumerate(records):
+        entry = committed.get(finding_key(rec))   # not by id: each tree numbers its own rows
+        if entry is None or entry.get("disposition") == "pending":
+            continue
+        answered = {**{k: v for k, v in rec.items() if k not in (*fields, "after_approval")},
+                    **{k: entry[k] for k in fields if k in entry}}
+        try:
+            _validate(answered, f"the committed answer to {rec.get('id')}")
+            records[n] = answered
+        except ValueError as exc:
+            sys.stderr.write(f"issue_findings: {exc}; not taken\n")
+    if committed:
+        _write_all(path, records)
+
+
+def stamp_review(repo_root, issue_id: str, sha: str) -> None:
+    """Rows from before the review was kept with them belong to the refusal being read."""
+    path = _findings_path(repo_root, issue_id)
+    if (records := [{"review": sha, **rec} for rec in _load(path)]) != _load(path):
+        _write_all(path, records)
+        _write_answers(repo_root, issue_id, records)
 
 
 def _branch_diff_paths(repo_root) -> list:
@@ -739,6 +810,8 @@ def cmd_set_disposition(args: argparse.Namespace) -> int:
             found = True
             old = rec.get("disposition")
             rec["disposition"] = args.disposition
+            # This rejection follows approval; the close may not alter what the reviewer read.
+            rec["after_approval"] = args.after_approval
             if args.disposition in REQUIRES_RATIONALE:
                 rec["rationale"] = args.rationale.strip()
             elif args.disposition == "accepted":
@@ -763,9 +836,27 @@ def cmd_set_disposition(args: argparse.Namespace) -> int:
         sys.stderr.write(f"finding {args.finding_id!r} not found in {path}\n")
         return 2
     _write_all(path, records)
+    _write_answers(repo_root, args.issue_id, records)
     if target is not None:
         _sync_spillover(repo_root, args.issue_id, target)
     print(json.dumps({"set": args.finding_id, "disposition": args.disposition}))
+    return 0
+
+
+def cmd_unready(args: argparse.Namespace) -> int:
+    path = _findings_path(repo_root := _resolve_repo_root(), args.issue_id)
+    committed, out = committed_answers(repo_root, args.issue_id), []
+    for rec in _load(path):
+        in_scope, why = not rec.get("out_of_scope", False), None
+        if rec.get("disposition") == "pending":
+            why = "no answer yet" if in_scope or rec.get("severity") in ("blocker", "major") else None
+        elif not rec.get("after_approval"):
+            entry = committed.get(finding_key(rec), {})
+            why = same_fault.unanswered(repo_root, rec, path) if in_scope else None
+            if not why and rec.get("review") and any(rec.get(k) != entry.get(k) for k in ("disposition", "rationale", "places")):
+                why = f"its answer is not committed in {answers_path('', args.issue_id)}"
+        out += [{"id": rec.get("id"), "why": why}] if why else []
+    print(json.dumps(out))
     return 0
 
 
@@ -812,6 +903,7 @@ def main(argv: list[str] | None = None) -> int:
     p_add.add_argument("issue_id")
     p_add.add_argument("--source", required=True)
     p_add.add_argument("--allowed-files-json", default="")
+    p_add.add_argument("--review", default="")
     p_add.set_defaults(func=cmd_add)
 
     p_list = sub.add_parser("list")
@@ -828,7 +920,12 @@ def main(argv: list[str] | None = None) -> int:
     p_set.add_argument("--followup-issue-id", default="")
     p_set.add_argument("--search", default="")
     p_set.add_argument("--place", action="append", default=[])
+    p_set.add_argument("--after-approval", action="store_true")
     p_set.set_defaults(func=cmd_set_disposition)
+
+    p_unready = sub.add_parser("unready")
+    p_unready.add_argument("issue_id")
+    p_unready.set_defaults(func=cmd_unready)
 
     p_count = sub.add_parser("count")
     p_count.add_argument("issue_id")

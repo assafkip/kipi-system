@@ -90,7 +90,7 @@ def hits(root, pattern, ledger):
     ident = re.escape(order)
     own = re.compile(
         rf"\.prd-os/(?:issues/{ident}\.md|reviews/{ident}-"
-        rf"(?:(?:standard|adversarial)-r\d+\.md|runtime-receipt\.json))"
+        rf"(?:(?:standard|adversarial)-r\d+\.md|runtime-receipt\.json)|reviews/[^/]+-answers\.json)"
     )
     rows = [row for row in rows if row[0] != omitted and not own.fullmatch(row[0])]
     on_disk = sorted(
