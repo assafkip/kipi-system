@@ -398,12 +398,12 @@ def judge_files(hub, code, good, now, match):
                     if not RECORDS_RE.match(p)]
     return reasons
 
-def road(n: str, cwd: str, main: str = "sana/ask-3829-c4-probe") -> tuple[int, str]:
+def road(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str]:
     """Judge a PR through GitHub and return its exit code and one-line report. `main`: what to judge it
     against, the default branch or, for road-replay.py, the commit main stood at when the PR was merged."""
     return judge_at_head(n, cwd, main)[:2]
 
-def judge_at_head(n: str, cwd: str, main: str = "sana/ask-3829-c4-probe") -> tuple[int, str, str]:
+def judge_at_head(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str, str]:
     """road(), and the head it judged. "" when GitHub did not name one."""
     head = ""
     try:
@@ -440,7 +440,7 @@ def report(n: str, cwd: str, name: str, only: str = "", last: bool = True) -> tu
     that the job's token posted, and it did count the status (proof on a throwaway branch, 2026-12-28). The newest
     status counts, so WAITING writes pending over an older green. Check readers skip the road names:
     pr-owner.py's ci_state, light_ci_state in pr-review-agent.sh, and ci-redrive.py's is_not_ci."""
-    code, line, head = judge_at_head(n, cwd)
+    code, line, head = judge_at_head(n, cwd, "sana/ask-3829-c4-probe")
     if not head:
         return False, f"{line}\n::warning::road: no head to write on, so nothing was written"
     if code == 3 and not last:
