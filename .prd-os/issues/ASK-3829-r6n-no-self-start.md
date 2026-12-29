@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-r6n-no-self-start
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -49,3 +49,20 @@ Live check: the log of start_after_run.py shows no request for com.kipi.cap-ladd
 
 <!-- Check each box when it ships. -->
 - [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T05:33:48Z
+Reason: Review round 1 of PR 1868, one minor: the ladder's mark must not reach the reader's own test runs, and the second reader must keep it. That needs review-risk-lib.sh and its test.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test_cap_ladder_risk_sweep.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder_risk_sweep.py', 'bash q-system/.q-system/scripts/test/test-review-round-cap.sh']
+- disallowed_files: []
+- run_step: the log of start_after_run.py shows no request for com.kipi.cap-ladder from a review of its own run
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/test/test-risk-seat-at-cap.sh', 'q-system/.q-system/scripts/test/test_cap_ladder_risk_sweep.py', 'q-system/.q-system/scripts/test/test-review-round-cap.sh']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder_risk_sweep.py', 'bash q-system/.q-system/scripts/test/test-review-round-cap.sh', 'bash q-system/.q-system/scripts/test/test-risk-seat-at-cap.sh']
+- disallowed_files: []
+- run_step: the log of start_after_run.py shows no request for com.kipi.cap-ladder from a review of its own run
