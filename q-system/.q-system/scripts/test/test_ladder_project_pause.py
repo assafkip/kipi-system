@@ -105,3 +105,53 @@ def test_a_held_ticket_does_not_re_enter_while_paused(world):
     assert spent(base, env) == []
     held.unlink()
     assert "ASK-1" in base.ladder(env, "--apply") and spent(base, env)
+
+
+QUOTED = 'Founder 2026-12-28: "This work may run now although only Chief tickets were allowed"'
+
+
+def release(tmp_path, text):
+    f = tmp_path / ".config/kipi/focus-gate/focus.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text)
+
+
+def released(why=QUOTED, issue="ASK-1"):
+    return json.dumps({"only": {"project": "chief", "released": {issue: why}}})
+
+
+HAND = ("--apply", "--issue", "ASK-1")
+
+
+@pytest.mark.parametrize("args, focus", [
+    (("--apply",), released()),
+    (HAND, released(issue="ASK-2")),
+    (HAND, released("")),
+    (HAND, released("he said it is fine")),
+    (HAND, released(["Founder", '"yes"'])),
+    (HAND, "{not json"),
+    (HAND, "[]"),
+    (HAND, '{"only": {"released": ["ASK-1"]}}'),
+], ids=["scheduled-run", "other-ticket", "empty", "no-quote", "not-text", "unreadable", "not-an-object", "a-list"])
+def test_a_paused_change_waits_without_a_hand_run_and_a_quoted_release(world, args, focus):
+    base, env, tmp = world
+    release(tmp, focus)
+    held = pause(tmp)
+    out = base.ladder(env, *args)
+    assert f"o/r#10: ready, waits for the project start: {held}" in out and spent(base, env) == []
+
+
+def test_a_hand_run_works_the_capped_change_of_a_released_ticket_and_no_other(world):
+    base, env, tmp = world
+    gh = tmp / "gh-world.json"
+    was = json.loads(gh.read_text())
+    other = {**was["o/r"][0], "number": 11, "headRefName": "sana/ask-2", "headRefOid": "c" * 40}
+    named = {**other, "number": 12, "headRefName": "fix/thing", "title": "touch a thing (ASK-1)"}
+    gh.write_text(json.dumps({**was, "o/r": [*was["o/r"], other, named]}))
+    release(tmp, released())
+    pause(tmp)
+    dry = base.ladder(env, "--issue", "ASK-1")
+    assert "ASK-1: next rung: rca" in dry and spent(base, env) == []
+    out = base.ladder(env, *HAND)
+    assert "ASK-1: rung 1 (rca) taken" in out and "o/r#10: released" in out
+    assert "#11" not in out and "o/r#12: released" not in out
