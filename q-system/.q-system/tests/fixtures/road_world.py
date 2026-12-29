@@ -2,7 +2,7 @@
 
 The real converge.sh with its own carry, linear-worker.sh, prd_road.py and issue_runner.py run against a
 fixture Linear and one_pr_gh.py. Stand-ins: the builder, and the model behind a read. The real
-pr-review-agent.sh runs only for a head that moved without new code; no case of the mode `report` has one.
+pr-review-agent.sh runs only for a head that moved without new code; the mode `on` has one, after the order closed.
 KIPI_SCRIPTS_UNDER_TEST names the scripts of another tree, for a run against older code.
 """
 import contextlib
