@@ -905,6 +905,10 @@ post_reviewer_status() {
   fi
   if [ "$rc" = 0 ]; then
     echo "  commit status posted: $context=$state on $sha"
+    # Only now: a carry that GitHub did not take is no approval of this head (ASK-3829).
+    if [ "$state" = success ] && [ -n "${CARRY_FROM:-}" ]; then
+      record_carried_head "$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "$sha" "$CARRY_FROM"
+    fi
     # ASK-7787: the advisory seat's approval may be the second signal a hold waits on.
     if [ "$state" = success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_promote >/dev/null; then
       risk_promote "$sha"
