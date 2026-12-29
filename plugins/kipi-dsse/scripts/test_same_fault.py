@@ -103,6 +103,12 @@ GATE_REFUSALS = {
     ),
     "deleted on disk, not committed": ({"c.py": FAULT}, True, [["rm", "-q", "c.py"]], "c.py:1"),
     "guard edited, not committed": ({"a.py": FAULT + "x = 2\n"}, False, [], "commit the repair first"),
+    "another order": ({".prd-os/issues/ASK-1-b.md": FAULT}, True, [], ".prd-os/issues/ASK-1-b.md:1"),
+    "a review of another order": (
+        {".prd-os/reviews/ASK-1-b-standard-r1.md": FAULT}, True, [], "ASK-1-b-standard-r1.md:1"),
+    "code beside the reviews": ({".prd-os/reviews/ASK-1-tool.py": FAULT}, True, [], "ASK-1-tool.py:1"),
+    "the order's name in another folder": (
+        {"sub/.prd-os/issues/ASK-1.md": FAULT}, True, [], "sub/.prd-os/issues/ASK-1.md:1"),
 }
 
 
@@ -119,6 +125,20 @@ def test_after_an_answer_the_gate_refuses(repo, files, commit, commands, words):
             (repo / args[2]).unlink()
             assert not (repo / args[2]).exists()
     assert words in gate(repo)
+
+
+def test_the_orders_own_records_are_no_place_of_the_fault(repo):
+    """PR 1858, 2026-12-28: the order's text matched the search and seal ticks a box before the close, so
+    the close was refused. The tick was committed, and the receipt named a commit no reviewer had approved."""
+    order = ".prd-os/issues/ASK-1.md"
+    write(repo, {order: "- [ ] " + FAULT})
+    _commit(repo)
+    answered(repo)
+    assert gate(repo) == ""
+    write(repo, {order: "- [x] " + FAULT})
+    write(repo, {f".prd-os/reviews/ASK-1-{name}": FAULT
+                 for name in ("standard-r1.md", "adversarial-r12.md", "runtime-receipt.json")})
+    assert gate(repo) == ""
 
 
 def test_after_an_answer_the_gate_refuses_unreadable(repo):

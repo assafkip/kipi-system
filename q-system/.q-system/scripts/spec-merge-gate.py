@@ -454,7 +454,7 @@ def report(n: str, cwd: str, name: str, only: str = "", last: bool = True) -> tu
             run = ["-f", "target_url={GITHUB_SERVER_URL}/{GITHUB_REPOSITORY}/actions/runs/{GITHUB_RUN_ID}".format_map(env)
                    ] if "GITHUB_RUN_ID" in env else []   # fake() in road-repair.py proves a green by this run
             gh(["api", f"repos/{{owner}}/{{repo}}/statuses/{head}", "-f", f"state={'success' if code == 0 else 'pending'}",
-                "-f", "context=kipi/road", "-f", f"description={line[:140]}", *run], cwd)
+                "-f", "context=kipi/road", *run, "-f", f"description={line[:140]}"], cwd)
         else:
             answer = (["-f", "status=completed", "-f", f"conclusion={'success' if code == 0 else 'neutral'}"]
                       if code == 0 or name.endswith("-report") else ["-f", "status=in_progress"])
