@@ -221,6 +221,7 @@ ATTEMPT_RUN="$$-$(date +%s)"
 # unsynchronised read-modify-write on it (sp-53b02cc4); codex round 5 caught that
 # my round-4 lock covered only one of the six.
 LEDGER="$SCRIPT_DIR/attempts-ledger.py"
+ROAD_ASKS_AGAIN="The next worker run asks again: kipi-dispatch.sh starts it and it offers a PR whose order is open. In a paused project only a run by hand does"
 PRD_ROAD="${KIPI_PRD_ROAD:-$SKEL/plugins/kipi-dsse/scripts/prd_road.py}"
 ROAD_SECONDS="${KIPI_ROAD_SECONDS:-1500}"
 LOG="$STATE_DIR/linear-worker.log"
@@ -3383,19 +3384,71 @@ road_seal_push() {  # for road_close, in its tree: sets ROAD_RC and ROAD_WHY
   if road_carry "$pr"; then ROAD_RC=0; else ROAD_WHY="the approval did not carry to the closed head $head"; fi
 }
 
+# THE CLOSE COMES AFTER THE LAST VERDICT (order r4m). A change graded high also needs a second reader, which
+# pr-review-agent.sh starts as its own process. On PR 1915 the worker asked for the close 8 seconds after that
+# start, was refused twice and ended; the verdict came a minute later and nobody was left to act on it.
+# 449 second reads up to 2026-12-29: half took under 9 minutes, 99 of 100 under 40. The limit is 45.
+wait_last_verdict() {  # wait_last_verdict <pr>: 0 = no reader is out any more. 1 = one still is, LAST_OPEN says why
+  local pr="$1" issue="$ISSUE" head said starts=0 end=$((SECONDS + ${KIPI_LAST_VERDICT_SECONDS:-2700}))
+  LAST_OPEN=""; [ "$(road_mode "$TARGET_SLUG")" = on ] || return 0
+  head="$(pr_head_sha "$pr")"; [ -n "$head" ] || return 0
+  while :; do
+    said="$(gh api "repos/$TARGET_SLUG/commits/$head/statuses?per_page=100" --jq '[.[] | select(.context == "kipi/reviewer-approved")][0] | "\(.state) \(.description)"' 2>/dev/null)"
+    case "$said" in
+      *"cap-ladder.py takes"*) LAST_OPEN=""; return 0 ;;   # the hold's last word: the record approves no more
+      "pending risk hold"*) ;;
+      "") [ -n "$LAST_OPEN" ] || return 0 ;;               # GitHub gave no answer: ask again when one was open
+      *) LAST_OPEN=""; return 0 ;;
+    esac
+    [ -n "$LAST_OPEN" ] || say "$ISSUE: PR #$pr is approved by its first reader; the worker waits for the second one before it closes"
+    LAST_OPEN="the second reader of $head has given no verdict"
+    [ "$SECONDS" -lt "$end" ] || return 1
+    # A dead reader is started once more, or its end is written down, by the reviewer's own two-start rule. No model here.
+    if ! (REVIEW_SLUG="$TARGET_SLUG" PR="$pr"; . "$SCRIPT_DIR/review-risk-lib.sh"; _risk_seat_reading "$head"); then
+      starts=$((starts + 1)); [ "$starts" -le 3 ] || { LAST_OPEN="$LAST_OPEN and none is running"; return 1; }
+      KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude --repo "$TARGET_REPO" --gate-only >>"$LOG" 2>&1 </dev/null || true
+    fi
+    sleep "${KIPI_LAST_VERDICT_POLL:-10}"
+  done
+}
+
+# Without the flag converge.sh reported this hold as "DONE, approved" (PR 1921 round 1). With it: exit 9, no charge, this reason.
+last_verdict_held() {  # last_verdict_held <pr>
+  local why="PR #$1 is held: $LAST_OPEN. $ROAD_ASKS_AGAIN"
+  say "$ISSUE: $why"
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+  mkdir -p "$STATE_DIR/next-part-why" && printf '%s' "$why" > "$STATE_DIR/next-part-why/$ISSUE" || true
+}
+
+road_open_order() {  # road_open_order <issue> <head>: the first order the change brings that is not closed. 1 = could not read
+  local files rel spec
+  git -C "$TARGET_REPO" fetch -q origin >>"$LOG" 2>&1 \
+    && files="$(git -C "$TARGET_REPO" diff --name-only --diff-filter=AM "origin/${DEFAULT_BRANCH:-main}...$2" -- ".prd-os/issues/$1.md" ".prd-os/issues/$1-*.md" 2>>"$LOG")" || return 1
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    # Not through a pipe: grep -q ends it early, and under pipefail a long closed order read as open.
+    spec="$(git -C "$TARGET_REPO" cat-file blob "$2:$rel" 2>>"$LOG")"
+    grep -q '^status:[[:space:]]*closed' <<<"$spec" || { basename "$rel" .md; return 0; }
+  done <<<"$files"
+}
+
+# NOBODY ELSE CLOSES IT. A worker that was killed while it waited leaves an approved PR with an open order.
+# pr-owner.py seals only orders of its own state, and the offer passed the PR over as "waits on GitHub". Once an
+# hour, so an order that cannot close does not take every offer from the PRs behind it.
+road_due() {  # road_due <pr> <issue>: approved, not armed, and its order is still open
+  local pr="$1" head mark
+  [ "$(road_mode "$TARGET_SLUG")" = on ] && [ "$(pr_armed "$pr")" != true ] && head="$(pr_head_sha "$pr")" && [ -n "$head" ] || return 1
+  [ -n "$(road_open_order "$2" "$head")" ] || return 1
+  mark="$STATE_DIR/road/${TARGET_SLUG//\//-}/offered-$pr"
+  [ -z "$(find "$mark" -mmin -60 2>/dev/null)" ] && mkdir -p "${mark%/*}" && : > "$mark"
+}
+
 road_close() {  # road_close <pr>: 0 = arm now. 1 = held: ROAD_RC 3 needs a repair of the code, 75 only another run
-  local pr="$1" head files rel spec tmp TREE ROAD_ORDER="" ROAD_BOX
+  local pr="$1" head tmp TREE ROAD_ORDER="" ROAD_BOX
   ROAD="$(road_mode "$TARGET_SLUG")"; ROAD_RC=75; ROAD_WHY="could not read the head or the orders of PR #$pr"
   case "$ROAD" in off) return 0 ;; report) say "$ISSUE: the order of PR #$pr is not closed here (mode report)"; return 0 ;; esac
   head="$(pr_head_sha "$pr")"
-  if [ -n "$head" ] && git -C "$TARGET_REPO" fetch -q origin >>"$LOG" 2>&1 \
-     && files="$(git -C "$TARGET_REPO" diff --name-only --diff-filter=AM "origin/$DEFAULT_BRANCH...$head" -- ".prd-os/issues/$ISSUE.md" ".prd-os/issues/$ISSUE-*.md" 2>>"$LOG")"; then
-    while IFS= read -r rel; do
-      [ -n "$rel" ] || continue
-      # Not through a pipe: grep -q ends it early, and under pipefail a long closed order read as open.
-      spec="$(git -C "$TARGET_REPO" cat-file blob "$head:$rel" 2>>"$LOG")"
-      grep -q '^status:[[:space:]]*closed' <<<"$spec" || { ROAD_ORDER="$(basename "$rel" .md)"; break; }
-    done <<<"$files"
+  if [ -n "$head" ] && ROAD_ORDER="$(road_open_order "$ISSUE" "$head")"; then
     [ -n "$ROAD_ORDER" ] || return 0   # it brings no order, or a closed one
     ROAD_BOX="$STATE_DIR/road/${TARGET_SLUG//\//-}/$ROAD_ORDER"; ROAD_WHY="could not check out $head to close $ROAD_ORDER"
     if tmp="$(mktemp -d "${TMPDIR:-/tmp}/kipi-road-close.XXXXXX")" && TREE="$tmp/tree" \
@@ -3749,7 +3802,7 @@ RESTACK
 
 wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, else "<kind>|<why>"
   local issue="$1" pr="$2" n rounds=0 f rec verdict latest merge reviewed current gate ap approved base confirm
-  approved_head_why "$pr" && return 0
+  if ap="$(approved_head_why "$pr")"; then road_due "$pr" "$issue" || printf '%s' "$ap"; return 0; fi
   ap="$(approved_conflict_why "$pr")" && ! restack_conflicted "$pr" && { printf '%s' "$ap"; return 0; }
   n="$(attempts_for "$issue")"
   if [ "$n" -ge "$MAX_ATTEMPTS" ]; then
@@ -4478,6 +4531,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
   DRIFT_ROUND=""
   BUILT_SIZE=""
   if [ -n "$EXISTING_PR" ]; then
+    if [ "$APPLY" = 1 ] && ! wait_last_verdict "$EXISTING_PR"; then last_verdict_held "$EXISTING_PR"; continue; fi
     PR_VERDICT="$(verdict_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR")")"
     if [ -z "$PR_VERDICT" ]; then
       # Fallback for PRs reviewed before the verdict record existed: extract
@@ -6290,6 +6344,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # Read back the verdict RECORD the reviewer just wrote (never re-grep the
     # review prose) and state what happens next in plain terms. Rework itself
     # fires on the NEXT run, through the severity-floor gate above.
+    LAST_OPEN=""; [ -n "$ROAD_HELD$DISPUTED$REVIEW_REFUSAL" ] || wait_last_verdict "$PR_NUM" || last_verdict_held "$PR_NUM"
     FINAL_VERDICT="$(verdict_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR_NUM")")"
     # RE-GATE THE RECORD BEFORE REPORTING ON IT (PR #30 review round 2, major 3).
     # The reviewer above can fail -- it is a `|| say WARN` line, not a hard stop --
@@ -6321,7 +6376,8 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     FINAL_GATE_NOTE="$(rework_gate "$FINAL_VERDICT" "" "$FINAL_REVIEWED_SHA" "$FINAL_CURRENT_SHA")"; FINAL_GATE=$?
     [ -n "$FINAL_GATE_NOTE" ] && say "$FINAL_GATE_NOTE"
     if [ "$FINAL_GATE" = 10 ] && [ "$ROAD" = on ]; then
-      if road_close "$PR_NUM"; then
+      if [ -n "$LAST_OPEN" ]; then AUTOMERGE=held; ROAD_WHY="$LAST_OPEN"
+      elif road_close "$PR_NUM"; then
         # The build tree follows the close, or converge.sh keeps it as unpushed work.
         { git -C "$TREE" fetch -q origin "$BRANCH" && git -C "$TREE" merge -q --ff-only FETCH_HEAD; } >>"$LOG" 2>&1 || true
         arm_automerge "$PR_NUM" "$TREE"
