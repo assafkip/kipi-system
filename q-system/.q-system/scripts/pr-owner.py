@@ -29,8 +29,8 @@ WHICH REPOS. The dispatcher's own set: fleet_candidates() and
 dispatch_targets_default() are cut out of kipi-dispatch.sh and run here, the way
 rearm-degraded-approvals.sh does it. A second copy of "dispatch-enabled" is the
 drift this repo keeps paying for, so there is no copy of the rule in this file.
-Then, per repo: a `.kipi-no-dispatch` file skips it (repo-preflight.sh's kill
-switch), and the archived engagement (RULE-2026-10-23-B) is asked of the founder's
+Then, per repo: a `.kipi-no-dispatch` in its path or its dispatch copy (repo-preflight.sh's kill switch)
+leaves one "ready" line per open PR and no write on GitHub or Linear, and the archived engagement (RULE-2026-10-23-B) is asked of the founder's
 hook ps-archive-deny.sh before anything reads the repo. A missing hook refuses the
 run. Client repos are in (RULE-2026-10-30-A).
 
@@ -129,7 +129,8 @@ for LGTM) had no consumer, so chief PR #217 sat unreviewed from 2026-10-22 to 11
 No prefix filter: a dev/ head gets the same review and merge as any other.
 test-pr-owner.py test_dev_prefix_pr_in_chief_is_selected holds it.
 
-Exit: 0 clean, 2 a repo could not be read or an action failed, 3 refused, 64 usage.
+Exit: 0 clean, 2 a repo could not be read or an action failed, 3 refused, 64 usage. A paused
+project and an open order that Sana was told about are clean.
 """
 
 from __future__ import annotations
@@ -660,8 +661,8 @@ def archived(path: str, label: str) -> bool:
 def pause_file(path: str, slug: str = "") -> str:
     """The .kipi-no-dispatch that holds a project off, in its path or its dispatch copy, or "".
 
-    The home project is paused in its dispatch copy alone (2026-12-25). cap-ladder.py asks with
-    the slug and sees that; _run() asks with the path, as before, and keeps the open changes here.
+    The home project can be paused in its dispatch copy alone (2026-12-25), so callers
+    pass the slug when they know it. _run() does, and names each open PR as ready.
     """
     folders = [Path(path)] if path else []
     if slug:
@@ -1549,6 +1550,11 @@ def note_write(requeued, noted) -> str:
 
 PV_LIB = SCRIPTS / "pr-verdict-lib.sh"
 
+# ASK-3829; founder 2026-12-28: a stuck ticket is ready when its project starts.
+ORDER_OPEN_RE = re.compile(
+    r"spec-merge-gate: REFUSED PR #\d+ at [^:]+: (?:\.prd-os/issues/[^;]+?\.md reads status: (?:in-progress|open)(?:; )?)+"
+    r"\.(?: Close the spec .*)?")
+
 
 def merge_method(n: str, cwd, env) -> str:
     """"--merge" when the PR carries a merge parent outside its base, else "--squash".
@@ -1595,7 +1601,11 @@ def merge(pr: dict) -> tuple[bool, str]:
                        f"not merged, and the new head is decided on its own")
     rc, out, err = gh_write(["pr", "merge", "--auto", merge_method(n, cwd, env), n], cwd=cwd, env=env)
     if rc != 0:
-        return False, f"merge failed: {' '.join((err or out).split())[:200]}"
+        detail = " ".join((err or out).split())
+        if ORDER_OPEN_RE.fullmatch(detail):
+            return False, (f"not merged, its PRD OS order is open: {detail[:240]}; "
+                           "whoever built the PR closes it with prd_road.py seal")
+        return False, f"merge failed: {detail[:200]}"
     try:
         after = view("state,autoMergeRequest")
     except (RuntimeError, ValueError) as exc:
@@ -1721,7 +1731,8 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
         return True, f"pr-restack.py ran: {summary}", "", True
     if d["action"] == "merge":
         ok, what = merge(pr)
-        return ok, what, "" if ok else "merge", ok
+        write = "order-open" if what.startswith("not merged, its PRD OS order is open") else "merge"
+        return ok, what, "" if ok else write, ok
     if d["action"] == "update":
         # A FAILED CALL IS NOT A FAILED REBASE (PR #693 round 1, major). The record
         # was written before the call, as a review's is, so a 502 read next hour as
@@ -1954,7 +1965,7 @@ def _run(argv=None) -> int:
         print("REFUSED: fleet_candidates returned no repo at all, not even home", file=sys.stderr)
         return 3
     counts = {k: 0 for k in ("skip", "reopened", "outside-filed", "ladder", "young", "wait", "hold", "unowned") + WRITES
-              + tuple(f"restack-{w}" for w in RESTACK_APART)}
+              + ("merge-order-open",) + tuple(f"restack-{w}" for w in RESTACK_APART)}
     n_repos = n_excluded = n_unreadable = n_prs = 0
     n_failed = int(hatch_open)
     review_left = 1
@@ -1978,14 +1989,13 @@ def _run(argv=None) -> int:
             n_excluded += 1
             print(f"EXCLUDED {name}: the archive guard refuses it (RULE-2026-10-23-B); not read")
             continue
-        if pause_file(path):
-            n_excluded += 1
-            print(f"EXCLUDED {name}: {path}/.kipi-no-dispatch is present (kill switch)")
-            continue
         slug = slug_for(ROOT, path, targets)
         if not slug:
-            n_unreadable += 1
-            print(f"UNREADABLE {name}: no GitHub slug for {path}")
+            paused = pause_file(path)
+            n_excluded += bool(paused)
+            n_unreadable += not paused
+            print(f"EXCLUDED {name}: {paused} is present (kill switch)" if paused
+                  else f"UNREADABLE {name}: no GitHub slug for {path}")
             continue
         try:
             denied = archived(path, slug)
@@ -1997,18 +2007,32 @@ def _run(argv=None) -> int:
             n_excluded += 1
             print(f"EXCLUDED {name} ({slug}): the archive guard refuses it; not read")
             continue
+        # ASK-3829; founder 2026-12-28: a stuck ticket is ready when its project starts.
+        paused = pause_file(path, slug)
         try:
             raw = gh_json(["pr", "list", "-R", slug, "--state", "open", "--limit", str(LIST_LIMIT), "--json", PR_FIELDS])
         except (RuntimeError, ValueError) as exc:
-            n_unreadable += 1
-            print(f"UNREADABLE {name} ({slug}): gh pr list failed: {exc}")
+            if paused:
+                n_excluded += 1
+                print(f"EXCLUDED {name} ({slug}): {paused} is present (kill switch); gh pr list failed: {exc}")
+            else:
+                n_unreadable += 1
+                print(f"UNREADABLE {name} ({slug}): gh pr list failed: {exc}")
             continue
+        if paused:
+            n_excluded += 1
+            print(f"EXCLUDED {name} ({slug}): {paused} is present (kill switch)")
         if Path(path, ".github/workflows/road.yml").exists():
             try:
                 list_repairs(slug, raw or [], args.apply)
             except (RuntimeError, ValueError) as exc:
-                n_unreadable += 1
+                n_unreadable += not paused   # a paused project is no failure; the next hour lists them
                 print(f"UNREADABLE {name} ({slug}): could not list road repairs: {exc}")
+        if paused:
+            for item in sorted(raw or [], key=lambda r: int(r["number"])):
+                if not only_sync or (item.get("headRefName") or "").startswith(SYNC_PREFIX):
+                    print(f"ready {slug}#{item['number']} ({item.get('headRefName')}): waits for the project start: {paused}")
+            continue
         if len(raw or []) < LIST_LIMIT:
             listed[slug] = {f"{slug}#{int(r['number'])}" for r in raw or []}
         for item in sorted(raw or [], key=lambda r: int(r["number"])):
@@ -2077,6 +2101,12 @@ def _run(argv=None) -> int:
                 n_failed += 1
                 if d["action"] not in ("outside", "sync-red"):  # an alert failing is its own retry, at act()
                     what += "; " + held_alert(pr, d, what, write, state, now)
+                if write == "order-open":
+                    rec = (state.get("held") or {}).get(f"{pr['slug']}#{pr['number']}") or {}
+                    if rec.get("head") == pr["head"] and "merge/order-open" in (rec.get("filed") or {}):
+                        counts["merge"] -= 1
+                        counts["merge-order-open"] += 1
+                        n_failed -= 1
             print(f"{d['action'].upper()} {tag}: {d['reason']} -> {what}")
 
     # A dry run prunes a copy, so it can say what --apply would drop and still write nothing.

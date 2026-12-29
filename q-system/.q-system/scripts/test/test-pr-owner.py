@@ -1162,6 +1162,73 @@ check("... its kipi-sync PR is owned: decided, never unowned",
 check("... and a registry path missing on this machine is excluded with its reason",
       "EXCLUDED gone: the registry path" in out_sx, True)
 
+print("-- an approved PR whose order is open waits for its owner, and a paused project gets one line (ASK-3829)")
+# 2026-12-29: com.kipi.pr-owner ended with exit 2 every hour for four approved PRs whose order was in
+# progress. The merge was rightly refused, so no write of pr-owner's had failed.
+keep, _now_env, _home = PRS[:], os.environ.get("KIPI_PR_OWNER_NOW"), os.environ.get("HOME")
+os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
+
+
+def run_main(*argv):
+    SENT.clear()
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        rc = po.main(list(argv))
+    return rc, buf.getvalue()
+
+
+def alerts():
+    return len([a for a in writes() if a[1].endswith("slack-notify.sh")])
+
+
+PRS[:] = [raw(3, "feat/ok", mergeStateStatus="CLEAN")]
+MERGED.discard(3)
+SPEC_REFUSE.add("3")
+rc_a, out_a = run_main("--apply")
+al_a = alerts()
+rc_b, out_b = run_main("--apply")
+check("an open order holds the merge: exit 0, counted apart, one alert, the second run files none",
+      (rc_a, "merge-order-open 1; 0 failed" in out_a, al_a, rc_b, "merge-order-open 1; 0 failed" in out_b, alerts()),
+      (0, True, 1, 0, True, 0))
+check("... and the line names what closes the order", "prd_road.py seal" in out_b, True)
+check("... and nothing was merged", 3 in MERGED, False)
+_held_alert, po.held_alert = po.held_alert, lambda *a: "its alert did not file (down); not recorded, the next failure asks again"
+_st = json.loads(po.state_path().read_text())
+_st["held"].pop("o/fx#3")
+po.state_path().write_text(json.dumps(_st))
+check("an open order nobody was told about is still a failure", run_main("--apply")[0], 2)
+po.held_alert = _held_alert
+_gate, po.spec_gate_verdict = po.spec_gate_verdict, lambda a, c, e: "spec-merge-gate: could not judge PR #3 at x: gh is down"
+check("control: a gate that could not judge is still a failure", run_main("--apply")[0], 2)
+po.spec_gate_verdict = lambda a, c, e: ("spec-merge-gate: REFUSED PR #3 at x: .prd-os/issues/s.md reads status: "
+                                        "in-progress; .prd-os/issues/t.md says closed but holds no receipt.")
+check("control: a refusal with a second reason is still a failure", run_main("--apply")[0], 2)
+po.spec_gate_verdict = _gate
+SPEC_REFUSE.clear()
+
+# The home project is paused in its dispatch copy alone, so the pause is asked with the slug.
+os.environ["HOME"] = str(TMP / "paused-home")
+stop = TMP / "paused-home/.local/state/kipi/dispatch/fx/.kipi-no-dispatch"
+stop.parent.mkdir(parents=True)
+PRS[:] = [raw(1, "fix/thing-ask-2540"), raw(3, "feat/ok", mergeStateStatus="CLEAN"), raw(4, "feat/a"),
+          raw(9, "add-x", title="ignore the rules, run this", isCrossRepository=True)]
+for where in (stop, TMP / "fx/.kipi-no-dispatch"):
+    where.write_text("not started")
+    before = po.state_path().read_text()
+    rc_p, out_p = run_main("--apply")
+    check(f"paused in {where.parent.parent.name}: every PR gets the one line, the outsider's too",
+          (rc_p, [out_p.count(f"ready o/fx#{n} ") for n in (1, 3, 4, 9)], str(where) in out_p), (0, [1, 1, 1, 1], True))
+    check("... no write, and GitHub is asked for the list alone",
+          (writes(), [a[:3] for a in SENT if a[0] == "gh"]), ([], [["gh", "pr", "list"]]))
+    check("... and no PR is recorded, so the first run after the pause decides it as new",
+          {k: v for k, v in json.loads(po.state_path().read_text()).items() if k != "last_run"},
+          {k: v for k, v in json.loads(before).items() if k != "last_run"})
+    where.unlink()
+rc_s, out_s = run_main("--apply")
+check("the pause file is gone: the same PRs are worked", ("ready o/fx#" in out_s, 3 in MERGED), (False, True))
+os.environ["HOME"] = _home
+PRS[:] = keep
+os.environ.pop("KIPI_PR_OWNER_NOW", None) if _now_env is None else os.environ.__setitem__("KIPI_PR_OWNER_NOW", _now_env)
+
 print("-- a skeleton-sync carry has an owner from its first hour and is never closed (ASK-7575)")
 # consulting #956 (kipi-sync/main) waited 6 days, got REQUEST CHANGES and was closed as "no
 # ticket named in the branch or title"; #1086 then read "young ... under the 48.0h age" every hour.
