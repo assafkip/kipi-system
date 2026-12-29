@@ -10,7 +10,13 @@ on:
     workflows: [verify]
     types: [completed]
     # No branches filter: it matches the head branch, so ignoring main would skip a fork's PR from its own main.
-  workflow_dispatch:   # the button: replay the judge over the last 50 merged and all open pull requests
+  workflow_dispatch:   # the button: replay the judge, or ask every open pull request again
+    inputs:
+      what:
+        description: Replay the last 50 merged and all open PRs, or ask every open PR again
+        type: choice
+        options: [replay, ask-open]
+        default: replay
 
 # No concurrency group: a run it cancels leaves a CANCELLED check on the PR, which pr-owner.py reads as red.
 
@@ -24,22 +30,27 @@ jobs:
     name: road report ran
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 15 || 5 }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 1
           persist-credentials: false
-      - if: github.event_name == 'workflow_dispatch'
+      - if: github.event_name == 'workflow_dispatch' && inputs.what == 'replay'
         run: git fetch -q --unshallow origin && python3 q-system/.q-system/scripts/road-replay.py
         env:
           GH_TOKEN: ${{ github.token }}
+      - if: github.event_name == 'workflow_dispatch' && inputs.what == 'ask-open'
+        run: python3 q-system/.q-system/scripts/road-repair.py --open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
       - if: github.event_name == 'workflow_run'
         # The judge's samples run first; only a broken judge uses the road-files repair.
         # GitHub gave no answer: this step is red and the job is not, because a red job reads as a failed test.
         continue-on-error: true
-        run: python3 q-system/.q-system/scripts/road-repair.py --run-head "$HEAD_SHA" --post kipi/road-report
+        run: python3 q-system/.q-system/scripts/road-repair.py --run-head "$HEAD_SHA"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

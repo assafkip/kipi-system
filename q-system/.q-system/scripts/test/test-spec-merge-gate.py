@@ -471,6 +471,12 @@ def road(name, word, *reasons):
     says = "GREEN" if word == "GREEN" else "WAITING"
     fits = {"GREEN": 0, "WAITING": 2, "UNREADABLE": 3}[word] == rc and all(w in line for w in (says, *reasons))
     check(name, fits or (rc, line), True)
+    posted.clear()
+    g.report("7", str(tmp), "kipi/road")   # the required name: only an unfinished check holds a merge, neutral passes
+    says = [w in "".join(posted) for w in ("status=completed", "conclusion=", "conclusion=success", "status=in_progress")]
+    # With no head to write on nothing is written, and a required check that is missing holds the merge too.
+    check("    ... and kipi/road " + ("lets it merge" if word == "GREEN" else "holds it"), says,
+          [word == "GREEN"] * 3 + [word != "GREEN" and " at : " not in line])
 
 
 hub.mkdir()
@@ -621,9 +627,10 @@ if (SCRIPTS.parents[2] / "instance-registry.json").is_file():
     check("road.yml runs main's judge when verify ends on a PR, and never fetches the PR's code",
           ([w in said for w in ("  workflow_run:\n    workflows: [verify]\n    types: [completed]\n", 'road-repair.py --run-head "$HEAD_SHA"',
                                 "github.event.workflow_run.event == 'pull_request'", "contents: read",
-                                "HEAD_SHA: ${{ github.event.workflow_run.head_sha }}", "continue-on-error: true")],
+                                "HEAD_SHA: ${{ github.event.workflow_run.head_sha }}", "continue-on-error: true",
+                                "inputs.what == 'ask-open'", "road-repair.py --open")],
            [w for w in ("pull_request_target:", "head_branch", "head_ref", "refs/pull", "display_title", "artifact",
-                        "statuses: write", "contents: write") if w in said], said.count("head_sha")), ([True] * 6, [], 1))
+                        "statuses: write", "contents: write") if w in said], said.count("head_sha")), ([True] * 8, [], 1))
     check("... and it cancels no run, because a cancelled job reads as red CI", "cancel-in-progress" in said, False)
 
 print()

@@ -30,6 +30,8 @@ if any(a.endswith("/check-runs") for a in args):
     with (box / "posted").open("a") as f: f.write(json.dumps(args) + "\\n")
 elif any("pulls?state=open" in a for a in args): print((box / "open").read_text())
 elif any("/compare/main..." in a for a in args): print((box / "compare").read_text())
+elif ".default_branch" in args: print("main")
+elif args[-1].endswith("/branches/main"): print((box / "main").read_text() if (box / "main").exists() else sys.exit("HTTP 502"))
 else:
     answers = json.loads((box / "samples").read_text())["answers"]
     said = answers["pr" if args[:2] == ["pr", "view"] else args[-1].removeprefix("repos/{owner}/{repo}/")]
@@ -64,13 +66,13 @@ def road(tmp_path):
         return subprocess.run([sys.executable, str(copy / REPAIR), *args], cwd=copy, env=env, capture_output=True,
                               text=True, stdin=subprocess.DEVNULL)
 
-    def ask(judge, files, listed=f"7\t{HEAD}\tmain\tmain", code=0):
+    def ask(judge, files, listed=f"7\t{HEAD}\tmain\tmain", code=0, post=("--post", "kipi/road-report"), how=None):
         if judge is not None:
             (copy / JUDGE).write_text(judge)
         rows = [f if isinstance(f, dict) else {"filename": f, "status": "modified"} for f in files]
         (box / "open").write_text(listed)
         (box / "compare").write_text(json.dumps({"files": rows}))
-        done = run("--run-head", HEAD, "--post", "kipi/road-report")
+        done = run(*(how or ("--run-head", HEAD, *post)))
         assert done.returncode == code, done.stdout + done.stderr
         posts = (box / "posted").read_text().splitlines() if (box / "posted").exists() else []
         fields = [dict(a.split("=", 1) for a in json.loads(p) if "=" in a) for p in posts]
@@ -143,3 +145,43 @@ def test_with_a_good_judge_the_judge_answers_and_nothing_is_a_repair(road):
     assert "kipi/road-repair" not in posts
     assert "REPAIR" not in said and "road: GREEN PR #7" in said
     assert posts["kipi/road-report"]["conclusion"] == "success"
+
+
+def main_asks(*names, app=15368):
+    """GitHub's answer about main: what it requires. The job's token may read this one, and not .../protection."""
+    return json.dumps({"protected": True, "protection": {"enabled": True, "required_status_checks": {
+        "contexts": names, "checks": [{"context": n, "app_id": app} for n in names]}}})
+
+
+@pytest.mark.parametrize("main, name", [
+    (main_asks("verify", "kipi/road"), "kipi/road"), (main_asks("verify"), "kipi/road-report"), (main_asks(), "kipi/road-report"),
+    (None, "kipi/road"), ("", "kipi/road"), ("{}", "kipi/road"), ('{"protection": {"enabled": true}}', "kipi/road")])
+@pytest.mark.parametrize("judge, files", [(None, [JUDGE]), (BROKEN["stops"], [JUDGE]), (BROKEN["stops"], ["app.py"])])
+def test_it_answers_under_the_required_name_unless_github_says_that_main_does_not_ask_for_it(road, main, name, judge, files):
+    if main is not None:
+        (road.box / "main").write_text(main)
+    posts, said = road(judge, files, post=())
+    answer = posts[name]
+    assert {n for n in posts if n != "kipi/road-repair"} == {name}, said
+    if files == [JUDGE]:
+        assert (answer["status"], answer["conclusion"]) == ("completed", "success"), said
+    elif name == "kipi/road":   # GitHub counts neutral as passed for a required check
+        assert answer["status"] == "in_progress" and "conclusion" not in answer, said
+    else:
+        assert (answer["status"], answer["conclusion"]) == ("completed", "neutral"), said
+
+
+def test_one_command_asks_again_for_every_open_pull_request_into_main(road):
+    (road.box / "main").write_text(main_asks("kipi/road"))
+    rows = f"7\t{HEAD}\tmain\tmain\n8\t{'b' * 40}\tmain\tmain\n9\t{'c' * 40}\tside\tmain"
+    road(BROKEN["stops"], ["app.py"], rows, how=["--open"])
+    asked = [json.loads(p) for p in (road.box / "posted").read_text().splitlines()]
+    assert sorted(a for p in asked for a in p if a.startswith("head_sha=")) == [f"head_sha={HEAD}", f"head_sha={'b' * 40}"]
+    assert all("name=kipi/road" in p and "status=in_progress" in p for p in asked)
+
+
+def test_one_pull_request_without_an_answer_makes_that_command_fail(road):
+    (road.box / "refuse").write_text("kipi/road")
+    road(BROKEN["stops"], ["app.py"], code=75, how=["--open"])
+    (road.box / "down").write_text("99")
+    road(None, [JUDGE], code=75, how=["--open"])
