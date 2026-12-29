@@ -314,9 +314,10 @@ SAID = {"name": f"road {HEAD}", "status": "completed", "started_at": "2026-12-29
         "steps": [{"name": "kipi/road is green", "conclusion": "success"}]}
 
 
-def seen(url=URL, when=WHEN, run=ROAD_RUN, job=SAID, main="identical", state="SUCCESS", base="main"):
+def seen(url=URL, when=WHEN, run=ROAD_RUN, job=SAID, main="identical", state="SUCCESS", base="main", checks=()):
     pull = {"number": 7, "headRefOid": HEAD, "baseRefName": base, "commits": {"nodes": [
-        {"commit": {"status": state and {"context": {"state": state, "targetUrl": url, "createdAt": when}}}}]}}
+        {"commit": {"status": state and {"context": {"state": state, "targetUrl": url, "createdAt": when}},
+                    "statusCheckRollup": {"contexts": {"totalCount": len(checks), "nodes": [{"name": x} for x in checks[:100]]}}}}]}}
     found = {"pullRequests": {"nodes": [pull]}, "defaultBranchRef": {"name": "main"}}
     return {"graphql": json.dumps({"data": {"repository": found}}), "runs/5/jobs": json.dumps({"total_count": 1, "jobs": [job]}),
             "runs/5": json.dumps(run), "compare/": json.dumps({"status": main})}
@@ -328,7 +329,8 @@ def look(road, github, *more, code=0):
 
 
 HAND = {**ROAD_RUN, "event": "workflow_dispatch"}
-FAKES = {"names no run": seen(url=None), "another site": seen(url="https://github.com.x.io/o/r/actions/runs/5"),
+FAKES = {"names no run": seen(url=None), "a job called kipi/road": seen(state=None, checks=["kipi/road"]),
+         "a job behind 100 others": seen(state=None, checks=["x"] * 101), "another site": seen(url="https://github.com.x.io/o/r/actions/runs/5"),
          "another workflow": seen(run={**ROAD_RUN, "path": ".github/workflows/mine.yml"}),
          "another branch": seen(run={**HAND, "head_branch": "sana/x"}), "a push": seen(run={**ROAD_RUN, "event": "push"}),
          "a tag called main": seen(run=HAND, main="diverged"),
@@ -347,7 +349,7 @@ def test_a_green_that_mains_judge_did_not_write_is_taken_back_and_recorded(road,
 
 @pytest.mark.parametrize("github", [
     seen(), seen(run=HAND), seen(run=HAND, main="behind"), seen(job={**SAID, "status": "in_progress", "completed_at": None}),
-    seen(url=None, state="PENDING"), seen(state=None), seen(url=None, base="side")],
+    seen(url=None, state="PENDING", checks=["kipi/road"]), seen(state=None, checks=["verify"]), seen(url=None, base="side")],
     ids=["real", "the button", "main moved on", "still running", "pending", "no answer", "not into main"])
 def test_a_real_green_stays_untouched(road, github):
     assert look(road, github)[0] == {}
