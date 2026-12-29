@@ -1362,8 +1362,9 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     if [ -n "$HELD_MARK" ]; then
       NO_PR_WHY="$HELD_MARK"
     elif [ -n "$REFUSED_MARK" ] && [ "$REFUSED_MARK" != "None" ]; then
-      # A refusal charges nothing, so the ledger why is an older round's.
-      NO_PR_WHY="refused by the worker: the spec is not executable as written"
+      # A refusal charges nothing, so the ledger why is an older round's. Only the third refused order
+      # is charged and then given back with the hand-over to the drafter: that why is this round's.
+      [ "$ATT_AFTER" -lt "$ATT_BEFORE" ] || NO_PR_WHY="refused by the worker: the spec is not executable as written"
     else
       # converge's own bump above says the worker recorded nothing this round.
       case "$NO_PR_WHY" in *"recorded nothing itself"*) NO_PR_WHY="" ;; esac
@@ -1439,7 +1440,24 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # It runs before the auto-merge report because auto-merge lands the PR the
     # moment `validate` goes green, and `validate` is the job that reads this
     # receipt.
-    receipt_ensure "$SHA" "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")" "$REVIEWED_SHA" "$PR"
+    #
+    # NOT WHERE THE ROAD IS ON (ASK-3829). There issue_runner.py's close writes the receipt, with the
+    # verify this one could never claim. A second writer would move the approved head and leave a line
+    # for the same ticket that no order stands behind. Report mode promises no close, so it keeps this,
+    # and so does a PR without an order: one opened before the road was on gets no close either.
+    PR_ORDERS=""; PR_ORDERS_RC=0
+    if [ "$(road_mode "$TARGET_SLUG")" = on ]; then
+      PR_ORDERS="$(gh api --paginate "repos/$TARGET_SLUG/pulls/$PR/files" --jq '.[].filename' 2>>"$LOG" </dev/null)" || PR_ORDERS_RC=1
+    fi
+    if [ "$PR_ORDERS_RC" != 0 ]; then
+      say "receipt: could not read whether PR #$PR carries an order, so none was written"
+      RECEIPT_MISS="GitHub did not say whether this PR carries an order"
+      RECEIPT_FIX="run converge.sh for $ISSUE again"
+    elif ! grep -qE "^\.prd-os/issues/$ISSUE(-[a-z0-9-]+)?\.md$" <<<"$PR_ORDERS"; then
+      receipt_ensure "$SHA" "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")" "$REVIEWED_SHA" "$PR"
+    else
+      say "receipt: none written by converge; the order's close writes it"
+    fi
 
     AMREC="$REVIEWS_DIR/$(artifact_key "$TARGET_SLUG" "$PR").automerge"
     AUTOMERGE="$(automerge_from_record "$AMREC")"

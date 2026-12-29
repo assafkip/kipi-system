@@ -87,6 +87,8 @@ no_pr_route() {
       printf 'run-failed\tthe runner exited non-zero before a PR; cap-ladder.py takes the ticket after 3 attempts, and a route-wide failure belongs in env-failure-lib.sh so it holds instead of charging' ;;
     *"already had head"*)
       printf 'closed-head\tthe branch head on origin is one a closed PR already had (a failed push, or no commit past it); no PR opens there, the next attempt pushes again, and cap-ladder.py owns the closed head after 3 attempts' ;;
+    *"the order's check refused"*)
+      printf 'order-refused\tthe check of the order refused the change, and the road verify line in linear-worker.log says why; the commits stay on the branch, the next attempt goes on from them, and after 3 attempts linear-worker.sh starts linear-dor-drafter.py for the ticket' ;;
     *"the cut failed"*)
       printf 'cut-failed\tthe change is over the PR size and the push of its cut failed; the next attempt cuts again, and cap-ladder.py takes the ticket after 3 attempts' ;;
     *"opened no PR"*)

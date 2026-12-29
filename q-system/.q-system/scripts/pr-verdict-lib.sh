@@ -1890,3 +1890,13 @@ try:
     if "degraded" in r: print("1" if r["degraded"] else "0")
 except Exception: pass' "$f" 2>/dev/null || true
 }
+
+# Asked by linear-worker.sh, which seals the order, and by converge.sh, which writes a receipt of
+# its own only where no order is sealed (ASK-3829).
+road_mode() {  # road_mode <slug>: chief is parked by the founder
+  case "${1:-}" in
+    *chief*) printf 'off\n' ;;
+    kipi-system|*/kipi-system)
+      case "${KIPI_ROAD:-}" in off|on) printf '%s\n' "$KIPI_ROAD" ;; *) printf 'report\n' ;; esac ;;
+    *) printf 'off\n' ;; esac
+}

@@ -137,7 +137,19 @@ for code in 75 2; do
   check "on: verify exit $code opens no PR and costs no attempt" 'grep -q verify "$WORK/road.calls" && ! pr_asked && [ "$(attempts)" = 0 ]'
 done
 run on-verify-3 o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_VERIFY=3
-check "on: a refused verify opens no PR and is one attempt" 'grep -q verify "$WORK/road.calls" && ! pr_asked && [ "$(attempts)" = 1 ]'
+check "on: a refused verify opens no PR and is one attempt" 'grep -q verify "$WORK/road.calls" && ! pr_asked && [ "$(attempts)" = 1 ] && [ ! -f "$WORK/drafter.calls" ] && grep -q "pr=order-refused" "$S"/*'
+mkdir -p "$WORK/on-verify-cap/state"; echo '{"ASK-811": {"count": 2}}' > "$WORK/on-verify-cap/state/linear-worker-attempts.json"
+run on-verify-cap o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_VERIFY=3
+check "on: the third refused verify starts the drafter for the ticket" '[ "$(attempts)" = 0 ] && grep -q -- "--issue ASK-811" "$WORK/drafter.calls"'
+rm -f "$WORK/prompt" "$WORK/drafter.calls"; work KIPI_ROAD=on "$STUBBED" STUB_VERIFY=3
+check "on: the rewritten ticket is built again and charged from one" '[ -s "$WORK/prompt" ] && [ "$(attempts)" = 1 ] && [ ! -f "$WORK/drafter.calls" ]'
+python3 "$(dirname "$WORKER")/attempts-ledger.py" "$S/linear-worker-attempts.json" bump-attempt ASK-811 "x" >/dev/null; work KIPI_ROAD=on "$STUBBED" STUB_VERIFY=3
+check "on: a second cap keeps its three attempts and drafts no second time" '[ "$(attempts)" = 3 ] && [ ! -f "$WORK/drafter.calls" ]'
+
+mkdir -p "$WORK/on-redraft/state"; echo '{"ASK-811": {"count": 2}}' > "$WORK/on-redraft/state/linear-worker-attempts.json"
+run on-redraft o/kipi-system "${GOOD//bash check.sh/test -f tool.txt}" KIPI_ROAD=on
+printf '%s' "$GOOD" > "$WORK/ticket"; work KIPI_ROAD=on
+check "on: the rewritten ticket gets an order of its own, and its build a PR" '[ -f "$WORK/drafter.calls" ] && git -C "$O" show "$B:.prd-os/issues/ASK-811.md" | grep -q -- "- bash check.sh" && pr_asked'
 
 # The two places of the prompt that the road changes, as they were before it (PR 1813).
 cat > "$WORK/old-prompt" <<'OLD'
