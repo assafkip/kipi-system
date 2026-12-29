@@ -670,10 +670,10 @@ if (SCRIPTS.parents[2] / "instance-registry.json").is_file():
     flow = SCRIPTS.parents[2] / ".github/workflows/road.yml"
     said = flow.read_text() if flow.is_file() else ""
     check("road.yml runs main's judge when verify ends on a PR, and never fetches the PR's code",
-          ([w in said for w in ("  workflow_run:\n    workflows: [verify]\n    types: [completed]\n", 'road-repair.py --run-head "$HEAD_SHA"',
+          ([w in said for w in ("github.event.workflow_run.name == 'verify'", 'road-repair.py --run-head "$HEAD_SHA"',
                                 "github.event.workflow_run.event == 'pull_request'", "contents: read",
-                                "HEAD_SHA: ${{ github.event.workflow_run.head_sha }}", "continue-on-error: true",
-                                "inputs.what == 'ask-open'", "road-repair.py --open", "  checks: write\n", "  statuses: write\n")],
+                                "HEAD_SHA: ${{ matrix.head }}", "continue-on-error: true",
+                                "inputs.what == 'ask-open'", "road-repair.py --heads", "  checks: write\n", "  statuses: write\n")],
            [w for w in ("pull_request_target:", "head_branch", "head_ref", "refs/pull", "display_title", "artifact",
                         "contents: write") if w in said], said.count("head_sha")), ([True] * 10, [], 1))
     check("... and it cancels no run, because a cancelled job reads as red CI", "cancel-in-progress" in said, False)
