@@ -3413,31 +3413,35 @@ wait_last_verdict() {  # wait_last_verdict <pr>: 0 = no reader is out any more. 
   done
 }
 
+road_open_order() {  # road_open_order <issue> <head>: the first order the change brings that is not closed. 1 = could not read
+  local files rel spec
+  git -C "$TARGET_REPO" fetch -q origin >>"$LOG" 2>&1 \
+    && files="$(git -C "$TARGET_REPO" diff --name-only --diff-filter=AM "origin/${DEFAULT_BRANCH:-main}...$2" -- ".prd-os/issues/$1.md" ".prd-os/issues/$1-*.md" 2>>"$LOG")" || return 1
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    # Not through a pipe: grep -q ends it early, and under pipefail a long closed order read as open.
+    spec="$(git -C "$TARGET_REPO" cat-file blob "$2:$rel" 2>>"$LOG")"
+    grep -q '^status:[[:space:]]*closed' <<<"$spec" || { basename "$rel" .md; return 0; }
+  done <<<"$files"
+}
+
 # NOBODY ELSE CLOSES IT. A worker that was killed while it waited leaves an approved PR with an open order.
 # pr-owner.py seals only orders of its own state, and the offer passed the PR over as "waits on GitHub". Once an
 # hour, so an order that cannot close does not take every offer from the PRs behind it.
-road_due() {  # road_due <pr>: approved, not armed, and its order is still open
+road_due() {  # road_due <pr> <issue>: approved, not armed, and its order is still open
   local pr="$1" head mark
   [ "$(road_mode "$TARGET_SLUG")" = on ] && [ "$(pr_armed "$pr")" != true ] && head="$(pr_head_sha "$pr")" && [ -n "$head" ] || return 1
-  git -C "$TARGET_REPO" fetch -q origin >>"$LOG" 2>&1 || return 1
-  git -C "$TARGET_REPO" grep -q '^status:[[:space:]]*in-progress' "$head" -- ".prd-os/issues/$2.md" ".prd-os/issues/$2-*.md" 2>>"$LOG" || return 1
+  [ -n "$(road_open_order "$2" "$head")" ] || return 1
   mark="$STATE_DIR/road/${TARGET_SLUG//\//-}/offered-$pr"
   [ -z "$(find "$mark" -mmin -60 2>/dev/null)" ] && mkdir -p "${mark%/*}" && : > "$mark"
 }
 
 road_close() {  # road_close <pr>: 0 = arm now. 1 = held: ROAD_RC 3 needs a repair of the code, 75 only another run
-  local pr="$1" head files rel spec tmp TREE ROAD_ORDER="" ROAD_BOX
+  local pr="$1" head tmp TREE ROAD_ORDER="" ROAD_BOX
   ROAD="$(road_mode "$TARGET_SLUG")"; ROAD_RC=75; ROAD_WHY="could not read the head or the orders of PR #$pr"
   case "$ROAD" in off) return 0 ;; report) say "$ISSUE: the order of PR #$pr is not closed here (mode report)"; return 0 ;; esac
   head="$(pr_head_sha "$pr")"
-  if [ -n "$head" ] && git -C "$TARGET_REPO" fetch -q origin >>"$LOG" 2>&1 \
-     && files="$(git -C "$TARGET_REPO" diff --name-only --diff-filter=AM "origin/$DEFAULT_BRANCH...$head" -- ".prd-os/issues/$ISSUE.md" ".prd-os/issues/$ISSUE-*.md" 2>>"$LOG")"; then
-    while IFS= read -r rel; do
-      [ -n "$rel" ] || continue
-      # Not through a pipe: grep -q ends it early, and under pipefail a long closed order read as open.
-      spec="$(git -C "$TARGET_REPO" cat-file blob "$head:$rel" 2>>"$LOG")"
-      grep -q '^status:[[:space:]]*closed' <<<"$spec" || { ROAD_ORDER="$(basename "$rel" .md)"; break; }
-    done <<<"$files"
+  if [ -n "$head" ] && ROAD_ORDER="$(road_open_order "$ISSUE" "$head")"; then
     [ -n "$ROAD_ORDER" ] || return 0   # it brings no order, or a closed one
     ROAD_BOX="$STATE_DIR/road/${TARGET_SLUG//\//-}/$ROAD_ORDER"; ROAD_WHY="could not check out $head to close $ROAD_ORDER"
     if tmp="$(mktemp -d "${TMPDIR:-/tmp}/kipi-road-close.XXXXXX")" && TREE="$tmp/tree" \

@@ -71,4 +71,7 @@ def test_a_worker_killed_while_it_waits_leaves_a_pr_that_the_next_pass_offers(wo
     # As Linear has it then: the ticket is started, its PR is open, and nobody works on it.
     monkeypatch.setattr(road_world.Linear, "state", {"name": "In Progress", "type": "started"})
     monkeypatch.setattr(road_world.Linear, "attachments", [{"url": "https://github.com/o/kipi-system/pull/7", "metadata": {"status": "open", "branch": road_world.BRANCH}}])
-    assert (world.work(), world.armed, world.closed, world.count("builds")) == (0, True, True, 1), world.said
+    world.run("linear-worker.sh")   # the two steps of kipi-dispatch.sh: the list, then the run on what it offers
+    assert "offers a rework of PR #7" in world.said, world.said
+    world.run("converge.sh", "--issue", "ASK-811")
+    assert (world.armed, world.closed, world.count("builds")) == (True, True, 1), world.said
