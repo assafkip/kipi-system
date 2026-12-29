@@ -121,6 +121,8 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pytest plugins/prd-os/tests/ -q
 
+  # always(), because failure() was false when GitHub cancelled the 2026-12-29 night
+  # at its limit, and nobody was told (ASK-3829).
   # A RED RUN MUST REACH A QUEUE (ASK-2262), AND NAME ITS CAUSE (ASK-3828). The
   # repo holds no Linear secret on purpose, so the route is the built-in token:
   # GitHub issues labelled gates-red, read by the `gates-red` detector in
@@ -137,7 +139,7 @@ jobs:
   # same checkout depth, identity, Python and browser.
   report-red:
     needs: gates
-    if: failure() && github.ref == 'refs/heads/main'
+    if: ${{ always() && github.ref == 'refs/heads/main' && needs.gates.result != 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -178,31 +180,32 @@ jobs:
           gh label create gates-red --color B60205 \
             --description "A nightly gates.yml run failed" --force
           python3 q-system/.q-system/scripts/gates-red-filer.py --repo-root . \
-            --repo "$GH_REPO" --run-id "$RUN_ID" --run-url "$RUN_URL"
+            --repo "$GH_REPO" --run-id "$RUN_ID" --run-url "$RUN_URL" \
+            --limit-minutes 90
 
   # THE CLOSER (#484 review). Without it the open issue outlives the fix, and the
   # gates-red detector refiles its Linear issue every morning over a green
-  # nightly: the cry-wolf shape that costs the real alert later.
+  # nightly: the cry-wolf shape that costs the real alert later. The filer closes,
+  # so a green night near its limit says so (ASK-3829).
   report-green:
     needs: gates
     if: success() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
+      actions: read
       issues: write
     steps:
-      - name: Close any open gates-red issue
+      - uses: actions/checkout@v6
+
+      - name: Close resolved issues and report a near-limit night
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -euo pipefail
-          # An assignment, not `for n in $(gh ...)`: set -e never sees a failing
-          # command substitution in a for list, so a gh error closed nothing and
-          # exited 0 (#484 round 2).
-          nums="$(gh issue list --label gates-red --state open --limit 100 \
-            --json number --jq '.[].number')"
-          for num in $nums; do
-            gh issue close "$num" --comment "Green again: $RUN_URL"
-          done
+          python3 q-system/.q-system/scripts/gates-red-filer.py --repo-root . \
+            --repo "$GH_REPO" --run-id "$RUN_ID" --run-url "$RUN_URL" \
+            --limit-minutes 90
