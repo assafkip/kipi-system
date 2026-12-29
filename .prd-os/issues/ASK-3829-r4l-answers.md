@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-r4l-answers
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -50,4 +50,21 @@ Live check: proof.sh runs four made-up tickets on main in the mode on; its repai
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T16:22:20Z
+Reason: The new test runs longer than the 60 seconds GitHub gives a test that names no limit of its own
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'plugins/kipi-dsse/scripts/prd_road.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/scripts/issue_findings.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'q-system/.q-system/tests/fixtures/road_world.py', 'q-system/.q-system/tests/test_worker_answers_findings.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_answers_findings.py']
+- disallowed_files: []
+- run_step: proof.sh runs four made-up tickets on main in the mode on; its repair ticket needs an answer on main
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'plugins/kipi-dsse/scripts/prd_road.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/scripts/issue_findings.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'q-system/.q-system/tests/fixtures/road_world.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_answers_findings.py.json', 'q-system/.q-system/tests/test_worker_answers_findings.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_answers_findings.py']
+- disallowed_files: []
+- run_step: proof.sh runs four made-up tickets on main in the mode on; its repair ticket needs an answer on main
