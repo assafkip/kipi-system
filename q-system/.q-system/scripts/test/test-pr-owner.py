@@ -1248,7 +1248,13 @@ a = sys.argv[1:]
 open({str(road_log)!r}, "a").write(json.dumps(a) + chr(10))
 mode = pathlib.Path({str(road_mode)!r}).read_text()
 o, tree = a[a.index("--order") + 1], pathlib.Path(a[a.index("--repo-root") + 1])
-if a[0] == "verify" and mode != "0":
+if a[0] == "seal" and mode == "light":
+    print(json.dumps({{"result": "usage", "why": "import-review: no model review ran", "next": "a full read"}})); sys.exit(2)
+if a[0] == "seal" and mode == "0":
+    import subprocess
+    (tree / ".prd-os/issues" / (o + ".md")).write_text("status: closed")
+    subprocess.run(["git", "commit", "-qam", "Order closed: " + o], cwd=tree, check=True)
+elif a[0] == "seal" or a[0] == "verify" and mode not in ("0", "light"):
     print(json.dumps({{"road": "verify", "result": "x", "why": f"the test stays green in {{tree}}"}})); sys.exit(int(mode))
 f = tree / ".prd-os/issues" / (o + ".md"); f.parent.mkdir(parents=True, exist_ok=True); f.write_text("status: in-progress")
 print(json.dumps({{"road": a[0], "result": "passed"}}))
@@ -1345,6 +1351,9 @@ _lane = {**ticket("ASK-3829", "started"), "claim": "a live claim"}
 _pr = {**pr(no_order=True, branch="sana/ask-3829", title="x", reviewer=("unreviewed", "")), "head": "a" * 40}
 _say = lambda p, st: po.decide(p, NOW, st, lambda i: _lane, 1)["reason"][:28]
 check("a live worker on the branch: no push under it", _say(_pr, {}), "no order of its own, but ASK")
+_ok = {**_pr, "no_order": False, "reviewer": ("approved", "APPROVE")}
+check("... and none for its close", _say(_ok, {"orders": {f"{_pr['slug']}#{_pr['number']}": {"order": "O", "head": "a" * 40}}}),
+      "O is ready to close, but ASK")
 del _pr["no_order"]
 _key = f"{_pr['slug']}#{_pr['number']}"
 check("the other caller of decide() is told of a refused order and of a missing ticket",
@@ -1372,6 +1381,95 @@ check("a paused project: the line, and no order, review or comment",
 run_main("--apply")
 check("the first run after the pause takes it in, an approval without an order too",
       (len(road_calls()), reviews(), 5 in MERGED), (2, 1, False))
+
+# An order that nobody closes holds the merge as surely as no order. Who opened it closes it.
+def taken_in(mode="0"):
+    """The PR as the take-in left it: the order on the branch, the state folder, an approval at the head."""
+    fresh(), MERGED.discard(5)
+    REVIEWER[5], PRS[:] = ("failure", FLOOR), browser()
+    run_main("--apply")
+    SHA[5] = tip()
+    ORDERED.add(SHA[5]), g("fetch", "-q", "origin")
+    road_log.unlink()
+    road_mode.write_text(mode)
+    PUSHED[5], REVIEWER[5] = po.iso(NOW - 300), ("success", "APPROVE")
+
+
+(Path(os.environ["KIPI_STATE_DIR"]) / "pr-reviews/o_fx__pr-5.verdict.json").unlink()   # round 4 there is the ladder's
+full = lambda: len([a for a in SENT if "KIPI_REVIEW_LIGHT=0" in a and "review" in a])
+taken_in()
+opened, PRS[:] = SHA[5], browser(mergeStateStatus="BLOCKED")
+rc_s, _ = run_main("--apply")
+g("fetch", "-q", "origin")
+check("an approved PR with our order: sealed in its first hour, pushed, and the approval is carried",
+      (rc_s, [c[0] for c in road_calls()], g("rev-parse", tip() + "^") == opened, g("log", "-1", "--format=%s", tip()), reviews(),
+       5 in MERGED), (0, ["seal"], True, "Order closed: ASK-3829-pr5", 1, False))
+check("... with the PR, the repo and the folder the take-in kept", road_calls()[0][1:],
+      ["ASK-3829", "--order", "ASK-3829-pr5", "--repo-root", road_calls()[0][5], "--state-dir",
+       str(po.state_path().parent / "orders/o_fx-pr-5"), "--pr", "5", "--repo", "o/fx"])
+SHA[5] = tip()
+PRS[:], _ = browser(mergeStateStatus="CLEAN"), road_log.unlink()
+run_main("--apply")
+check("the next pass merges it and seals nothing", (road_calls(), 5 in MERGED), ([], True))
+MERGED.discard(5)
+po.state_path().write_text(json.dumps({"orders": {"o/fx#5": {"order": "ASK-3829-pr5", "ticket": "ASK-3829", "head": opened}}}))
+rcs = [run_main("--apply")[0], run_main("--apply")[0]]
+check("closed on the branch, and our record does not know: noted, then merged", (rcs, road_calls(), 5 in MERGED), ([0, 0], [], True))
+MERGED.discard(5), g("fetch", "-q", "origin"), g("checkout", "-q", "--detach", SHA[5]), g("commit", "-q", "--allow-empty", "-m", "main came in")
+g("push", "-q", "origin", "HEAD:refs/heads/patch-1"), g("checkout", "-q", "main")
+SHA[5], PUSHED[5] = tip(), po.iso(NOW - H)
+ORDERED.add(SHA[5])
+PRS[:] = browser(mergeStateStatus="CLEAN")
+run_main("--apply")
+check("main came in after the close: merged, not closed again", (road_calls(), 5 in MERGED), ([], True))
+taken_in()
+g("checkout", "-q", "--detach", SHA[5]), (rd / "x.py").write_text("x = 2\n"), g("commit", "-qam", "a repair")
+g("push", "-q", "origin", "HEAD:refs/heads/patch-1")
+SHA[5] = tip()
+g("checkout", "-q", "main"), ORDERED.add(SHA[5])   # the order file came along
+PUSHED[5], REVIEWER[5] = po.iso(NOW - H), ("failure", FLOOR)
+run_main("--apply")
+check("a repair an hour ago on a browser PR with our order: read now, not after 48 hours", (road_calls(), reviews()), ([], 1))
+REVIEWER[5] = ("success", "APPROVE")
+run_main("--apply")
+check("a repair came after the order: verified again before the seal", [c[0] for c in road_calls()], ["verify", "seal"])
+taken_in("light")
+run_main("--apply")
+_rl, rc_e = po.run_logged, []
+for _rc in (po.REVIEW_ENV_RC, 124, 143):
+    po.run_logged = lambda argv, log, **k: (SENT.append(argv) or _rc, "stopped")
+    rc_e.append((run_main("--apply")[0], full()))
+po.run_logged, first = _rl, full()
+first = (first, rc_e, run_main("--apply")[0] or full(), tip() == SHA[5])
+rc_l, _ = run_main("--apply")
+check("an approval without a model: a full read, again after each stop, and a second refusal is a failure, not a loop",
+      (first, full(), rc_l, 5 in MERGED), ((1, [(2, 1)] * 3, 1, True), 0, 2, False))
+taken_in("3")
+run_main("--apply")
+first, _ = comments(), run_main("--apply")
+check("the seal is refused: one comment, not run again at this head", (len(first), comments(), len(road_calls())), (1, [], 1))
+taken_in()
+REVIEWER[5] = ("failure", "REQUEST CHANGES")
+run_main("--apply")
+check("a refused review is not sealed", (road_calls(), 5 in MERGED), ([], False))
+
+asks = lambda: [a for a in SENT if a[:3] == ["gh", "workflow", "run"]]
+_deny, po.run = po.run, lambda argv, *a, **k: (SENT.append(list(argv)) or (0, "", "")) if argv[:2] == ["gh", "workflow"] else road_run(argv, *a, **k)
+ended = lambda mins, *names: [*ROLL_OK, {"__typename": "CheckRun", "name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS",
+                                         "completedAt": po.iso(NOW - mins * 60)}, *names]
+status = {"__typename": "StatusContext", "context": "kipi/road", "state": "PENDING"}
+for name, roll, want in (("20 minutes", ended(20), 1), ("10 minutes", ended(10), 0), ("20 minutes, answered", ended(20, status), 0)):
+    fresh()
+    PRS[:] = [raw(n, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=roll) for n in (3, 4)]
+    if not want:   # the button asks for main's PRs, not for a stacked one
+        PRS.append(raw(6, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=ended(20), baseRefName="stack"))
+    run_main("--apply")
+    check(f"verify ended {name} ago: the judge is asked again {want} time(s) for all PRs", asks(),
+          [["gh", "workflow", "run", "road.yml", "-R", "o/fx", "-f", "what=ask-open"]] * want)
+fresh()
+PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=ended(20))]
+rcs = [run_main("--apply")[0] for _ in range(2)]
+check("still unread at the next pass: asked again, and the run says it failed", (rcs, len(asks())), ([0, 2], 1))
 po.PRD_ROAD, po.fleet_repos, po.run = _saved
 fresh()
 SHA[5], PUSHED[5], REVIEWER[5] = "05" + "ab" * 19, OLD, ("failure", FLOOR)

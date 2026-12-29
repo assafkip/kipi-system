@@ -424,7 +424,7 @@ def _lane_pr(waiter: str) -> str:
 # pr-owner.decide() actions that are an act within WITHIN_HOURS. Everything else
 # (skip, reopened, young, wait, outside, outside-filed, hold) is pr-owner declining.
 # "ladder" stays in: cap-ladder.py is a real consumer of that PR.
-PR_OWNER_ACTS = frozenset({"ladder", "take-in", "restack", "merge", "update", "review", "close-superseded", "rework",
+PR_OWNER_ACTS = frozenset({"ladder", "take-in", "seal", "restack", "merge", "update", "review", "close-superseded", "rework",
                            "close-requeue", "close-comment"})
 
 
@@ -483,7 +483,8 @@ def _consumer_for_pr(m, waiter: str = "") -> tuple:
         # or indefinitely (reopened), so the check said wait while nothing moved. Ask decide().
         pr = po.normalize(slug, name, path, raw)
         now = po.now_s()
-        if now - (pr["created"] or now) >= po.AGE_S:
+        state = po.load_state(Path(os.environ.get("KIPI_PR_OWNER_STATE") or po.live_state()))
+        if now - (pr["created"] or now) >= po.AGE_S or ((state.get("orders") or {}).get(f"{slug}#{number}") or {}).get("order"):
             # Past the age gate decide() reads the reviewer status, the ladder and whether the
             # base has a workflow; pr-owner main() fills them the same way before it asks.
             try:
@@ -496,7 +497,7 @@ def _consumer_for_pr(m, waiter: str = "") -> tuple:
                 pr["ladder"] = po.ladder_check(pr)
             except (RuntimeError, ValueError) as exc:
                 raise CannotLook(f"could not read {slug}#{number} for pr-owner.py's decide() ({str(exc)[:100]})")
-        d = po.decide(pr, now, po.load_state(Path(os.environ.get("KIPI_PR_OWNER_STATE") or po.live_state())), po.read_ticket, 1)
+        d = po.decide(pr, now, state, po.read_ticket, 1)
         if d["action"] in PR_OWNER_ACTS:
             return True, f"pr-owner.py (hourly, com.kipi.pr-owner) owns open PR {slug}#{number} (its decide(): {d['action']})"
         lane = _lane_for_pr(po, pr)
