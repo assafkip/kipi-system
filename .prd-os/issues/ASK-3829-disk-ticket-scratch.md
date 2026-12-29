@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-disk-ticket-scratch
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -44,4 +44,21 @@ Live check: the cleaner's own --apply run removes the ten idle folders of one ti
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T18:12:23Z
+Reason: the problem-class gate (C15) asks for an RCA before this change; its file joins the scope
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/disk_janitor.py', 'q-system/.q-system/tests/test_disk_janitor_session_scratch.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_disk_janitor_session_scratch.py']
+- disallowed_files: []
+- run_step: the cleaner's own --apply run removes the ten idle folders of one ticket from the per-user temp folder, and the log names what it saved
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/disk_janitor.py', 'q-system/.q-system/tests/test_disk_janitor_session_scratch.py', 'q-system/output/rca/rca-ticket-scratch-second-temp-root-2026-12-29.md']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_disk_janitor_session_scratch.py']
+- disallowed_files: []
+- run_step: the cleaner's own --apply run removes the ten idle folders of one ticket from the per-user temp folder, and the log names what it saved
