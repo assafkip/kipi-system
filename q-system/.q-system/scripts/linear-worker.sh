@@ -3268,8 +3268,21 @@ road_order_out() {  # the tree as it was before the order came in
   else rm -f "$TREE/$rel"; fi
 }
 
+road_use() { ROAD_ORDER="$1"; ROAD_BOX="$STATE_DIR/road/${TARGET_SLUG//\//-}/$ROAD_ORDER"; mkdir -p "$ROAD_BOX" >>"$LOG" 2>&1; }
+
+# PRs 1683 and 1799: main moved after the close and the repair repeated without end.
+# Continue the branch's own open order: a PR with two orders can close neither.
 road_open() {  # keep the order outside the tree until a real change can carry it
-  ROAD_KEPT=""; road_call open
+  local next; ROAD_KEPT=""
+  if [ "$ROAD" != on ] || next="$(road_open_order "$ISSUE" "$ROAD_HEAD")"; then
+    [ "$ROAD" != on ] || [ -z "$next" ] || road_use "$next"
+    road_call open
+    if [ "$ROAD_RC" = 2 ] && next="$(python3 -c 'import json,sys; n=json.loads(sys.argv[1]).get("next_order"); print(n if isinstance(n,str) else "")' "$ROAD_SAID" 2>/dev/null)" && [ -n "$next" ]; then
+      road_use "$next"; road_call open   # _next_order skips every closed order, so one retry is enough
+    fi
+  else
+    ROAD_RC=75; ROAD_WHY="could not read the orders at $ROAD_HEAD"; ROAD_ANSWER="machine: $ROAD_WHY"
+  fi
   if [ "$ROAD_RC" = 0 ]; then
     if cp "$TREE/.prd-os/issues/$ROAD_ORDER.md" "$ROAD_BOX/order.md" >>"$LOG" 2>&1; then ROAD_KEPT="$ROAD_BOX/order.md"
     else ROAD_RC=75; ROAD_WHY="could not copy the order to $ROAD_BOX/order.md"; fi
