@@ -83,7 +83,8 @@ git blob a remote ref reaches, or they are written to the salvage store and read
 back. The tar of a folder is the "saved" line in the log. The store is
 ~/.local/state/kipi/worktree-salvage with JANITOR_HOME set (tests), and
 worktree-reaper.py's own salvage target otherwise.
-systmp-ticket-scratch also keeps a folder put in /private/tmp within the run's
+systmp-ticket-scratch looks in /private/tmp and in the per-user temp folder
+(ASK-3829). It also keeps a folder put there within the run's
 age bound; systmp-pytest has no gate of its own. A remote ref is our last fetch
 of it, so bytes only a branch deleted on the remote held are counted as held. A
 folder with nothing to save leaves no listing. To restore, `tar -xzf <tar>` and
@@ -3748,7 +3749,9 @@ RULES = [
     # ASK-7790 (2026-12-22): /private/tmp held 5.8 GB of idle ticket folders and
     # 0.8 GB of pytest runs that no rule looked at. These rules delete only what
     # the proof found recoverable; unreadable stays unreadable.
-    Rule("systmp-ticket-scratch", ["{SYSTMP}"], kind="dir",
+    # {TMP}/T too: ten folders of one ticket, 5 GB, idle since 2026-12-27, stood in the
+    # per-user temp folder while the disk fell to 5 GB on 2026-12-29 (ASK-3829).
+    Rule("systmp-ticket-scratch", ["{SYSTMP}", "{TMP}/T"], kind="dir",
          match=TICKET_SCRATCH_RE, min_age_days=OPENCODE_TMP_DAYS,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=new_copy_gate,
          proven=True,
