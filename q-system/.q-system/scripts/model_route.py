@@ -320,6 +320,10 @@ def review_trial(job, files, repo, diff_text, t, hooks=None, state=None, now=Non
             return None, "review trial does not cover this repo"
         if not files or not diff_text:
             return None, "review trial class is unknown"
+        # A later round's diff holds only its new commits. What round one changed is unknown then:
+        # a lock, or the old name of a guard (review of PR 1851).
+        if not set(files) <= set(diff_paths(diff_text)):
+            return None, "review trial sees only a part of the change in the diff"
         names = list(files) + diff_paths(diff_text)
         if any(n.endswith(" (unread)") for n in names):
             return None, "review trial cannot read a diff path"

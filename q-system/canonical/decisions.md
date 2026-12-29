@@ -964,7 +964,7 @@ secret has no row, or an authority row has no tagged decision here that names it
 
 ### RULE-2026-12-28-SONNETTRIAL: Sonnet 5.6 reads normal changes as a trial
 - **Origin:** [USER-DIRECTED] (founder, 2026-12-28): his go for all steps of the plan of 2026-12-27, here step S5 (RULE-2026-12-28-ONEPATH).
-- **Decision:** when a review falls to the Claude seat, Sonnet 5.6 reads it if the change is normal: one code file, several code files, tests, config or text. Risky kinds, client work, unknown changes and every change that needs two models stay on Opus 5.6. Builds stay under RULE-2026-11-13-B. It runs for kipi-system alone, the one repo whose misses are counted.
+- **Decision:** when a review falls to the Claude seat, Sonnet 5.6 reads it if the change is normal: one code file, several code files, tests, config or text. Risky kinds, client work, unknown changes and every change that needs two models stay on Opus 5.6. A later round whose diff shows only a part of the change counts as unknown. Builds stay under RULE-2026-11-13-B. It runs for kipi-system alone, the one repo whose misses are counted.
 - **Off switch:** a miss is a merged PR that Sonnet read last and that was reverted or was the first red commit on main. Two among its last 30 merges end the trial by script. Without a count from the last three days Opus reads too.
 - **Why:** 16 old changes, one read each: Sonnet 5.6 found 11 of 15 known faults for $0.47 a read, Opus 5.6 about 12 for $1.05. That is a hint and no receipt: not blind, and no change of tests, config or text alone was among them.
 - **Date:** 2026-12-28
