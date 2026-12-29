@@ -305,3 +305,12 @@ def test_verify_measures_with_mains_copy_and_without_any_right_to_write():
 
 def test_every_file_of_the_runner_is_there_and_says_why():
     assert all((ROOT / path).is_file() and len(why) > 10 for path, why in json.loads(LIST.read_text())["runner"].items())
+
+
+@pytest.mark.parametrize("keys", [["files"], ["files", "runner"]], ids=["broken judge", "broken runner"])
+def test_a_file_that_has_to_change_with_its_twin_has_the_twin_listed_too(keys):
+    """Tests hold the copies equal, so with one of the two unlisted the repair is red or gets no way in."""
+    listed = {path for key in keys for path in json.loads(LIST.read_text())[key]}
+    found = subprocess.run(["git", "ls-files", "*.py"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
+    copies = {(Path(x).name, (ROOT / x).read_bytes()) for x in listed}
+    assert [x for x in found if x not in listed and (Path(x).name, (ROOT / x).read_bytes()) in copies] == []
