@@ -206,6 +206,8 @@ QUIET_S = 12 * 3600
 KEEP_DAYS = 30
 KEEP_S = KEEP_DAYS * 86400
 LIST_LIMIT = 200
+# ASK-3829: owed is not pruned here: that forgets a PR 30 days after it leaves the open list,
+# while its repair row remains, so the same owed case would be told again.
 PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held", "stall_handoffs")
 # EXIT 9 IS THE MACHINE, NOT THE PR. pr-review-agent.sh exits 9 when no review ran
 # for a reason of the machine (disk floor, GitHub unreachable, the runner out of
@@ -499,6 +501,75 @@ def list_repairs(slug, open_prs, apply):
     except OSError as exc:
         raise RuntimeError(f"could not append {out}: {exc}") from exc
 
+
+def owed_orders(slug, path, state, now, apply) -> int:
+    """Count unfiled alerts for merged road repairs that have no closed PRD OS order (ASK-3829)."""
+    out = state_path().with_name("road-repairs.jsonl")
+    try:
+        text = out.read_text()
+    except FileNotFoundError:
+        return 0
+    except OSError as exc:
+        raise RuntimeError(f"could not read {out}: {exc}") from exc
+    numbers = set()
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+            if row["repo"] == slug:
+                numbers.add(int(row["pr"]))   # one case per PR, however many heads the file holds
+        except (ValueError, TypeError, KeyError):
+            continue   # a cut-off line is no row
+    failed, fetched = 0, False
+
+    def git(*argv, ok=(0,)):
+        rc, out, err = run(["git", "-C", str(path), *argv])
+        if rc not in ok:
+            raise RuntimeError(" ".join((out + " " + err).split()) or f"git exited {rc}")
+        return out
+
+    for n in sorted(numbers):
+        key = f"{slug}#{n}"
+        if key in (state.get("owed") or {}): continue   # settled before any call (ASK-3829)
+        view = gh_json(["pr", "view", str(n), "-R", slug, "--json", "state"]) or {}
+        current = view.get("state") if isinstance(view, dict) else "OPEN"
+        if current != "MERGED":
+            if current == "CLOSED" and apply:
+                state.setdefault("owed", {})[key] = {"at": now, "closed": True}
+                save_state(state_path(), state)
+            outcome = "closed without a merge" if current == "CLOSED" else "still open"
+            print(f"OWED {key}: {outcome}" + ("" if apply else " (dry run)"))
+            continue
+        if not fetched:   # origin/main and not this checkout, which may stand anywhere (ASK-3829)
+            git("fetch", "-q", "origin", "main")
+            fetched = True
+        order, says = "", rf"(PR ?#?|#|/pull/){n}([^0-9]|$)"
+        for name in git("grep", "-lE", "-e", says, "origin/main", "--", ".prd-os/issues/*.md", ok=(0, 1)).splitlines():
+            front = git("show", name).split("---")[1:2]
+            if front and re.search(r"(?m)^status:\s*closed\s*$", front[0]):
+                order = Path(name).stem
+        if order:
+            if apply:
+                state.setdefault("owed", {})[key] = {"at": now, "order": order}
+                save_state(state_path(), state)
+            print(f"OWED {key}: " + (f"settled by {order}" if apply else f"would settle with {order} (dry run)"))
+            continue
+        if not apply:
+            print(f"OWED {key}: merged without a PRD OS order; would alert owner:sana (dry run)"); continue
+        text = (f"pr-owner: {slug} PR #{n} (https://github.com/{slug}/pull/{n}) was merged on the repair road "
+                "without a PRD OS order. owner:sana: open an order in a fresh tree with `prd_road.py open`, "
+                f"whose outcome names PR #{n}, and close it on main. Dedup key {alert_ref(key + '/owed')}.")
+        notify = os.environ.get("KIPI_NOTIFY") or str(SCRIPTS / "slack-notify.sh")
+        rc, msg, err = run(["bash", notify, text])
+        ticket = filed_ticket(msg) if rc == 0 else ""
+        if ticket:
+            state.setdefault("owed", {})[key] = {"at": now, "ticket": ticket}
+            save_state(state_path(), state)
+            outcome = f"alert filed on {ticket}"
+        else:
+            failed += 1
+            outcome = f"alert did not file ({' '.join((err or msg).split())[-160:]})"
+        print(f"OWED {key}: {outcome}")
+    return failed
 
 _FLOOR_RE = re.compile(r'^FLOOR_DESC="([^"]+)"', re.M)
 
@@ -2016,6 +2087,12 @@ def _run(argv=None) -> int:
                 if not only_sync or (item.get("headRefName") or "").startswith(SYNC_PREFIX):
                     print(f"ready {slug}#{item['number']} ({item.get('headRefName')}): waits for the project start: {paused}")
             continue
+        if Path(path, ".github/workflows/road.yml").exists():
+            try:
+                n_failed += owed_orders(slug, path, state, now, args.apply)
+            except (RuntimeError, ValueError) as exc:
+                n_unreadable += 1
+                print(f"UNREADABLE {name} ({slug}): could not read owed road repairs: {exc}")
         if len(raw or []) < LIST_LIMIT:
             listed[slug] = {f"{slug}#{int(r['number'])}" for r in raw or []}
         for item in sorted(raw or [], key=lambda r: int(r["number"])):

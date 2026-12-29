@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -61,3 +62,111 @@ def test_the_hourly_run_lists_them(owner, monkeypatch, tmp_path):
     monkeypatch.setattr(owner, "gh_json", lambda argv: [] if "open" in argv else listing(argv))
     owner._run(["--apply"])
     assert [json.loads(x)["pr"] for x in owner.out.read_text().splitlines()] == [3]
+
+
+# The owed order (sp-f42fcf80). A repair that came in through the way-in was merged without an order, and
+# nothing read road-repairs.jsonl. Real git: main is what origin says, not the checkout's own files.
+@pytest.fixture()
+def owed(owner, tmp_path, monkeypatch):
+    origin, repo = tmp_path / "origin.git", tmp_path / "repo"
+    git = lambda *a, cwd=repo: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True)
+    git("init", "-q", "--bare", "-b", "main", str(origin), cwd=tmp_path)
+    git("clone", "-q", str(origin), str(repo), cwd=tmp_path)
+    git("config", "user.name", "t"), git("config", "user.email", "t@example.com"), git("checkout", "-q", "-B", "main")
+    sent, states, real = [], {3: "MERGED"}, owner.run
+
+    def order(name, status, text):
+        path = repo / ".prd-os/issues" / f"{name}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"---\nid: {name}\nstatus: {status}\n---\n{text}\n")
+        git("add", "-A"), git("commit", "-qm", name), git("push", "-q", "origin", "main")
+
+    def run(argv, **kw):
+        if str(argv[0]) == "git":
+            return real(argv, **kw)
+        sent.append([str(a) for a in argv])
+        return 0, owner.said, ""
+
+    def gh_json(argv):
+        assert argv[1] == "view", argv
+        return {"state": states[int(argv[2])]}
+    owner.said = "alert-to-linear: filed ASK-3829"
+    order("ASK-1", "closed", "an order of PR #31, and of 13, and of ASK-3")
+    monkeypatch.setattr(owner, "run", run)
+    monkeypatch.setattr(owner, "gh_json", gh_json)
+    rows = [{"repo": "o/r", "pr": 3, "head": "3" * 40, "state": "OPEN", "url": "u/3", "title": "t; $(touch x)"},
+            {"repo": "o/other", "pr": 8, "head": "8" * 40, "state": "MERGED"}]
+    owner.out.write_text('{"cut off\n' + "".join(json.dumps(r) + "\n" for r in rows))
+    owner.sent, owner.states, owner.order, owner.repo, owner.state = sent, states, order, str(repo), {}
+    owner.ask = lambda apply=True: owner.owed_orders("o/r", owner.repo, owner.state, 1, apply)
+    return owner
+
+
+def test_a_merged_repair_without_an_order_is_one_case_for_sana(owed):
+    assert [owed.ask(), owed.ask()] == [0, 0]
+    assert len(owed.sent) == 1 and owed.sent[0][1].endswith("slack-notify.sh")
+    text = owed.sent[0][2]
+    assert "PR #3" in text and "owner:sana" in text and "prd_road.py open" in text and "$(" not in text
+
+
+def test_a_row_seen_open_is_asked_again_until_it_is_merged(owed):
+    owed.states[3] = "OPEN"
+    owed.ask()
+    assert owed.sent == [] and not owed.state.get("owed")
+    owed.states[3] = "MERGED"
+    owed.ask()
+    assert len(owed.sent) == 1
+
+
+def test_a_repair_closed_without_a_merge_owes_nothing(owed):
+    owed.states[3] = "CLOSED"
+    owed.ask()
+    owed.states[3] = "MERGED"
+    owed.ask()
+    assert owed.sent == []
+
+
+@pytest.mark.parametrize("text", ["the order of PR #3", "https://github.com/o/r/pull/3", "for PR 3."])
+def test_a_closed_order_on_main_that_names_the_pr_settles_it(owed, text):
+    owed.order("ASK-2", "in-progress", text)
+    owed.ask(False)
+    assert owed.sent == [] and not owed.state.get("owed")
+    owed.order("ASK-2", "closed", text)
+    owed.ask()
+    owed.ask()
+    assert owed.sent == [] and "ASK-2" in str(owed.state["owed"])
+
+
+def test_an_alert_that_named_no_ticket_is_a_failure_and_asked_again(owed):
+    owed.said = "nothing filed"
+    assert [owed.ask(), owed.ask()] == [1, 1] and len(owed.sent) == 2
+
+
+def test_a_main_that_cannot_be_read_hands_out_no_case(owed):
+    owed.repo = owed.repo + "-gone"
+    with pytest.raises(RuntimeError):
+        owed.ask()
+    assert owed.sent == []
+
+
+def test_a_dry_run_says_it_and_writes_nothing(owed, capsys):
+    assert owed.ask(False) == 0
+    assert owed.sent == [] and owed.state == {} and "OWED o/r#3" in capsys.readouterr().out
+
+
+def test_the_hourly_run_asks_for_a_started_project_only(owed, monkeypatch, tmp_path):
+    (tmp_path / "repo/.github/workflows").mkdir(parents=True)
+    (tmp_path / "repo/.github/workflows/road.yml").touch()
+    for name, value in (("fleet_repos", ([("r", owed.repo, "")], "")), ("sync_repos", []), ("archived", False),
+                        ("floor_desc", "x"), ("archive_guard", Path(__file__)), ("slug_for", "o/r"), ("list_repairs", None)):
+        monkeypatch.setattr(owed, name, lambda *_, value=value: value)
+    one = owed.gh_json
+    monkeypatch.setattr(owed, "gh_json", lambda argv: [] if argv[1] == "list" else one(argv))
+    stop = tmp_path / "repo/.kipi-no-dispatch"
+    stop.touch()
+    alerts = lambda: [a for a in owed.sent if a[1].endswith("slack-notify.sh")]
+    owed._run(["--apply"])
+    assert alerts() == []
+    stop.unlink()
+    owed._run(["--apply"]), owed._run(["--apply"])
+    assert len(alerts()) == 1
