@@ -65,6 +65,7 @@ case "\$*" in
   "pr view"*"autoMergeRequest"*) [ -f "$WORK/armed" ] && echo true || echo false ;;
   "pr view"*"baseRefName"*) echo main ;;
   "pr view"*"isDraft"*) echo false ;;
+  "api -H "*"/contents/.prd-os/issues/ASK-811.md"*) git --git-dir="\$(cat "$WORK/origin")" show refs/heads/sana/ask-811:.prd-os/issues/ASK-811.md 2>/dev/null ;;
   "api repos/"*"--jq any("*) echo true ;;   # the floor's red is there
   "api repos/"*"/commits/"*"/statuses") sha="\${2%/statuses}"; sha="\${sha##*/}"
     if [ -f "$WORK/green.\$sha" ]; then printf '[{"context":"kipi/reviewer-approved","state":"success","description":"reviewed"}]'; else printf '[{"context":"kipi/reviewer-approved","state":"failure","description":"reviewer floor"}]'; fi ;;
@@ -105,6 +106,7 @@ PY
 cat > "$WORK/reviewer.sh" <<SH
 #!/usr/bin/env bash
 pr="\$1"; while [ \$# -gt 1 ]; do [ "\$1" = --repo ] && repo="\$2"; shift; done
+[ ! -f "$WORK/no-carry" ] || ! grep -q seal "$WORK/events" || exit 1
 head="\$(git -C "\$repo" rev-parse HEAD)"; echo review >> "$WORK/events"; touch "$WORK/green.\$head"
 mkdir -p "\$KIPI_STATE_DIR/pr-reviews"
 printf '{"verdict":"APPROVE","head_sha":"%s"}' "\$head" > "\$(cd "$SCRIPTS" && . ./repo-slug-lib.sh && verdict_record_path "\$KIPI_STATE_DIR/pr-reviews" o/kipi-system "\$pr")"
@@ -212,6 +214,9 @@ for case in "o/chief on" "o/other on" "o/kipi-system off"; do
 done
 run seal-ok o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" KIPI_PR_REVIEWER="$WORK/reviewer.sh"
 check "approved: seal, push, carry, then arm" '[ "$(uniq "$WORK/events" | tail -4 | tr "\n" " ")" = "road:seal push review merge " ] && merge_asked && git -C "$O" show "$B:.prd-os/issues/ASK-811.md" | grep -q "^status: closed"'
+touch "$WORK/no-carry"; run seal-died o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" KIPI_PR_REVIEWER="$WORK/reviewer.sh"
+merge_asked && held=no || held=yes; rm -- "$WORK/no-carry" "$WORK/prompt"; work KIPI_ROAD=on "$STUBBED" KIPI_PR_REVIEWER="$WORK/reviewer.sh"
+check "a sealed head without its approval: held, and the next run carries and arms with no build" '[ "$held" = yes ] && merge_asked && [ ! -f "$WORK/prompt" ] && [ "$(grep -c "^seal" "$WORK/road.calls")" = 1 ]'
 for code in 3 75 2; do
   run "seal-$code" o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_SEAL=$code KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
   want=0; [ "$code" != 3 ] || want=1

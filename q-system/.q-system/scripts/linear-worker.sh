@@ -3358,7 +3358,7 @@ road_seal_pr() {  # road_seal_pr <pr>: close the order of an approved PR, push i
   local remote changes pr="$1" rel=".prd-os/issues/$ROAD_ORDER.md" head pr_head state elapsed turn=0 light="" verified="" sealed=""
   if [ ! -d "$TREE" ]; then
     git -C "$TARGET_REPO" fetch origin "$BRANCH" >>"$LOG" 2>&1 || { road_hold "$pr" machine "could not fetch $BRANCH"; return 1; }
-    if git -C "$TARGET_REPO" show-ref --verify --quiet "refs/heads/$BRANCH"; then git -C "$TARGET_REPO" worktree add "$TREE" "$BRANCH" >>"$LOG" 2>&1 || { road_hold "$pr" machine "could not add the worktree on $BRANCH"; return 1; }
+    if git -C "$TARGET_REPO" rev-parse -q --verify "refs/heads/$BRANCH" >/dev/null 2>&1; then git -C "$TARGET_REPO" worktree add "$TREE" "$BRANCH" >>"$LOG" 2>&1 || { road_hold "$pr" machine "could not add the worktree on $BRANCH"; return 1; }
     else git -C "$TARGET_REPO" worktree add -b "$BRANCH" "$TREE" "origin/$BRANCH" >>"$LOG" 2>&1 || { road_hold "$pr" machine "could not create $BRANCH from origin/$BRANCH"; return 1; }
     fi
   fi
@@ -4606,8 +4606,9 @@ PR #$EXISTING_PR was approved by review, but the road refused to close its order
       continue
     fi
     if [ "$GATE" = "40" ]; then
-      if road_of_pr "$EXISTING_PR" && git -C "$TARGET_REPO" fetch origin "$BRANCH" >>"$LOG" 2>&1 \
-         && git -C "$TARGET_REPO" show "origin/$BRANCH:.prd-os/issues/$ROAD_ORDER.md" 2>/dev/null | grep -q '^status: closed'; then
+      # The head that moved can be this road's own seal, from a run that died before the carry.
+      if road_of_pr "$EXISTING_PR" && grep -q '^status: closed' \
+           <<<"$(gh api -H "Accept: application/vnd.github.raw" "repos/$TARGET_SLUG/contents/.prd-os/issues/$ROAD_ORDER.md?ref=$BRANCH" 2>>"$LOG")"; then
         road_land "$EXISTING_PR" "$PR_SCOPE_DIR" || true; continue
       fi
       # STALE. The record approves a commit that is no longer the head, so nobody
