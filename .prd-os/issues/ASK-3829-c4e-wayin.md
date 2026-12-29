@@ -10,11 +10,13 @@ allowed_files:
   - q-system/.q-system/road-files.json
   - q-system/.q-system/scripts/road-repair.py
   - q-system/.q-system/tests/test_road_repair.py
+  - q-system/.q-system/tests/test_road_reverify.py
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_repair.py
   - python3 q-system/.q-system/scripts/test/test-spec-merge-gate.py
   - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_ci_workflows.py
+  - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_reverify.py
 required_reviews: []
 work_order: stated
 new_files: []
