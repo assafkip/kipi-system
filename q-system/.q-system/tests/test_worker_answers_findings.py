@@ -30,7 +30,8 @@ def world(tmp_path):
 
 def answers(world):
     rows = json.loads(world.git("show", f"{world.head}:{RECORD}"))["answers"]
-    return sorted((row["severity"], row["disposition"], row["rationale"]) for row in rows)
+    said = lambda row: row.get("rationale") or next(a["answer"] for a in row["places"]["answers"] if not a["sha"])
+    return sorted((row["severity"], row["disposition"], said(row)) for row in rows)
 
 
 ROUND_1 = [("major", "rejected", "checked in build 2: finding-1"), ("minor", "rejected", "checked in build 2: finding-2")]
@@ -43,7 +44,7 @@ def test_refused_once_and_repaired_closes(world):
     # The builder may not commit, and `accepted` needs the repair committed: it is taken in the run after the worker's commit.
     done = world.work(edit="two", answers=ANSWER + "repaired finding-1; answer finding-2")
     assert (done, world.closed, world.count("builds"), world.count("reads")) == (0, True, 3, 2), world.said
-    assert answers(world) == [("major", "accepted", "repaired, said in build 3"), ROUND_1[1]]
+    assert answers(world) == [("major", "accepted", "fixed: repaired, said in build 3"), ROUND_1[1]]
     world.git("cat-file", "-e", f"{json.loads((world.state / 'pr-reviews/o_kipi-system__pr-7.verdict.json').read_text())['head_sha']}:{RECORD}")
     assert "breaks on empty input" in (world.top / "prompt-2").read_text() and refused != world.head
 

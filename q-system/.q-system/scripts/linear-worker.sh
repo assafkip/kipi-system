@@ -4923,7 +4923,7 @@ first green commit (step 6 says who opens the PR)"
     ROAD_REPAIR=1
     # Only a refusal of the live head can be read. After a held repair the ledger kept in $ROAD_BOX has the findings.
     if [ -z "${ROAD_REFUSED:-}" ] \
-       && [ "$(head_sha_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR")")" = "$(pr_head_sha "$EXISTING_PR")" ]; then
+       && [ "$(approved_head_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR")")" = "$(pr_head_sha "$EXISTING_PR")" ]; then
       road_call findings --pr "$EXISTING_PR" --repo "$TARGET_SLUG"
     else road_call findings; fi
     case "$ROAD_RC" in
