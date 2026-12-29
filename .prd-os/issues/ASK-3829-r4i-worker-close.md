@@ -8,12 +8,12 @@ allowed_files:
   - q-system/.q-system/scripts/test/test-repo-preflight.sh
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/terminal-states.json
-  - q-system/.q-system/tests/test_road_three_runs.py
+  - q-system/.q-system/tests/test_approval_carry_writer.py
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_closes_order.py.json
   - q-system/.q-system/tests/test_worker_closes_order.py
 disallowed_files: []
 required_checks:
-  - python3 -m pytest -q q-system/.q-system/tests/test_worker_closes_order.py q-system/.q-system/tests/test_road_three_runs.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_worker_closes_order.py q-system/.q-system/tests/test_approval_carry_writer.py
 required_reviews: []
 work_order: stated
 new_files:

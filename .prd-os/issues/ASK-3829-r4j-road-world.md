@@ -5,20 +5,17 @@ status: in-progress
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
+  - q-system/.q-system/tests/test_approval_carry_writer.py
   - q-system/.q-system/tests/fixtures/one_pr_gh.py
-  - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_road_three_runs.py.json
   - q-system/.q-system/tests/fixtures/road_world.py
-  - q-system/.q-system/tests/test_road_three_runs.py
 disallowed_files: []
 required_checks:
-  - python3 -m pytest -q q-system/.q-system/tests/test_road_three_runs.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_approval_carry_writer.py
 required_reviews: []
 work_order: stated
 new_files:
-  - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_road_three_runs.py.json
   - q-system/.q-system/tests/fixtures/road_world.py
-  - q-system/.q-system/tests/test_road_three_runs.py
-run_step: "the test shard that runs test_road_three_runs.py is green on main"
+run_step: "the test shard that runs test_approval_carry_writer.py is green on main"
 ---
 <!-- generated-by: prd_split.py prd=linear:ASK-3829 finding=linear-dor at=2026-12-29T11:35:50Z -->
 
@@ -42,8 +39,8 @@ Readers: order ASK-3829-r4i-worker-close adds the mode on and the held seals to 
 Writers: none, tests only
 Callers: the CI test shards
 Copies: none
-Deliberate break: without the change the test file is missing; with the scripts of PR 1839's head 8c1b0bc65 the report case is red (exit 5, never reviewed)
-Live check: the test shard that runs test_road_three_runs.py is green on main
+Deliberate break: tests only, nothing to take away; with the scripts of PR 1839's head 8c1b0bc65 the report case is red, its order gets closed
+Live check: the test shard that runs test_approval_carry_writer.py is green on main
 
 ## Deliverables
 

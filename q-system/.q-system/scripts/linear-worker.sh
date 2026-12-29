@@ -3326,10 +3326,10 @@ road_commit_order() {  # commit only the kept order; never sweep the builder's o
 # place with its own idea of the head, so nothing is remembered here: the PR's head says whether the order is
 # closed, and approved_head_from_record where the approval stands. Only the mode `on` writes.
 road_carry() {  # road_carry <pr>: the reviewer carries the approval to the live head; 0 when it stands there
-  local rec gate=0
-  KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$1" --issue "$ISSUE" --post --engine claude --repo "$TARGET_REPO" >>"$LOG" 2>&1 </dev/null || true
-  rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$1")"
-  rework_gate "$(verdict_from_record "$rec")" "" "$(approved_head_from_record "$rec")" "$(pr_head_sha "$1")" >/dev/null || gate=$?
+  local pr="$1" issue="$ISSUE" rec gate=0
+  KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude --repo "$TARGET_REPO" >>"$LOG" 2>&1 </dev/null || true
+  rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
+  rework_gate "$(verdict_from_record "$rec")" "" "$(approved_head_from_record "$rec")" "$(pr_head_sha "$pr")" >/dev/null || gate=$?
   [ "$gate" = 10 ]
 }
 
