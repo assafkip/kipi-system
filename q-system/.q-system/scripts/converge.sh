@@ -941,7 +941,7 @@ receipt_not_repo_content() {
 # It DOES change what the report says, which is a different thing: the exit code
 # is a contract other code reads, the page is what a human reads.
 receipt_ensure() {
-  local sha="$1" record="$2" reviewed="$3" pr="$4" tree lock under
+  local sha="$1" record="$2" reviewed="$3" pr="$4" tree lock probe under
   RECEIPT_MISS=""; RECEIPT_FIX=""
   if [ -z "$sha" ]; then
     say "receipt: no head sha to pin one to, so no receipt was written"
@@ -980,9 +980,17 @@ receipt_ensure() {
   fi
   tree="$(receipt_tree "$BRANCH")"
   if [ -z "$tree" ]; then
-    say "receipt: no worktree under $TARGET_REPO is on $BRANCH, so there is no tree to commit a receipt into. Write one by hand or PR #23's gate will refuse this PR."
     RECEIPT_MISS="no worktree under $TARGET_REPO is on $BRANCH, so there was no tree to commit into"
     RECEIPT_FIX="git -C $TARGET_REPO worktree add <path> $BRANCH, then write a receipt for $ISSUE at $sha and push it"
+    # A later run of an approved PR has no tree left, and the receipt can stand on origin (sp-4d300ed6).
+    # An empty worktree asks: its FETCH_HEAD is its own, the shared checkout's moves under other runs.
+    probe="$(mktemp -d)/tree"
+    if git -C "$TARGET_REPO" worktree add -q --detach --no-checkout "$probe" HEAD 2>>"$LOG"; then
+      # The receipt names the commit that was read; the approval may stand on a head carried from it.
+      receipt_confirm_origin "$probe" "$(head_sha_from_record "$record")" "$record" "$pr"
+      git -C "$TARGET_REPO" worktree remove --force "$probe" 2>>"$LOG" || true
+    fi
+    [ -z "$RECEIPT_MISS" ] || say "receipt: no worktree under $TARGET_REPO is on $BRANCH, so there is no tree to commit a receipt into. Write one by hand or PR #23's gate will refuse this PR."
     return 0
   fi
   if receipt_not_repo_content "$tree"; then
