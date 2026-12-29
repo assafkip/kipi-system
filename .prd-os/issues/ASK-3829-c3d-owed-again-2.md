@@ -10,6 +10,7 @@ allowed_files:
   - q-system/.q-system/tests/test_road_repairs_list.py
   - q-system/.q-system/tests/test_stall_check.py
   - q-system/.q-system/tests/test_pr_owner_stall_record.py
+  - q-system/output/rca/rca-ask3829-pr1890-three-rounds-2026-12-29.md
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_repairs_list.py q-system/.q-system/tests/test_stall_check.py q-system/.q-system/tests/test_pr_owner_stall_record.py
