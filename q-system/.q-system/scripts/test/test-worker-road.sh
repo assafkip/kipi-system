@@ -76,7 +76,7 @@ cat > "$STUB/opencode" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$@" > "$WORK/prompt"
 while [ \$# -gt 1 ]; do [ "\$1" = "--dir" ] && dir="\$2"; shift; done
-[ -f "$WORK/no-edit" ] || echo built > "\$dir/tool.txt"; [ ! -f "$WORK/crash" ] || { echo "some tool error"; exit 1; }
+[ -f "$WORK/no-edit" ] || { echo built; cat "$WORK/edit" 2>/dev/null; } > "\$dir/tool.txt"; [ ! -f "$WORK/crash" ] || { echo "some tool error"; exit 1; }
 SH
 cat > "$WORK/road.py" <<PY
 import json, os, sys
@@ -115,6 +115,7 @@ REAL_GIT="$(command -v git)"
 cat > "$STUB/git" <<SH
 #!/usr/bin/env bash
 for a in "\$@"; do [ "\$a" != push ] || echo push >> "$WORK/events"; done
+if [ -f "$WORK/no-push" ] && [ "\$(tail -1 "$WORK/events" 2>/dev/null)" = push ]; then exit 1; fi
 exec "$REAL_GIT" "\$@"
 SH
 
@@ -250,4 +251,24 @@ run seal-report o/kipi-system "$GOOD" KIPI_ROAD=report "$STUBBED" STUB_SEAL=3 KI
 check "report: a refused seal still arms and costs no attempt" 'merge_asked && [ "$(attempts)" = 0 ]'
 run seal-off o/kipi-system "$GOOD" KIPI_ROAD=off "$STUBBED" STUB_SEAL=0 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
 check "off: the old arm runs without a seal" 'merge_asked && ! grep -q "^seal" "$WORK/road.calls" 2>/dev/null'
+# The second and third run after a held or refused seal: PR 1839's three review rounds each found a hole there.
+drop() { [ ! -f "$1" ] || rm -- "$1"; }
+built() { [ -f "$WORK/prompt" ]; }
+said() { grep -c "did not close in 3 runs" "$WORK/drafter.calls" 2>/dev/null; }
+SEAL=(KIPI_ROAD=on "$STUBBED" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0 KIPI_NOTIFY="$STUB/drafter")
+again() { drop "$WORK/prompt"; work "${SEAL[@]}" "$@"; }
+run runs-machine o/kipi-system "$GOOD" "${SEAL[@]}" STUB_SEAL=75
+again STUB_SEAL=75; b=$(built && echo b); again STUB_SEAL=2; again STUB_SEAL=75; n=$(said); again
+check "four held runs, then a seal: said once, no build, no attempt, armed" '[ -z "$b" ] && [ "$n" = 1 ] && [ "$(attempts)" = 0 ] && ! built && merge_asked'
+run runs-push o/kipi-system "$GOOD" "${SEAL[@]}" STUB_SEAL=75
+touch "$WORK/no-push"; again; a=$(merge_asked && echo a); again; a="$a$(merge_asked && echo a)$(built && echo b)"; drop "$WORK/no-push"; again
+check "the push of the seal fails in two runs: one seal, no build, no attempt, then armed" '[ -z "$a" ] && merge_asked && ! built && [ "$(attempts)" = 0 ] && [ "$(grep -c "^seal" "$WORK/road.calls")" = 2 ]'
+touch "$WORK/no-carry"; run runs-carry o/kipi-system "$GOOD" "${SEAL[@]}"; again; again; b=$(built && echo b); drop "$WORK/no-carry"; again
+check "the approval does not carry in three runs, then does: no build, no attempt, armed" '[ -z "$b" ] && ! built && [ "$(attempts)" = 0 ] && merge_asked'
+run runs-repair o/kipi-system "$GOOD" "${SEAL[@]}" STUB_SEAL=3; one=$(attempts)
+echo two > "$WORK/edit"; again STUB_SEAL=75; two=$(attempts); again; drop "$WORK/edit"
+check "refused, a repair whose seal meets a machine fault, then a seal: one attempt, armed" '[ "$one$two$(attempts)" = 111 ] && merge_asked && ! built'
+run runs-crash o/kipi-system "$GOOD" "${SEAL[@]}" STUB_SEAL=3; one=$(attempts)
+again STUB_SEAL=3 KIPI_PR_REVIEWER="$WORK/true.sh"; two=$(attempts); touch "$WORK/crash"; again STUB_SEAL=3; three=$(attempts); drop "$WORK/crash"
+check "refused, a build that changed nothing, a crash: one attempt per run" '[ "$one$two$three" = 123 ]'
 exit $FAIL
