@@ -341,10 +341,12 @@ def _register_repo(tmp_path, change, moved=(), scope=None) -> Path:
                    **{p: text for p, text in change.items() if text is not None}})
     _start(repo, tmp_path)
     if scope:
-        state = repo / ".claude/state/active-issue.json"
-        held = json.loads(state.read_text())
-        held["allowed_files_snapshot"] = scope
-        state.write_text(json.dumps(held))
+        spec = repo / ".prd-os/issues/ASK-999.md"
+        lines = "allowed_files:\n" + "".join(f"  - {p}\n" for p in scope)
+        text = re.sub(r"^allowed_files:\n(  - .*\n)+", lines, spec.read_text(), flags=re.M)
+        spec.write_text(re.sub(r"^new_files:\n(  - .*\n)+", "", text, flags=re.M))
+        r = _issue(repo, "amend", "--reason", "a narrower order")
+        assert r.returncode == 0, r.stderr
     return repo
 
 
@@ -381,6 +383,44 @@ def test_a_register_entry_that_differs_from_its_commit_is_refused(tmp_path):
     (repo / ENTRY).write_text(_register_entry(ROAD))
     r = _issue(repo, "mutant", "without-the-change", "--revert-change")
     assert r.returncode == 2 and "uncommitted edits in " + ENTRY in r.stderr, r.stdout + r.stderr
+
+
+def _edit_spec(repo: Path, old: str, new: str) -> None:
+    spec = repo / ".prd-os/issues/ASK-999.md"
+    text = spec.read_text()
+    assert old in text, text
+    spec.write_text(text.replace(old, new, 1))
+
+
+@pytest.mark.parametrize("old, new, field", [
+    ("\nallowed_files:\n", "\nallowed_files:\n  - scripts/more.py\n", "allowed_files"),
+    ("\nrequired_checks:\n", "\nrequired_checks:\n  - python3 scripts/tool.py\n", "required_checks"),
+    ("\ndisallowed_files: []\n", "\ndisallowed_files:\n  - notes.md\n", "disallowed_files"),
+])
+def test_no_step_runs_on_a_scope_the_order_no_longer_states(tmp_path, old, new, field):
+    # Order ASK-3829-r4j-road-world, 2026-12-29: verify passed on the files and the check of an older text.
+    repo = _ticket_repo(tmp_path, CHANGE)
+    _start(repo, tmp_path)
+    _record_break(repo)
+    _edit_spec(repo, old, new)
+    for step in (("mutant", "wrong-answer", *WRONG), ("verify",)):
+        r = _issue(repo, *step)
+        assert r.returncode == 2 and field in r.stderr and "issue_runner.py amend" in r.stderr, r.stdout + r.stderr
+    assert not _state(repo)["receipts"]["verified"]
+    _edit_spec(repo, new, old)
+    _seal(repo)
+    _edit_spec(repo, old, new)
+    r = _issue(repo, "close")
+    assert r.returncode == 2 and field in r.stderr, r.stdout + r.stderr
+
+
+def test_a_ticked_box_is_no_new_scope(tmp_path):
+    repo = _ticket_repo(tmp_path, CHANGE)
+    _start(repo, tmp_path)
+    _record_break(repo)
+    _edit_spec(repo, "- [ ]", "- [x]")
+    r = _issue(repo, "verify")
+    assert r.returncode == 0, r.stderr
 
 
 def test_state_and_receipts_live_in_the_folder_the_caller_passes(tmp_path):

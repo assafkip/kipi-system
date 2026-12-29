@@ -2082,6 +2082,26 @@ def _scope_base(paths: Paths) -> dict | None:
     return {"sha": sha, "preexisting": sorted(changed)}
 
 
+def _outdated_scope(paths: Paths, state: dict) -> str | None:
+    """The refusal when the order's text and the scope frozen from it differ, else None.
+
+    why (ASK-3829): the frozen scope guards against a text edited in silence, and nothing noticed the
+    edit. In a tree whose order had changed since its last amend, verify ran the check of the older
+    text, passed, and the receipt stood for files the order did not name. Only what verify and the
+    break go by is compared: a ticked box or a status is no scope."""
+    issue_id = state["issue_id"]
+    try:
+        _, fm, _ = _load_spec(paths, issue_id)
+    except (FileNotFoundError, ValueError) as exc:
+        return f"the order's text cannot be read: {exc}"
+    differ = [k for k in ("allowed_files", "required_checks", "disallowed_files")
+              if list(fm.get(k) or []) != list(state.get(f"{k}_snapshot") or [])]
+    if not differ:
+        return None
+    return (f"{', '.join(differ)} in the text of {issue_id} changed since this scope was taken. "
+            "Run `issue_runner.py amend --reason ...`, then verify again.")
+
+
 def _out_of_scope(paths: Paths, state: dict) -> list[str] | None:
     """Every path this issue changed that its allowed_files snapshot does not cover.
 
@@ -2132,6 +2152,10 @@ def cmd_verify(paths: Paths, args: argparse.Namespace) -> int:
     state = _read_state(paths)
     if not state.get("issue_id"):
         sys.stderr.write("no active issue\n")
+        return 2
+    outdated = _outdated_scope(paths, state)
+    if outdated:
+        sys.stderr.write(f"verify refused: {outdated}\n")
         return 2
     # Scope first, before any check runs, so a check's own output files cannot count.
     stray = _out_of_scope(paths, state)
@@ -2228,6 +2252,10 @@ def cmd_mutant(paths: Paths, args: argparse.Namespace) -> int:
     issue_id = state.get("issue_id")
     if not issue_id:
         sys.stderr.write("no active issue\n")
+        return 2
+    outdated = _outdated_scope(paths, state)
+    if outdated:
+        sys.stderr.write(f"refusing the break: {outdated}\n")
         return 2
     d = _mutant_dir(paths, issue_id)
     if not MUTANT_NAME.match(args.name):
@@ -2727,6 +2755,10 @@ def cmd_close(paths: Paths, args: argparse.Namespace) -> int:
     issue_id = state.get("issue_id")
     if not issue_id:
         sys.stderr.write("no active issue\n")
+        return 2
+    outdated = _outdated_scope(paths, state)
+    if outdated:
+        sys.stderr.write(f"cannot close {issue_id}: {outdated}\n")
         return 2
     # The scope check again at close (PR #1122 round 2): a write made after verify would
     # otherwise close with a permanent receipt.
