@@ -266,6 +266,35 @@ def test_a_red_test_reaches_the_join_with_its_own_line(repo, tmp_path):
     assert "FAIL: the cause" in out
 
 
+def test_without_a_base_every_declared_test_is_planned_and_a_structure_finding_hides_none(repo, tmp_path):
+    """The nightly (ASK-3829): the full pick, and one red never hides the tests (ASK-7886)."""
+    r, git, env = repo
+    (r / "q-system/.q-system/scripts/test-undeclared.sh").write_text("exit 0\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "undeclared")
+    plan = tmp_path / "plan.json"
+    rc, out = _run(r, env, "capability-gate.py", "--repo-root", ".", "--plan-out", plan)
+    assert rc == 1 and "present-but-undeclared" in out and "tests: ran=" not in out, out
+    assert len(json.loads(plan.read_text())["selected"]) == 2
+
+
+def test_the_tree_parts_hold_every_test_file_once(repo, tmp_path):
+    r, git, env = repo
+    names = ["test_a.py", "sub/test_b.py", "c_test.py", "sub/fixtures/test_d.py", "test_e.py"]
+    for n in names:
+        (r / "tree" / n).parent.mkdir(parents=True, exist_ok=True)
+        (r / "tree" / n).write_text(f"def test_x():\n    assert {n != 'test_e.py'}\n")
+    (r / "tree/helper.py").write_text("raise SystemExit('collected')\n")
+    parts = gate_parts.tree_parts(r, "tree/", 3)
+    assert sorted(sum(parts, [])) == sorted(f"tree/{n}" for n in names)
+    seen = [_run(r, env, "gate_parts.py", "tree", "tree/", "--part", k, "--of", 3) for k in (1, 2, 3)]
+    assert sorted(rc for rc, _ in seen) == [0, 0, 1], seen
+    assert sum("FAILED tree/test_e.py" in out for _, out in seen) == 1, seen
+    for bad in (["none/", "--part", 1, "--of", 3], ["tree/", "--part", 4, "--of", 3], ["tree/", "--part", 0, "--of", 3]):
+        assert _run(r, env, "gate_parts.py", "tree", *bad)[0] == 2, bad
+    assert _run(r, env, "gate_parts.py", "tree", "tree/", "--part", 6, "--of", 6)[0] == 0, "no file left for it"
+
+
 def test_a_structure_finding_writes_no_plan(repo, tmp_path):
     r, git, env = repo
     (r / "q-system/.q-system/scripts/test-undeclared.sh").write_text("exit 0\n")
