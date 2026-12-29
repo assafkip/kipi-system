@@ -470,8 +470,12 @@ def tell_fake(slug, pr):
     if state == "OPEN":
         rc, _, _ = run(["gh", "pr", "merge", str(n), "-R", slug, "--disable-auto"])
         off = f" Auto merge is {'off' if rc == 0 else 'not switched off, look at it'}."
-    said = [str(row.get("description") or "") for row in gh_json(
-        ["api", f"repos/{slug}/commits/{pr['headRefOid']}/statuses?per_page=100"]) or [] if row.get("context") == ROAD_FAKE]
+    try:
+        rows = gh_json(["api", f"repos/{slug}/commits/{pr['headRefOid']}/statuses?per_page=100"]) or []
+    except (RuntimeError, ValueError) as exc:   # raised, it would drop the rows of the alerts sent before this one
+        print(f"fake green on {slug} #{n}: GitHub did not say which check, asked again next hour: {exc}")
+        return False
+    said = [str(row.get("description") or "") for row in rows if row.get("context") == ROAD_FAKE]
     tests = [t for t in ("verify", "validate") if any(d.startswith(f"{t} is not from ") for d in said)]
     road = not said or any(not d.startswith(("verify is not from ", "validate is not from ")) for d in said)
     names, advice = " and ".join(["kipi/road"] * road + tests), "find the job that made it"
