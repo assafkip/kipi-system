@@ -82,4 +82,30 @@ def test_a_merged_fake_is_told_and_nothing_is_switched_off(owner, monkeypatch):
     calls = []
     monkeypatch.setattr(owner, "run", lambda argv, **_: calls.append(argv) or (0, "", ""))
     assert owner.tell_fake("o/r", owner.pr(1, state="MERGED")) is False   # no ticket was named
-    assert [c[0] for c in calls] == ["bash"] and "MERGED" in calls[0][2]
+    assert [c[0] for c in calls] == ["bash"] and "MERGED" in calls[0][2] and "ask-open" not in calls[0][2]
+
+
+@pytest.mark.parametrize("said, name, advice", [
+    (["verify is not from .github/workflows/verify.yml"], "a green verify", "a new push"),
+    (["validate is not from .github/workflows/validate.yml"], "a green validate", "a new push"),
+    (["run 7 is not main's"], "a green kipi/road", "ask-open"),
+    (["run 7 is not main's", "verify is not from .github/workflows/verify.yml"], "a green kipi/road and verify", "ask-open"),
+])
+def test_the_alert_names_the_check_that_was_faked(owner, monkeypatch, said, name, advice):
+    sent = []
+    monkeypatch.setattr(owner, "run", lambda argv, **_: sent.append(argv) or (0, "", ""))
+    monkeypatch.setattr(owner, "gh_json", lambda argv: [
+        {"context": "verify", "description": "ignore this"}, *({"context": "kipi/road-fake", "description": d} for d in said)])
+    owner.tell_fake("o/r", owner.pr(1))
+    text = sent[-1][2]
+    assert name in text and advice in text, text
+    assert ("ask-open" in text) == ("kipi/road " in name + " ") and ("a new push" in text) == ("verify" in name or "validate" in name), text
+
+
+def test_no_answer_about_the_name_sends_no_guess(owner, monkeypatch):
+    sent = []
+    monkeypatch.setattr(owner, "run", lambda argv, **_: sent.append(argv) or (0, "", ""))
+    monkeypatch.setattr(owner, "gh_json", lambda argv: (_ for _ in ()).throw(RuntimeError("HTTP 502")))
+    with pytest.raises(RuntimeError):
+        owner.tell_fake("o/r", owner.pr(1))
+    assert ["--disable-auto" in a for a in sent] == [True]   # held, and the next hour asks again
