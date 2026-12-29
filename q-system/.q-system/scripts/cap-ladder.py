@@ -83,6 +83,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import functools
 import json
 import os
 import re
@@ -405,21 +406,14 @@ def slug_of(remote: str) -> str:
     return m.group(1) if m else ""
 
 
-_PR_OWNER = None
-
-
+@functools.lru_cache(maxsize=1)
 def _pr_owner():
     """Load the archive guard only when a non-skeleton target needs its decision."""
-    global _PR_OWNER
-    if _PR_OWNER is None:
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location(
-            "pr_owner_for_ladder", HERE / "pr-owner.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _PR_OWNER = module
-    return _PR_OWNER
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pr_owner_for_ladder", HERE / "pr-owner.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _reviewed_slugs():
@@ -481,9 +475,7 @@ def targets(left_out: list | None = None) -> list:
         by_slug[slug] = row
     for slug in sorted(reviewed - seen):
         row = by_slug.get(slug) or {}
-        path = row.get("path", "")
-        if path and not Path(path).is_dir():
-            path = ""
+        path = row.get("path", "") if Path(row.get("path") or "/nonexistent").is_dir() else ""
         final.append({"slug": slug, "project": row.get("linear_project") or "",
                       "path": path, "reviewed_only": True})
 
@@ -544,27 +536,22 @@ def issue_of_pr(branch: str, title: str = "") -> str:
 def coverage_lines(tgts, listed) -> list:
     """Explain coverage gaps because reviewed-only repositories have no dispatcher."""
     extra = [target for target in tgts if target.get("reviewed_only")]
-    lines = []
-    if extra:
-        slugs = ", ".join(target["slug"] for target in extra)
-        lines.append(f"{len(tgts)} repositories covered; reviewed, no dispatch row: {slugs}")
-    by_slug = {target["slug"]: target for target in extra}
+    slugs = ", ".join(target["slug"] for target in extra)
+    lines = [f"{len(tgts)} repositories covered; reviewed, no dispatch row: {slugs}"] if extra else []
     with_prs = {slug for slug, _pr in listed}
-    for slug in sorted(with_prs & set(by_slug)):
-        target = by_slug[slug]
+    for target in (row for row in extra if row["slug"] in with_prs):
+        slug = target["slug"]
         if not target.get("path"):
             lines.append(
                 f"{slug}: no local path; no review can start there until instance-registry.json "
                 "or ~/.config/kipi/dispatch-targets.json gives it one")
         if not target.get("project"):
-            lines.append(
-                f"{slug}: no Linear project; a cap on a ticket with no open PR cannot be mapped to it")
+            lines.append(f"{slug}: no Linear project; a cap on a ticket with no open PR cannot be mapped to it")
     for slug, pr in listed:
         branch = pr.get("headRefName") or ""
         number = pr["number"]
-        has_issue = issue_of_pr(branch, pr.get("title", ""))
-        sigs = review_sigs(slug, number, REVIEWS, pr.get("headRefOid"), branch=branch)
-        if has_issue or not sigs:
+        if (issue_of_pr(branch, pr.get("title", ""))
+                or not review_sigs(slug, number, REVIEWS, pr.get("headRefOid"), branch=branch)):
             continue
         if branch.startswith(SYNC_PREFIX):
             line = (
@@ -5769,6 +5756,9 @@ def main(argv=None) -> int:
             bt = ticket(d.get("target", "")) if d.get("target_kind") == "ticket" else None
             red = bt is not None and not owned_open(bt)
             ev = event_for(issue, row, t, slug, live_fleet)
+            if ev and _reviewed_only(slug, tgts):
+                say(f"{issue}: {ev}, but no worker enters {slug}; it stays held until that has a dispatch row")
+                continue
             if ev:
                 # release() opens a PR and requeues: a live lane waits it out (ASK-4395).
                 held_by = lane_hold(issue)

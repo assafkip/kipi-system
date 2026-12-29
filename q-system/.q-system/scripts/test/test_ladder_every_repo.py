@@ -116,3 +116,12 @@ def test_no_worker_means_one_cause_and_never_a_close(tmp_path, branch):
     sync = world.log(env, "sync")
     assert not [x for x in sync if x[0] == "requeue"]
     assert [x for x in sync if x[0] == "progress" and "no worker enters o/r" in x[2]]
+    # Held before the dispatch row went off: its event must not requeue the ticket either.
+    (tmp_path / "reviews/o_r__pr-10.verdict.json").unlink()
+    (tmp_path / "attempts.json").write_text("{}")
+    state = Path(env["CAP_LADDER_STATE"])
+    rows = json.loads(state.read_text())
+    rows["ASK-1"].update(held=True, decision={}, snapshot={"desc_hash": "old"})
+    state.write_text(json.dumps(rows))
+    assert "no worker enters o/r" in world.ladder(env, "--apply")
+    assert not [x for x in world.log(env, "sync") if x[0] == "requeue"]
