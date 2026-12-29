@@ -55,6 +55,7 @@ PRICES = {
     "claude-opus-5-5": (4, 20, 0.2),
     "claude-opus-5": (5, 25, 0.5),  # cache read DERIVED: 0.1x of $5 input
     "claude-opus-4-8": (5, 25, 0.5),
+    "claude-sonnet-5-6": (2, 10, 0.1),  # platform.claude.com pricing page, read 2026-12-27
     "claude-sonnet-5-5": (2, 10, 0.1),
     "claude-sonnet-5": (2, 10, 0.2),
     "claude-haiku-5-5": (0.1, 0.5, 0.01),
