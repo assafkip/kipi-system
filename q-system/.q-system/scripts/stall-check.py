@@ -630,6 +630,17 @@ def newest_commit(pr: dict):
 LANE_LIVE_PREFIX = "lane marker: "
 
 
+def paused_by(repo: str) -> str:
+    """The pause file pr-owner.py stops at for this repo, or "". Its open PRs wait for the project
+    start (ASK-3829), so an old one there is ready and not stalled by its consumer."""
+    spec = importlib.util.spec_from_file_location("pr_owner_for_stall_check", HERE / "pr-owner.py")
+    po = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(po)
+    rows, targets = po.fleet_repos(po.ROOT)
+    path = next((p for _name, p, _remote in rows if po.slug_for(po.ROOT, p, targets) == repo), "")
+    return po.pause_file(path, repo)
+
+
 def lane_holder():
     """linear-sync.lane_marker as a one-argument callable, or None if it cannot load.
 
@@ -866,7 +877,11 @@ def cmd_run(args) -> int:
     for repo in args.repo or DEFAULT_REPOS:
         try:
             merged, opened = read_repo(repo, fixture)
-        except Exception as exc:  # noqa: BLE001 - one repo must not hide the others
+            stop = "" if fixture else paused_by(repo)
+            if stop:
+                print(f"PAUSED {repo}: {len(opened)} open PR(s) wait for the project start: {stop}")
+                opened = []
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 - one repo must not hide the others
             incomplete.append(f"{repo}: {str(exc)[:160]}")
             continue
         repos[repo] = (merged, [slim_pr(p) for p in opened])
