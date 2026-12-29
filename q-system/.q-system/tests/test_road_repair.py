@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,7 @@ if down:
 if any(a.endswith("/check-runs") or "/statuses/" in a for a in args):
     if (box / "refuse").exists() and {k + (box / "refuse").read_text() for k in ("name=", "context=")} & set(args): sys.exit("HTTP 403")
     with (box / "posted").open("a") as f: f.write(json.dumps(args) + "\\n")
-elif (box / "way").exists() and (hit := [v for k, v in json.loads((box / "way").read_text()).items() if k in args[-1] or k in " ".join(args)]): print(hit[0])
+elif (box / "way").exists() and (hit := [v for k, v in json.loads((box / "way").read_text()).items() if k in args[-1] or k in " ".join(args)]): sys.exit(hit[0]) if hit[0].startswith("HTTP ") else print(hit[0])
 elif any("pulls?state=open" in a for a in args): print((box / "open").read_text())
 elif any("/compare/main..." in a for a in args): print((box / "compare").read_text())
 elif ".default_branch" in args: print("main")
@@ -408,6 +409,92 @@ def test_a_fake_is_not_held_before_its_record_is_there(road, name, github):
     ids=["real ones", "not green", "held before", "not into main", "recorded before", "long ago"])
 def test_a_real_test_and_a_known_fake_stay_untouched(road, github):
     assert look(road, github)[0] == {}
+
+
+# kipi/reviewer-approved is a status of the reviewer's login, so a green counts by the review it leads to.
+REVIEW, LINK, OLD = "kipi/reviewer-approved", "https://github.com/o/r/pull/7#issuecomment-", "b" * 40
+CARRIED = f"carried {OLD[:8]}->{HEAD[:8]}, PR diff unchanged, no new review: APPROVE"
+LIGHT = "light lane, size S (0 app lines), CI green, no model review: APPROVE"
+
+
+def row(said="APPROVE", link=1, by="owner", state="success", when=WHEN, context=REVIEW, sha=HEAD):
+    return {"context": context, "state": state, "description": said, "target_url": link and f"{LINK}{link}", "created_at": when,
+            "creator": {"login": by}, "url": f"https://api.github.com/repos/o/r/statuses/{sha}"}
+
+
+def comment(by="owner", body="## Verdict: APPROVE\n", on=7, when=WHEN):
+    return json.dumps({"user": {"login": by}, "body": body, "created_at": when, "issue_url": f"https://api.github.com/repos/o/r/issues/{on}"})
+
+
+def reviewed(*rows, old=(row(sha=OLD),), said=comment(), other=OLD, merged=None, known=None, base="main", at="2999-01-01T00:00:00Z"):
+    """What GitHub says of a head with these statuses, newest first; `old` are those of the head before it."""
+    github = seen(state=None, merged=merged, base=base)
+    asked = json.loads(github["graphql"])
+    pull = (asked["data"]["repository"]["open"]["nodes"] + asked["data"]["repository"]["merged"]["nodes"])[0]
+    newest = next(x for x in rows if x["context"] == REVIEW)
+    pull["commits"]["nodes"][0]["commit"]["status"] = {"context": None, "known": known, "review": {
+        "state": newest["state"].upper(), "createdAt": at, "creator": {"login": newest["creator"]["login"].removesuffix("[bot]")}}}
+    return {"graphql": json.dumps(asked), f"commits/{HEAD}/statuses": json.dumps(rows), f"commits/{OLD[:8]}/statuses": json.dumps(old) if old else "HTTP 422",
+            "issues/comments/1": said, "issues/comments/2": comment(), "pulls/8": json.dumps({"head": {"sha": other}}),
+            "commits/": json.dumps({"commit": {"committer": {"date": "2026-12-29T07:00:00Z"}}})}
+
+
+JOB, BARE = "github-actions[bot]", row(link=None)
+SECOND = [row("risk: reviewer + second signal: APPROVE", None), row(link=2, context="kipi/codex-approved"), row("risk hold (high): APPROVE", state="pending")]
+UNREAD = {"a job posted it, with a real comment": reviewed(row(by=JOB), said=comment(by=JOB)), "no comment": reviewed(BARE),
+          "the comment is gone": reviewed(row(), said="HTTP 404"), "a refusal": reviewed(row(), said=comment(body="## Verdict: REQUEST CHANGES\n")),
+          "another login's comment": reviewed(row(), said=comment(by="x")), "another PR's comment": reviewed(row(), said=comment(on=8)),
+          "a review older than the commit": reviewed(row(), said=comment(when="2026-12-29T06:59:59Z")),
+          "carried from nowhere": reviewed(row(CARRIED, None), old=()), "carried from a refusal": reviewed(row(CARRIED, None), old=[row(state="failure")]),
+          "an approval before a refusal": reviewed(BARE, row(state="failure"), row()),
+          "no second reader": reviewed(SECOND[0], SECOND[2])}
+
+
+@pytest.mark.parametrize("how", UNREAD)
+def test_a_green_that_no_review_stands_behind_is_held_and_recorded(road, how):
+    posts, said = look(road, UNREAD[how])
+    assert list(posts) == ["kipi/road-fake", REVIEW] and posts[REVIEW]["state"] == "pending", said
+    held = posts[REVIEW]["description"]
+    # pr-owner.py reads "cap" and approved_waits.py reads "risk hold" in a pending one as their own.
+    assert len(held) <= 140 and held.endswith("pr-review-agent.sh 7 --post") and "cap" not in held.lower() and not held.startswith("risk hold")
+    assert posts["kipi/road-fake"]["description"].startswith(f"{REVIEW} is not from a review")
+
+
+@pytest.mark.parametrize("github", [
+    reviewed(row()), reviewed(row(CARRIED, None)), reviewed(*SECOND), reviewed(row(LIGHT, None)),
+    reviewed(row(CARRIED, None), old=[row(LIGHT, None, sha=OLD)]), reviewed(BARE, row()), reviewed(row(), said=comment(on=8), other=HEAD),
+    reviewed(row(state="pending"), BARE), reviewed(BARE, base="side"), reviewed(BARE, merged=NOW, known={"state": "SUCCESS"}),
+    reviewed(BARE, merged="2020", at="2020")],
+    ids=["a comment", "carried", "a second reader", "the light lane", "a carried light lane", "posted again without its link",
+         "a PR that replaced another at this head", "held before", "not into main", "recorded before", "long ago"])
+def test_a_green_with_a_review_behind_it_stays_untouched(road, github):
+    assert look(road, github)[0] == {}
+
+
+def test_after_a_merge_the_green_that_opened_it_is_recorded_and_not_what_came_later(road):
+    after = row(state="pending", when="2999-01-02T00:00:00Z")
+    assert list(look(road, reviewed(after, BARE, merged=NOW))[0]) == ["kipi/road-fake"]
+    (road.box / "posted").unlink()
+    assert look(road, reviewed({**BARE, "created_at": after["created_at"]}, row(), merged=NOW))[0] == {}
+
+
+def test_a_workflows_end_asks_only_for_a_jobs_green_and_no_answer_holds_nothing(road):
+    """GitHub gives the token 1000 questions an hour, and a login's green starts no workflow: the clock's look has it."""
+    assert look(road, reviewed(BARE), "--since", WHEN)[0] == {}
+    ago = [time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - minutes * 60)) for minutes in (130, 110)]
+    assert [REVIEW in look(road, reviewed(BARE, at=at))[0] for at in ago] == [False, True]
+    (road.box / "posted").unlink()
+    assert REVIEW in look(road, reviewed(row(by=JOB)), "--since", WHEN)[0]
+    (road.box / "posted").unlink()
+    assert look(road, reviewed(row(), said="HTTP 503"), code=75)[0] == {}
+
+
+@pytest.mark.parametrize("ended", ["SUCCESS", "SKIPPED"])
+def test_a_job_called_like_the_reviewer_is_held(road, ended):
+    checks = [job(REVIEW, "mine.yml", ended), {"context": REVIEW, "state": "SUCCESS"}]
+    assert list(look(road, seen(state=None, checks=checks))[0]) == ["kipi/road-fake", REVIEW]
+    (road.box / "posted").unlink()
+    assert look(road, seen(state=None, checks=checks[1:]))[0] == {}
 
 
 def test_the_status_names_the_button_when_a_re_run_made_the_real_green_look_old(road):

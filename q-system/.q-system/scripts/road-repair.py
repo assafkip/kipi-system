@@ -11,6 +11,9 @@ listed road files go green, after a neutral kipi/road-repair marker; every other
 completed + neutral for kipi/road-report, but a pending commit status for required kipi/road. Without --post, main's
 required checks choose the name. --heads lists the open-PR heads for road.yml.
 --look takes back a green kipi/road that main's judge did not write, and leaves kipi/road-fake on the commit.
+--look also holds a kipi/reviewer-approved without a review. Not seen: whoever has the reviewer's login can post the
+comment and the green, or the words of the light lane or of a carry.
+The hosted reviewer (reviewer-hosted.yml) posts as a job too; it is off today, and once switched on this rule has to know it.
 A good judge's WAITING also opens for runner files when GitHub measured a test red on main and green here.
 --measure DIR compares HEAD^1 (main) with HEAD (GitHub's test merge). A test can be written to look at the change
 instead of testing it: that is in plain sight of the reviewer, who stays required.
@@ -18,11 +21,12 @@ Exit 75: GitHub gave no answer three times, the judge ran out of time, or a head
 Not seen: other wrong real-PR answers or faults in the judge or road.yml; break-glass-main-protection.sh is the exit.
 """
 from __future__ import annotations
-import argparse, importlib.util, json, os, re, subprocess, sys, tempfile, time, urllib.parse
+import argparse, functools, importlib.util, json, os, re, subprocess, sys, tempfile, time, urllib.parse
 import xml.etree.ElementTree as ET; from pathlib import Path
 HERE, ROOT = Path(__file__).resolve().parent, Path(__file__).resolve().parents[3]
 JUDGE, LIST, PREFIX = HERE / "spec-merge-gate.py", HERE.parent / "road-files.json", "repos/{owner}/{repo}/"
 PAUSE = 10
+REVIEW = "kipi/reviewer-approved"
 WAY_JOB, WAY_STEP, FLOW = "road way-in", "a test is red on main and green here", ".github/workflows/verify.yml"
 
 def run(args, seconds, capture):
@@ -238,13 +242,60 @@ def fake(url, created, head, main, ask):
     # An old green of this head can be shown again after a later WAITING, so the time has to fit too.
     return "" if job["started_at"] <= created <= job["completed_at"] else "outside its run's time, as after a re-run"
 
-def greens(head, ask):
-    """Every green kipi/road this commit ever had, also those that a later status hides."""
+def statuses(head, ask):
+    """Every status of this commit, newest first, also those that a later status hides."""
     rows, page = [], 1
     while len(rows) == 100 * (page - 1):
         rows += ask(f"commits/{head}/statuses?per_page=100&page={page}")
         page += 1
-    return [(x["target_url"], x["created_at"]) for x in rows if x["context"] == "kipi/road" and x["state"] == "success"]
+    return rows
+
+def greens(head, ask):
+    """Every green kipi/road this commit ever had."""
+    return [(x["target_url"], x["created_at"]) for x in statuses(head, ask) if x["context"] == "kipi/road" and x["state"] == "success"]
+
+@functools.lru_cache
+def reviewer():
+    spec = importlib.util.spec_from_file_location("road_repair_reviewer", ROOT / "plugins/kipi-dsse/scripts/issue_runner.py")
+    module = importlib.util.module_from_spec(spec); sys.modules[spec.name] = module
+    spec.loader.exec_module(module); return module
+
+def backed(n, head, rows, ask):
+    """Why the newest of these statuses, a green kipi/reviewer-approved, has no review behind it. "" when it has one.
+    The rule is the one by which an order imports an approval; only its questions go through `ask`."""
+    # First, because a job can write the comment too, as the same bot.
+    if (rows[0].get("creator") or {}).get("login") == "github-actions[bot]": return "a job posted it"
+    module, comments = reviewer(), []
+    def get(_, path):
+        path = path.removeprefix(PREFIX)
+        if path.startswith(f"commits/{head}/statuses"): return rows
+        try: found = ask(path)
+        except RuntimeError as exc:
+            if "HTTP 422" not in str(exc): raise
+            found = {}
+        comments.extend([found] if "issues/comments/" in path else []); return found
+    module._gh_json = get; pr = str(n)
+    for retry in (False, True):
+        try: found = module._approval("{owner}/{repo}", pr, head); break
+        except ValueError as exc:
+            if "A light lane status" in (why := str(exc)): return ""
+            if retry or "is not on" not in why: return why
+            match = re.search(r"([0-9]+)$", str((comments[-1] if comments else {}).get("issue_url", "")))
+            if not match or (ask(f"pulls/{match[1]}").get("head") or {}).get("sha") != head: return why
+            pr = match[1]   # A replacement PR at the same head owns the comment (PR 1863 replaced 1842).
+    date = ask(f"commits/{found['status']['url'].rsplit('/', 1)[-1]}")["commit"]["committer"]["date"]
+    return "its review is older than the commit" if any(c and c.get("created_at", "") < date for c in (found["comment"], found.get("second_comment"))) else ""
+
+def unread(n, head, merged, ask):
+    """Why no review stands behind this head's green, or behind the green that a merge saw. "" when one does."""
+    rows = [x for x in statuses(head, ask) if not merged or x["created_at"] <= merged]   # Later ones opened nothing.
+    why = ""
+    for i, row in enumerate(rows):
+        if row.get("context") != REVIEW: continue
+        if row.get("state") != "success": return why
+        if not (reason := backed(n, head, rows[i:], ask)): return ""   # A repost can omit its link.
+        why = why or reason
+    return why
 
 def thrice(call, what):
     for left in (2, 1, 0):
@@ -256,10 +307,10 @@ LOOK = """query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo
 open:pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){...p}
 merged:pullRequests(states:MERGED,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){...p}}}
 fragment p on PullRequestConnection{nodes{number headRefOid baseRefName mergedAt commits(last:1){nodes{commit{
-status{context(name:"kipi/road"){state targetUrl createdAt} known:context(name:"kipi/road-fake"){state}}
+status{context(name:"kipi/road"){state targetUrl createdAt} known:context(name:"kipi/road-fake"){state} review:context(name:"kipi/reviewer-approved"){state createdAt creator{login}}}
 statusCheckRollup{contexts(first:100){totalCount nodes{... on StatusContext{context state}
 ... on CheckRun{name conclusion databaseId detailsUrl checkSuite{workflowRun{file{path}}}}}}}}}}}}"""
-OWN = {"verify": ".github/workflows/verify.yml", "validate": ".github/workflows/validate.yml"}
+OWN = {"verify": ".github/workflows/verify.yml", "validate": ".github/workflows/validate.yml", REVIEW: "the reviewer, who posts a status"}
 
 def foreign(checks):
     """The required tests whose green was not made by a job of their own file. A pending status of the name holds it.
@@ -269,7 +320,8 @@ def foreign(checks):
     found = []
     for x in checks:
         name = x.get("name") or x.get("context")
-        if name not in OWN or name in held or "SUCCESS" not in (x.get("conclusion"), x.get("state")): continue
+        if name not in OWN or name in held or x.get("context") == REVIEW: continue
+        if not {"SUCCESS", "SKIPPED", "NEUTRAL"} & {x.get("conclusion"), x.get("state")}: continue   # GitHub lets all three through
         run = (x.get("checkSuite") or {}).get("workflowRun") or {}
         own = (run.get("file") or {}).get("path") == OWN[name] and x["detailsUrl"].endswith(f"/job/{x['databaseId']}")
         if not own and name not in found: found.append(name)
@@ -293,6 +345,7 @@ def look(since):
     main, missed = repo["defaultBranchRef"]["name"], 0
     # A merged one costs some calls in every look by the clock, and the token has 1000 an hour. So 6 hours, not a day.
     lately = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 6 * 3600))
+    recent = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 2 * 3600))
     for pr in repo["open"]["nodes"] + repo["merged"]["nodes"]:
         n, head, merged, commit = pr["number"], pr["headRefOid"], pr["mergedAt"], pr["commits"]["nodes"][0]["commit"]
         status = commit["status"] or {}
@@ -310,6 +363,19 @@ def look(since):
                     f"description=this green is not from {OWN[name]}. Find who made it. A new push clears this"]
             mark = [*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={name} is not from {OWN[name]}"]
             missed += not written([mark] if merged else [mark, hold], f"PR #{n}")
+        # A login's green starts no workflow, so only the clock asks for it, for 2 hours: 5 questions each time.
+        review = status.get("review")
+        if review and not (merged and status.get("known")) and (merged or review["state"] == "SUCCESS") \
+                and (not since or (review.get("creator") or {}).get("login") == "github-actions") \
+                and max(review["createdAt"], merged or "") >= (since or recent):
+            answer = thrice(lambda: [unread(n, head, merged, api)], f"PR #{n}"); missed += answer is None
+            if (why := answer and answer[0]):
+                print(f"road: FAKE GREEN on PR #{n} at {head[:8]}: {REVIEW}: {why}")
+                said = f"{REVIEW} is not from a review: {why}"
+                mark = [*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={said[:140]}"]
+                said = f"no review stands behind this green: {why[:50]}. Way out: pr-review-agent.sh {n} --post"
+                hold = [*to, f"context={REVIEW}", "-f", "state=pending", "-f", f"description={said}"]
+                missed += not written([mark] if merged else [mark, hold], f"PR #{n}")
         if not road: continue
         if max(road["createdAt"], merged or "") < (since or (lately if merged else "")): continue
         if status.get("known") if merged else road["state"] != "SUCCESS": continue
