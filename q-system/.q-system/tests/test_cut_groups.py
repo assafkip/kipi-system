@@ -119,6 +119,14 @@ def test_untested_code_lands_after_every_tested_part():
     assert cut(files)[2] == ({"gate.sh"}, [1, 2])
 
 
+def test_a_deleted_test_does_not_take_the_place_of_the_new_one():
+    files = {"alpha.py": (200, ""), "test_alpha_old.py": (0, ""), "test_alpha_new.py": (150, "import alpha"),
+             **tool("beta")}
+    assert {"alpha.py", "test_alpha_new.py"} <= cut(files)[0][0]
+    del files["test_alpha_new.py"]
+    assert "alpha.py" in cut(files)[-1][0]   # untested, so it lands last
+
+
 def test_of_two_tests_the_one_that_fits_goes_with_the_code():
     files = {"alpha.py": (200, ""), "test_alpha_a.py": (250, "import alpha"), "test_alpha_b.py": (50, "import alpha")}
     assert cut(files) == [({"alpha.py", "test_alpha_b.py"}, []), ({"test_alpha_a.py"}, [1])]
