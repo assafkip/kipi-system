@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-c4o-answers
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -51,4 +51,36 @@ Live check: a throwaway PR refused once, repaired and closed by pr-owner.py seal
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T13:15:18Z
+Reason: test_import_review.py holds a test of the push gate that let an uncommitted answer through
+
+Before:
+- allowed_files: ['plugins/kipi-dsse/scripts/issue_findings.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/scripts/prd_road.py', 'plugins/kipi-dsse/scripts/same_fault.py', 'plugins/kipi-dsse/scripts/test_prd_road.py', 'q-system/.q-system/scripts/prepush-approved-head.py', 'q-system/.q-system/tests/test_prepush_approved_head.py']
+- required_checks: ["python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py -k 'answer or seal or decision or minors'", 'python3 -m pytest -q q-system/.q-system/tests/test_prepush_approved_head.py']
+- disallowed_files: []
+- run_step: a throwaway PR refused once, repaired and closed by pr-owner.py seal_an_order from another tree
+
+After:
+- allowed_files: ['plugins/kipi-dsse/scripts/issue_findings.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/scripts/prd_road.py', 'plugins/kipi-dsse/scripts/same_fault.py', 'plugins/kipi-dsse/scripts/test_import_review.py', 'plugins/kipi-dsse/scripts/test_prd_road.py', 'q-system/.q-system/scripts/prepush-approved-head.py', 'q-system/.q-system/tests/test_prepush_approved_head.py']
+- required_checks: ["python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py -k 'answer or seal or decision or minors'", 'python3 -m pytest -q q-system/.q-system/tests/test_prepush_approved_head.py']
+- disallowed_files: []
+- run_step: a throwaway PR refused once, repaired and closed by pr-owner.py seal_an_order from another tree
+
+### 2026-12-29T13:45:02Z
+Reason: the first read asked for a version above main and a word in the closeout document
+
+Before:
+- allowed_files: ['plugins/kipi-dsse/scripts/issue_findings.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/scripts/prd_road.py', 'plugins/kipi-dsse/scripts/same_fault.py', 'plugins/kipi-dsse/scripts/test_import_review.py', 'plugins/kipi-dsse/scripts/test_prd_road.py', 'q-system/.q-system/scripts/prepush-approved-head.py', 'q-system/.q-system/tests/test_prepush_approved_head.py']
+- required_checks: ["python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py -k 'answer or seal or decision or minors'", 'python3 -m pytest -q q-system/.q-system/tests/test_prepush_approved_head.py']
+- disallowed_files: []
+- run_step: a throwaway PR refused once, repaired and closed by pr-owner.py seal_an_order from another tree
+
+After:
+- allowed_files: ['plugins/kipi-dsse/.claude-plugin/plugin.json', 'plugins/kipi-dsse/commands/issue-closeout.md', 'plugins/kipi-dsse/scripts/issue_findings.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/scripts/prd_road.py', 'plugins/kipi-dsse/scripts/same_fault.py', 'plugins/kipi-dsse/scripts/test_import_review.py', 'plugins/kipi-dsse/scripts/test_prd_road.py', 'q-system/.q-system/scripts/prepush-approved-head.py', 'q-system/.q-system/tests/test_prepush_approved_head.py']
+- required_checks: ["python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py -k 'answer or seal or decision or minors'", 'python3 -m pytest -q q-system/.q-system/tests/test_prepush_approved_head.py']
+- disallowed_files: []
+- run_step: a throwaway PR refused once, repaired and closed by pr-owner.py seal_an_order from another tree
