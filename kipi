@@ -31,6 +31,7 @@ usage() {
   echo "  kipi cluster sync    Re-run all bridge writers (push latest state to all instances)"
   echo "  kipi install-jobs    Install every committed launchd job on this machine"
   echo "                       (run once per machine; without it nothing is scheduled)"
+  echo "  kipi size-door <repo>...  Refuse a push that makes a PR over the size limit, in these repos"
   echo "  kipi list            Show all registered projects"
   echo ""
   echo "  kipi linear issue \"<title>\"   Open a Linear issue for work you are ABOUT to start"
@@ -65,6 +66,7 @@ usage() {
   echo "  kipi health          Fleet health check: dark/failing jobs, double schedules, open spillover"
   echo "  kipi health --apply  ...and file each finding as a deduped Linear issue"
   echo "  kipi useless-tickets [--days N] [--json]  Which scripts raise alerts no builder can fix, most first"
+  echo "  kipi ticket-cost                          Per ticket: size of each PR, review rounds, approved on first read"
   echo "  kipi lessons-run     Run the daily auto-learn heartbeat once (distill->publish->propagate->slack)"
   echo "  kipi promote <path>  Promote ONE general capability from this instance up to the skeleton (contained; scrub + receipt slices follow)"
   echo "  kipi home            Print the skeleton path"
@@ -138,6 +140,10 @@ case "${1:-help}" in
     # It opens a PR and stops: it cannot merge and cannot close an issue.
     shift || true
     bash "$KIPI_HOME/q-system/.q-system/scripts/linear-worker.sh" "$@"
+    ;;
+  size-door)
+    shift
+    python3 "$KIPI_HOME/q-system/.q-system/scripts/size-push-door.py" install "$@"
     ;;
   install-jobs)
     # Install every committed launchd template so this machine actually runs the
@@ -249,6 +255,10 @@ case "${1:-help}" in
     # (ASK-7789). Reads noise.log into the ledger first; files nothing.
     shift || true
     python3 "$KIPI_HOME/q-system/.q-system/scripts/useless_tickets.py" "$@"
+    ;;
+  ticket-cost)
+    shift || true
+    python3 "$KIPI_HOME/q-system/.q-system/scripts/ticket-cost-report.py" "$@"
     ;;
   health)
     # Daily fleet health. Every detector must DETECT, ACT (file a deduped Linear

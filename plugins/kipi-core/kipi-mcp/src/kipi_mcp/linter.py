@@ -6,15 +6,6 @@ from kipi_mcp.draft_scanner import DraftScanner
 
 _ds = DraftScanner()
 
-_FILLER_OPENERS = re.compile(
-    r"(?:I'm excited to announce|thrilled to share|proud to say|humbled by|In today's world)",
-    re.IGNORECASE,
-)
-_STRUCTURAL_OPENERS = re.compile(
-    r"^(?:Furthermore|Moreover|Additionally),",
-    re.IGNORECASE | re.MULTILINE,
-)
-
 _PLATFORM_LIMITS: dict[str, dict] = {
     "google": {
         "headlines": {"hard": 30, "count_min": 3, "count_max": 15},
@@ -38,65 +29,13 @@ _PLATFORM_LIMITS: dict[str, dict] = {
     },
 }
 
-_REPLACEMENTS: dict[str, str] = {
-    "utilize": "use",
-    "leverage": "use",
-    "optimize": "improve",
-    "facilitate": "help",
-    "implement": "do",
-    "commence": "start",
-    "cease": "stop",
-    "approximately": "about",
-    "assistance": "help",
-    "demonstrate": "show",
-    "comprise": "include",
-    "subsequently": "later",
-    "furthermore": "also",
-    "moreover": "also",
-    "accordingly": "so",
-    "nevertheless": "but",
-    "due to the fact that": "because",
-    "in order to": "to",
-    "in addition to": "also",
-}
-
-_FILLER_WORDS = [
-    "basically", "actually", "very", "really", "extremely",
-    "incredibly", "just", "quite", "obviously", "of course",
-]
-
-_WEAK_INTENSIFIERS = {"very", "really", "extremely", "incredibly"}
-
-_PASSIVE_RE = re.compile(r"\b(is|are|was|were|been|being)\s+\w+ed\b", re.IGNORECASE)
-
-_RULE_OF_THREE_RE = re.compile(r"\b\w+,\s+\w+,\s+\w+\b")
-
 _HASHTAG_RE = re.compile(r"#\w+")
 _URL_RE = re.compile(r"https?://\S+")
 _LINKEDIN_ALLOWED_DAYS = {"tue", "tuesday", "wed", "wednesday", "thu", "thursday"}
 
-_SUBJECT_SALESY = re.compile(
-    r"\b(increase|boost|ROI)\b", re.IGNORECASE
-)
-_SUBJECT_URGENCY = re.compile(r"\b(ASAP|urgent)\b", re.IGNORECASE)
-_SUBJECT_SPAM = re.compile(
-    r"\b(free|guarantee|act now)\b", re.IGNORECASE
-)
-_BODY_AI_PHRASES = re.compile(
-    r"(I hope this email finds you well|I came across your profile"
-    r"|leverage|synergy|best-in-class"
-    r"|it'?s worth (?:mentioning|noting|highlighting)"
-    r"|it is worth (?:mentioning|noting|highlighting))",
-    re.IGNORECASE,
-)
-
 
 def _sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"[.!?]+", text) if s.strip()]
-
-
-def _paragraphs(text: str) -> list[str]:
-    return [p.strip() for p in re.split(r"\n\n+", text) if p.strip()]
 
 
 def _context_around(text: str, match: re.Match, pad: int = 40) -> str:
@@ -119,31 +58,6 @@ class Linter:
             if sentence_count else 0.0
         )
 
-        if avg_sentence_length > 20:
-            violations.append({
-                "type": "sentence_length",
-                "detail": f"avg sentence length {avg_sentence_length:.1f} words (target 8-15, max 20)",
-                "context": "",
-            })
-
-        paras = _paragraphs(text)
-        if len(paras) >= 3:
-            counts = [len(_sentences(p)) for p in paras]
-            if len(set(counts)) == 1:
-                violations.append({
-                    "type": "paragraph_uniformity",
-                    "detail": f"all {len(paras)} paragraphs have {counts[0]} sentence(s) each",
-                    "context": "",
-                })
-
-        for pattern in _ds._word_patterns:
-            for match in pattern.finditer(text):
-                violations.append({
-                    "type": "banned_word",
-                    "detail": f"banned word: {match.group()}",
-                    "context": _context_around(text, match),
-                })
-
         for pattern in _ds._phrase_patterns:
             for match in pattern.finditer(text):
                 violations.append({
@@ -160,45 +74,11 @@ class Linter:
                 "context": "",
             })
 
-        for match in _FILLER_OPENERS.finditer(text):
-            violations.append({
-                "type": "filler_opener",
-                "detail": f"filler opening phrase: {match.group()}",
-                "context": _context_around(text, match),
-            })
-
-        for match in _STRUCTURAL_OPENERS.finditer(text):
-            violations.append({
-                "type": "structural_opener",
-                "detail": f"structural anti-pattern opener: {match.group()}",
-                "context": _context_around(text, match),
-            })
-
-        for match in _RULE_OF_THREE_RE.finditer(text):
-            violations.append({
-                "type": "rule_of_three",
-                "severity": "warning",
-                "detail": f"possible rule-of-three list: {match.group()}",
-                "context": _context_around(text, match),
-            })
-
-        hedge_count = sum(
-            len(p.findall(text)) for p in _ds._hedge_patterns
-        )
-        hedging_density = (
-            hedge_count / (word_count / 500) if word_count >= 50 else 0.0
-        )
-
-        blocking_count = sum(
-            1 for v in violations if v.get("severity") != "warning"
-        )
-
         return {
-            "pass": blocking_count == 0,
+            "pass": not violations,
             "word_count": word_count,
             "sentence_count": sentence_count,
             "avg_sentence_length": round(avg_sentence_length, 2),
-            "hedging_density": round(hedging_density, 2),
             "violation_count": len(violations),
             "violations": violations,
         }
@@ -438,70 +318,6 @@ class Linter:
             "meta_length": meta_length,
         }
 
-    def validate_cold_email(self, subject: str, body: str) -> dict:
-        errors: list[str] = []
-        warnings: list[str] = []
-
-        subject_words = subject.split()
-        subject_word_count = len(subject_words)
-        if not (2 <= subject_word_count <= 4):
-            warnings.append(
-                f"subject word count {subject_word_count} outside optimal range 2-4"
-            )
-
-        if _SUBJECT_SALESY.search(subject):
-            warnings.append("subject contains salesy words (increase/boost/ROI)")
-        if _SUBJECT_URGENCY.search(subject):
-            warnings.append("subject contains urgency language (ASAP/urgent)")
-        if len(re.findall(r"[!?]", subject)) >= 2:
-            warnings.append("subject has excessive punctuation (2+ ! or ?)")
-        if re.search(r"\d+%?", subject):
-            warnings.append("subject contains numbers or percentages")
-        if re.search(r"[^\x00-\x7F]", subject):
-            warnings.append("subject contains emojis or non-ASCII characters")
-        if _SUBJECT_SPAM.search(subject):
-            warnings.append("subject contains spam trigger words (free/guarantee/act now)")
-
-        body_words = body.split()
-        body_word_count = len(body_words)
-
-        if body_word_count > 150:
-            errors.append(f"body word count {body_word_count} exceeds 150 word limit")
-        elif not (25 <= body_word_count <= 75):
-            warnings.append(
-                f"body word count {body_word_count} outside optimal range 25-75"
-            )
-
-        body_sents = _sentences(body)
-        avg_sentence_length = (
-            sum(len(s.split()) for s in body_sents) / len(body_sents)
-            if body_sents else 0.0
-        )
-        if avg_sentence_length > 15:
-            warnings.append(
-                f"avg sentence length {avg_sentence_length:.1f} words suggests high reading complexity"
-            )
-
-        for match in _BODY_AI_PHRASES.finditer(body):
-            warnings.append(f"AI pattern detected: '{match.group()}'")
-
-        question_count = body.count("?")
-        if question_count > 1:
-            # NOT "consider a single CTA" (2026-08-06). The founder does not end on a CTA,
-            # and `ending_gate` in the content engine BLOCKS one. A linter nudging the writer
-            # toward the thing another gate rejects costs a slot every time it is obeyed.
-            warnings.append(f"body has {question_count} question marks — pick the one that "
-                            f"lands and cut the rest; never replace them with an ask")
-
-        return {
-            "pass": len(errors) == 0,
-            "subject_word_count": subject_word_count,
-            "body_word_count": body_word_count,
-            "avg_sentence_length": round(avg_sentence_length, 2),
-            "errors": errors,
-            "warnings": warnings,
-        }
-
     def linkedin_gate(
         self,
         draft: str,
@@ -516,7 +332,6 @@ class Linter:
             )
 
         voice = self.voice_lint(draft)
-        copy_edit = self.copy_edit_lint(draft)
 
         violations: list[dict] = []
 
@@ -551,56 +366,12 @@ class Linter:
         return {
             "pass": (
                 voice["pass"]
-                and copy_edit["pass"]
                 and len(violations) == 0
             ),
             "kind": kind_norm,
             "lint_voice": voice,
-            "lint_copy": copy_edit,
             "hashtag_count": hashtag_count,
             "body_links": body_links,
             "day_ok": day_ok,
             "violations": violations,
-        }
-
-    def copy_edit_lint(self, text: str) -> dict:
-        replacements: list[dict] = []
-        filler_map: dict[str, int] = {}
-        passive_voice: list[dict] = []
-
-        for complex_form, plain in _REPLACEMENTS.items():
-            pattern = re.compile(r"\b" + re.escape(complex_form) + r"\b", re.IGNORECASE)
-            for match in pattern.finditer(text):
-                start = max(0, match.start() - 30)
-                end = min(len(text), match.end() + 30)
-                replacements.append({
-                    "original": match.group(),
-                    "suggested": plain,
-                    "context": text[start:end].replace("\n", " "),
-                })
-
-        for word in _FILLER_WORDS:
-            pattern = re.compile(r"\b" + re.escape(word) + r"\b", re.IGNORECASE)
-            count = len(pattern.findall(text))
-            if count:
-                filler_map[word] = filler_map.get(word, 0) + count
-
-        filler_words = [{"word": w, "count": c} for w, c in filler_map.items()]
-
-        for match in _PASSIVE_RE.finditer(text):
-            start = max(0, match.start() - 30)
-            end = min(len(text), match.end() + 30)
-            passive_voice.append({
-                "context": text[start:end].replace("\n", " "),
-            })
-
-        total_issues = len(replacements) + len(filler_words) + len(passive_voice)
-
-        return {
-            "pass": total_issues == 0,
-            "word_count": len(text.split()),
-            "replacements": replacements,
-            "filler_words": filler_words,
-            "passive_voice": passive_voice,
-            "total_issues": total_issues,
         }

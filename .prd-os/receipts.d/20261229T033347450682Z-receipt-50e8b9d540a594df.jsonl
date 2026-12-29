@@ -1,0 +1,1 @@
+{"closed_at": "2026-12-29T03:33:47Z", "commit_sha": "a9d6779170f311fd21d2d96a43b594f6c517c144", "finding_id": "linear-dor", "findings_triaged_at": "2026-12-29T03:33:44Z", "issue_id": "ASK-3829-tiny-live", "prd_id": "linear:ASK-3829", "repeats": {"n": 2, "seconds": 2, "where": "mac", "why": "short"}, "reviewed_at": "2026-12-29T03:33:43Z", "verified_at": "2026-12-29T03:30:56Z"}

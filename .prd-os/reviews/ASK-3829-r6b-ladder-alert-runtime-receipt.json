@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test/test_ladder_every_repo.py'",
+  "output": ".................                                                        [100%]\n17 passed in 10.51s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-29T08:14:57+00:00"
+}

@@ -11,9 +11,17 @@ Prints nothing when it finds no reason; the caller then keeps "see log".
 Why (ASK-7491): the alert said "propagation FAILED, see log" for four days while
 one instance's pre-commit failed on the same three tests. linear-alert-triage.py
 held it three times as "names no code path". The reason was in the log.
+
+--public and --fleet make the line fit for a ticket (ASK-7953), which nobody can take back.
+An instance main's own registry (--public) does not list is counted, never named, and its
+error lines stay in the log. So does any line holding the name or folder of a --fleet row
+main lacks. An unreadable public list names nobody, so everything is withheld.
 """
 from __future__ import annotations
 
+import argparse
+import json
+import os
 import re
 import sys
 
@@ -84,18 +92,51 @@ def top_level_error(lines: list[str]) -> str:
     return ""
 
 
-def failure_reason(text: str) -> str:
+def failure_reason(text: str, public: set[str] | None = None, private: frozenset[str] = frozenset()) -> str:
+    """public None names everyone; otherwise see --public in the module's docstring."""
     lines = clean(text)
     names = not_updated_names(lines)
+    # After the names are read: the rows above carry each instance's path.
+    said = [l for l in lines if SECTION.match(l) or not any(w in l.lower() for w in private)]
     if not names:
-        return top_level_error(lines)[:MAX_CHARS]
-    bodies = sections(lines)
+        # An instance's own lines are indented and the updater's verdicts are not.
+        return top_level_error([l for l in said if public is None or not l.startswith(" ")])[:MAX_CHARS]
+    bodies = sections(said)
     rows = []
     for name in names:
+        if public is not None and name not in public:
+            continue
         why = reason_for(bodies.get(name, []))
         rows.append(f"{name} not updated ({why})" if why else f"{name} not updated")
+    withheld = len(names) - len(rows)
+    if withheld:  # first, so the length cap cannot cut it
+        rows.insert(0, f"{withheld} instance(s) not updated that main's list does not name")
     return " | ".join(rows)[:MAX_CHARS]
 
 
+def registry_rows(path: str) -> list[dict]:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return [r for r in json.load(handle)["instances"] if r.get("name")]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--public", help="the registry as main has it: only its names are printed")
+    ap.add_argument("--fleet", default="", help="the registry the fan-out used")
+    args = ap.parse_args()
+    if args.public is None:
+        print(failure_reason(sys.stdin.read()))
+        return
+    public = {r["name"] for r in registry_rows(args.public)}
+    # The folder too: on the one such row the fleet has today it differs from the name.
+    private = frozenset(
+        w.lower() for r in registry_rows(args.fleet) if r["name"] not in public
+        for w in (r["name"], os.path.basename(str(r.get("path", "")).rstrip("/"))) if w)
+    print(failure_reason(sys.stdin.read(), public, private))
+
+
 if __name__ == "__main__":
-    print(failure_reason(sys.stdin.read()))
+    main()

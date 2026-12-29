@@ -70,6 +70,8 @@ import fleet_door  # noqa: E402
 from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
+ORDER_PROJECT = "kipi-system"  # the one repository on the road (linear-worker.sh road_mode)
+ORDER_REPO = HERE.parents[2]
 QROOT = HERE.parent.parent
 STATE = Path.home() / ".config" / "kipi" / "linear-dor-state.json"
 DOR_HEADING = "## Definition of Ready"
@@ -164,11 +166,12 @@ START_UNREACHABLE = "unreachable-at-start"
 
 # ...but edge-triggered alone buys UNBOUNDED silence: miss the one ping and a
 # three-week outage is three weeks of nothing. launchd-health-check.py solves the
-# same problem with FAIL_PING_TTL_SECONDS = 6h, which for a job that runs once a
-# night degenerates to a ping every night. So the cadence is counted in nights
-# instead: night 1, then every 7th. Once a week says "still dark" without
-# training the founder to swipe the channel away.
+# same problem with FAIL_PING_TTL_SECONDS = 6h. This job now runs every 2 hours,
+# so the bound is counted in runs, not nights: run 1, then every 84th (12 runs a
+# day for 7 days). Once a week says "still dark" without training the founder to
+# swipe the channel away.
 START_UNREACHABLE_REPING_NIGHTS = 7
+START_UNREACHABLE_REPING_INTERVALS = START_UNREACHABLE_REPING_NIGHTS * 12
 
 # Linear does NOT answer {"issue": null} for an id it does not have. It answers
 # HTTP 200 with an `errors` array, and linear-sync.graphql raises on any errors
@@ -236,7 +239,7 @@ REDRAFT_CAP = 3
 #     the rationale must live on the issue, so must the number behind it.
 # Single writer: this job is the only thing that writes this marker, and it
 # writes it only inside apply_write(), which is the one path to a description write.
-REDRAFT_MARKER_RE = re.compile(r"<!--\s*kipi-dor:\s*redrafts=(\d+)(\s+terminal)?\s*-->")
+REDRAFT_MARKER_RE = re.compile(r"<!--\s*kipi-dor:\s*redrafts=(\d+)(\s+terminal)?(?:\s+unwritten=(\d+): (.+?))?\s*-->")
 
 # What goes on the issue when the cap is spent. Deliberately NOT a new escalation
 # tier -- the PRD rejects manufactured tiers (codex finding 5). It is an honest
@@ -244,8 +247,8 @@ REDRAFT_MARKER_RE = re.compile(r"<!--\s*kipi-dor:\s*redrafts=(\d+)(\s+terminal)?
 # by naming the one edit that puts the issue back in the loop.
 TERMINAL_NOTE = f"""> **Redraft cap reached ({REDRAFT_CAP} of {REDRAFT_CAP}). This is an honest terminal, not a queue.**
 >
-> `linear-dor-drafter.py` rewrote this Definition of Ready {REDRAFT_CAP} times and the
-> autonomous worker refused it as unexecutable each time. There is no further machine
+> `linear-dor-drafter.py` tried to rewrite this Definition of Ready {REDRAFT_CAP} times and got
+> no version that passed both its own check and the autonomous worker. There is no further machine
 > move here: a {REDRAFT_CAP + 1}th rewrite would produce a spec of the same quality and
 > spend another night's slot. The `needs-scope` label stays ON deliberately, so the
 > picker keeps this out of the loop instead of cycling it.
@@ -266,8 +269,24 @@ TERMINAL_NOTE = f"""> **Redraft cap reached ({REDRAFT_CAP} of {REDRAFT_CAP}). Th
 FILES_RULE = """the explicit paths you'd expect to touch, comma-separated on ONE
   line, each REPO-RELATIVE (`q-system/.q-system/scripts/foo.py`, never `~/x`, never
   `/Users/...`, never a bare URL). Nothing else on that line: no prose, no "and its
-  tests", no parentheses. If the paths are genuinely unknown, write exactly
+  tests", no parentheses. Every test file by its path, never a folder that holds folders.
+  If the paths are genuinely unknown, write exactly
   "unknown - needs a recon pass" rather than inventing them."""
+
+# ONE wording for the draft and the redraft, so the two cannot drift apart.
+# The number is PR_MAX_LINES in change-size.py, held by test_small_change_rule.py
+# (ASK-4617).
+SIZE_RULE = """The whole change fits in one PR under 300 changed lines, tests counted. If
+  the issue needs more, keep the whole ticket's outcome here, name the paths of all parts in
+  Files, and add the one bullet allowed beyond the five, after "Not doing": `- **Parts:**`, with one line per part in
+  build order, at least two, each working alone with its tests, exactly like this:
+  `- [ ] Part 1: <outcome; its files; its check>`. A line already [x] has merged: keep it word
+  for word, and number new parts on after it. A part is named there, never under "Not doing". If the issue is a fault, cover the
+  same fault everywhere it occurs, not only the place named."""
+
+MAY_NARROW = "Without parts, narrowing the outcome is correct and expected; do not preserve ambition you cannot bound."
+NEEDS_PARTS = """This ticket is too big for one PR, so ONE change is not enough here: the Parts bullet is required, with
+at least two part lines, landed ones counted, one or more still `- [ ]`. An answer without it is refused, a narrower one too."""
 
 PROMPT = """You are writing a Definition of Ready for one Linear issue in a software fleet.
 
@@ -279,16 +298,19 @@ Existing description:
 {description}
 ---
 
+{route}
+
 Write ONLY the body of a "Definition of Ready" section. No preamble, no heading, no
 code fences. Use exactly these five bullets, in this order:
 
 - **Outcome:** one sentence, what is true when this is done, in plain terms.
+  {size_rule}
 - **Files:** {files_rule}
-- **Check:** the command that proves it works, or that currently fails. Runnable.
-  If none exists, say what would have to be written.
+- **Check:** one test command in backticks, red today and green after, for example
+  `python3 -m pytest -q path/to/test_x.py`. The test may be new: name it here and in Files.
 - **Blast radius:** does this propagate to other repos via `kipi update`? Is it
   skeleton-only or fleet-wide? Does it touch always-on rules or settings?
-- **Not doing:** the adjacent thing this issue explicitly does not cover.
+- **Not doing:** the adjacent thing this issue explicitly does not cover, never a part of it.
 
 Then one final line exactly like:
 **Energy:** <Quick Win|Deep Focus|People|Admin> · **Time Est:** <e.g. 30 min, 2 h, half day>
@@ -317,20 +339,21 @@ Why it refused it:
 Rewrite the DoR so THAT refusal no longer applies. The usual cause is scope: the
 spec asked for an unbounded amount of work, or asked for a judgment call the agent
 cannot make from a non-interactive session. Cut it down to ONE bounded change that
-a single agent session can finish and prove. Narrowing the outcome is correct and
-expected; do not preserve ambition you cannot bound.
+a single agent session can finish and prove, or into parts that each are one such change.
+{route}
 
 Write ONLY the body of the section. No preamble, no heading, no code fences. Use
 exactly these five bullets, in this order:
 
 - **Outcome:** one sentence, what is true when this is done, in plain terms.
+  {size_rule}
 - **Files:** {files_rule}
-- **Check:** the command that proves it works, or that currently fails. Runnable.
-  If none exists, say what would have to be written.
+- **Check:** one test command in backticks, red today and green after, for example
+  `python3 -m pytest -q path/to/test_x.py`. The test may be new: name it here and in Files.
 - **Blast radius:** does this propagate to other repos via `kipi update`? Is it
   skeleton-only or fleet-wide? Does it touch always-on rules or settings?
-- **Not doing:** the adjacent thing this issue explicitly does not cover. Name here
-  whatever you cut out of the old scope.
+- **Not doing:** the adjacent thing this issue explicitly does not cover, never a part of it.
+  Name here what you dropped from the old scope for good.
 
 Then one final line exactly like:
 **Energy:** <Quick Win|Deep Focus|People|Admin> · **Time Est:** <e.g. 30 min, 2 h, half day>
@@ -567,6 +590,12 @@ def split_dor_section(desc: str) -> tuple:
             desc[match.end():nxt.start()], desc[nxt.start():])
 
 
+def _marker(desc: str):
+    before = split_dor_section(desc)[0]
+    lines = before.rstrip().splitlines()
+    return REDRAFT_MARKER_RE.search(lines[-1]) if lines else None
+
+
 def redraft_state(desc: str) -> tuple:
     """(redrafts_done, already_terminal) off the marker. (0, False) if absent.
 
@@ -579,9 +608,7 @@ def redraft_state(desc: str) -> tuple:
     HONEST BOUNDARY: text a human puts in that exact slot is still indistinguishable
     from this job's own. The slot is narrow and machine-shaped, not immune.
     """
-    before = split_dor_section(desc)[0]
-    lines = before.rstrip().splitlines()
-    match = REDRAFT_MARKER_RE.search(lines[-1]) if lines else None
+    match = _marker(desc)
     if not match:
         return 0, False
     return int(match.group(1)), bool(match.group(2))
@@ -857,12 +884,14 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
                   f"not in {len(CLAUDE_FALLBACKS)} known install locations)")
         print(f"  {issue['identifier']}: {reason}", file=sys.stderr)
         return None, reason
+    note = repo_note(issue, redraft=prompt is not None)
     if prompt is None:
         prompt = PROMPT.format(
-            files_rule=FILES_RULE,
+            files_rule=FILES_RULE, size_rule=SIZE_RULE,
             project=(issue.get("project") or {}).get("name") or "unassigned",
             title=issue.get("title") or "",
             description=(issue.get("description") or "(empty)")[:4000],
+            route=parts_route(issue.get("description") or ""),
         )
     try:
         res = lean_call.run(
@@ -891,7 +920,7 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
             # origin/main -- so merging the reviewed fix had not closed
             # the live risk. That note is kept because the gap it names
             # is general: a merged fix is not a deployed one here.
-            [binary, "-p", prompt],
+            [binary, "-p", prompt + note],
             capture_output=True, text=True, timeout=timeout,
             stdin=subprocess.DEVNULL, runner=fleet_door.runner(DOOR_ACTOR),
             job="dor-drafting",  # the model is the routing table's row (ASK-4013)
@@ -939,7 +968,8 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
     if start:
         out = out[start.start():].strip()
     if "**Energy:**" not in out:
-        reason = f"draft had no Energy/Time line ({len(out)} chars), not written{missing}"
+        # "draft ..." is counted in main(). A short answer can be the machine's own line, so it is not.
+        reason = f"{'draft' if len(out) > 300 else 'answer'} had no Energy/Time line ({len(out)} chars), not written{missing}"
         print(f"  {issue['identifier']}: {reason}", file=sys.stderr)
         return None, reason
     # The Files line is the dispatcher's whole input for a parallel lane, so a draft
@@ -975,6 +1005,76 @@ def _parallel_gate():
     return mod
 
 
+def order_problem(issue: dict, description: str) -> str:
+    """Why the order maker refuses this description, or ''. Its own reading, no copy of a rule."""
+    if (issue.get("project") or {}).get("name") != ORDER_PROJECT:
+        return ""
+    gate = _parallel_gate()
+    ps = gate._load("kipi_prd_split", gate.PRD_SPLIT)
+    try:
+        ps._validate_entry(ps._entry_from_dor(
+            issue["identifier"], issue.get("title") or "", description,
+            exists=ps._RepoExists(ORDER_REPO)), 0, id_re=ps.LINEAR_ISSUE_ID_RE)
+    except (ps.LinearDoRError, ValueError) as exc:
+        return str(exc).removeprefix(issue["identifier"] + ": ")
+    return ""
+
+
+def _git_lines(*args) -> list | None:
+    try:
+        res = subprocess.run(["git", *args], cwd=ORDER_REPO, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return None
+    return res.stdout.splitlines() if res.returncode == 0 else None
+
+
+def repo_matches(text: str) -> list | None:
+    """Tracked files that match a ticket's words, best first; None when git cannot be read."""
+    files = _git_lines("ls-files")
+    if files is None:
+        return None
+    files = [p for p in files if "/fixtures/" not in p
+             and not p.startswith((".prd-os/", "q-system/output/", "q-system/lessons/"))]
+    text = _parallel_gate().unwrap_autolinks(text)
+    words = list(dict.fromkeys(re.findall(r"[\w./-]*\w", text)))
+    named = [p for w in words for p in files if p == w or "." in w and p.endswith("/" + w)]
+    # Code names only: prose words are in every file. In more than 25 files a word says nothing.
+    names = [w for w in words if len(w) > 5 and "/" not in w
+             and (re.search(r"\w[-_.]\w", w) or f"`{w}`" in text)]
+    scores = {}
+    for word in names[:15]:
+        hits = _git_lines("grep", "-lIF", "-e", word, "--", "*.py", "*.sh", "*.yml", "kipi") or []
+        for path in hits if len(hits) <= 25 else []:
+            scores[path] = scores.get(path, 0) + 1 / len(hits)
+    found = [p for p in sorted(scores, key=scores.get, reverse=True) if p in files]
+
+    def tests(sources):
+        stems = [Path(p).stem.replace("-", "_") for p in sources if len(Path(p).stem) > 5]
+        return [p for s in stems for p in files
+                if Path(p).name.startswith("test") and s in Path(p).name.replace("-", "_")]
+    return list(dict.fromkeys(named + tests(named) + found + tests(found[:5])))
+
+
+def repo_note(issue: dict, redraft: bool) -> str:
+    """What the model cannot look up: it has no tools, because the ticket's text is untrusted (ASK-1132)."""
+    if (issue.get("project") or {}).get("name") != ORDER_PROJECT:
+        return ""
+    note, desc = "", issue.get("description") or ""
+    if redraft:  # REDRAFT_PROMPT carries the old section alone
+        before, _heading, _old, after = split_dor_section(desc)
+        note = f"\n\nThe rest of the ticket:\n---\n{(strip_owned_marker(before) + chr(10) + after)[:4000]}\n---\n"
+    paths = repo_matches(f"{issue.get('title') or ''}\n{desc}")
+    if paths is None:
+        note += "\nThe repository could not be searched for this ticket's words.\n"
+    else:
+        note += ("\nFiles of this repository that match the ticket's words, found by a script. The right one may "
+                 "be missing. Name a new file only in a folder that exists.\n"
+                 + ("".join(f"- {p}\n" for p in paths[:40]) or "(nothing matched)\n"))
+    return note + ("\nA script reads the draft and refuses: unknown files, a folder that holds folders, a test "
+                   "without its path, a Check without a runnable command in backticks. If no file is the place, "
+                   "\"unknown - needs a recon pass\" is still the right answer: an invented path is worse.\n")
+
+
 def files_line_problem(body: str) -> str:
     """'' when the drafted DoR declares paths the parallel gate can read.
 
@@ -1003,6 +1103,30 @@ def files_line_problem(body: str) -> str:
     if note == "DoR Files line says unknown":
         return ""
     return f"draft Files line unreadable by the parallel gate: {note}"
+
+
+def parts_route(old, refusal="", otherwise=""):
+    """The one place that decides if parts are required: the prompt sends it, parts_problem asks it."""
+    parts = _exec_gate().ticket_parts
+    return NEEDS_PARTS if parts(old) or parts(refusal) or "too big for one PR" in (refusal or "") else otherwise
+
+
+def parts_problem(old, body, refusal=""):
+    """'' when the draft may be written. A big ticket without open part lines would go Done
+    after its first part, or be refused as too big again (ASK-4617)."""
+    gate = _exec_gate()
+    if problem := gate.part_numbers_problem(old, body):
+        return problem
+    rows = gate.ticket_parts(gate.carry_parts(old, body))
+    if any(not landed for landed, _label in rows):
+        if len(rows) < 2 and parts_route(old, refusal):
+            return "draft names one part, and the ticket is too big for one PR"
+        return ""
+    if re.search(r"^[ \t]*[-*+][ \t]+\*\*Parts", body or "", re.M):
+        return "draft Parts bullet has no '- [ ] Part 1: ...' line"
+    if parts_route(old, refusal):
+        return "draft has no Parts bullet, and the ticket is too big for one PR"
+    return ""
 
 
 def _exec_gate():
@@ -1147,7 +1271,7 @@ def existing_dor(desc: str) -> str:
 
 
 def rebuild_description(desc: str, body: str, count: int,
-                        terminal: bool = False) -> str:
+                        terminal: bool = False, cause="", unwritten="") -> str:
     """Founder text + counter marker + a fresh DoR section + whatever followed it.
 
     Only the DoR section itself is replaced. Text above it AND text below it are
@@ -1161,12 +1285,24 @@ def rebuild_description(desc: str, body: str, count: int,
     """
     before, heading, _old, after = split_dor_section(desc)
     prefix = strip_owned_marker(before)
-    marker = f"<!-- kipi-dor: redrafts={count}{' terminal' if terminal else ''} -->"
+    last = REDRAFT_MARKER_RE.search((before.rstrip().splitlines() or [""])[-1])
+    refused = int(last and last.group(3) or 0) + bool(unwritten)
+    reason = " ".join((unwritten or (last and last.group(4)) or "").replace("-->", "").split())[:300]
+    note = f" unwritten={refused}: {reason}" if refused else ""
+    marker = f"<!-- kipi-dor: redrafts={count}{' terminal' if terminal else note} -->"
     # The founder's own heading wording is theirs, not this job's. Reuse it when
     # there is one; DOR_HEADING is only the fallback for an appended section.
     out = f"{prefix}\n\n{marker}\n{heading or DOR_HEADING}\n\n{body.strip()}\n"
     if terminal:
-        out += f"\n{TERMINAL_NOTE}\n"
+        cause = " ".join((cause or "").split())[:600]
+        if refused:
+            cause += f"\n> **Never written:** {refused} of the {REDRAFT_CAP} drafts, refused by the drafter, last: {reason}"
+        out += (f"\n{TERMINAL_NOTE}\n>\n"
+                f"> **Cause:** {cause}\n"
+                "> **Next step:** agent sana (owner:sana) answers the last reason in a session: names "
+                "the files and one test command, or writes `- [ ] Part 1: ...` lines that each fit one PR "
+                "into the section above, deletes the kipi-dor line, removes needs-scope. Then "
+                "linear-worker.sh picks it up. No script takes it before that.\n")
     if after.strip():
         out += f"\n{after.lstrip()}"
     return out
@@ -1278,7 +1414,7 @@ class Skipped(NamedTuple):
 
 
 def apply_write(ls, issue: dict, mode: str, body: str,
-                attempt: int = 0) -> Skipped | None:
+                attempt: int = 0, unwritten: str = "") -> Skipped | None:
     """THE path from a drafted body to a description write. Every mode goes here.
 
     Returns None when the write landed, or a short reason when it was deliberately
@@ -1301,7 +1437,7 @@ def apply_write(ls, issue: dict, mode: str, body: str,
         raise RuntimeError("could not re-read the issue before writing")
     fresh_desc = fresh.get("description") or ""
 
-    if mode == "redraft":
+    if mode in ("redraft", "uncut"):
         if moved_since_selection(selected, fresh):
             return Skipped(
                 "it changed while this attempt was drafting "
@@ -1317,8 +1453,13 @@ def apply_write(ls, issue: dict, mode: str, body: str,
         # while this redraft was drafting survives. That is the label half of
         # round 1 finding 2, and it needs no version check because the server-side
         # semantics already give the atomicity.
-        payload = {"description": rebuild_description(fresh_desc, body, attempt),
-                   "removedLabelIds": needs_scope_label_ids(fresh)}
+        if mode == "redraft":
+            body = _exec_gate().carry_parts(dor_section(fresh_desc), body)
+            payload = {"description": rebuild_description(fresh_desc, body, attempt),
+                       "removedLabelIds": needs_scope_label_ids(fresh)}
+        else:
+            payload = {"description": rebuild_description(
+                fresh_desc, dor_section(fresh_desc) or NO_SECTION_NOTE, attempt, unwritten=body)}
     elif mode == "terminal":
         # The needs-scope label is deliberately NOT removed: the issue really is
         # unscoped, and dropping it would feed the issue back to a picker that has
@@ -1330,7 +1471,7 @@ def apply_write(ls, issue: dict, mode: str, body: str,
         # prompt's character budget must not touch it.
         payload = {"description": rebuild_description(
             fresh_desc, dor_section(fresh_desc) or NO_SECTION_NOTE,
-            REDRAFT_CAP, terminal=True)}
+            REDRAFT_CAP, terminal=True, cause=body)}
     else:
         # A first draft appends. If the issue gained a DoR since selection then
         # somebody else drafted it, and appending now would give it two.
@@ -1338,7 +1479,13 @@ def apply_write(ls, issue: dict, mode: str, body: str,
             return Skipped("it gained a Definition of Ready while this "
                            "attempt was drafting",
                            selection_mode(fresh, admitted_started(issue)) is not None)
-        payload = {"description": fresh_desc.rstrip() + f"\n\n{DOR_HEADING}\n\n{body}\n"}
+        if unwritten:
+            # Held in one mutation, or it comes back every run as a new first draft.
+            found = ls.graphql('query{issueLabels(filter:{name:{eq:"%s"}}){nodes{id}}}' % NEEDS_SCOPE_LABEL, {})
+            payload = {"description": rebuild_description(fresh_desc, body, 1, unwritten=unwritten),
+                       "addedLabelIds": [found["issueLabels"]["nodes"][0]["id"]]}
+        else:
+            payload = {"description": fresh_desc.rstrip() + f"\n\n{DOR_HEADING}\n\n{body}\n"}
 
     update_issue(ls, issue, payload)
     return None
@@ -1527,21 +1674,21 @@ def main() -> int:
                          {})["teams"]["nodes"][0]["id"]
     except Exception as exc:  # noqa: BLE001
         # Nothing has been attempted, so nothing new is lost -- but the backlog
-        # stops draining and the night is a no-op. Leave a heartbeat, keep the
+        # stops draining and the run is a no-op. Leave a heartbeat, keep the
         # held failures, and ping once per outage. See START_UNREACHABLE.
         print(f"linear unreachable: {exc}", file=sys.stderr)
-        nights = (prior.get("down_nights") or 0) + 1 if (
+        run_count = (prior.get("down_runs") or 0) + 1 if (
             prior.get("failures_reported") == START_UNREACHABLE) else 1
         write_state(ran_at=_now(), drafted=0, failed=0, carried_in=0,
-                    failures_reported=START_UNREACHABLE, down_nights=nights,
+                    failures_reported=START_UNREACHABLE, down_runs=run_count,
                     pending_failures=held, remaining=None)
-        if nights == 1 or nights % START_UNREACHABLE_REPING_NIGHTS == 0:
+        if run_count == 1 or run_count % START_UNREACHABLE_REPING_INTERVALS == 0:
             note = f" {len(held)} earlier failure(s) still unfiled." if held else ""
-            notify(f"linear-dor: Linear unreachable at start for {nights} night(s), "
+            notify(f"linear-dor: Linear unreachable at start for {run_count} run(s), "
                    f"the DoR drip is not running.{note} Next ping in "
-                   f"{START_UNREACHABLE_REPING_NIGHTS} nights if it stays down.")
+                   f"{START_UNREACHABLE_REPING_INTERVALS} runs if it stays down.")
         print(f"dor-drafter: SKIPPED, Linear unreachable at start "
-              f"(night {nights}); {len(held)} failure(s) still held")
+              f"(run {run_count}); {len(held)} failure(s) still held")
         if args.heartbeat:
             heartbeat(0, 0, error="linear-unreachable")
         return 0
@@ -1576,15 +1723,16 @@ def main() -> int:
     drafted, failed, done_redrives = 0, [], 0
     stopped = ""
     elsewhere, elsewhere_redrives = 0, 0
-    shaped = 0   # plan-shaped titles refused by rule: not planned work (ASK-7791)
+    shaped = kept = 0   # plan-shaped titles refused by rule: not planned work (ASK-7791)
     for mode, issue in batch:
         desc = issue.get("description") or ""
         attempt = 0  # bound for every mode; only a redraft carries a real number
+        refusal = ""
 
         # The cap is spent. One write, no model call, and the label stays on.
         if mode == "terminal":
             try:
-                skipped = apply_write(ls, issue, "terminal", "")
+                skipped = apply_write(ls, issue, "terminal", refusal_reason(ls, issue))
             except Exception as exc:  # noqa: BLE001
                 failed.append(f"{issue['identifier']}: terminal write failed: {str(exc)[:120]}")
                 continue
@@ -1617,22 +1765,43 @@ def main() -> int:
 
         if mode == "redraft":
             attempt = redraft_state(desc)[0] + 1
+            refusal = refusal_reason(ls, issue)
+            for said, why in (("The order maker refuses the present section", order_problem(issue, desc)),
+                              ("The drafter refused a draft", (_marker(desc) or [""] * 5)[4])):
+                refusal += f"\n{said}: {why}" if why else ""
             body, reason = draft_one(issue, args.timeout, REDRAFT_PROMPT.format(
                 attempt=attempt, cap=REDRAFT_CAP, files_rule=FILES_RULE,
+                size_rule=SIZE_RULE,
                 project=(issue.get("project") or {}).get("name") or "unassigned",
                 title=issue.get("title") or "",
                 old_dor=existing_dor(desc),
-                reason=refusal_reason(ls, issue),
+                reason=refusal, route=parts_route(desc, refusal, MAY_NARROW),
             ))
         else:
             body, reason = draft_one(issue, args.timeout)
-        if not body:
+        if not body and not reason.startswith("draft "):
             failed.append(f"{issue['identifier']}: {reason}")
             if reason.startswith(RUNNER_REFUSED):
                 # The machine refused, and it refuses every issue behind this one the
                 # same way: stop, and leave the rest queued for the next night.
                 stopped = reason
                 break
+            continue
+
+        problem = reason or parts_problem(desc, body, refusal) or order_problem(  # as it would be written
+            issue, rebuild_description(desc, _exec_gate().carry_parts(dor_section(desc), body), attempt))
+        if problem:
+            failed.append(f"{issue['identifier']}: {problem}, not written")
+            print(f"  {issue['identifier']}: {problem}, not written", file=sys.stderr)
+            try:
+                if mode == "redraft":  # counted, or one ticket costs a model call every night with no end
+                    apply_write(ls, issue, "uncut", problem, attempt)
+                else:
+                    apply_write(ls, issue, "draft", "(no draft accepted yet)", 1, unwritten=problem)
+                kept += 1  # a verdict that is on the ticket, not work left undone
+            except Exception as exc:  # noqa: BLE001
+                print(f"  {issue['identifier']}: update failed: {str(exc)[:120]}", file=sys.stderr)
+                failed.append(f"{issue['identifier']}: Linear update failed: {str(exc)[:120]}")
             continue
 
         try:
@@ -1693,7 +1862,7 @@ def main() -> int:
         # leaves the rest of the batch unattempted, and that is the "did far less
         # than planned" shape the heartbeat's in/done pair cannot see.
         planned = len(batch) - elsewhere - shaped
-        _job_effect().record("com.kipi.linear-dor", planned, drafted, planned - drafted)
+        _job_effect().record("com.kipi.linear-dor", planned, drafted + kept, planned - drafted - kept)
     if args.heartbeat:
         # in = the runs that reached a verdict. A skip (another writer finished it)
         # is neither work done nor work refused, so it is in neither count.

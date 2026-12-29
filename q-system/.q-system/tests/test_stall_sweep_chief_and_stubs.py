@@ -124,13 +124,13 @@ def test_owner_search_keeps_chief():
     assert sweep.owner_repos({"assafkip"}, set(), run=R()) == ["assafkip/chief"]
 
 
-def test_an_idle_chief_pr_gets_its_line_and_is_closable():
-    d = sweep.plan_pr_lines([chief_pr()], {}, {"owners": {}, "fixers": {}, "closable": {"assafkip/chief"},
+def test_an_idle_chief_pr_gets_its_line():
+    d = sweep.plan_pr_lines([chief_pr()], {}, {"owners": {}, "fixers": {},
                                                "repos_read": {"assafkip/chief"}}, NOW)
     assert [sweep.pr_key(p) for p, _ in d["file"]] == ["assafkip/chief#597"]
     # Negative control: under 24h it is fresh, never lined.
     d = sweep.plan_pr_lines([chief_pr(hours=10)], {}, {"owners": {}, "fixers": {},
-                                                       "closable": set(), "repos_read": set()}, NOW)
+                                                       "repos_read": set()}, NOW)
     assert d["file"] == [] and d["fresh"] == 1
 
 

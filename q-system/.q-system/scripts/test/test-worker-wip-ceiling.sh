@@ -99,6 +99,9 @@ BOARD = {i["identifier"]: i for i in TICKETS}
 # while this flag file exists, so no other case sees them in its pool.
 ARMED = os.environ["ARMED_FLAG"]
 ARMED_TICKETS = [issue("ASK-%d" % n, "backlog") for n in (1301, 1302, 1303, 1304)]
+# Case 14: two tickets on another project. #1401 has its open PR in this repo.
+for n in (1401, 1402):
+    ARMED_TICKETS.append(dict(issue("ASK-%d" % n, "backlog"), project={"name": "brag"}))
 ATTACH = {"uuid-ASK-%d" % n: [pr("sana/ask-%d" % n, n)]
           for n in (901, 902, 903, 904, 905, 911, 931, 932, 933, 941, 942, 951, 952)}
 ATTACH["uuid-ASK-921"] = [pr("sana/ask-921-lane-slug", 921)]
@@ -639,6 +642,23 @@ if [ "$P13" = "ASK-1303 ASK-1302 ASK-1304 " ] && grep -q 'pick: skip ASK-1301: P
 else
   bad "13: approved and armed -> no run" "picks: '$P13'; $(grep -E 'pick: skip|open PRs' "$WORK/s13.out" | head -3 | cut -c1-300 | tr '\n' '|')"
 fi
+
+# ============================================================================
+# 14. A PR IS REPAIRED IN THE REPO IT LIVES IN (ASK-7974)
+# ============================================================================
+# ASK-1401 is on another project and its red PR is here: this worker takes it, or no
+# worker does. ASK-1402 is on that project too, with no PR here: never picked.
+prs "$WORK/s14.prs" "1401:sana/ask-1401:01"
+review 1401 "REQUEST CHANGES" 1
+: > "$ARMED_FLAG_FILE"; : > "$NO_FRESH"
+run_worker "$WORKER" "$WORK/s14.prs" "$WORK/s14.out" --limit 8
+rm -f "$ARMED_FLAG_FILE" "$NO_FRESH"
+P14="$(picks "$WORK/s14.out")"
+case " $P14" in
+  *" ASK-1402 "*) bad "14: a ticket of another project without a PR here" "picks: '$P14'" ;;
+  " ASK-1401 "*) ok "14: the PR in this repo leads though its ticket is on another project, and that project's fresh ticket is not picked" ;;
+  *) bad "14: the PR in this repo is repaired here" "picks: '$P14'; $(grep 'open PRs' "$WORK/s14.out" | head -3 | cut -c1-400 | tr '\n' '|')" ;;
+esac
 
 # ============================================================================
 # 9. NEGATIVE SELF-TESTS: each rule above can fail

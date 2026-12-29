@@ -580,11 +580,28 @@ WORK_ORDER_REQUIRED_KEYS = (
 
 _DOR_HEADING_RE = re.compile(r"(?mi)^#{1,6}\s*Definition of Ready\s*$")
 _HEADING_RE = re.compile(r"^#{1,6}\s+\S")
-# `- **Files:** ...`, `* **Files:** ...`, or a bare `**Files:**` line. Linear
-# renders bullets as `*`, the drafter prompt writes `-`; accept both.
+# Linear renders bullets as `*`; the drafter prompt writes `-`. Plain labels
+# stay unindented so an indented `Word:` in a value is not a new field.
 _LABEL_LINE_RE = re.compile(
-    r"^\s*(?:[-*+]\s+)?\*\*\s*([A-Za-z][A-Za-z ]*?)\s*:?\s*\*\*:?\s*(.*)$"
+    r"^\s*(?:[-*+]\s+)?\*\*\s*([A-Za-z][A-Za-z ]*?)"
+    r"(?:\s+\([A-Za-z][A-Za-z ]*\))?\s*[:.]?\s*\*\*:?\s*(.*)$"
 )
+_PLAIN_LABEL_LINE_RE = re.compile(r"^(?:[-*+] )?([A-Z][A-Za-z ]{0,29}):(?: (.*)|$)")
+_LIST_ITEM_RE = re.compile(r"^\s*[-*+]\s+")
+
+# Linear turns a bare `kipi-dispatch.sh` in issue text into
+# [kipi-dispatch.sh](<http://kipi-dispatch.sh>). Read as written, that is a URL,
+# and a Files line holding one was "a path outside the repo" (ASK-7472 and
+# ASK-7424, 2026-12-20). Only a link whose target is its own text is unwrapped; a
+# real link keeps its URL and stays unreadable.
+_AUTOLINK_RE = re.compile(r"\[([^\]\s]+)\]\(<?https?://([^)>\s]+)>?\)")
+
+
+def unwrap_autolinks(text: str) -> str:
+    return _AUTOLINK_RE.sub(
+        lambda m: m.group(1) if m.group(2).rstrip("/") == m.group(1) else m.group(0), text)
+
+
 # A DoR that says the paths are unknown is the class that already burns
 # dispatches: no `Files:` means no diff, so converge exits on an empty PR.
 # Refuse loudly here instead of emitting a spec with empty allowed_files,
@@ -595,6 +612,7 @@ _UNKNOWN_RE = re.compile(
 )
 # A path token: no whitespace, no shell/markdown punctuation.
 _PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.\-/]*")
+_ITS_TEST_RE = re.compile(r"\b(?:its|their)\s+(?:\w+\s+){0,2}?tests?\b", re.I)
 
 
 class LinearDoRError(Exception):
@@ -612,51 +630,99 @@ def _dor_section(description: str) -> Optional[str]:
 
 
 def _dor_fields(section: str) -> dict:
-    """Map lowercased DoR labels to their raw values.
-
-    A value runs from its `**Label:**` line until the next labelled line, a
-    blank line, or a heading. That covers both shapes the drafter emits: one
-    bullet per line, and a bullet whose paths wrap onto indented continuations.
-    """
+    """Map lowercased DoR labels to raw values; the first label wins."""
     fields: dict = {}
+    for label, value in _dor_field_values(section):
+        if label not in fields:
+            fields[label] = value
+    return fields
+
+
+def _dor_field_values(section: str):
+    """Yield every label/value, allowing a list below an empty label."""
+    lines = unwrap_autolinks(section).replace(r"\_", "_").splitlines()
     current: Optional[str] = None
     buf: list[str] = []
-
-    def _flush() -> None:
-        nonlocal current, buf
-        if current is not None and current not in fields:
-            fields[current] = "\n".join(buf).strip()
-        current, buf = None, []
-
-    for line in section.splitlines():
+    for i, line in enumerate(lines):
         if _HEADING_RE.match(line):
             break
-        m = _LABEL_LINE_RE.match(line)
+        m = _LABEL_LINE_RE.match(line) or _PLAIN_LABEL_LINE_RE.match(line)
         if m:
-            _flush()
+            if current is not None:
+                yield current, "\n".join(buf).strip()
             current = m.group(1).strip().lower()
-            buf = [m.group(2)]
+            buf = [m.group(2) or ""]
             continue
         if current is None:
             continue
         if not line.strip():
-            _flush()
+            following = next((s for s in lines[i + 1:] if s.strip()), "")
+            if any(s.strip() for s in buf) or not _LIST_ITEM_RE.match(following):
+                yield current, "\n".join(buf).strip()
+                current, buf = None, []
             continue
         buf.append(line)
-    _flush()
-    return fields
+    if current is not None:
+        yield current, "\n".join(buf).strip()
+
+
+def _files_value(fields: dict) -> str:
+    return fields.get("files") or fields.get("allowed files", "")
+
+
+def _stated_paths(value: str) -> list[str]:
+    """The files a Files value asks for. In a list, what follows a file and a colon explains the
+    item and often names files it does not change; after a label (`New: x.py`) stands the file."""
+    lines = []
+    for line in value.splitlines():
+        item = _LIST_ITEM_RE.sub("", line)
+        head, colon, tail = item.partition(": ")
+        if item != line and colon:
+            line = head if _extract_paths(head) else "" if re.search(r"read.only", head, re.I) else tail
+        lines.append(line)
+    return _extract_paths("\n".join(lines))
+
+
+def _too_wide(path: str, exists) -> bool:
+    """A folder that holds folders: an order on it allows almost everything."""
+    return path.endswith("/") and any(
+        p.startswith(path) and "/" in p[len(path):] for p in _tracked(exists) or ())
+
+
+def _tracked(exists) -> Optional[list[str]]:
+    read = getattr(exists, "tracked", None)
+    return read() if callable(read) else None
+
+
+def _checked_tests(checks: list[str]) -> list[str]:
+    """The test files the checks run. They are part of the change: outside the order nobody could
+    write them. parallel_eligibility.py reads them too, or two orders share one unseen."""
+    out = []
+    for command in checks:
+        tokens, cwd = _command_parts(command)
+        for word in _target_words(tokens):
+            path = posixpath.normpath(posixpath.join(cwd or "", word.split("::", 1)[0]))
+            if _is_test_path(path) and path not in out:
+                out.append(path)
+    return out
+
+
+def _check_value(fields: dict) -> Optional[str]:
+    return next((fields[k] for k in ("check", "check that can fail", "acceptance") if k in fields), None)
+
+
+def dor_files_value(description: str) -> str:
+    """What a ticket's Files line says, for every reader of it: triage and the router had their own
+    pattern and called a ticket in another form one without files (PR 1834, first read)."""
+    return _files_value(_dor_fields(_dor_section(description) or description))
 
 
 def _split_candidates(value: str) -> list[str]:
-    """Backticked spans when present, else comma/newline-separated chunks.
-
-    Backticks win because every DoR that bothers to mark code marks the paths,
-    and prose in the same bullet ("merging PR #23") must not become a path.
-    """
-    ticked = re.findall(r"`([^`]+)`", value)
-    if ticked:
-        return ticked
-    return re.split(r"[,\n;]", value)
+    """Backticked spans, and what stands beside them: a path Linear made a link of has no ticks."""
+    chunks = []
+    for chunk in re.split(r"[,\n;]", value):
+        chunks += re.findall(r"`([^`]+)`", chunk) + [re.sub(r"\(?`[^`]*`\)?", "", chunk)]
+    return chunks
 
 
 def _extract_paths(value: str) -> list[str]:
@@ -820,6 +886,8 @@ def _has_target(tokens: list[str]) -> bool:
         return True
     if runner == "pytest":
         return _pytest_has_target(args)
+    if runner in ("bash", "sh"):
+        return any(not token.startswith("-") for token in args)
     return True
 
 
@@ -858,6 +926,10 @@ def _runnable(command: str) -> bool:
         return False
     tokens, _ = _command_parts(command)
     if not tokens or tokens[0] not in _RUNNERS:
+        return False
+    # Green with or without the change, so no check. ASK-3678 and ASK-7495 became orders on such
+    # commands (2026-12-28).
+    if {"--help", "-h", "--version"} & set(tokens) or (tokens[0] in ("bash", "sh") and tokens[1:2] == ["-n"]):
         return False
     if not _has_target(tokens):
         return False
@@ -993,6 +1065,29 @@ def _rca_checks(rows: list[dict], exists) -> list[str]:
             and re.fullmatch(r"q-system/output/rca/[^/]+\.md", row["path"])]
 
 
+def _dor_checks(value: str) -> list[str]:
+    """The commands of a Check value: fenced lines and backticked spans, else whole lines.
+
+    A backticked word is often no command (`--apply`, `grep`), so _runnable judges each."""
+    parts = re.split(r"(?m)^\s*```.*$", value)
+    outside = "\n".join(parts[::2])
+    found = [line for part in parts[1::2] for line in part.splitlines()]
+    found += re.findall(r"`([^`]+)`", outside)
+    bare = len(parts) == 1 and not found
+    if bare:
+        found = [re.sub(r"^\s*[-*+]\s+(?:\[[ xX]\]\s+)?", "", line) for line in value.splitlines()]
+    checks: list[str] = []
+    for raw in found:
+        command = _as_run_here(_flatten(raw), [], None)
+        tokens, _ = _command_parts(command)
+        # Without backticks a sentence can start like a command: every word has to be a target.
+        if bare and not all(re.search(r"[/.]", word) for word in _target_words(tokens[1:])):
+            continue
+        if _runnable(command) and command not in checks:
+            checks.append(command)
+    return checks
+
+
 def _entry_from_dor(
     issue_id: str,
     title: str,
@@ -1019,7 +1114,7 @@ def _entry_from_dor(
         )
     fields = _dor_fields(section)
 
-    files_value = fields.get("files", "")
+    files_value = _files_value(fields)
     if not files_value:
         raise LinearDoRError(
             f"{issue_id}: DoR has no '**Files:**' line, so allowed_files would "
@@ -1032,29 +1127,53 @@ def _entry_from_dor(
             f"({_flatten(files_value)[:120]!r}). An issue with no known files "
             "cannot produce a diff; do the recon pass first, then re-run."
         )
-    stated = _extract_paths(files_value)
+    stated = _stated_paths(files_value)
+    if _ITS_TEST_RE.search(files_value) and not any(_is_test_path(p) for p in stated):
+        raise LinearDoRError(
+            f"{issue_id}: DoR '**Files:**' names a test without its path; name every test file.")
     if not stated:
         raise LinearDoRError(
             f"{issue_id}: DoR '**Files:**' names no path-shaped token "
             f"({_flatten(files_value)[:120]!r}). Write explicit repo-relative "
             "paths and re-run."
         )
+    # Scope matches whole paths, so a bare name has to be one file here, or the order would
+    # allow nothing.
+    tracked = _tracked(exists)
+    if tracked is not None:
+        placed = []
+        for path in stated:
+            if "/" not in path and path not in tracked:
+                matches = sorted(p for p in tracked if p.rsplit("/", 1)[-1] == path)
+                if len(matches) != 1:
+                    raise LinearDoRError(
+                        f"{issue_id}: DoR '**Files:**' names {path}, which is "
+                        f"{'in more than one folder: ' + ', '.join(matches) if matches else 'no file here'}. "
+                        "Write its path from the repo root.")
+                path = matches[0]
+            if _too_wide(path, exists):
+                raise LinearDoRError(f"{issue_id}: DoR folder {path} is too wide; name its files.")
+            placed.append(path)
+        stated = placed
     allowed: list[str] = []
     seen: set[str] = set()
     for path in stated:
         _add_allowed(allowed, seen, path)
 
-    check_value = fields.get("check", "")
-    checks = [_flatten(c) for c in _split_candidates(check_value)]
-    checks = [c for c in checks if c and not c.startswith("#")]
+    check_value = _check_value(fields)
+    if check_value is None:
+        raise LinearDoRError(f"{issue_id}: DoR has no '**Check:**' line; name one red-first test command.")
+    checks = _dor_checks(check_value)
     if not checks:
         raise LinearDoRError(
-            f"{issue_id}: DoR has no runnable '**Check:**' command, so "
-            "required_checks would be empty and the verify receipt would prove "
-            "nothing. Name the command that fails today and re-run."
-        )
-
+            f"{issue_id}: DoR '**Check:**' names no command; give one test command in backticks "
+            "that is red today and green after, for example "
+            "`python3 -m pytest -q path/to/test_x.py`.")
     disallowed = _as_disallowed(_extract_paths(fields.get("not doing", "")))
+    for path in _checked_tests(checks):
+        if not any(fnmatch.fnmatchcase(path, p) or path == p.lstrip("*/") for p in disallowed):  # a protected test is only run
+            _add_allowed(allowed, seen, path)
+
     # `scope` tests disallowed BEFORE allowed, so a path in both would deny the
     # very files the issue must edit. That is a contradictory DoR, not something
     # to silently resolve.
@@ -1079,33 +1198,7 @@ def _entry_from_dor(
 
 
 def _dor_label_values(section: str, wanted: str) -> list[str]:
-    values: list[str] = []
-    current: Optional[str] = None
-    buf: list[str] = []
-
-    def _flush() -> None:
-        nonlocal current, buf
-        if current == wanted:
-            values.append("\n".join(buf).strip())
-        current, buf = None, []
-
-    for line in section.splitlines():
-        if _HEADING_RE.match(line):
-            break
-        match = _LABEL_LINE_RE.match(line)
-        if match:
-            _flush()
-            current = match.group(1).strip().lower()
-            buf = [match.group(2)]
-            continue
-        if current is None:
-            continue
-        if not line.strip():
-            _flush()
-            continue
-        buf.append(line)
-    _flush()
-    return values
+    return [value for label, value in _dor_field_values(section) if label == wanted]
 
 
 def _entry_from_diff(
@@ -1129,7 +1222,7 @@ def _entry_from_diff(
         for value in _dor_label_values(section, "files"):
             if not value or _UNKNOWN_RE.search(value):
                 continue
-            stated.extend(_extract_paths(value))
+            stated.extend(p for p in _stated_paths(value) if not _too_wide(p, exists))
 
     diff_paths: list[str] = []
     for row in rows:
@@ -1289,6 +1382,18 @@ class _RepoExists:
     def __call__(self, path: str) -> bool:
         return (self.root / path).exists()
 
+    def tracked(self) -> Optional[list[str]]:
+        """Tracked paths, read once; None when git cannot read them."""
+        if not hasattr(self, "_tracked"):
+            try:
+                result = subprocess.run(
+                    ["git", "-c", "core.quotePath=false", "ls-files"],
+                    cwd=self.root, capture_output=True, text=True)
+                self._tracked = result.stdout.splitlines() if result.returncode == 0 else None
+            except OSError:
+                self._tracked = None
+        return self._tracked
+
     def read_text(self, path: str) -> Optional[str]:
         try:
             return (self.root / path).read_text()
@@ -1389,6 +1494,13 @@ def _load_linear_payload(cfg: Config, issue_id: str, json_path: Optional[str]) -
     return payload.get("issue") if isinstance(payload.get("issue"), dict) else payload
 
 
+def order_id(issue_id: str, order: Optional[str]) -> str:
+    """The order's id: the ticket's own, or `<ticket>-<name>` for one part of it. ValueError else."""
+    if order and not re.fullmatch(re.escape(issue_id) + r"(-[a-z0-9]+)*", order):
+        raise ValueError(f"order {order!r} is not {issue_id} or {issue_id}-<name>")
+    return order or issue_id
+
+
 def _split_from_linear(cfg: Config, args: argparse.Namespace) -> int:
     issue_id = args.from_linear.strip()
     if not LINEAR_ISSUE_ID_RE.match(issue_id):
@@ -1405,7 +1517,7 @@ def _split_from_linear(cfg: Config, args: argparse.Namespace) -> int:
             entry = _entry_from_work_order(cfg, issue_id, title, work_order)
         else:
             diff = _git_diff(cfg, getattr(args, "from_diff", None))
-            exists = _RepoExists(cfg.repo_root) if diff is not None else None
+            exists = _RepoExists(cfg.repo_root)
             entry = _entry_from_dor(
                 issue_id,
                 title,
@@ -1414,6 +1526,7 @@ def _split_from_linear(cfg: Config, args: argparse.Namespace) -> int:
                 exists=exists,
             )
         entry = _validate_entry(entry, 0, id_re=LINEAR_ISSUE_ID_RE)
+        entry["id"] = order_id(issue_id, getattr(args, "order", None))
     except LinearDoRError as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
@@ -1422,7 +1535,7 @@ def _split_from_linear(cfg: Config, args: argparse.Namespace) -> int:
         return 2
 
     prd_id = f"{LINEAR_PRD_PREFIX}{issue_id}"
-    target = cfg.issues_dir / f"{issue_id}.md"
+    target = cfg.issues_dir / f"{entry['id']}.md"
     at_iso = _extract_existing_marker_timestamp(target) or _now_iso()
     marker = _format_marker(prd_id, entry["finding_id"], at_iso)
     rendered = _render_spec(
@@ -1518,6 +1631,11 @@ def main(argv: list[str] | None = None) -> int:
         "--work-order",
         metavar="PATH",
         help="build the --from-linear spec from a work-order JSON file",
+    )
+    parser.add_argument(
+        "--order",
+        metavar="ASK-n-name",
+        help="the id of the --from-linear spec, when the ticket has more than one",
     )
     args = parser.parse_args(argv)
 

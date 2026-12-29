@@ -181,6 +181,35 @@ def test_a_request_changes_verdict_refuses_and_claims_no_slot(tmp_path):
     st = _state(repo)
     assert not st["receipts"].get("reviewed")
     assert st["review_rounds"]["standard"] == 0, "a refused import burned a review slot"
+    assert [(x["severity"], x["affected_path"], x["disposition"]) for x in _ledger(repo)] == [
+        ("nit", "scripts/tool.py", "pending")], _ledger(repo)
+    assert st["refused_head"] == sha
+    assert json.loads(r.stdout)["findings_added"] == 1
+    assert _issue(repo, "triage").returncode != 0
+    again = _import(repo, _env(tmp_path, fx))
+    assert (again.returncode, json.loads(again.stdout)["findings_added"], len(_ledger(repo))) == (2, 0, 1)
+
+
+def test_a_refusal_takes_the_repair_on_top_and_refuses_a_head_this_tree_lacks(tmp_path):
+    repo = _s_repo(tmp_path / "repair")
+    old = _head(repo)
+    _sz._commit(repo, {"scripts/tool.py": _sz.SMALL_EDIT + "\n# repair\n"})
+    r = _import(repo, _env(tmp_path / "repair", {"head": old, **_verdict(old, "failure", CHANGES_BODY)}))
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert (json.loads(r.stdout)["findings_added"], len(_ledger(repo))) == (1, 1)
+    other = _s_repo(tmp_path / "missing")
+    head = "f" * 40
+    r = _import(other, _env(tmp_path / "missing", {"head": head, **_verdict(head, "failure", CHANGES_BODY)}))
+    assert r.returncode == 2 and "this tree is at" in r.stderr and _ledger(other) == [], r.stdout + r.stderr
+
+
+def test_a_failure_status_with_no_comment_imports_nothing(tmp_path):
+    repo = _s_repo(tmp_path)
+    sha = _head(repo)
+    fx = {"head": sha, **_verdict(sha, "failure", CHANGES_BODY)}
+    fx["statuses"][sha][0]["target_url"] = None
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 2 and _ledger(repo) == [] and "Only an approve imports" in r.stderr, r.stdout + r.stderr
 
 
 def test_an_approve_body_under_a_failure_status_still_refuses(tmp_path):
@@ -644,6 +673,22 @@ def test_a_second_seat_release_imports_the_held_verdict_and_names_both_seats(tmp
     assert imported["comment_url"] == _url(555) and imported["second_seat_url"] == _url(777)
 
 
+@pytest.mark.parametrize("state, said, code", [
+    ("success", "APPROVE", 0),            # PR 1816: normal risk, so no hold, and two readers were started together
+    ("failure", "REQUEST CHANGES", 2),    # the first reader's newest word counts, not an approval before it
+])
+def test_a_second_reader_that_answers_after_the_first_does_not_hide_its_verdict(tmp_path, state, said, code):
+    repo = _s_repo(tmp_path)
+    fx = _second_seat(repo, "## Verdict: APPROVE\n\nFindings: 0.\n")
+    rows = fx["statuses"][_head(repo)]
+    rows[2:] = [_row(state, said, _url(555)), _row("success", "APPROVE", _url(555))]
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == code, r.stdout + r.stderr
+    if code == 0:
+        imported = _state(repo)["review_completions"]["standard"]["imported"]
+        assert (imported["comment_url"], imported["second_seat_url"]) == (_url(555), _url(777))
+
+
 def test_a_second_seat_that_did_not_approve_is_refused(tmp_path):
     repo = _s_repo(tmp_path)
     r = _import(repo, _env(tmp_path, _second_seat(repo, CHANGES_BODY)))
@@ -659,6 +704,26 @@ def test_a_second_seat_status_that_is_not_success_is_refused(tmp_path):
             row["state"] = "failure"
     r = _import(repo, _env(tmp_path, fx))
     assert r.returncode == 2 and "second seat" in r.stderr, r.stdout + r.stderr
+
+
+def test_a_repost_with_no_approval_behind_it_is_refused(tmp_path):
+    repo = _s_repo(tmp_path)
+    fx = {"head": _head(repo), "comments": {"555": _comment(CHANGES_BODY)},
+          "statuses": {_head(repo): [
+              _row("success", "delta a..b: APPROVE"),
+              _row("failure", "REQUEST CHANGES", _url(555))]}}
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert not _state(repo).get("review_completions")
+
+
+def test_a_repost_whose_link_leads_to_a_refusal_is_refused(tmp_path):
+    repo = _s_repo(tmp_path)
+    fx = {"head": _head(repo), "comments": {"555": _comment(CHANGES_BODY)},
+          "statuses": {_head(repo): [
+              _row("success", "delta a..b: APPROVE", _url(555))]}}
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 2, r.stdout + r.stderr
 
 
 def test_a_light_lane_status_is_not_a_review(tmp_path):
@@ -681,3 +746,32 @@ def test_the_comment_forms_name_themselves(tmp_path):
         r = _import(repo, _env(base, {"head": sha, **_verdict(sha, "success", body)}))
         assert r.returncode == 0, r.stdout + r.stderr
         assert _state(repo)["review_completions"]["standard"]["imported"]["form"] == form
+
+
+def test_the_push_gate_reads_the_refused_import(tmp_path):
+    repo = _s_repo(tmp_path)
+    old = _head(repo)
+    r = _import(repo, _env(tmp_path, {"head": old, **_verdict(old, "failure", CHANGES_BODY)}))
+    assert r.returncode == 2, r.stdout + r.stderr
+    script = Path(__file__).resolve().parents[3] / "q-system/.q-system/scripts/prepush-approved-head.py"
+    spec = importlib.util.spec_from_file_location("prepush_approved_head", script)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    reviews = tmp_path / "push-reviews"
+    reviews.mkdir()
+    (reviews / "acme_widget__pr-7.verdict.json").write_text(json.dumps(
+        {"pr": 7, "verdict": "REQUEST CHANGES", "usable": True, "head_sha": old}))
+    _sz._commit(repo, {"scripts/tool.py": _sz.SMALL_EDIT + "\n# repair\n"})
+    new = _head(repo)
+    shutil.copytree(DSSE, repo / "plugins/kipi-dsse/scripts", ignore=shutil.ignore_patterns("test*", "__pycache__"))
+    first = subprocess.check_output(["git", "rev-list", "--max-parents=0", "HEAD"], cwd=repo, text=True).strip()
+    _sz._git(repo, "update-ref", "refs/remotes/origin/main", first)
+    assert not (a := gate.unanswered(repo, "acme/widget", reviews, new, old))[0] and "finding-1" in a[1]
+    r = subprocess.run([sys.executable, str(DSSE / "issue_findings.py"), "set-disposition",
+                        _state(repo)["issue_id"], "finding-1", "rejected", "--rationale", "misread"],
+                       cwd=repo, capture_output=True, text=True,
+                       env={**os.environ, "CLAUDE_PROJECT_DIR": str(repo)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    _sz._git(repo, "add", "-f", ".prd-os/reviews")   # the answer travels with the repair
+    _sz._git(repo, "commit", "-q", "-m", "the answer")
+    assert gate.unanswered(repo, "acme/widget", reviews, _head(repo), old)[0]

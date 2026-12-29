@@ -22,6 +22,9 @@ and chief from learning_sources):
 Each piece is a marker string in the file that carries the behaviour. A marker
 proves the bytes are there, not that a hook fires; the refusal tests prove that.
 
+The full run ends with a SETUP list: which parts of the ticket setup each registered
+project lacks, and what puts them there (setup_parts.py, ASK-7405).
+
 Exit 0 all PASS, 1 any FAIL, 2 bad input.
   --repo PATH  check only the registry repo that contains PATH (longest match);
                a PATH in no registry repo exits 0 with "not a fleet repo".
@@ -513,6 +516,13 @@ def main(argv=None) -> int:
         note = alert_hooks_on_change(HOME, broken)
         if note:
             print(f"  {note}")
+        # What each project still lacks of the ticket setup (ASK-7405). Printed and kept as
+        # state, never part of the exit code: a missing part is repaired by the script its
+        # line names, and the '^FAIL ' above is what refuses work and alerts.
+        # chief is no registered instance and takes no sync, so it is not in this list.
+        import setup_parts
+        for line in setup_parts.report(HOME, SKEL, [r for r in repos if r[0] != "chief"]):
+            print(line)
     return 1 if failed else 0
 
 

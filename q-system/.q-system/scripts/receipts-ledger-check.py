@@ -73,6 +73,10 @@ ALLOWED_KEYS = {
     # ASK-1968: what KIND of problem the closed finding was. Allowed only with a
     # value from FINDING_CLASSES below, never free text.
     "finding_class",
+    # ASK-7719: where the issue's repeats ran (ticket_passes.prove, issue_runner's `proof`), on a
+    # close row or on a later row of its own. check_repeats holds every field to its own shape.
+    "repeats",
+    "repeats_at",
     # ASK-7020: prd_runner writes this nested object on a runtime-control close (ASK-3827,
     # 2026-11-06). Main held one from 2026-11-09 while this list lacked it, so merging
     # origin/main into any older branch was refused (PR #345). check_runtime_receipt
@@ -83,6 +87,8 @@ ALLOWED_KEYS = {
     # step's proof. check_ran_evidence holds every field of the second to its own shape.
     "reopened_from",
     "ran_evidence",
+    # ASK-4947: a close before the merge, with a run step that can only run after it. One word.
+    "after_the_merge",
 }
 # issue_runner._public_ran's keys. The output's own path and the checkout's absolute path stay
 # in the state file: both name a home folder. Restated, not imported, as above.
@@ -92,6 +98,9 @@ FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # runtime_receipt.load_receipt's return dict. Restated, not imported, as above.
 RUNTIME_RECEIPT_KEYS = {"path", "sha256", "command", "ran_at", "exit_code", "claim_terms"}
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+REPEATS_KEYS = {"github": {"where", "run_id", "commit", "tree", "n", "counts"},
+                "mac": {"where", "n", "seconds", "why"}}
+REPEATS_WHY = {"short", "here", "mac-only", "no-answer"}
 # Same list as findings_writer.py FINDING_CLASSES. Restated, not imported: this
 # gate runs at commit time and must not crash when a plugin is absent.
 # test_receipt_finding_class.py fails when the two drift.
@@ -181,6 +190,8 @@ def check_value(where: str, key: str, value) -> list[str]:
             f"{where}: `{key}` looks like a path or address ({value!r}); the ledger "
             "carries ids and timestamps only"
         )
+    if key == "after_the_merge" and value != "pending":
+        return [f"{where}: `after_the_merge` is not the word pending"]
     if key == "finding_class" and value not in FINDING_CLASSES:
         problems.append(
             f"{where}: `finding_class`={value!r} is not one of {sorted(FINDING_CLASSES)}"
@@ -258,6 +269,31 @@ def check_text(where: str, key: str, text, *, leak: bool) -> list[str]:
                         "committed row carries repo-relative paths only")
     if "@" in text:
         problems.append(f"{where}: `{key}` holds an @ (an address or a handle)")
+    return problems
+
+
+def check_repeats(where: str, rec) -> list[str]:
+    """Shape rules for the nested repeats object (ASK-7719). Numbers, two commit-like ids and one
+    word from a fixed list. The reason somebody typed for `--here` is never in it."""
+    kind = rec.get("where") if isinstance(rec, dict) else None
+    if not isinstance(kind, str) or kind not in REPEATS_KEYS:
+        return [f"{where}: `repeats` does not say where: github or mac"]
+    if set(rec) != REPEATS_KEYS[kind]:
+        return [f"{where}: repeats key(s) {sorted(set(rec) ^ REPEATS_KEYS[kind])} unknown or missing"]
+
+    def number(v) -> bool:
+        return isinstance(v, int) and not isinstance(v, bool)
+    problems = [f"{where}: `repeats.{k}` is not an integer" for k in ("n", "seconds", "run_id")
+                if k in rec and not number(rec[k])]
+    problems += [f"{where}: `repeats.{k}` is not a full git id" for k in ("commit", "tree")
+                 if k in rec and not (isinstance(rec[k], str) and FULL_SHA_RE.match(rec[k]))]
+    if kind == "mac" and rec["why"] not in REPEATS_WHY:
+        problems.append(f"{where}: `repeats.why` is not one of {sorted(REPEATS_WHY)}")
+    counts = rec.get("counts", [])
+    if not isinstance(counts, list) or not all(
+            isinstance(c, dict) and set(c) == {"ran", "skipped"}
+            and all(v is None or number(v) for v in c.values()) for c in counts):
+        problems.append(f"{where}: `repeats.counts` is not a list of ran and skipped numbers")
     return problems
 
 
@@ -380,6 +416,8 @@ def check_record(number: int, record, source: str = LEDGER) -> list[str]:
                 problems.append(f"{where}: unknown receipts key(s) {sorted(nested_unknown)}")
             for nested_key, nested_value in value.items():
                 problems.extend(check_value(where, f"receipts.{nested_key}", nested_value))
+        elif key == "repeats":
+            problems.extend(check_repeats(where, value))
         elif key == "runtime_receipt":
             problems.extend(check_runtime_receipt(where, value))
         elif key == "ran_evidence":

@@ -575,5 +575,96 @@ turn_neg no-round T12a "$WANT_ALT" "$(turns_alternate "$RF/turn-no-round.sh")"
 turn_neg ask-again T12b "$WANT_EMPTY" "$(turns_empty "$RF/turn-ask-again.sh")"
 turn_neg write-stops "T12d unwritable" "a 4" "$(TURN_FROM="$RF/dispatch-write-stops.sh"; turns_state "$WRAPPER" unwritable)"
 
+# ---------------------------------------------------------------------------
+# TEST 13: ONE TICKET THAT DOES NOT START LEAVES ITS REPO IN THE TICK (ASK-7444). The replay
+# of 2026-12-24T15:32Z: the pick offered ASK-7444, the branch guard refused it, the verdict said
+# "entered" alone, and the tick ended with 10 lanes free and 120 ready tickets. The pass is a stub
+# around the REAL verdict writer and every REAL exit between the pick and the launch.
+#   q/<repo>  its ready tickets in order;  why/<ticket>  what stops it: live branch red review
+# ---------------------------------------------------------------------------
+build_refusal_fixture() {
+  local root; root="$(build_fixture)"
+  cat >"$root/upstream/kipi-dispatch.sh" <<'STUB'
+#!/bin/bash
+D="$TURN_DIR"; LOG=/dev/null; REPO=/none; TARGET_PATH=/none; REDRIVE=r; REVIEW_REDRIVE=v
+say() { echo "$*" >> "$D/said"; }
+eval "$(sed -n '/^PASS_ENTERED=""; /,/^turn_lock() {/p' "$TURN_REAL" | sed '$d')"
+[ "${KIPI_DISPATCH_CAPACITY_LANE:-0}" != 1 ] || [ "$(cat "$D/lanes")" -gt 0 ] || exit 0
+trap pass_verdict_write EXIT
+PASS_REPOS="$(grep -c . "$D/repos")"
+for r in $(cat "$D/repos"); do   # the cursor's order: the repo asked last goes to the end
+  case " ${KIPI_DISPATCH_LANE_SKIP_REPOS:-} " in *" $r "*) ;; *) PASS_ENTERED="$r"; break ;; esac
+done
+[ -n "$PASS_ENTERED" ] || exit 0
+{ grep -vx "$PASS_ENTERED" "$D/repos"; echo "$PASS_ENTERED"; } > "$D/repos.new"; mv "$D/repos.new" "$D/repos"
+NEXT=""
+for t in $(cat "$D/q/$PASS_ENTERED"); do
+  case " ${KIPI_DISPATCH_LANE_SKIP_ISSUES:-} " in *" $t "*) ;; *) NEXT="$t"; break ;; esac
+done
+[ -n "$NEXT" ] || exit 0
+echo "$NEXT" >> "$D/asked"
+why="$(cat "$D/why/$NEXT" 2>/dev/null)"
+REDRIVE_NEXT=""; REDRIVE_SIG=""; REDRIVE_SHA=s; REVIEW_NEXT=""; REVIEW_ACTION=""; REVIEW_PR=1; REVIEW_SHA=s
+case "$why" in red) REDRIVE_NEXT="$NEXT"; REDRIVE_SIG=x ;; review) REVIEW_NEXT="$NEXT"; REVIEW_ACTION=rework ;; esac
+ps() { [ "$why" != live ] || echo "bash converge.sh --issue $NEXT"; }
+python3() { [ "$why" != red ] && [ "$why" != review ]; }   # mark-dispatched: another run has the attempt
+branch_guard() { [ "$why" != branch ]; }
+branch_refused_record() { :; }
+eval "$(sed -n '/^PS_SNAPSHOT=/,/^fi$/p;/^if ! branch_guard; then/,/^fi$/p' "$TURN_REAL")"
+eval "$(sed -n '/^if \[ -n "\$REDRIVE_SIG" \] && /,/^fi$/p;/^if \[ -n "\$REVIEW_ACTION" \] && \[ "\$NEXT" = "\$REVIEW_NEXT" \]; then/,/^fi$/p' "$TURN_REAL")"
+[ "${KIPI_DISPATCH_CAPACITY_LANE:-0}" != 1 ] || echo $(($(cat "$D/lanes") - 1)) > "$D/lanes"
+PASS_DISPATCHED="$NEXT"; echo "$NEXT" >> "$D/started"
+STUB
+  git -C "$root/upstream" add -A
+  git -C "$root/upstream" -c user.email=t@t -c user.name=t commit -qm refusals
+  git -C "$root/main" pull -q
+  mkdir -p "$root/t/q" "$root/t/why"; : > "$root/t/started"; : > "$root/t/asked"; : > "$root/t/said"
+  echo "$root"
+}
+refusal_tick() {  # refusal_tick <wrapper> <what stops the first ticket>: what started, and the lanes left
+  local r; r="$(build_refusal_fixture)"
+  printf 'k\na\nb\n' > "$r/t/repos"; echo 3 > "$r/t/lanes"; : > "$r/t/q/a"; : > "$r/t/q/b"
+  echo "ASK-7444 ASK-11 ASK-12 ASK-13 ASK-14" > "$r/t/q/k"; echo "$2" > "$r/t/why/ASK-7444"
+  turn_tick "$r" "$1"
+  printf '%s| lanes left %s, ASK-7444 asked %s' "$(seq_of "$r" started)" "$(cat "$r/t/lanes")" \
+    "$(grep -cx ASK-7444 "$r/t/asked")"
+  rm -rf "$r"
+}
+refusal_flood() {  # every one of 40 tickets in k is refused, and a has two that start
+  local r n; r="$(build_refusal_fixture)"
+  printf 'k\na\n' > "$r/t/repos"; echo 3 > "$r/t/lanes"; echo "ASK-501 ASK-502" > "$r/t/q/a"
+  for n in $(seq 101 140); do echo branch > "$r/t/why/ASK-$n"; printf 'ASK-%s ' "$n"; done > "$r/t/q/k"
+  turn_tick "$r" "$1"
+  n="$(grep -c '^ASK-1' "$r/t/asked")"
+  [ "$n" -le 20 ] && n="20 at most" ; printf '%s| k asked %s' "$(seq_of "$r" started)" "$n"; rm -rf "$r"
+}
+WANT_REF="ASK-11 ASK-12 ASK-13 | lanes left 0, ASK-7444 asked 1"
+for why in branch live red review; do
+  got="$(refusal_tick "$WRAPPER" "$why")"
+  [ "$got" = "$WANT_REF" ] && ok "T13a a first ticket that does not start ($why) leaves its repo in the tick: $got" \
+    || bad "T13a $why" "[$got] want [$WANT_REF]"
+done
+WANT_FLOOD="ASK-501 ASK-502 | k asked 20 at most"
+got="$(refusal_flood "$WRAPPER")"
+[ "$got" = "$WANT_FLOOD" ] && ok "T13b 40 refused tickets end after FILL_MAX, and the other repo gets its turns: $got" \
+  || bad "T13b refusals are bounded" "[$got] want [$WANT_FLOOD]"
+python3 - "$WRAPPER" "$RF" "$ROOT/kipi-dispatch.sh" <<'PY'
+import re
+import sys
+src, disp = open(sys.argv[1]).read(), open(sys.argv[3]).read()
+word = r"\n *ticket_not_started\n"
+assert len(re.findall(word, disp)) == 4, "the exits that name one ticket changed; re-point T13"
+at = [m.span() for m in re.finditer(word, disp)]
+for name, (a, b) in zip(("live", "branch", "red", "review"), at):   # one exit goes silent again
+    open(f"{sys.argv[2]}/dispatch-mute-{name}.sh", "w").write(disp[:a] + "\n" + disp[b:])
+line = '    *" ask_on=1"*)  # one ticket did not start'
+assert src.count(line) == 1, "the rotation's ask_on line moved; re-point T13-neg"
+open(f"{sys.argv[2]}/turn-deaf.sh", "w").write(src.replace(line, '    *" never=1"*)  #'))
+PY
+for why in live branch red review; do
+  turn_neg "mute-$why" "T13a $why" "$WANT_REF" "$(TURN_FROM="$RF/dispatch-mute-$why.sh"; refusal_tick "$WRAPPER" "$why")"
+done
+turn_neg deaf "T13a branch" "$WANT_REF" "$(refusal_tick "$RF/turn-deaf.sh" branch)"
+
 [ "$fails" -eq 0 ] && { echo "PASS: dispatch-pinned"; exit 0; }
 echo "FAIL: $fails check(s)"; exit 1

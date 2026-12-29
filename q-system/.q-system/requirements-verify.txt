@@ -3,5 +3,7 @@
 # pytest-xdist is what makes `verify.sh --staged` run on every core instead of
 # one (2026-10-05: an instance commit check went from 765s to 109s). Without
 # it verify.sh still runs, serially, and says so.
+# pyyaml: prepush-workflow-guard.py reads workflow files with it, and refuses a changed one without it.
 pytest
 pytest-xdist
+pyyaml

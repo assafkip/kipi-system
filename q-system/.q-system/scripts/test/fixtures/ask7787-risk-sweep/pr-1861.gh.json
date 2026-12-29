@@ -1,0 +1,15 @@
+{
+ "headRefName": "sana/ask-3829-ladder-pause",
+ "headRefOid": "a70b9c77250a40e1552b1c59c9e739e26caa3b28",
+ "number": 1861,
+ "statusCheckRollup": [
+  {
+   "__typename": "StatusContext",
+   "context": "kipi/reviewer-approved",
+   "startedAt": "2026-12-29T04:51:57Z",
+   "state": "PENDING",
+   "targetUrl": ""
+  }
+ ],
+ "title": "A project that has not started costs the cap ladder nothing (ASK-3829)"
+}

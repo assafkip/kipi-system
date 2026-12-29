@@ -39,17 +39,87 @@ _risk_paths() {
   gh pr diff "$PR" $KIPI_GH_REPO_ARGS --name-only 2>/dev/null
 }
 
+# risk_carry_ok <sha>  -> 0 when an approval may move to <sha> without a read. A HIGH change needs
+#                     the approval of both readers for that: a reader who still owes an answer
+#                     would give it on a head whose record names another one, and promote, demote
+#                     and the sweep would all drop it (PR 1686, 2026-12-24). A live check receipt
+#                     lifts the hold but does not count here: the second reader may still run.
+risk_carry_ok() {
+  [ "${STATUS_CONTEXT:-}" != "kipi/reviewer-approved" ] || KIPI_LIVE_RECEIPTS=/dev/null risk_hold "$1"
+}
+
+# risk_seat_carried_from <sha>
+# Prints the head of the second seat's own record when its approval carries to <sha>, by the rules
+# the first seat's approval carries by, else nothing. Without it the hold came back on every close:
+# PR 1595 and PR 1667 each paid a second full read for a merge of main and one closed order.
+risk_seat_carried_from() {
+  local sha="$1" head
+  command -v approval_carry_paths >/dev/null || return 0
+  head="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("head_sha") or "")' \
+            "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" 2>/dev/null)" || return 0
+  [ -n "$head" ] && [ "$head" != "$sha" ] || return 0
+  [ "$(approval_carry_paths "${REVIEW_REPO:-}" "${_cr_base_ref:-}" "$head" "$sha")" != "carry" ] || printf '%s\n' "$head"
+}
+
+# THE CARRY LANE (ASK-7575). A kipi-sync/ PR copies files kipi-update.sh took from
+# kipi-system's main, where each one was already reviewed. A second review in the instance
+# cannot end well: consulting #1086 was 673 files, all identical to one kipi-system commit,
+# and the review asked for a change to skeleton code that a carry PR may not edit.
+# So the question for a carry is whether the bytes are the skeleton's, and skeleton_bytes.py
+# answers it from git: every changed file equal to ONE commit of kipi-system's origin/main,
+# and none of them put over an instance's own edit. Anything else gets the model review.
+# Same repo only, CI green. .claude/settings.json is the updater's merge, and it is redone.
+# HERE, AND WITH ITS OWN FETCH: risk_hold also runs for --gate-only, a carried approval and
+# the cap, before the reviewer has a review tree or the PR's head. The proof was missing
+# there, so cap-ladder.py's sweep went on holding every exact carry (PR #1634 round 2).
+carry_meta() {   # <branch> <isCrossRepository> <base>, empty when gh failed
+  gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,isCrossRepository,baseRefName \
+    -q '.headRefName + " " + (.isCrossRepository|tostring) + " " + .baseRefName' 2>/dev/null || true
+}
+is_carry() {   # is_carry <carry_meta>
+  case "$1" in kipi-sync/*" false "*) return 0 ;; *) return 1 ;; esac
+}
+carry_lane_why() {   # prints LIGHT:<note> when the carry is exact, else the reason
+  local meta base out root="${REVIEW_ROOT:-$REVIEW_REPO}"
+  meta="$(carry_meta)"
+  is_carry "$meta" || { echo "not a carry"; return; }
+  if [ -z "${REVIEW_ROOT:-}" ] && [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" != 1 ]; then
+    # The PR's head first: rev-parse FETCH_HEAD reads the first line. A PR that moved after
+    # this run read its head is another PR, though the old head's files are here too.
+    git -C "$root" fetch -q origin "refs/pull/$PR/head" "${meta##* }" 2>/dev/null \
+      || { echo "a carry, but its head and origin/${meta##* } could not be fetched"; return; }
+    [ "$(git -C "$root" rev-parse FETCH_HEAD 2>/dev/null)" = "$HEAD_SHA" ] \
+      || { echo "a carry, but its head moved on from ${HEAD_SHA:0:12}"; return; }
+  fi
+  base="$(git -C "$root" rev-parse --verify --quiet "refs/remotes/origin/${meta##* }^{commit}" 2>/dev/null || true)"
+  [ -n "$base" ] || { echo "a carry, but no origin/${meta##* } in the review tree"; return; }
+  if out="$(python3 "$SCRIPT_DIR/skeleton_bytes.py" carry-ok --repo "$root" --base "$base" --head "$HEAD_SHA" 2>&1)"; then
+    echo "LIGHT:sync carry, $out"
+  else
+    echo "a carry, but ${out:-skeleton_bytes.py gave no answer}"
+  fi
+}
+
 risk_hold() {
   RISK_HOLD=""
   local sha="$1" tier="$SCRIPT_DIR/review-tier.py" paths out rc=0
   # A fixture that copies only some libs has no classifier. Production ships both
   # files in the same skeleton sync, so this branch is the test world only.
   [ -f "$tier" ] || { echo "  WARN: review-tier.py missing; no risk check" >&2; return 0; }
+  # Every file of the PR is one kipi-system main commit's own, and none replaces an edit of
+  # the project: that code passed this check there. Without this a sync PR never landed: it
+  # has over 300 files, GitHub refuses to list them (HTTP 406), and no list reads as HIGH
+  # (ASK-7405, 2026-12-23: 11 sync PRs open).
+  if [ "$sha" = "${HEAD_SHA:-}" ]; then
+    out="$(carry_lane_why)"
+    case "$out" in LIGHT:*) echo "  risk: normal, ${out#LIGHT:}"; return 0 ;; esac
+  fi
   paths="$(mktemp "${TMPDIR:-/tmp}/risk-paths.XXXXXX")"
   _risk_paths > "$paths"
   out="$(python3 "$tier" --risk --paths-file "$paths" --sha "$sha" \
            --primary-record "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" \
            --second-record "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" \
+           --carried-from "$(risk_seat_carried_from "$sha")" \
            --receipts "${KIPI_LIVE_RECEIPTS:-$HOME/.config/kipi/chief-live-checks/receipts.jsonl}" \
            --issue "${ISSUE:-}" 2>&1)" || rc=$?
   rm -f "$paths"
@@ -92,7 +162,7 @@ risk_kick_second_seat() {
     # Test seam: a stub replaces the start and runs in the foreground, once per sha.
     [ -f "$stamp" ] && { echo "  second seat already started for ${sha:0:12}"; return 0; }
     mkdir -p "$(dirname "$stamp")" && : > "$stamp"
-    KIPI_ROUTE_SEAT="$seat" $KIPI_RISK_SECOND_SEAT_KICK "$PR" "$sha" >/dev/null 2>&1 || true
+    KIPI_ROUTE_SEAT="$seat" KIPI_REVIEW_SEAT="$seat" $KIPI_RISK_SECOND_SEAT_KICK "$PR" "$sha" >/dev/null 2>&1 || true
     return 0
   fi
   # Never from a fixture world: a run whose HOME is not the account's home would
@@ -106,7 +176,7 @@ risk_kick_second_seat() {
   local args=("$PR" --engine codex --post) out
   [ -n "${ISSUE:-}" ] && args+=(--issue "$ISSUE")
   [ -n "${TARGET_REPO_ARG:-}" ] && args+=(--repo "$TARGET_REPO_ARG")
-  out="$(KIPI_ROUTE_SEAT="$seat" python3 - "$stamp" "$sha" \
+  out="$(KIPI_ROUTE_SEAT="$seat" KIPI_REVIEW_SEAT="$seat" KIPI_CAP_LADDER_RUN="${KIPI_CAP_LADDER_RUN:-}" python3 - "$stamp" "$sha" \
            "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" \
            bash "$SCRIPT_DIR/pr-review-agent.sh" "${args[@]}" <<'PY'
 import fcntl, json, os, subprocess, sys, time
@@ -255,13 +325,14 @@ def load(p):
 p, s = load(prim), load(sec)
 if not (s.get("head_sha") == sha and s.get("usable") is True and str(s.get("verdict", "")).startswith("APPROVE")):
     sys.exit(1)
-same = lambda a, b: str(a or "").strip() == str(b or "").strip()
 try:
     spec = importlib.util.spec_from_file_location("review_tier_seat", tier)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-    same = getattr(m, "same_model", same)
+    same = m.same_model
 except Exception:
-    pass
+    # No classifier: treat the seat as the same model. A second opinion is the
+    # thing that must be proven, and a failed read proves nothing.
+    sys.exit(0)
 sys.exit(0 if same(s.get("reviewed_by"), p.get("reviewed_by")) else 1)
 PY
 }
@@ -270,7 +341,8 @@ risk_promote() {
   [ "${REPLAY:-0}" = "1" ] && return 0
   local sha="$1" rec v
   rec="$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")"
-  v="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("verdict","") if d.get("head_sha")==sys.argv[2] and d.get("usable") is True else "")' "$rec" "$sha" 2>/dev/null)"
+  [ -n "$sha" ] && [ "$(approved_head_from_record "$rec")" = "$sha" ] || return 0
+  v="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("verdict","") if d.get("usable") is True else "")' "$rec" 2>/dev/null)"
   case "$v" in APPROVE|"APPROVE WITH NITS") ;; *) return 0 ;; esac
   # A SEAT APPROVAL THAT IS NO SECOND SIGNAL HAS AN EXIT (ASK-7787, PR 1442 round 1, the seat's
   # major). When the seat's route ends on the primary's own model (Codex and Kimi out, an Opus
@@ -295,6 +367,15 @@ risk_promote() {
   else
     echo "  WARN: second signal present but kipi/reviewer-approved not posted on $sha: $err" >&2
   fi
+}
+
+# _risk_seat_reading <sha> -> 0 while a start of the script's own seat still reads this head.
+_risk_seat_reading() {
+  local stamp="${KIPI_STATE_DIR:-$HOME/.local/state/kipi}/risk-second-seat/${REVIEW_SLUG:-repo}__pr-$PR.$1" pid
+  pid="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["pid"]))' "$stamp" 2>/dev/null)"
+  [ -n "$pid" ] || return 1
+  case "$(ps -o command= -p "$pid" 2>/dev/null)" in *pr-review-agent.sh*) return 0 ;; esac
+  return 1
 }
 
 # risk_demote <sha>
@@ -331,14 +412,18 @@ risk_demote() {
   # Only a held approval is demoted. A receipt or a second approval that lifted
   # the hold means the PR is not held, and its approval stands.
   risk_hold "$sha" && return 0
-  out="$(python3 - "$rec" "$sec" "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" <<'PY'
+  # A start by hand refused at its cap is no answer while the script's own seat still reads
+  # this head (PR 1861): that seat decides. The seat itself (KIPI_RISK_SEAT_SHA) still demotes.
+  local reading=0
+  [ "${KIPI_RISK_SEAT_SHA:-}" != "$sha" ] && _risk_seat_reading "$sha" && reading=1
+  out="$(python3 - "$rec" "$sec" "$sha" "$(approved_head_from_record "$rec")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$reading" <<'PY'
 import json, os, sys
-rec, sec, sha, ts = sys.argv[1:5]
+rec, sec, sha, approved, ts, reading = sys.argv[1:7]
 try:
     d = json.load(open(rec))
 except (OSError, ValueError):
     sys.exit(0)
-if not (isinstance(d, dict) and d.get("head_sha") == sha and d.get("usable") is True
+if not (isinstance(d, dict) and approved == sha and d.get("usable") is True
         and d.get("verdict") in ("APPROVE", "APPROVE WITH NITS")):
     sys.exit(0)
 try:
@@ -348,12 +433,15 @@ except (OSError, ValueError):
 s = s if isinstance(s, dict) else {}
 at_head = s.get("head_sha") == sha and s.get("usable") is True
 new = s.get("verdict") if at_head and s.get("verdict") in ("REQUEST CHANGES", "BLOCK") else ""
+if not new and reading == "1":
+    print("reading"); sys.exit(0)
 d["primary_verdict"], d["primary_review"] = d.get("verdict"), d.get("review")
 d["verdict"] = d["stated"] = d["derived"] = new
 if new:
     d["review"] = s.get("review") or d.get("review")
 d["verdict_from"] = "second-seat"
 d["demoted_at"] = ts
+d["head_sha"] = sha; d.pop("carried_head", None); d.pop("carried_head_of", None)
 tmp = rec + ".demote.tmp"
 json.dump(d, open(tmp, "w"), indent=2)
 os.replace(tmp, rec)
@@ -361,6 +449,7 @@ print(new or "none")
 PY
 )"
   [ -n "$out" ] || return 0
+  [ "$out" = reading ] && { echo "  approval of ${sha:0:12} kept: the second seat is still reading it"; return 0; }
   local state="failure" desc
   desc="risk hold: second seat said $out at this head; rework from its findings"
   if [ "$out" = none ]; then

@@ -2,7 +2,7 @@
  "_doc": [
   "Problem classes: one row per PROBLEM, not per ticket or PR (ASK-7785). Read by scripts/problem_classes.py, which holds the rules.",
   "symptom: the line as a log prints it (paths are under the home folder; carry = the line has no stamp of its own, take the one above).",
-  "question: the one question no earlier fix asked. match.words: this class's words in a title or body. match.not_tickets: {ticket: why it is not this class}.",
+  "question: the one question no earlier fix asked. match.words: this class's words in a title or body. match.not_tickets: {ticket or order id: why it is not this class}; an order id exempts the branch of that order only.",
   "fixes: fixes known when the class was added. Later ones are found by `problem_classes.py refresh`, never typed here.",
   "rca: set only for an RCA written before the `Problem-class:` line existed. A new RCA names its class itself.",
   "symptom [] = no log line is printed only when the problem happens (C13, C14, C18), so the class has no live reader and stops nothing.",
@@ -134,7 +134,7 @@
    "symptom": [
     {
      "log": ".config/kipi/linear-worker.log",
-     "re": "commit of the runner's edits was refused|uncommitted edits stashed"
+     "re": "commit of the runner's edits was refused|commit refused for good|uncommitted edits stashed"
     }
    ],
    "target": 0,
@@ -304,7 +304,10 @@
     "tickets": [],
     "not_tickets": {}
    },
-   "rca": null,
+   "rca": {
+    "file": "rca-codex-down-holds-tickets-2026-12-23.md",
+    "whole_fix": "One chain row, walked by one function that both worker call sites use; the hold, its claim and its flag are deleted (ASK-3817)."
+   },
    "fixes": [
     {
      "pr": "chief#187",
@@ -784,7 +787,7 @@
     },
     {
      "log": ".local/state/kipi/kipi-system/logs/checkout-follow.out.log",
-     "re": " tick: (?!(?:(?:ok|busy|delegated|fetch-failed|missing|no-upstream|diverged) \\d+(?:, )?)+$)"
+     "re": " tick: (?!(?:(?:ok|busy|delegated|fetch-failed|missing|no-upstream|diverged|unlanded) \\d+(?:, )?)+$)"
     }
    ],
    "target": 0,
@@ -1032,7 +1035,9 @@
      "conftest.py"
     ],
     "tickets": [],
-    "not_tickets": {}
+    "not_tickets": {
+     "ASK-3829-c4m-nightly-seen": "The order of the nightly's follow-up (PR #1907). In the PRD OS and One Road plan, the nightly commit says 'flaky' about a wrong word in the text of a filed issue; no test there reaches the clock, the network or a live file."
+    }
    },
    "rca": null,
    "fixes": [

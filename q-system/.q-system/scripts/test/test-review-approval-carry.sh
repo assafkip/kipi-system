@@ -102,6 +102,57 @@ g checkout -q main; g checkout -qB rebased; printf 'a1\nzz\n' > "$R/a.sh"; print
 case "$(carry_of "$(head_of)")" in "no: "*"is not an ancestor"*) : ;; *) fail "a non-ancestor head carried" ;; esac
 echo "  ok: an added file, an outside edit, a missing object and a rebase are not carried"
 
+# MAIN CHANGED A FILE THE PR ALSO CHANGES (ASK-3829 S4). PR 1819: main added a line higher up in
+# hold-label-consumers.json, only the index line and the hunk number of the PR's diff moved, and
+# the approval was dropped at the cap. s.txt holds 30 equal lines, so the PR's line can also sit
+# at another place with the same context: only making the merge again tells those two apart.
+S="$W/shared"; mkdir -p "$S"
+s() { git -C "$S" -c user.name=t -c user.email=t@t.co -c commit.gpgsign=false "$@"; }
+# body <n>: 30 equal lines, with the PR's line after line <n> (0: without it)
+body() { awk -v n="$1" 'BEGIN { print "top"; for (i = 1; i <= 30; i++) { print "same"; if (i == n) print "pr line" } print "end" }'; }
+top() { echo "$1"; cat "$S/s.txt"; }
+put() { cat > "$W/new"; cat "$W/new" > "$S/s.txt"; }
+s init -q -b main; body 0 > "$S/s.txt"; echo o > "$S/other.txt"; s add -A; s commit -qm base; ROOT_C="$(s rev-parse HEAD)"
+s checkout -qb pr; body 15 | put; s commit -qam pr; OK="$(s rev-parse HEAD)"
+on_main() { s checkout -q "$ROOT_C"; s checkout -qB "main-$1"; }
+# on_pr <name>: commit main's edit, go back to the approved head on a new branch
+on_pr() { s add -A; s commit -qm "$1"; s checkout -q "$OK"; s checkout -qB "pr-$1"; }
+scarry() { approval_carry_paths "$S" "main-$1" "$OK" "$(s rev-parse HEAD)"; }
+refused() { case "$(scarry "$2")" in "no: "*) : ;; *) fail "$1 carried" ;; esac; }
+
+on_main clean; top "new top" | put; on_pr clean
+s merge -q --no-edit main-clean || fail "fixture: the clean merge conflicts"
+[ "$(scarry clean)" = "carry" ] || fail "main in a shared file, own change unchanged: not carried, got: $(scarry clean)"
+CLEAN="$(s rev-parse HEAD)"
+{ echo "new top"; body 20; } | put; s commit -qam moved
+refused "a commit after the merge that moves the PR's line" clean
+s checkout -q main-clean; top "second top" | put; s commit -qam second
+s checkout -q "$CLEAN"; s merge -q --no-edit main-clean || fail "fixture: the second merge conflicts"
+[ "$(scarry clean)" = "carry" ] || fail "two merges of main, own change unchanged: not carried, got: $(scarry clean)"
+echo "  ok: main in a shared file carries, once and twice; a later commit does not"
+
+# An extra edit inside the merge commit. The first leaves the PR's diff the same but for its numbers.
+on_main hidden; top "new top" | put; on_pr hidden
+s merge -q --no-commit --no-ff main-hidden; { echo "new top"; body 20; } | put; s commit -qam merged
+refused "a merge commit that moves the PR's line" hidden
+on_main extra; top "new top" | put; on_pr extra
+s merge -q --no-commit --no-ff main-extra; echo x >> "$S/other.txt"; s commit -qam merged
+refused "a merge commit with an extra edit" extra
+on_main conflict; body 0 | awk '{ print } NR == 16 { print "main line" }' | put; on_pr conflict
+s merge -q --no-edit main-conflict >/dev/null 2>&1 && fail "fixture: the conflict merged by itself"
+body 15 | awk '{ print } NR == 17 { print "main line" }' | put; s commit -qam merged
+refused "a conflict solved by hand" conflict
+on_main context; body 0 | awk 'NR == 14 { $0 = "changed" } { print }' | put; on_pr context
+s merge -q --no-edit main-context || fail "fixture: the context merge conflicts"
+refused "a changed context line" context
+on_main rename; s mv s.txt r.txt; on_pr rename
+s merge -q --no-edit main-rename || fail "fixture: the rename merge conflicts"
+refused "a file that main renamed" rename
+on_main mode; top "new top" | put; chmod +x "$S/s.txt"; on_pr mode
+s merge -q --no-edit main-mode || fail "fixture: the mode merge conflicts"
+refused "a file whose mode main changed" mode
+echo "  ok: an extra edit, a hand-solved conflict, new context, a rename and a mode change are not carried"
+
 # The GitHub half. The stub gh runs the CALLER'S --jq expression with real jq over a JSON
 # payload shaped like the API's (PR #1082 review, minor: a stub serving pre-rendered rows
 # covered no jq expression, so a misspelt field stayed green).
@@ -164,6 +215,7 @@ if [ -z "$REF" ]; then
   [ -n "$lc" ] && [ -n "$lk" ] && [ "$lc" -lt "$lk" ] || fail "pr-review-agent.sh does not try the carry before the cap check"
   grep -q 'approval_carry_live "\$STATUS_REPO_PATH" "\$STATUS_CONTEXT"' "$A" || fail "pr-review-agent.sh skips the live check"
   grep -q 'post_reviewer_status "\$HEAD_SHA" "\$_cr_verdict"' "$A" || fail "the carry does not post through post_reviewer_status"
+  grep -q '^      echo "  own change unchanged: approval carried' "$A" || fail "the carry does not say own change unchanged"
   echo "  ok: the agent carries before the cap and through the one writer"
 fi
 echo "PASS: test-review-approval-carry"

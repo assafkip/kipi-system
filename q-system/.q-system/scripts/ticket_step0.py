@@ -51,7 +51,8 @@ No model call, no network: improve_ground.py is offline by its own test.
 
 CLI:  ticket_step0.py --issue ASK-n [--attempts LEDGER [--apply]]  < title + description
       stdout: one JSON object {decision, checked, basis, cites, line, comment}
-      exit 3 = stop, exit 0 = pass (every failure is a pass)
+      exit 3 = stop, exit 4 = hold (the last build was refused by a test that is
+      red on clean main, base_red.py); exit 0 = pass (every failure is a pass)
       --attempts reads the worker ledger, so a ticket whose label was removed
       stands down; --apply also writes: a stop is labelled and commented, a
       checked pass clears the step-0 flags.
@@ -74,6 +75,9 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]  # scripts -> .q-system -> q-system -> repo
 GROUND = REPO / "plugins" / "kipi-core" / "skills" / "improve" / "scripts" / "improve_ground.py"
 STOP_EXIT = 3
+# A base-red hold skips too, but it is NOT an already-built stop and labels nothing
+# (ASK-7908). linear-worker.sh names it from the decision, not from this code alone.
+HOLD_EXIT = 4
 LABEL = "step0:already-built"
 # Set once the label lands. Seeing it on a ticket that no longer carries the
 # label means the label was removed on purpose, so step 0 stands down.
@@ -83,6 +87,8 @@ LABELLED_FLAG = "step0_labelled"
 COMMENT_FLAG = "step0_comment_posted"
 # A ticket body can be long; the verdict only needs what the ticket asks for.
 MAX_TEXT = 4000
+# ASK-4617: part one merged, so the file the title asks for is expected to exist.
+_LANDED_PART = re.compile(r"^[ \t]*[-*][ \t]+\[[xX]\][ \t]+Part[ \t]+\d+:", re.M)
 
 
 def _ground_path() -> Path:
@@ -173,6 +179,8 @@ def check(issue: str, text: str) -> dict:
         # PR #903 round 1, minor 3: the worker's WIP rework rows carry no text,
         # and a "checked" pass on nothing cleared the step-0 flags.
         return _not_checked(issue, "no ticket text to check")
+    if _LANDED_PART.search(text):
+        return _not_checked(issue, "a part of this ticket has merged, so its file is expected to exist")
     verdict, err = run_ground((text or "")[:MAX_TEXT])
     if verdict is None:
         return _not_checked(issue, err)
@@ -282,6 +290,16 @@ def sweep(tickets: list, ledger: list, sync: list | None = None, apply: bool = F
     return lines
 
 
+def _base_red_hold(issue: str) -> str:
+    """base_red.py's reason to wait, or "". A broken check never holds the fleet."""
+    try:
+        import base_red
+        return base_red.held_line(issue)
+    except Exception as exc:  # noqa: BLE001 - fail open, said out loud
+        print(f"step 0 {issue}: base-red hold NOT CHECKED ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return ""
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="step 0: should this ticket exist")
     ap.add_argument("--issue", required=True)
@@ -289,6 +307,12 @@ def main(argv=None) -> int:
     ap.add_argument("--apply", action="store_true", help="label a stop; clear the flags on a checked pass")
     args = ap.parse_args(argv)
     ledger = [sys.executable, str(HERE / "attempts-ledger.py"), args.attempts] if args.attempts else None
+    # HELD, never labelled (ASK-7814): the last build was refused by a test that is red on
+    # clean main, so the next one would be too. base_red.py releases it when that is green.
+    held = _base_red_hold(args.issue)
+    if held:
+        print(json.dumps({"decision": "hold", "checked": True, "line": held}))
+        return HOLD_EXIT
     out = gate(args.issue, sys.stdin.read(), ledger, args.apply)
     if out["decision"] == "stop" and args.apply and ledger:
         ok, note = label_stop(args.issue, out, ledger)

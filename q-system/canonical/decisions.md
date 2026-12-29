@@ -489,7 +489,8 @@ Monthly audit (1st of month): count decisions by origin tag. If >60% are rubber-
 - **Decision:** One reviewer resolver, used by every review call site (pr-review-agent, converge, issue-review, prd-review, the worker's second runner): Codex on the primary account, then Codex on the other account, then Opus stamped `claude-review` / `claude-adversarial`. A degraded (Opus) approval is an approval: `linear-worker.sh` gate 50 (ASK-2036), which disarms auto-merge on it, is removed. A reviewer outage files one health event per day, never one ticket per PR, and is visible in the morning brief. Restates the 2026-09-23 ruling ("you dont need codex credits, you can use opus as a fallback").
 - **Reason:** Measured 2026-11-06 over verdict records since 2026-09-16: 486 Claude (not degraded), 22 Codex clean, 39 Codex degraded (newest 2026-10-23). Gate 50 parked those 39 while the memory note said the fallback works; nothing compared the two. Separately, #319 (77cb3a7e, 2026-09-07) set both reviewer defaults to claude, and nothing tests whether Codex is back: on 2026-11-06 `codex exec --model gpt-5.6-sol` on the existing login returned OK, so the fleet still reviews Claude with Claude. Source: same RCA, root cause #9 (corrected 2026-11-06).
 - **Date:** 2026-11-06
-- **Held by:** not yet wired. Ticket: ASK-3817. Expires: 2026-12-06.
+- **Restated 2026-12-23** (founder, typed, 4:00 PM PT, verbatim): "if codex is down, you switch to opus. that is already in canon". Said after the worker held tickets for a day because Codex was down. No ticket is held, parked or charged because a runner is down. RCA: `q-system/output/rca/rca-codex-down-holds-tickets-2026-12-23.md`.
+- **Held by (the worker's second runner, ASK-3817):** the `second-runner` chain in `q-system/.q-system/model-routing.json`, walked by `second_seat_run` in `q-system/.q-system/scripts/linear-worker.sh`, and `q-system/.q-system/scripts/test/test-worker-env-halt-bounds.sh`. The review chain: `q-system/.q-system/scripts/pr-review-agent.sh` with `q-system/.q-system/scripts/test/test-review-chain.sh`.
 - **Revisit:** Only on a founder order.
 
 ## The fleet worker always has a way out (2026-11-07)
@@ -562,6 +563,7 @@ Founder, 2026-11-13, verbatim: "remember - every decision needs to be anchored i
 - **Held by:** `q-system/.q-system/tests/test_model_routing.py` (QualityReceipt), `q-system/.q-system/model-routing.json` (the ruling in `founder`, the receipt path in `quality_receipts`).
 - **Not yet:** ASK-4765 refuses an interactive build agent launched on Sonnet or Haiku with no receipt. ASK-4038's both-models test writes the receipts.
 - **Revisit:** When a receipt lands for a class.
+- **Amended:** 2026-12-28, for reviews of normal changes only: RULE-2026-12-28-SONNETTRIAL.
 
 ### RULE-2026-11-13-C: Nothing waits on the founder, and what reaches him goes through chief
 - **Origin:** [USER-DIRECTED] (founder, 2026-11-12, verbatim: "nothing should be waiting for me" and "I dont use the q-morning - I use chief")
@@ -821,6 +823,9 @@ secret has no row, or an authority row has no tagged decision here that names it
   - Building a ticket (worker main run, second runner, redrive, any auto-build): `us.amazon.ergo-1.0` on Bedrock through `opencode run`, never `claude -p`.
   - Reviewing: Codex on the primary account, then Codex on the second account, then `us.moonshotai.kimi-k3.1` on Bedrock. Opus only when Kimi cannot be reached, stamped as degraded.
   - Applies to every repo and every code path that builds or reviews ticket work.
+- **Amended 2026-12-23** (founder, typed): the second runner is Codex, the other Codex account, then Opus (RULE-2026-11-06-C), not Ergo. It takes a ticket the Ergo build seat stopped on, so Ergo again was the same runner twice. The worker's main build stays Ergo (ASK-3817).
+- **Amended 2026-12-24** (founder, typed: "every single ticket should work with kimi and ergo and we are not waiting"): the second runner is Codex, the other Codex account, Ergo, Kimi, then Opus last. A Bedrock runner that already worked the ticket in the same pass is skipped, so Ergo is not asked twice (ASK-3817).
+- **Amended 2026-12-26** (founder, typed: "let kimi build like you suggested" and "I dont care about the kimi cost, all I want is quality and how fast it goes."): the worker's main build is Kimi (`us.moonshotai.kimi-k3.1`), then Ergo when Kimi gives no usable build, then the Claude seat. Each finished build is one `build model=` line in `fleet-run.log` with seconds, exit code and whether it edited (ASK-4617).
 - **Supersedes in part:** RULE-2026-11-13-B (every worker class Opus unless a receipt) for the build seat, and RULE-2026-11-06-C (third reviewer is Opus) for the review chain. The quality receipt is chief 2026-12-17..19: 75 Ergo-built PRs, 72 merged, $157 of Bedrock credits; review escapes are held by the chief p1-gate (ASK-7390).
 - **Measured 2026-12-19:** Bedrock account 582093722899 answers Ergo, Kimi K3/K3.1, Nova Pro, Nova 2 Lite; every Anthropic model is refused ("not available for this account"), so Claude cannot move onto Bedrock. Dec 10-19 Claude usage at list price: about $5,200; Opus review fallback 19%, headless workers about 15%.
 - **Date:** 2026-12-19
@@ -901,7 +906,7 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Origin:** [USER-DIRECTED] (founder, voice, 2026-12-22, 5:36 PM Pacific, verbatim): "If we need a model with tools, it should be Opus, and there should be a fork saying, 'Does this need tools? Go to Opus. Does this not need tools? Go to Kimi or the other one.'" And at 5:53 PM: "Why would reviewer with no tools leave a note? What's the point of that?" And typed on 2026-12-23: "if codex is down, you switch to opus. that is already in canon".
 - **Decision:** the changed files decide, in code, before any call. A change with any code file: Codex on the primary login, Codex on the second login, then Opus, which is not marked degraded there. A change where every file is text (.md, .markdown, .txt, .rst, outside test and fixture folders): Kimi, with a full verdict. A list that is empty or cannot be read counts as code. A seat without tools is never called on code, so there is no note from one.
 - **Replaces, for reviews of code only:** two parts of RULE-2026-12-19-ROUTE: "then `us.moonshotai.kimi-k3.1` on Bedrock" and "Opus only when Kimi cannot be reached, stamped as degraded". Builds do not change.
-- **HIGH changes:** the second read is another model than the first. After a Codex read it is Opus. With both Codex logins out that is `claude-opus-5` and then `claude-opus-5-5`.
+- **HIGH changes:** the second read is another model than the first. After a Codex read it is Opus. With both Codex logins out that is `claude-opus-5-6` and then `claude-opus-5-5` (first reader changed from `claude-opus-5` on 2026-12-28, ASK-3829).
 - **Why:** with both Codex logins out on 2026-12-23, Kimi reviewed PR 1535, wrote "Reproducer not run", and blocked it on a major that is false.
 - **Date:** 2026-12-23
 - **Enforcement:** CODE
@@ -917,3 +922,53 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Date:** 2026-12-23
 - **Enforcement:** CODE
 - **Held by:** `receipt_short_of_bar`, `built_by` and `review_door` in `q-system/.q-system/scripts/model_route.py` and `Box` in `q-system/.q-system/scripts/bedrock_review.py`; tested by `q-system/.q-system/tests/test_kimi_box.py`.
+
+### RULE-2026-12-25-SMALL: A change stays small, and a fault is looked for everywhere
+- **Origin:** [USER-DIRECTED] (founder, typed, 2026-12-25, 9:16 PM Pacific, verbatim): "bulid this into the instructions for all ticket work for all repos and enforce that in code - this work is top priority ahead of all other work". "This" is the small-change rule. About faults, the same evening: "shouldnt a fix be looked for everywhere so this doesnt happen?"
+- **Decision:** a PR stays under 300 changed lines, tests counted; the scripts and the test under "Held by" check it. A bigger ticket lands in parts, one after the other, and each part works alone. Write the parts as `- [ ] Part 1: <outcome; its files; its check>` lines under `**Parts:**` in the ticket's Definition of Ready, never under "Not doing". When a review names a fault, the same fault is looked for everywhere and each place gets an answer. A PR over the limit gets no review, in any round, old or new: it is cut into parts (founder, 2026-12-26: "We cannot have giant reviews anymore, anywhere").
+- **Why:** of 308 PRs in one repo from 2026-12-19 to 12-25, 71 of 100 under 150 lines passed their first review, 41 of 100 between 150 and 500, 21 of 100 up to 1500, and 3 of 100 above that. This is a link, not proof, so the rule is also a test.
+- **Judged:** per ticket, by all review rounds and hours until it is live. Not per PR.
+- **Date:** 2026-12-25
+- **Enforcement:** CODE
+- **Held by:** `PR_MAX_LINES` in `q-system/.q-system/scripts/change-size.py` and `size_door` in `q-system/.q-system/scripts/pr-review-agent.sh`; the texts by `q-system/.q-system/tests/test_small_change_rule.py`.
+- **Revisit:** when the report per ticket shows more rounds or hours than before the rule.
+
+### RULE-2026-12-28-ONEPATH: PRD OS is the only way code and tickets move
+- **Origin:** [USER-DIRECTED] (founder, 2026-12-28): go for all steps of the plan of 2026-12-27 except the two for Chief, C6 and D4. About the release from the rule of 2026-12-25 that only Chief tickets run, verbatim: "This work may run now although only Chief tickets were allowed since 12-25. Record that release with these words of mine, for the tickets of this plan only."
+- **Decision:** a change merges only when its own order is closed with its receipts, and a ticket is Done only with a receipt. The steps, and what each replaces, are in the sixth amendment of `.prd-os/prds/prd-one-road-2026-12-23.md`. The release covers the tickets of this plan and nothing else. Chief stays parked, and C6 and D4 wait until he resumes it.
+- **What runs everywhere:** the review cap job (`cap-ladder.py`) runs in every repository whose changes our reviewer reads, Chief included. [USER-DIRECTED] (founder, 2026-12-28 7:01 PM PT), verbatim: "I want the 4th round rule to be applied everywhere that it was supposed to be - in every repo - you must make sure of that". Correction: this line said that the job stays off outside Chief by his ruling of 2026-12-25. He never said that; a session disabled the job. It was switched on again at 7:04 PM PT on 2026-12-28. The archived engagement stays out (RULE-2026-10-23-B).
+- **No waiting:** no step waits for a day, a quiet period or a count of normal changes. Founder, 2026-12-27, verbatim: "nothing needs to wait for anything, you can manufacture all of the tests yourself."
+- **A project that has not started costs nothing:** [USER-DIRECTED] (founder, 2026-12-28 about 8:00 PM PT), verbatim: "you dont have to work all the stuck ticket in this session. this is just the speed and cost work. The stuck tickets should be read to work when I start their projects" ("read" means ready). The review cap job covers every repository, but while `.kipi-no-dispatch` is in a project's path or its dispatch copy it only names the capped change as ready. When that file goes, the next run works it with no other step.
+- **Date:** 2026-12-28
+- **Enforcement:** PARTIAL
+- **Held by:** `q-system/.q-system/scripts/spec-merge-gate.py` and `.github/workflows/road.yml`, which only report today.
+- **Not yet:** the check is not required on main (step C4), and Done asks for no receipt (steps D1 to D3). ASK-3829.
+- **Revisit:** when he resumes Chief.
+
+### RULE-2026-12-28-JUDGE: The road check starts on workflow_run and reports until the switch
+- **Origin:** [SYSTEM-INFERRED] Decided by the lead session on 2026-12-28. The founder was not asked and did not rule on it.
+- **Decision:** the judge starts on `workflow_run`, after `verify`, and not on `pull_request_target` as the plan said. GitHub's protection that blocks `pull_request_target` on public repositories stays on. The check reports as `kipi/road-report` until step C4. Only then does `kipi/road` become a required check.
+- **Why:** GitHub blocks `pull_request_target` on public repositories since 2026-12-02. `workflow_run` also takes its workflow from main, so a PR still cannot change its own judge, and no protection has to be switched off.
+- **Date:** 2026-12-28
+- **Enforcement:** CODE
+- **Held by:** `.github/workflows/road.yml`.
+- **Revisit:** at step C4.
+
+### RULE-2026-12-28-LANEEND: Step S6 comes after step C3
+- **Origin:** [SYSTEM-INFERRED] Decided by the lead session on 2026-12-28. The founder was not asked and did not rule on it.
+- **Decision:** step S6, a lane may end when a script owns the next step, is built after step C3 and not in the first wave. S7 stays after S6. C3 also gives a young PR with a closed order, green tests and an approval its next step, and a lane's own mark does not count as a next step.
+- **Why:** today the only yes for a fresh PR comes from a mark that the agent writes itself, because `pr-owner.py` leaves PRs alone for 48 hours. A lane would end with nobody behind it.
+- **Date:** 2026-12-28
+- **Enforcement:** ADVISORY
+- **Advisory because:** it is an order of building, and neither step is built yet. The code that holds it comes with C3 and S6 themselves.
+- **Revisit:** when C3 is live.
+
+### RULE-2026-12-28-SONNETTRIAL: Sonnet 5.6 reads normal changes as a trial
+- **Origin:** [USER-DIRECTED] (founder, 2026-12-28): his go for all steps of the plan of 2026-12-27, here step S5 (RULE-2026-12-28-ONEPATH).
+- **Decision:** when a review falls to the Claude seat, Sonnet 5.6 reads it if the change is normal: one code file, several code files, tests, config or text. Risky kinds, client work, unknown changes and every change that needs two models stay on Opus 5.6. A later round whose diff shows only a part of the change counts as unknown. Builds stay under RULE-2026-11-13-B. It runs for kipi-system alone, the one repo whose misses are counted.
+- **Off switch:** a miss is a merged PR that Sonnet read last and that was reverted or was the first red commit on main. Two among its last 30 merges end the trial by script. Without a count from the last three days Opus reads too.
+- **Why:** 16 old changes, one read each: Sonnet 5.6 found 11 of 15 known faults for $0.47 a read, Opus 5.6 about 12 for $1.05. That is a hint and no receipt: not blind, and no change of tests, config or text alone was among them.
+- **Date:** 2026-12-28
+- **Enforcement:** CODE
+- **Held by:** `review_trial` in `q-system/.q-system/scripts/model_route.py`, `trial_count` in `q-system/.q-system/scripts/review-outcome-watch.py`, the `trial` row in `q-system/.q-system/model-routing.json`; `q-system/.q-system/tests/test_model_routing.py` (ReviewTrial).
+- **Revisit:** when the count ends the trial.

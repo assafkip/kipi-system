@@ -117,7 +117,7 @@ fi
 # With 5 GB of memory free, 8 runs need 3.2 of disk and 3.8 of swap; a ninth needs 8.5.
 # With no memory reading every run counts in full: 4 runs need 6.0, a fifth 7.5.
 cap_at() { KIPI_LANE_FREE_GB=12 KIPI_LANE_RAM_GB="$1" bash "${2:-$LANES}" --capacity; }
-printf '#!/bin/sh\nexit 1\n' > "$WORK/memory_pressure"; chmod +x "$WORK/memory_pressure"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/sysctl"; chmod +x "$WORK/sysctl"
 got="$(cap_at 64)/$(cap_at 5)/$(KIPI_LANE_RAM_GB= KIPI_LANE_FREE_GB=12 PATH="$WORK:$PATH" bash "$LANES" --capacity)"
 if [ "$got" = "17/8/4" ]; then
   ok "12 GB of disk: 17 lanes with memory free, 8 with 5 GB free, 4 when memory cannot be read"
@@ -127,6 +127,19 @@ fi
 sed 's/swap = (n + 1) \* run - ram;/swap = 0;/' "$LANES" > "$SCRIPTS/.lanes-mut-$$.sh"
 got="$(cap_at 5 "$SCRIPTS/.lanes-mut-$$.sh")"; rm -- "$SCRIPTS/.lanes-mut-$$.sh"
 [ "$got" = "17" ] && ok "mutant: a count that ignores memory gives 17, so case 6 can go red" || bad "case 6 mutant" "got $got"
+
+# --- 6a: the reading itself (ASK-7562). Pages of 16 KB as on 2026-12-24 at 12:14: 31452 free, 112
+# purgeable, 141207 of file cache under the 157722 macOS keeps. That is 0.52 GB: 5 runs need 2.0 of
+# disk and 4.98 of swap, a sixth 8.5. memory_pressure called it 43% free (7.4 GB), which gives 9.
+# With 300000 pages of cache 142278 can go: 2.85 GB, and the sixth fits.
+mkdir "$WORK/mem"
+printf '#!/bin/sh\necho "System-wide memory free percentage: 43%%"\n' > "$WORK/mem/memory_pressure"
+printf '#!/bin/sh\ncase "$*" in *filecache_min*) printf "16384\\n31452\\n112\\n%%s\\n157722\\n" "$CACHE" ;; *) echo 17179869184 ;; esac\n' > "$WORK/mem/sysctl"
+chmod +x "$WORK/mem/memory_pressure" "$WORK/mem/sysctl"
+real_at() { CACHE="$1" KIPI_LANE_RAM_GB= KIPI_LANE_FREE_GB=12 PATH="$WORK/mem:$PATH" bash "$LANES" --capacity; }
+got="$(real_at 141207)/$(real_at 300000)"
+[ "$got" = "5/6" ] && ok "memory in use by programs is not counted as free" \
+  || bad "the memory reading" "got $got, want 5/6 (9 is memory_pressure's number)"
 
 # --- 6b: a run just started owes the memory it has not taken. 11 holds 0.1 GB (owes 1.0), 12 and
 # its child hold 1.1 (owes 0), 13 ended (owes 0). 5 GB free becomes 4: 7 runs, not 8.

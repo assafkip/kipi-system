@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -231,7 +232,8 @@ def case_recursive_grep_is_a_tree_walk(cs):
     repo_root = Path(__file__).resolve().parents[3]
     for rel in REAL_GREP_R_SCANNERS:
         text = (repo_root / rel).read_text(errors="ignore")
-        assert cs.scans_the_tree(text), rel
+        # The grep pattern itself: both files know the root too, and that alone picks them.
+        assert cs._SCAN_RE.search(text), rel
     # THE BOUNDARY, STATED AS A TEST. `rg` is NOT recognised, on purpose: zero
     # declared tests invoke it (measured 2026-09-20 over 278 fragments), and the
     # Not-doing line on ASK-1921 forbids widening a pattern for a shape the corpus
@@ -259,6 +261,86 @@ def case_every_scanner_always_runs(cs):
 
 def test_a_test_that_walks_the_tree_runs_on_every_diff(cs):
     case_every_scanner_always_runs(cs)
+
+
+# What PR 1870 changed. It merged green and test_lean_tree.py was red on main with it, because the
+# picker did not run it: that test calls git with a list, and the pattern knew one string only.
+PR_1870 = ("q-system/.q-system/scripts/cut-change.py", "q-system/.q-system/scripts/cut_groups.py")
+LEAN_TREE = "q-system/.q-system/tests/test_lean_tree.py"
+
+
+def case_pr_1870_picks_the_test_that_was_red_on_main(cs):
+    root = Path(__file__).resolve().parents[3]
+    declared, fragments, covers = cs.read_declared(root)
+    code, stems = cs.read_code(root)
+    v = cs.plan([(p, 10) for p in PR_1870], declared, code, local_stems=stems, fragments=fragments, covers=covers)
+    assert not v["full_suite"] and LEAN_TREE in v["selected_tests"]
+
+
+def test_pr_1870_picks_the_test_that_was_red_on_main(cs):
+    case_pr_1870_picks_the_test_that_was_red_on_main(cs)
+
+
+# Each form is from a declared test of this repo.
+GIT_LIST_FORMS = ('run(["git", "ls-files", "*.py"], cwd=top)', '_git(top, "ls-files", "lesson-candidates")',
+                  'run(["git", "ls-tree", "-r", "--name-only", ref])', "git -C x ls-files -- y", "git grep -n word",
+                  'run(["git", "grep", "-l", word])')
+ROOT_FORMS = ("ROOT = Path(__file__).resolve().parents[3]\nrun([PY, 'lint.py', str(ROOT)])",
+              "ROOT = Path(__file__).resolve().parent.parent.parent", "from paths import REPO_ROOT",
+              'ROOT="$(cd "$HERE/../../.." && pwd)"; bash lint.sh "$ROOT"', 'ROOT="$(git rev-parse --show-toplevel)"')
+
+
+# Review of PR 1880: declared tests that build the root in other ways, each from a real file.
+STEP_FORMS = ('ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))',
+              "REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))",
+              "HERE = Path(__file__).resolve().parent\nDOTQ = HERE.parent\nQ = DOTQ.parent\nROOT = Q.parent")
+DEEP = "a/b/c/test_scans.py"        # three folders under the root
+REAL_ROOT_TESTS = ("q-system/.q-system/tests/test_ticket_admission.py", "q-system/.q-system/tests/test_ticket_consumer_gate.py",
+                   "q-system/.q-system/scripts/test_voiceloop_migrate.py", "automation/test_voice_refresh_schedule.py",
+                   "test_fleet_unblock.py", "test-kipi-update-target-gate-preflight.sh")
+
+
+def picks(cs, text, path=DEEP):
+    v = cs.plan([(SCRIPT, 1)], dict(DECLARED, **{path: text}), CODE)
+    return path in v["selected_tests"]
+
+
+def case_steps_up_reach_the_root(cs):
+    for form in STEP_FORMS:
+        assert picks(cs, form), form
+    root = Path(__file__).resolve().parents[3]
+    for rel in REAL_ROOT_TESTS:
+        assert picks(cs, (root / rel).read_text(), rel), rel
+
+
+def case_a_test_at_the_root_is_picked(cs):
+    assert picks(cs, "assert compute(2) == 4", "test_top.py") and not picks(cs, "assert compute(2) == 4")
+
+
+def case_git_lists_files_in_any_form(cs):
+    for form in GIT_LIST_FORMS:
+        assert picks(cs, form), form
+
+
+def case_a_test_that_knows_the_root_is_picked(cs):
+    for form in ROOT_FORMS:
+        assert picks(cs, form), form
+    # Its own folder is no root: a test that loads the script beside it stays off.
+    assert not picks(cs, "HERE = Path(__file__).resolve().parent\nload(HERE / 'x.py')")
+    assert not picks(cs, 'bash "$HERE/../x.sh"')
+
+
+def case_a_root_test_with_covers_stays_off(cs):
+    declared = dict(DECLARED, **{SCANNER: ROOT_FORMS[0]})
+    pick = lambda path: cs.plan([(path, 1)], declared, CODE, covers={SCANNER: ["**/*.plist"]})["selected_tests"]
+    assert SCANNER not in pick(SCRIPT) and SCANNER in pick(PLIST)
+
+
+@pytest.mark.parametrize("case", (case_git_lists_files_in_any_form, case_a_test_that_knows_the_root_is_picked,
+                                  case_steps_up_reach_the_root, case_a_test_at_the_root_is_picked,
+                                  case_a_root_test_with_covers_stays_off))
+def test_a_test_that_can_read_the_whole_repository(cs, case):
+    case(cs)
 
 
 PLIST_SCANNER = "t/test-install-plist.sh"
@@ -603,6 +685,11 @@ def test_a_run_that_executes_nothing_is_never_silently_green(gate, repo):
 
 # --------------------------------------------------------------- the mutants
 CS_MUTANTS = [
+    ("git lists files in any form", r"\bls-(?:files|tree)\b", r"git\s+ls-files", case_git_lists_files_in_any_form),
+    ("a test that knows the root is picked", " or knows_the_root(text, path)", "", case_a_test_that_knows_the_root_is_picked),
+    ("steps on more lines are added up", """> path.count("/"))""", "> 99)", case_steps_up_reach_the_root),
+    ("two steps on one line", ">= 2 for line in lines)", ">= 99 for line in lines)", case_a_test_that_knows_the_root_is_picked),
+    ("a test in the root folder", ' or "/" not in path:', ":", case_a_test_at_the_root_is_picked),
     ("the machinery escalator", "        if why:\n            escalators.append(why)", "        if False:\n            escalators.append(why)", case_escalator_beats_line_count),
     ("imports scoped to app code", 'if line.startswith("+++") or is_test_path(current) or not own(current):', 'if line.startswith("+++"):', case_import_scoping),
     ("a comment is not an edge", 'if not l.lstrip().startswith("#"))', "if True)", case_comment_is_not_a_caller),
@@ -662,7 +749,7 @@ def test_gate_mutants_are_killed(label, old, new, case, tmp_path, repo):
 
 
 # ------------------------------------------- instance vs skeleton (ASK-4648)
-def _repo(tmp: Path, skeleton: bool, files: dict[str, str]) -> Path:
+def _repo(tmp: Path, skeleton: bool, files: dict[str, str], base_files=None) -> Path:
     """A real throwaway git repo: base commit on `main`, then `files` on a branch."""
     tmp.mkdir(parents=True, exist_ok=True)
 
@@ -673,6 +760,8 @@ def _repo(tmp: Path, skeleton: bool, files: dict[str, str]) -> Path:
     (tmp / "README.md").write_text("x\n")
     if skeleton:
         (tmp / "instance-registry.json").write_text("{}\n")
+    for rel, text in (base_files or {}).items():
+        (tmp / rel).write_text(text)
     git("add", "-A"); git("commit", "-qm", "base"); git("checkout", "-qb", "feat")
     for rel, text in files.items():
         f = tmp / rel
@@ -901,3 +990,109 @@ def test_speed_mutants_are_killed(label, old, new, case, tmp_path):
     mutant = load(CS_SRC.replace(old, new, 1), "cs_speed_mutant", tmp_path)
     with pytest.raises(AssertionError):
         case(mutant)
+
+
+# ------------------------------------------------------- PR size door (ASK-4617)
+
+
+@pytest.mark.parametrize("app,want,files", [
+    (200, "too-big", [["app/x.py", 200], ["tests/test_x.py", 150]]),
+    (150, "fits", [["app/x.py", 150], ["tests/test_x.py", 150]]),
+    (151, "too-big", [["app/x.py", 151], ["tests/test_x.py", 150]]),
+])
+def test_pr_door_limit_boundaries(cs, tmp_path, app, want, files):
+    root = _repo(tmp_path, True, {"app/x.py": "x = 1\n" * app, "tests/test_x.py": "x = 1\n" * 150})
+    v = cs.pr_door(root, "main")
+    assert (v["answer"], v["lines"], v["files"]) == (want, app + 150, files)
+
+
+def test_pr_size_skips_uncounted_deleted_and_moved_files(cs, tmp_path):
+    uncounted = {rel: "x\n" * 500 for rel in (
+        ".prd-os/x.json", "lesson-candidates/x.md", "q-system/lessons/x.md",
+        "package-lock.json", "vendor/v.js", "node_modules/n.js", "vendored/v.js",
+        "third_party/t.js", "a.min.js", "b.min.css", "c.map",
+        "q-system/.q-system/test-seconds.json")}
+    root = _repo(tmp_path, True, {"keep.txt": "k\n", **uncounted},
+                 {"old.txt": "o\n" * 500, "gone.txt": "g\n" * 500})
+    git(root, "mv", "old.txt", "moved.txt")
+    git(root, "rm", "-q", "gone.txt")
+    assert cs.pr_size(root, "main") == {"lines": 1, "limit": 300, "files": [["keep.txt", 1]]}
+    with (root / "moved.txt").open("a") as fh:
+        fh.write("one\ntwo\nthree\n")
+    git(root, "commit", "-qam", "edit moved")
+    v = cs.pr_size(root, "main")
+    assert v["lines"] == 4 and v["files"][0] == ["moved.txt", 3], v
+
+
+@pytest.mark.parametrize("skeleton,want", [(True, 10), (False, 0)])
+def test_pr_size_q_system_depends_on_the_registry(cs, tmp_path, skeleton, want):
+    root = _repo(tmp_path, skeleton, {"q-system/own.py": "x = 1\n" * 10})
+    assert cs.pr_size(root, "main")["lines"] == want
+
+
+@pytest.mark.parametrize("base", ["no-such-ref", ""])
+def test_pr_door_says_unknown_when_it_cannot_count(cs, tmp_path, base):
+    v = cs.pr_door(_repo(tmp_path, True, {"app/tool.py": "x = 1\n" * 400}), base)
+    assert v["answer"] == "unknown" and "could not count" in v["why"]
+
+
+@pytest.mark.parametrize("how", ["squash", "merge", "copy"])
+def test_pr_rule_start(cs, tmp_path, how):
+    base_day = "2000-01-01T00:00:00Z"
+    branch_day = "2000-01-02T00:00:00Z"
+    main_day = "2000-01-03T00:00:00Z"
+
+    def g(repo, *args, day):
+        env = dict(os.environ, GIT_AUTHOR_DATE=day, GIT_COMMITTER_DATE=day)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t",
+                        "-c", "user.email=t@t", *args],
+                       check=True, capture_output=True, env=env)
+
+    def init(repo):
+        repo.mkdir(parents=True, exist_ok=True)
+        g(repo, "init", "-q", "-b", "main", day=base_day)
+        (repo / "README.md").write_text("x\n")
+        (repo / "change-size.py").write_text("# the rule is not here yet\n")
+        g(repo, "add", "-A", day=base_day)
+        g(repo, "commit", "-qm", "base", day=base_day)
+
+    src = tmp_path / how / "src"
+    init(src)
+    g(src, "checkout", "-qb", "feat", day=branch_day)
+    (src / "change-size.py").write_text(CS_SRC)
+    g(src, "add", "-A", day=branch_day)
+    g(src, "commit", "-qm", "the rule on a branch", day=branch_day)
+    g(src, "checkout", "-q", "main", day=branch_day)
+    g(src, "update-ref", "refs/remotes/origin/main", "main", day=branch_day)
+    assert cs.pr_rule_start(src / "change-size.py") is None
+
+    target = src
+    if how == "copy":
+        target = tmp_path / how / "dest"
+        init(target)
+        (target / "change-size.py").write_text(CS_SRC)
+        g(target, "add", "-A", day=main_day)
+        g(target, "commit", "-qm", "a later sync copied the rule", day=main_day)
+    elif how == "squash":
+        g(src, "merge", "--squash", "feat", day=main_day)
+        g(src, "commit", "-qm", "squash the rule", day=main_day)
+    else:
+        g(src, "merge", "--no-ff", "--no-edit", "-m", "merge the rule", "feat", day=main_day)
+    g(target, "update-ref", "refs/remotes/origin/main", "HEAD", day=main_day)
+    script = target / "change-size.py"
+    assert cs.pr_rule_start(script) == 946857600
+
+    clone = tmp_path / how / "shallow"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", "main",
+                    f"file://{target}", str(clone)], check=True, capture_output=True)
+    assert cs.pr_rule_start(clone / "change-size.py") is None
+
+
+@pytest.mark.parametrize("lines,want", [(400, "too-big"), (3, "fits")])
+def test_pr_door_command_prints_one_line_and_logs_it(tmp_path, lines, want):
+    root = _repo(tmp_path / "r", True, {"app/tool.py": "x = 1\n" * lines})
+    r = subprocess.run([sys.executable, str(HERE / "change-size.py"), "--base", "main", "--repo-root", str(root),
+                        "--pr-door", "--ledger", str(tmp_path / "l")], capture_output=True, text=True)
+    assert r.stdout.split("\t")[:2] == [want, str(lines)], r
+    logged = [json.loads(x)["answer"] for x in (tmp_path / "l").read_text().splitlines()] if (tmp_path / "l").exists() else []
+    assert logged == [w for w in [want] if w != "fits"]

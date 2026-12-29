@@ -83,6 +83,12 @@ if [ -s "$BLOCK" ] && grep -q "ENV: disk-floor" "$BLOCK"; then
   grep -q "runner is unavailable" <<<"$X" \
     && ok "case 2c: another worker's disk line (PR #71, not #7) in the shared log does not count" \
     || bad "case 2c: another PR's disk line does not count" "got: $X"
+  # The line as pr-review-agent.sh writes it, so a new wording there turns this red.
+  HELD="$(sed -n 's/^ *echo "\(  ENV: another review of PR #\$PR .*\)" >&2$/\1/p' "$SCRIPTS/pr-review-agent.sh")"
+  T="$(run_block "${HELD//\$PR/7}")"
+  grep -q "another review holds the review tree of PR #7" <<<"$T" \
+    && ok "case 2d: a review tree another review holds is named, not the runner (ASK-7973)" \
+    || bad "case 2d: a held review tree is named" "line: $HELD got: $T"
 else
   bad "case 2: the cause-naming block is not in linear-worker.sh (anchors moved, or the fix is missing)"
 fi

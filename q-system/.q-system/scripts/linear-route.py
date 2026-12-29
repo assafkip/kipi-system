@@ -348,8 +348,16 @@ def is_pending(issue: dict) -> bool:
 # path extraction
 # ---------------------------------------------------------------------------
 
-_FILES_FIELD = re.compile(r"^\s*[-*]?\s*\*\*Files:?\*\*", re.I)
-_NEXT_FIELD = re.compile(r"^\s*[-*]?\s*\*\*[A-Z]", re.I)
+@functools.lru_cache(maxsize=1)
+def _splitter():
+    """prd_split.py, the one reader of a DoR's fields."""
+    spec = importlib.util.spec_from_file_location(
+        "kipi_prd_split", HERE.parents[2] / "plugins/prd-os/scripts/prd_split.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 _BACKTICKED = re.compile(r"`([^`\n]+)`")
 
 
@@ -364,30 +372,20 @@ def _looks_like_a_path(token: str) -> bool:
 
 
 def dor_file_paths(description: str) -> list:
-    """The backticked paths on the DoR's **Files:** field, in order.
+    """The paths on the DoR's Files field, in order.
 
     Bounded to that field on purpose: **Check:** routinely names a command that
     RUNS a script in another repo, and **Blast radius:** names paths the work must
     not touch. Reading those as routing evidence is how a ticket gets sent
     somewhere it was explicitly told not to go.
     """
-    lines = (description or "").splitlines()
-    collected, inside = [], False
-    for line in lines:
-        if inside:
-            if not line.strip() or _NEXT_FIELD.match(line):
-                break
-            collected.append(line)
-            continue
-        if _FILES_FIELD.match(line):
-            inside = True
-            collected.append(line)
     out = []
-    for line in collected:
-        for token in _BACKTICKED.findall(line):
-            token = token.strip()
-            if _looks_like_a_path(token) and token not in out:
-                out.append(token)
+    # EVERY WORD, THE NOTES TOO: a path left out here can be the project's own file, and without it
+    # the ticket is moved to kipi-system (PR 1837, first read). One too many only keeps it in place.
+    for token in re.split(r"[\s,;`]+", _splitter().dor_files_value(description or "")):
+        token = token.strip("()[]\"'").rstrip(".:")
+        if _looks_like_a_path(token) and token not in out:
+            out.append(token)
     return out
 
 

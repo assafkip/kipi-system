@@ -6,7 +6,7 @@
 #   fleet-run.sh build  --model bedrock:<id> --dir <tree> -- <prompt>
 #   fleet-run.sh review --model bedrock:<id> --prompt-file <f> [--context-dir <d>] [--files-from <f>] [--root <tree>]
 #   fleet-run.sh review --model codex:<primary|secondary> --root <dir> --codex-model <m> -- <prompt>
-#   fleet-run.sh codex-exec -- <codex exec args...>          (the worker's Codex runner)
+#   fleet-run.sh codex-exec [--model codex:<primary|secondary>] -- <codex exec args...>   (the worker's Codex runner)
 #
 # WHY ONE DOOR: the coverage test (tests/test_ticket_route.py) refuses a build or
 # review site that launches opencode, codex exec or Bedrock itself. Profile, region
@@ -27,6 +27,7 @@
 #       loud hold is visible where a quiet Opus build is not (plan, Patterns).
 #   76  the Codex login is not provisioned on this machine (no auth.json in its
 #       home). The review chain skips to the next link; it is not an outage.
+#   77  seat memory skipped a recently dead seat, with its reason on stderr (ASK-3829).
 #   other  the model's own failure, passed through.
 #
 # Test seams: KIPI_OPENCODE_BIN, KIPI_CODEX_BIN, KIPI_BEDROCK_PROBE (a command that
@@ -34,6 +35,8 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# git grep without gigabytes of memory (ASK-7562). A missing wrapper leaves the plain git.
+[ ! -x "${HOME:-}/.local/state/kipi/shims/git" ] || export PATH="$HOME/.local/state/kipi/shims:$PATH"
 OPENCODE="${KIPI_OPENCODE_BIN:-opencode}"
 CODEX="${KIPI_CODEX_BIN:-codex}"
 
@@ -49,9 +52,28 @@ unreachable() {  # unreachable <reason>
   exit 75
 }
 
+seat_down() {  # seat_down <ask|look> <link> [codex-model] -> 0 and its skip reason (ASK-3829)
+  local why rc
+  why="$(python3 "$HERE/model_route.py" seat "$1" --link "$2" ${3:+--model "$3"})"; rc=$?
+  [ "$rc" = 77 ] || return 1
+  printf '%s\n' "$why"
+}
+
+seat_says() {  # seat_says <link> <rc> [reason]: how the call ended. A seat that was asked is always reported (PR 1819)
+  python3 "$HERE/model_route.py" seat result --link "$1" --rc "$2" --why "${3:-}" >/dev/null 2>&1
+}
+
 fall_log() {  # fall_log <line>: one line per fall down the build chain (ASK-7844)
   local log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"
   mkdir -p "$(dirname "$log")" 2>/dev/null && printf '%s build fall: %s\n' "$(date -u +%FT%TZ)" "$1" >> "$log" 2>/dev/null
+  return 0
+}
+
+build_log() {  # build_log <link> <seconds> <rc> <edited>: the one build whose output returns
+  local log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log" repo
+  repo="$(git -C "$DIR" remote get-url origin 2>/dev/null || true)"; repo="${repo##*/}"; repo="${repo%.git}"
+  mkdir -p "$(dirname "$log")" 2>/dev/null && printf '%s build model=%s seconds=%s rc=%s edited=%s ticket=%s repo=%s branch=%s\n' \
+    "$(date -u +%FT%TZ)" "$1" "$2" "$3" "$4" "${KIPI_DISPATCHED_ISSUE:-none}" "${repo:-none}" "${build_branch:-none}" >> "$log" 2>/dev/null
   return 0
 }
 
@@ -83,7 +105,8 @@ tree_print() {  # tree_print <dir> -> HEAD plus the CONTENT of every change, or 
 review_door() {
   local why
   why="$(python3 "$HERE/model_route.py" review-door --model "$MODEL" ${FILES_FROM:+--files-from "$FILES_FROM"} \
-           --diff-from "$PROMPT_FILE" ${CONTEXT_DIR:+--diff-from "$CONTEXT_DIR/pr.diff"} ${ROOT:+--root "$ROOT"} 2>/dev/null)" \
+           --diff-from "$PROMPT_FILE" ${CONTEXT_DIR:+--diff-from "$CONTEXT_DIR/pr.diff"} ${ROOT:+--root "$ROOT"} \
+           ${BRANCH:+--branch "$BRANCH"} 2>/dev/null)" \
     || die "${why:-model_route.py review-door gave no answer}"
   TREE=""; [ "$why" = shell ] && TREE="$ROOT"   # a shell for a change with code, never for text
 }
@@ -143,6 +166,7 @@ prepare_timeout_shell() {
   cat > "$tmp" <<'PY'
 #!/usr/bin/env python3
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -160,6 +184,11 @@ if "-c" in argv:
     flags, command = argv[:argv.index("-c")], " ".join(argv[argv.index("-c") + 1:argv.index("-c") + 2])
 else:
     flags, command = [], " ".join(argv)
+# A login shell rebuilds PATH and can put /usr/bin before the build guard. Run the
+# command with the guard first, so every plain `git` the builder runs is checked.
+guard = os.environ.get("KIPI_FLEET_GIT_GUARD_DIR", "")
+if guard:
+    command = "export PATH=%s:\"$PATH\"; %s" % (shlex.quote(guard), command)
 if os.path.basename(shell) in ("zsh", "bash") and "-l" not in flags and "--login" not in flags:
     flags = ["-l"] + flags
 
@@ -256,15 +285,23 @@ model = sys.argv[2]
 tools = cfg.get("tools") if isinstance(cfg.get("tools"), dict) else {}
 if model == "bedrock:us.amazon.ergo-1.0":
     tools["linear_*"] = False
-# Kimi, the fallback link, refuses miyo's read_file, edit_file and create_file
-# ("invalid_prompt", bisected 2026-12-21). A build never reads the founder's
-# notes. This is independent of the Ergo-only Linear workaround above.
-if model in ("bedrock:us.amazon.ergo-1.0", "bedrock:us.moonshotai.kimi-k3.1"):
+    # A build never reads the founder's notes. Kimi needs no line: it does not come here (ASK-7844).
     tools["miyo_*"] = False
 if tools:
     cfg["tools"] = tools
 print(json.dumps(cfg, separators=(",", ":")))
 PY
+}
+
+codex_login_home() {  # <primary|secondary> -> its CODEX_HOME; exit 76 when not logged in here
+  local home
+  home="$(python3 "$HERE/model_route.py" codex-home "$1")" || die "no routes.codex_homes.$1 row"
+  # A presence test, never a read: the login file is a credential.
+  if [ ! -f "$home/auth.json" ]; then
+    echo "fleet-run: codex $1 login not provisioned here ($home has no auth.json); skipping this link" >&2
+    exit 76
+  fi
+  printf '%s' "$home"
 }
 
 # A BUILD'S TEMP FOLDER ENDS WITH THE BUILD (ASK-7444). OpenCode's scratch is
@@ -295,8 +332,148 @@ own_build_tmp() {
   export TMPDIR="$build_tmp"
 }
 
+# A BUILD ONLY EDITS; IT DOES NOT MOVE THE BRANCH IT BUILDS ON (ASK-3817). A git
+# wrapper first on the builder's PATH refuses branch-moving commands before git
+# runs, and a reference-transaction hook is the backstop for an absolute git path.
+# Both are scoped to KIPI_BUILD_TREE, so tests the builder runs in their own temp
+# repos keep working. The worker commits after this returns.
+BUILD_GIT_ENV=()
+build_git_guard_start() {  # build_git_guard_start <tmp> <tree>
+  local tmp="$1" tree="$2" bindir="$1/git-guard-bin" hooks="$1/git-hooks" n guards parent gitdir include target_conf
+  mkdir -p "$bindir" "$hooks" 2>/dev/null || return 1
+  cat > "$bindir/git" <<'SH'
+#!/usr/bin/env bash
+# git for a fleet build: branch-moving commands are refused in the build tree
+# only. Everything else, and every command in another repo, reaches the real git.
+set -f
+self="$0"
+target="${KIPI_BUILD_TREE:-}"
+[ -z "$target" ] || target="$(cd "$target" 2>/dev/null && pwd -P)" || target=""
+work="$PWD"
+args=("$@")
+i=0
+while [ "$i" -lt "${#args[@]}" ]; do
+  a="${args[$i]}"
+  case "$a" in
+    -C)
+      p="${args[$((i+1))]:-}"
+      case "$p" in /*) work="$p" ;; *) work="$work/$p" ;; esac
+      i=$((i+2)) ;;
+    -c|--git-dir|--work-tree|--namespace|--exec-path) i=$((i+2)) ;;
+    --git-dir=*|--work-tree=*|--namespace=*|--exec-path=*|-*) i=$((i+1)) ;;
+    *) break ;;
+  esac
+done
+if [ -n "$target" ]; then
+  work="$(cd "$work" 2>/dev/null && pwd -P)" || work=""
+  case "$work/" in
+    "$target"/*)
+      cmd="${args[$i]:-}"
+      case "$cmd" in
+        reset|rebase|merge|pull|switch|checkout|read-tree|restore|stash|am|cherry-pick|revert|commit|clean)
+          printf 'fleet-run: BUILD DOOR: git %s may not move the branch of a build (ASK-3817)\n' "$cmd" >&2
+          exit 1 ;;
+        branch)
+          case " $* " in
+            *" -f "*|*" --force "*|*" -d "*|*" -D "*|*" --delete "*|*" -m "*|*" -M "*|*" --move "*|*" -c "*|*" -C "*|*" --copy "*)
+              echo "fleet-run: BUILD DOOR: git branch may not move the branch of a build (ASK-3817)" >&2
+              exit 1 ;;
+          esac ;;
+        update-ref|symbolic-ref)
+          printf 'fleet-run: BUILD DOOR: git %s may not move the branch of a build (ASK-3817)\n' "$cmd" >&2
+          exit 1 ;;
+      esac
+      ;;
+  esac
+fi
+old=${IFS-}; IFS=:
+guards="${KIPI_FLEET_GIT_GUARD_DIRS:-}"
+for d in $PATH; do
+  [ -n "$d" ] && [ -f "$d/git" ] && [ -x "$d/git" ] || continue
+  if [ -n "$guards" ]; then
+    case ":$guards:" in *":$d:"*) continue ;; esac
+  fi
+  [ "$d/git" -ef "$self" ] && continue
+  IFS=$old
+  exec "$d/git" "$@"
+done
+IFS=$old
+exec /usr/bin/git "$@"
+SH
+  chmod +x "$bindir/git" 2>/dev/null || return 1
+  cat > "$hooks/reference-transaction" <<'SH'
+#!/bin/sh
+[ "${1:-}" = prepared ] || exit 0
+target="${KIPI_BUILD_TREE:-}"
+[ -n "$target" ] || exit 0
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+top="$(cd "$top" 2>/dev/null && pwd -P)" || exit 0
+target="$(cd "$target" 2>/dev/null && pwd -P)" || exit 0
+[ "$top" = "$target" ] || exit 0
+while read -r old new ref; do
+  case "$ref" in
+    refs/heads/*|HEAD)
+      printf 'fleet-run: BUILD DOOR: a build may not move %s (ASK-3817)\n' "$ref" >&2
+      exit 1
+      ;;
+  esac
+done
+exit 0
+SH
+  chmod +x "$hooks/reference-transaction" 2>/dev/null || return 1
+  n="${GIT_CONFIG_COUNT:-0}"; case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  # A nested build has both guards on PATH. Carry every guard directory down so
+  # the inner and outer wrappers skip each other instead of execing back and forth.
+  guards="${KIPI_FLEET_GIT_GUARD_DIRS:-}"
+  parent="${KIPI_FLEET_GIT_GUARD_DIR:-}"
+  if [ -n "$parent" ]; then
+    case ":$guards:" in *":$parent:"*) ;; *) guards="${guards:+$guards:}$parent" ;; esac
+  fi
+  case ":$guards:" in *":$bindir:"*) ;; *) guards="${guards:+$guards:}$bindir" ;; esac
+  # Scope the guard's hooks to THIS repo, not every repo the builder touches.
+  # A plain core.hooksPath here replaced the hooks of every temp/fixture repo a
+  # build tests. The conditional include is loaded by every child git, but it
+  # names only the build tree's git dir, so an absolute git still meets the
+  # reference-transaction backstop there while other repos keep their hooks.
+  BUILD_GIT_ENV=(env "PATH=$bindir:$PATH" "KIPI_BUILD_TREE=$tree" "KIPI_FLEET_GIT_GUARD_DIR=$bindir"
+    "KIPI_FLEET_GIT_GUARD_DIRS=$guards")
+  gitdir="$(git -C "$tree" rev-parse --absolute-git-dir 2>/dev/null || true)"
+  if [ -n "$gitdir" ]; then
+    include="$tmp/git-guard-include.conf"
+    target_conf="$tmp/git-guard-target.conf"
+    git config -f "$target_conf" core.hooksPath "$hooks" 2>/dev/null || return 1
+    git config -f "$include" "includeIf.gitdir:$gitdir.path" "$target_conf" 2>/dev/null || return 1
+    BUILD_GIT_ENV+=("GIT_CONFIG_COUNT=$((n+1))" "GIT_CONFIG_KEY_$n=include.path" "GIT_CONFIG_VALUE_$n=$include")
+  fi
+}
+
+# If a build moved its branch anyway (a git the wrapper and hook could not see),
+# put the branch back on its start commit and keep the builder's commits on a ref.
+build_branch_restore() {  # <dir> <branch> <start-head> <out-file>
+  local dir="$1" branch="$2" head="$3" out="$4" now_branch now_head ref
+  [ -n "$head" ] || return 0
+  now_head="$(git -C "$dir" rev-parse -q --verify HEAD 2>/dev/null || true)"
+  now_branch="$(git -C "$dir" symbolic-ref --short -q HEAD 2>/dev/null || true)"
+  [ "$now_head" = "$head" ] && [ "$now_branch" = "$branch" ] && return 0
+  if [ -n "$now_head" ] && [ "$now_branch" = "$branch" ] \
+     && git -C "$dir" merge-base --is-ancestor "$head" "$now_head" 2>/dev/null; then
+    return 0
+  fi
+  ref="refs/kipi/build-moved/${KIPI_DISPATCHED_ISSUE:-build}/$(date -u +%Y%m%dT%H%M%SZ)"
+  [ -z "$now_head" ] || git -C "$dir" update-ref "$ref" "$now_head" 2>/dev/null || true
+  if [ -n "$branch" ]; then
+    git -C "$dir" checkout -B "$branch" "$head" >>"$out" 2>&1 \
+      || git -C "$dir" checkout -f -B "$branch" "$head" >>"$out" 2>&1
+  else
+    git -C "$dir" checkout -f "$head" >>"$out" 2>&1
+  fi
+  printf 'fleet-run: BUILD DOOR: the builder moved %s; restored to %s, its commits kept at %s\n' \
+    "${branch:-HEAD}" "$head" "$ref" >>"$out"
+  fall_log "${KIPI_DISPATCHED_ISSUE:-no ticket} builder moved ${branch:-HEAD}; restored to $head, commits kept at $ref"
+}
+
 verb="${1:-}"; shift || true
-MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; FILES_FROM=""; CODEX_MODEL=""; SANDBOX="-s read-only"
+MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; BRANCH=""; FILES_FROM=""; CODEX_MODEL=""; SANDBOX="-s read-only"
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL="${2:-}"; shift 2 ;;
@@ -305,6 +482,7 @@ while [ $# -gt 0 ]; do
     --context-dir) CONTEXT_DIR="${2:-}"; shift 2 ;;
     --files-from) FILES_FROM="${2:-}"; shift 2 ;;
     --root) ROOT="${2:-}"; shift 2 ;;
+    --branch) BRANCH="${2:-}"; shift 2 ;;
     --codex-model) CODEX_MODEL="${2:-}"; shift 2 ;;
     --sandbox) SANDBOX="${2:-}"; shift 2 ;;
     --) shift; break ;;
@@ -323,35 +501,89 @@ case "$verb:$MODEL" in
     export KIPI_FLEET_REAL_SHELL="${KIPI_FLEET_REAL_SHELL:-${SHELL:-/bin/zsh}}"
     base_config="${OPENCODE_CONFIG_CONTENT:-}"
     own_build_tmp || die "no temp folder for the build"
+    build_git_guard_start "$build_tmp" "$DIR" || die "could not install the build branch guard"
     # A REFUSED BUILD MOVES DOWN THE CHAIN, NEVER CLOSED (founder 2026-12-21, ASK-7844):
-    # --model first, then routes.jobs.worker.fallback's bedrock: links (Kimi). On
+    # --model first, then the row's first link (Kimi), then its fallback's bedrock: links (Ergo). On
     # 2026-12-21 one bad Linear tool schema made Bedrock refuse every Ergo build and
     # the fleet built nothing for hours. The claude:seat link is the worker's: this
     # is the non-Claude door. Every fall is one line in fleet-run.log with its reason.
     # Only when every link refused does the build exit 75, the worker's hold.
     links="$MODEL"
-    for l in $(python3 "$HERE/model_route.py" fallback --job worker 2>/dev/null); do
-      case "$l" in bedrock:*) [ "$l" = "$MODEL" ] || links="$links $l" ;; esac
+    for l in $(env -u KIPI_ROUTE_SEAT python3 "$HERE/model_route.py" pick --job worker 2>/dev/null) \
+             $(python3 "$HERE/model_route.py" fallback --job worker 2>/dev/null); do
+      case "$l" in
+        bedrock:*)
+          case " $links ${KIPI_LINKS_ASKED:-} " in
+            *" $l "*) ;;
+            *) links="$links $l" ;;
+          esac ;;
+      esac
     done
     why=""
     for link in $links; do
+      link_started=$SECONDS
       lid="${link#bedrock:}"
+      if down="$(seat_down ask "$link")"; then
+        why="${why:+$why; }$lid skipped, $down"
+        fall_log "$why; next link"
+        continue
+      fi
       if ! probe "$lid"; then
+        seat_says "$link" 75 "$lid did not answer a probe on profile $AWS_PROFILE/$AWS_REGION"
         why="${why:+$why; }$lid did not answer a probe on profile $AWS_PROFILE/$AWS_REGION"
         fall_log "$why; next link"
         continue
       fi
+      seat_says "$link" 0
       OPENCODE_CONFIG_CONTENT="$base_config"
       OPENCODE_CONFIG_CONTENT="$(timeout_config "$timeout_shell" "$link")" || die "could not configure the shell timeout"
       export OPENCODE_CONFIG_CONTENT
       before="$(tree_print "$DIR")"
+      build_branch="$(git -C "$DIR" symbolic-ref --short -q HEAD 2>/dev/null || true)"
+      build_head="$(git -C "$DIR" rev-parse -q --verify HEAD 2>/dev/null || true)"
       out="$(mktemp "${TMPDIR:-/tmp}/fleet-run-build.XXXXXX")" || die "no temp file for the build output"
       # --auto: headless, no permission prompts (proven 2026-12-19, opencode 1.19.5;
       # there is no --standalone flag). Plain text out, not --format json, so the
       # worker's log and its environmental classifier read the same bytes as before.
-      "$OPENCODE" run -m "amazon-bedrock/$lid" --auto --dir "$DIR" "$(ergo_build_prompt "$1")" > "$out" 2>&1
-      rc=$?
-      line="$(refusal_line "$out")"
+      # Kimi builds over Converse in the closed shell of bedrock_review.py (ASK-7844): through
+      # opencode, Bedrock refused every Kimi request ("The provided request is not valid").
+      case "$link" in
+        bedrock:*kimi*)
+          # The shell has no network, and the worker's prompt says to read the ticket in Linear.
+          # So the ticket travels in the prompt, as it does for Codex; without it, no build.
+          ticket=""
+          if [ -n "${KIPI_DISPATCHED_ISSUE:-}" ]; then
+            ticket="$(python3 "$HERE/linear-sync.py" comments "$KIPI_DISPATCHED_ISSUE" --with-description 2>/dev/null | head -c 16000)"
+            if [ -z "$ticket" ]; then
+              rm -f "$out"; why="${why:+$why; }$lid got no build: the text of $KIPI_DISPATCHED_ISSUE could not be read"
+              fall_log "$why; next link"
+              continue
+            fi
+          fi
+          pfile="$(mktemp "${TMPDIR:-/tmp}/fleet-run-prompt.XXXXXX")" || die "no temp file for the build prompt"
+          { ergo_build_prompt "$1"
+            [ -z "$ticket" ] || printf '\n\n=== %s, read from Linear for you: do not call Linear, gh or kipi ===\n%s\n' "$KIPI_DISPATCHED_ISSUE" "$ticket"
+          } > "$pfile"
+          # The build ends 90 s before the worker's clock, which this script shares (SECONDS counts
+          # from its start): Kimi's work goes into the tree at the end, and a TERM leaves no time for it.
+          "${BUILD_GIT_ENV[@]}" python3 "$HERE/bedrock_review.py" build --model "$lid" --prompt-file "$pfile" --tree "$DIR" \
+            --seconds $(( ${KIPI_BUILD_SECONDS:-1800} - SECONDS - 90 )) > "$out" 2>&1
+          rc=$?; rm -f "$pfile"
+          build_branch_restore "$DIR" "$build_branch" "$build_head" "$out"
+          line="$(refusal_line "$out")"
+          if [ "$rc" = 75 ]; then
+            line="${line:-$(tail -1 "$out")}"
+            # 75 is the hold: the worker commits nothing after it. Edits that are there are a failed build.
+            [ "$(tree_print "$DIR")" = "$before" ] || rc=1
+          fi ;;
+        *)
+          # </dev/null: opencode reads an open stdin to its end first, so a build started by hand
+          # waited 14 minutes for 2 seconds of work (2026-12-24, ASK-7973).
+          "${BUILD_GIT_ENV[@]}" "$OPENCODE" run -m "amazon-bedrock/$lid" --auto --dir "$DIR" "$(ergo_build_prompt "$1")" </dev/null > "$out" 2>&1
+          rc=$?
+          build_branch_restore "$DIR" "$build_branch" "$build_head" "$out"
+          line="$(refusal_line "$out")" ;;
+      esac
       # A REFUSAL IS A NO-EDIT REFUSAL (PR #1411 second seat, major). A link that
       # edited the tree and then failed did work: the next link would build on edits
       # nothing recorded and commit them under its own name. Its output and exit go
@@ -359,11 +591,15 @@ case "$verb:$MODEL" in
       # be read (not git) never falls, for the same reason.
       if [ "$rc" != 0 ] && [ -n "$line" ] && [ -n "$before" ] && [ "$(tree_print "$DIR")" = "$before" ]; then
         rm -f "$out"
+        seat_says "$link" "$rc" "$line"
         why="${why:+$why; }$lid refused the build (rc=$rc: $line)"
         fall_log "$why; next link"
         continue
       fi
       [ "$link" = "$MODEL" ] || echo "fleet-run: built on $link after: $why"
+      edited=0
+      [ "$(tree_print "$DIR")" = "$before" ] || edited=1
+      build_log "$link" "$((SECONDS - link_started))" "$rc" "$edited"
       cat "$out"; rm -f "$out"
       exit "$rc"
     done
@@ -373,30 +609,45 @@ case "$verb:$MODEL" in
     id="${MODEL#bedrock:}"
     [ -n "$PROMPT_FILE" ] && [ -f "$PROMPT_FILE" ] || die "review needs --prompt-file <file>"
     review_door
+    why="$(seat_down ask "$MODEL")" && { echo "fleet-run: $MODEL skipped, $why" >&2; exit 77; }
     bedrock_env
     _log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"; mkdir -p "$(dirname "$_log")" 2>/dev/null || _log=/dev/null
     # The review goes to stdout, the seat's own words to the log. When it gave no review they go
     # to the caller too: "exit 75" alone hid a refused request on 2026-12-24 (ASK-7844).
     { _err="$(python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} ${TREE:+--tree "$TREE"} 2>&1 >&3)"; rc=$?; } 3>&1
     [ -n "$_err" ] && printf '%s\n' "$_err" >> "$_log"
+    seat_says "$MODEL" "$rc" "$(printf '%s\n' "$_err" | grep '^bedrock_review: ' | tail -1)"
     [ "$rc" = 75 ] && { printf '%s\n' "$_err" >&2; unreachable "$id gave no review (bedrock_review.py exit 75)"; }
     exit "$rc"
     ;;
   review:codex:primary|review:codex:secondary)
-    acct="${MODEL#codex:}"
-    home="$(python3 "$HERE/model_route.py" codex-home "$acct")" || die "no routes.codex_homes.$acct row"
-    # A presence test, never a read: the login file is a credential.
-    if [ ! -f "$home/auth.json" ]; then
-      echo "fleet-run: codex $acct login not provisioned here ($home has no auth.json); skipping this link" >&2
-      exit 76
-    fi
+    home="$(codex_login_home "${MODEL#codex:}")" || exit $?
     [ -n "$ROOT" ] && [ -n "$CODEX_MODEL" ] && [ $# -ge 1 ] || die "codex review needs --root, --codex-model and a prompt"
     # The caller's sandbox reaches codex (pr-review-agent.sh CODEX_SANDBOX, pinned by
-    # test-review-blocked-verdict.sh); only "-s <mode>" is accepted, so the flag cannot
+    # test-review-blocked-verdict.sh); only these words are accepted, so the flag cannot
     # smuggle a network grant or another option in. CODEX_HOME picks the account.
-    case "$SANDBOX" in "-s read-only"|"-s workspace-write") ;; *) die "--sandbox must be '-s read-only' or '-s workspace-write', got '$SANDBOX'" ;; esac
-    # shellcheck disable=SC2086  # "-s <mode>" is two words on purpose
-    CODEX_HOME="$home" exec "$CODEX" exec --ignore-user-config --skip-git-repo-check $SANDBOX --model "$CODEX_MODEL" -C "$ROOT" "$1"
+    case "$SANDBOX" in
+      "-s read-only"|"-s workspace-write") read -r -a box <<<"$SANDBOX" ;;
+      scratch)   # reads as before, no network, writes in $TMPDIR and nowhere else
+        t="$(cd "${TMPDIR:-/nonexistent}" 2>/dev/null && pwd -P)"
+        # A temp folder that holds the checkout or the home folder would open them.
+        case "$t" in ""|/|*[\"\\]*) t="" ;; esac
+        case "$(cd "$ROOT" && pwd -P)/ $(cd "$HOME" && pwd -P)/" in *"$t/"*) t="" ;; esac
+        case "$t/" in "$(cd "$ROOT" && pwd -P)"/*) t="" ;; esac   # nor may it lie in the checkout
+        [ -n "$t" ] || die "--sandbox scratch needs a TMPDIR of its own, got '${TMPDIR:-}'"
+        box=(-c 'default_permissions="review"' -c "permissions.review.filesystem={\":root\"=\"read\",\"$t\"=\"write\"}"
+             -c 'permissions.review.network={enabled=false}') ;;
+      *) die "--sandbox must be 'scratch', '-s read-only' or '-s workspace-write', got '$SANDBOX'" ;;
+    esac
+    why="$(seat_down ask "$MODEL" "$CODEX_MODEL")" && { echo "fleet-run: $MODEL skipped, $why" >&2; exit 77; }
+    CODEX_HOME="$home" exec "$CODEX" exec --ignore-user-config --skip-git-repo-check "${box[@]}" --model "$CODEX_MODEL" -C "$ROOT" "$1"
+    ;;
+  # The worker's link names its login (ASK-3817). The bare form used whatever ~/.codex held,
+  # so a first login with no credits read as "Codex is down" while the second one answered.
+  codex-exec:codex:primary|codex-exec:codex:secondary)
+    home="$(codex_login_home "${MODEL#codex:}")" || exit $?
+    why="$(seat_down look "$MODEL" default)" && { echo "fleet-run: $MODEL skipped, $why" >&2; exit 77; }
+    CODEX_HOME="$home" exec "$CODEX" exec "$@"
     ;;
   codex-exec:)
     exec "$CODEX" exec "$@"

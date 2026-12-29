@@ -395,15 +395,17 @@ OUT="$(run_preflight "$NG")"
 # Allowlist, not denylist: a verb nobody thought of is refused by default.
 # Comment lines are dropped first, so a comment naming a forbidden verb does not
 # fail the scan; quoted, unquoted and braced spellings all count (PR #579 review).
+# log, diff and cat-file read; commit-tree and push write objects and the remote's branch, never
+# the checkout, its index or its branches (cut_too_big, ASK-4617).
 target_git_verbs() {
   grep -hvE '^[[:space:]]*#' "$@" \
     | grep -oE 'git -C "?\$\{?TARGET_REPO\}?"? [a-z-]+' | awk '{print $NF}' | sort -u
 }
 # Spelled out, not $WORKER: that variable is set further down, in case 11.
 W2H="$REPO/q-system/.q-system/scripts/linear-worker.sh"
-BADVERBS="$(target_git_verbs "$W2H" "$REPO/q-system/.q-system/scripts/converge.sh" | grep -vxE 'fetch|worktree|rev-parse|ls-remote' || true)"
+BADVERBS="$(target_git_verbs "$W2H" "$REPO/q-system/.q-system/scripts/converge.sh" | grep -vxE 'fetch|worktree|rev-parse|ls-remote|log|diff|cat-file|commit-tree|push' || true)"
 [ -z "$BADVERBS" ] \
-  && ok "the worker and converge only fetch, add worktrees and read refs in the target repo (ls-remote reads the remote's HEAD, ASK-3550)" \
+  && ok "the worker and converge only fetch, push, add worktrees and read in the target repo (ls-remote reads the remote's HEAD, ASK-3550)" \
   || bad "a mutating git verb is aimed at the target's main checkout: $BADVERBS"
 # POSITIVE CONTROL (PR #579 review): an empty scan also comes from a wrong path or
 # a missing file, which would read as "no mutating verb". The real files must show

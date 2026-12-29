@@ -290,7 +290,8 @@ def registry_create_paths():
 
 def test_every_registered_create_path_runs_the_check():
     paths = registry_create_paths()
-    assert len(paths) >= 8, paths
+    # 7, not 8: cap-ladder.py stopped creating tickets when SPLIT was removed (road-08b).
+    assert len(paths) >= 7, paths
     assert unguarded(paths) == []
 
 

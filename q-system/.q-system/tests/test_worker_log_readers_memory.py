@@ -59,9 +59,20 @@ def _peak(call):
         tracemalloc.stop()
 
 
-def test_stall_check_reads_line_by_line(log):
+def test_stall_check_reads_line_by_line(log, tmp_path):
     mod = _load("stall-check")
-    out, peak = _peak(lambda: mod.read_worker_outcomes(log, NOW))
+    results = tmp_path / "linear-worker-results.log"
+    with open(results, "w", encoding="utf-8") as fh:
+        # The private file carries the worker's own result and refusal rows.
+        # The console holds the same refusal text, but a build can print it
+        # there, so only the private copy is read.
+        fh.write("🥊 linear-identity: refusing the commit\n" + WARN.format(m=1, n=8001, log=log))
+        for _ in range(FILLER_BLOCKS):
+            fh.write(FILLER)
+        fh.write("tail of a page\f🥊 verify: refusing the commit\n" + WARN.format(m=2, n=8002, log=log))
+        fh.write("2026-12-11T17:03:00Z run-result ASK-8001 session=none pr=none\n")
+    assert results.stat().st_size > 5 * LIMIT
+    out, peak = _peak(lambda: mod.read_worker_outcomes(log, NOW, results))
     assert out == {"runs": 1, "pr_none": 1, "refusals": 2, "checks": {"linear-identity": 1, "verify": 1}}
     assert peak < LIMIT, f"peak {peak} bytes"
 

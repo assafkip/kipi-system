@@ -220,6 +220,7 @@ RSYNC_EXCLUDED_SUFFIXES = (".pyc",)
 # -- it inflated the baseline with files that cannot propagate.
 RSYNC_EXCLUDED_NAMES = (".env",)
 RSYNC_EXCLUDED_PREFIXES = (".env.",)
+RSYNC_FILTERED = "excluded-by-rsync-filter"
 
 # Suffixes that cannot carry a `label: value` record, so an undecodable file
 # with one of them is an asset rather than an unscanned source. This is a DENY
@@ -331,15 +332,15 @@ def _rsync_filter_reason(entry, at_transfer_root: bool) -> str | None:
         return "nested-symlink-copied-as-link"
     is_directory = entry.is_dir(follow_symlinks=False)
     if is_directory and at_transfer_root and entry.name in RSYNC_EXCLUDED_ROOT_DIRS:
-        return "excluded-by-rsync-filter"
+        return RSYNC_FILTERED
     if is_directory and entry.name in RSYNC_EXCLUDED_DIRS:
-        return "excluded-by-rsync-filter"
+        return RSYNC_FILTERED
     if entry.name in RSYNC_EXCLUDED_NAMES:
-        return True
+        return RSYNC_FILTERED
     if entry.name.startswith(RSYNC_EXCLUDED_PREFIXES):
-        return True
+        return RSYNC_FILTERED
     if entry.name.endswith(RSYNC_EXCLUDED_SUFFIXES):
-        return "excluded-by-rsync-filter"
+        return RSYNC_FILTERED
     return None
 
 
@@ -512,11 +513,16 @@ def _worktree_sha256(collected: dict) -> str:
     Per-entry digests only prove that files already seen still say the same
     thing. A file ADDED to a copied root after enumeration is invisible to
     them, and the updater copies it regardless.
+
+    What the rsync filter leaves out does not count: PR 1795 went red because a
+    neighbour test's import wrote __pycache__ under plugins/ during the scan.
     """
     digest = hashlib.sha256()
     for entry in sorted(collected["worktree"], key=lambda item: item["path"]):
         digest.update(f"{entry['path']}\0{entry['sha256']}\0".encode("utf-8"))
     for entry in sorted(collected["excluded"], key=lambda item: item["path"]):
+        if entry["reason"] == RSYNC_FILTERED:
+            continue
         digest.update(f"{entry['path']}\0{entry['reason']}\0".encode("utf-8"))
     return digest.hexdigest()
 

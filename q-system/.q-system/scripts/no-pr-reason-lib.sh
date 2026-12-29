@@ -14,6 +14,12 @@
 # a reason is a fixed phrase plus, at most, lefthook check names and an exit code,
 # each cut to a safe charset. The whole output stays in the worker log.
 
+# THE MARK OF A COMMIT REFUSED FOR GOOD (ASK-7872). linear-worker.sh writes it once
+# per run whose rework pass was refused too; stall-check.py reads this very line to
+# count those runs. Before it, the worker wrote "await closeout in" and the reader
+# looked for "edits left in", so 34 refused builds in 2 days counted as 0.
+REFUSED_FINAL_MARK="commit refused for good"
+
 # refusing_checks <commit-output> -> the lefthook checks that refused, comma-joined
 # lefthook ends a refused commit with one summary line per failed check:
 #   🥊 pytest: Tests red. The owning tests are the floor ... (0.59 seconds)
@@ -28,8 +34,15 @@ refusing_checks() {
 }
 
 # commit_refused_why <commit-output> -> the ledger reason for a refused commit
+#
+# It also keeps the whole output in $STATE_DIR/refusals/<issue>.out (ASK-7814): both are
+# linear-worker.sh's own globals. converge.sh reads it to ask whether the same test is red
+# on clean main; the worker log holds several runs at once and cannot say whose line is whose.
 commit_refused_why() {
   local checks
+  if [ -n "${STATE_DIR:-}" ] && [ -n "${ISSUE:-}" ]; then
+    { mkdir -p "$STATE_DIR/refusals" && printf '%s\n' "${1:-}" > "$STATE_DIR/refusals/$ISSUE.out"; } 2>/dev/null || true
+  fi
   checks="$(refusing_checks "${1:-}")"
   if [ -n "$checks" ]; then
     printf 'commit refused by %s' "$checks"
@@ -66,12 +79,18 @@ no_pr_route() {
   case "${1:-}" in
     "refused by the worker:"*)
       printf 'refused-spec\tthe worker refused the spec; the ticket is held at its refusal label and linear-dor-drafter.py re-scopes needs-scope tickets' ;;
+    "base-red:"*)
+      printf 'base-red\tthe same test is red on clean main; no attempt is charged, ticket_step0.py holds the ticket and base_red.py releases it when the test is green, and slack-notify names the test once' ;;
     *"commit refused by"*)
       printf 'commit-refused\tthe commit hook refused the runner edits; they wait in the tree, the next attempt reruns on them, and slack-notify files one Sana ticket per refusing check (fix the runner or the check)' ;;
     "claude run failed rc="*)
       printf 'run-failed\tthe runner exited non-zero before a PR; cap-ladder.py takes the ticket after 3 attempts, and a route-wide failure belongs in env-failure-lib.sh so it holds instead of charging' ;;
     *"already had head"*)
       printf 'closed-head\tthe branch head on origin is one a closed PR already had (a failed push, or no commit past it); no PR opens there, the next attempt pushes again, and cap-ladder.py owns the closed head after 3 attempts' ;;
+    *"the order's check refused"*)
+      printf 'order-refused\tthe check of the order refused the change, and the road verify line in linear-worker.log says why; the commits stay on the branch, the next attempt goes on from them, and after 3 attempts linear-worker.sh starts linear-dor-drafter.py for the ticket' ;;
+    *"the cut failed"*)
+      printf 'cut-failed\tthe change is over the PR size and the push of its cut failed; the next attempt cuts again, and cap-ladder.py takes the ticket after 3 attempts' ;;
     *"opened no PR"*)
       printf 'no-diff\tthe run left no edits and no sentinel (already-done or needs-scope); cap-ladder.py rescopes the ticket after 3 attempts' ;;
     *)

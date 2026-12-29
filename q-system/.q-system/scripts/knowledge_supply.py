@@ -266,6 +266,16 @@ def writing_intent(prompt: str) -> bool:
 
 # ------------------------------------------------------------------ discovery
 
+def is_kipi_skeleton(root: Path) -> bool:
+    """True for the skeleton checkout itself, never for an instance.
+
+    The reader belongs to an instance's own store. Running it with the skeleton
+    root used to resolve q-system/ and read the skeleton's knowledge files.
+    """
+    return ((root / "instance-registry.json").is_file()
+            and (root / "q-system" / ".q-system" / "scripts" / "knowledge_supply.py").is_file())
+
+
 def find_qroot(root: Path) -> Path | None:
     """Same family of rule as kb-graph-guard.find_kb: an instance q-dir first,
     the nested and flat q-system layouts next, the repo root last. A non-q-system
@@ -1981,6 +1991,8 @@ def supply(root: Path, prompt: str, *, session_id: str, now: dt.date | None = No
     deadline_hit: dict | None = None
     root = Path(root)
     now = now or dt.date.today()
+    if is_kipi_skeleton(root):
+        return None
     qroot = find_qroot(root)
     if qroot is None:
         return None
@@ -2372,25 +2384,34 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
 
 
-if __name__ == "__main__":  # manual probe: python3 knowledge_supply.py "<prompt>" [root]
-    root = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
-    prompt = sys.argv[1] if len(sys.argv) > 1 else ""
+def manual_probe(root: Path, prompt: str) -> int:
+    """Read-only manual probe. The skeleton refuses before diagnostics read it."""
     b = supply(root, prompt, session_id="manual", record=False)
     if b:
         print(render(b))
+        return 0
+    if is_kipi_skeleton(root):
+        print(f"(no supply) reason=skeleton_root root={root}")
+        return 0
+    # Say WHY, so a silent probe is never mistaken for a working one.
+    q = find_qroot(root)
+    if q is None:
+        print(f"(no supply) reason=no_qroot root={root}")
     else:
-        # Say WHY, so a silent probe is never mistaken for a working one.
-        q = find_qroot(root)
-        if q is None:
-            print(f"(no supply) reason=no_qroot root={root}")
+        m, mp = load_manifest(q, root)
+        if m is None:
+            print(f"(no supply) reason=manifest_missing qroot={q} looked_at={mp}")
         else:
-            m, mp = load_manifest(q, root)
-            if m is None:
-                print(f"(no supply) reason=manifest_missing qroot={q} looked_at={mp}")
-            else:
-                st, subs, pr = load_all_stores(q, root, m)
-                idx = build_index(st, subs)
-                ents = resolve_entities(prompt, idx, set(m.get("entity_kinds_that_fire_alone") or []))
-                print(f"(no supply) reason=no_entities_or_class qroot={q} index_size={len(idx)} "
-                      f"stores={[s['name'] for s in subs]} docs={sum(len(s['doc_files']) for s in [st] + subs)} "
-                      f"entities={[e['name'] for e in ents]} problems={pr}")
+            st, subs, pr = load_all_stores(q, root, m)
+            idx = build_index(st, subs)
+            ents = resolve_entities(prompt, idx, set(m.get("entity_kinds_that_fire_alone") or []))
+            print(f"(no supply) reason=no_entities_or_class qroot={q} index_size={len(idx)} "
+                  f"stores={[s['name'] for s in subs]} docs={sum(len(s['doc_files']) for s in [st] + subs)} "
+                  f"entities={[e['name'] for e in ents]} problems={pr}")
+    return 0
+
+
+if __name__ == "__main__":  # manual probe: python3 knowledge_supply.py "<prompt>" [root]
+    root = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    prompt = sys.argv[1] if len(sys.argv) > 1 else ""
+    manual_probe(root, prompt)

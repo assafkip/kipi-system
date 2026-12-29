@@ -171,6 +171,15 @@ def _rule_a_literal(node) -> bool:
             and first.value.rsplit("/", 1)[-1] in _OTHER_PROGRAMS)
 
 
+def _runs_pytest_module(node) -> bool:
+    """`python -m pytest ...`: its own -p loads a plugin, it does not print."""
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return False
+    return any(isinstance(a, ast.Constant) and a.value == "-m"
+               and isinstance(b, ast.Constant) and b.value == "pytest"
+               for a, b in zip(node.elts, node.elts[1:]))
+
+
 # ASK-2201: a git call in worktree-reaper.py was read as a claude call and cost
 # two pull requests a review round each; the old way out was to reword the file.
 def other_program_argvs(tree) -> set:
@@ -355,11 +364,19 @@ def other_program_argvs(tree) -> set:
             return False
         return all(name_is_safe(fn, name) for name in names)
 
+    def in_pytest_argv(node):
+        cur = parent.get(node)
+        while cur is not None:
+            if _runs_pytest_module(cur):
+                return True
+            cur = parent.get(cur)
+        return False
+
     proven = set()
     for node in ast.walk(tree):
         if not isinstance(node, (ast.List, ast.Tuple)):
             continue
-        if _rule_a_literal(node) or rule_b_literal(node):
+        if _rule_a_literal(node) or rule_b_literal(node) or in_pytest_argv(node):
             proven.add(id(node))
     return proven
 

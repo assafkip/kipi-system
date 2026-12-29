@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- kipi-scope: skeleton-only
+     Every 10 minutes: may the fleet still use the logged-in account this week? (ASK-7444)
+     TEMPLATE, not a loadable plist: install-plist.sh renders __HOME__.
+     Install: install-plist.sh com.kipi.usage-pacer, from the primary checkout.
+     THE SCRIPT IS NOT IN THIS REPO. It lives on the machine, ~/.config/kipi/usage-pacer.py, so a
+     rebuilt machine needs that file back before this job can work. The template exists so the
+     job's settings are held here and a change to them reaches the installed copy. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.usage-pacer</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>__HOME__/.config/kipi/usage-pacer.py</string>
+  </array>
+  <key>StartInterval</key><integer>600</integer>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). -->
+    <key>KIPI_FLEET_API_KEYS</key>
+    <string>0</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>__HOME__/.config/kipi/usage-pacer.out</string>
+  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/usage-pacer.out</string>
+</dict>
+</plist>

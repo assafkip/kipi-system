@@ -83,8 +83,9 @@ checks = d.get("statusCheckRollup") or []
 def cname(c): return c.get("name") or c.get("context") or "?"
 def cres(c): return c.get("conclusion") or c.get("state") or c.get("status") or ""
 RED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+road = {"kipi/road", "kipi/road-report", "kipi/road-repair"}
 red = sorted(cname(c) + "=" + cres(c) for c in checks if cres(c) in RED)
-pend = sorted(cname(c) for c in checks if cres(c) in ("", "PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING"))
+pend = sorted(cname(c) for c in checks if cres(c) in ("", "PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING") and cname(c) not in road)
 rstates = sorted((r.get("author") or {}).get("login", "?") + ":" + r.get("state", "") + ":" + ((r.get("commit") or {}).get("oid") or "")[:7] for r in reviews)
 fp = "|".join([head, ";".join(rstates), str(len(d.get("comments") or [])),
                ";".join(sorted(cname(c) + "=" + cres(c) for c in checks)), d.get("mergeable") or ""])
@@ -99,6 +100,8 @@ elif pend: why = "checks still running: " + ", ".join(pend)
 elif approved: why = "approved, auto-merge not armed?"
 elif not mine: why = "no review or verdict at head " + head[:7] + " (nothing started a reviewer)"
 else: why = "reviewed at head " + head[:7] + " but no verdict (comment only)"
+if why.startswith("approved,") and any(cname(c) == "kipi/road" and cres(c) != "SUCCESS" for c in checks):
+    why = "approved, kipi/road waits for the work order to be closed"
 print(d.get("state", "")); print((d.get("mergeCommit") or {}).get("oid") or ""); print(fp); print(why)
 '
 }

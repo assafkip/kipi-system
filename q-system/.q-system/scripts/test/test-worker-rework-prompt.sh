@@ -83,7 +83,7 @@ extract_sana_builder() {
 # variable and three checks went red on a prompt that was fine (2026-10-21).
 extract_codex_builder() {
   awk '
-    /^      CODEX_PROMPT="You are Codex/ { p = 1; s = NR }
+    /^      CODEX_PROMPT="You are the SECOND runner/ { p = 1; s = NR }
     p { print }
     p && NR > s && /[^\\]"$/ { exit }
   ' "$1"
@@ -117,7 +117,7 @@ else
   bad "self-test: the Sana builder was extracted from the worker" \
       "got $sana_lines line(s) ending '$sana_last' -- every case below is vacuous"
 fi
-if grep -q 'CODEX_PROMPT="You are Codex' <<< "$CODEX_SRC" \
+if grep -q 'CODEX_PROMPT="You are the SECOND runner' <<< "$CODEX_SRC" \
    && [ "$codex_lines" -gt 20 ]; then
   ok "self-test: the Codex prompt builder was extracted from the worker"
 else

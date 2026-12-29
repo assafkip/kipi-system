@@ -10,8 +10,9 @@ commit that broke it. Before this file the nightly opened one issue titled
 "gates-red: nightly gates failed" and commented on it every red night. It named
 no check and no commit, so whoever picked it up started from a 47-minute log.
 
-WHAT IT DOES (the report-red job, after the gates job failed):
-  1. Reads the gates job's steps and log through the GitHub API (built-in token).
+WHAT IT DOES (the report-red/report-green jobs, after the night's jobs):
+  1. Reads every graded job's steps and log through the GitHub API (built-in
+     token), including a cancelled job or a join that says a part was lost.
   2. The failed step becomes findings. Each capability-gate `RED:` line is one
      finding; any other failed step is one finding.
   3. A finding an open gates-red issue already carries is not filed again. Its
@@ -21,7 +22,7 @@ WHAT IT DOES (the report-red job, after the gates job failed):
      gate's structure pass), never the 47-minute suite.
   5. One issue per (step, breaking commit), listing that commit's findings.
   6. An issue whose step ran tonight and whose findings are all gone is closed.
-     report-green still closes everything on a green night.
+     A whole green night closes everything, even an issue for a renamed step.
 
 THE CONSUMER is the gates-red detector in fleet-health-daily.py: one Linear
 ticket per OPEN gates-red issue, keyed by issue number. One GitHub issue per
@@ -45,9 +46,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 
 LABEL = "gates-red"
+NIGHT = "nightly run"
+LIMIT_SHARE = 0.75
 # The ONE step whose findings are per-line. test_gates_workflow.py pins that
 # gates.yml has a step of exactly this name running capability-gate.py.
 CAPABILITY_STEP = "Capability gate, full suite"
@@ -78,6 +82,7 @@ PROBE_BUDGET_S = 35 * 60
 TS_PREFIX = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
 GROUP_RE = re.compile(r"<!-- gates-red-group: (.+?)@([0-9a-f]{7,40}) -->")
 FIND_RE = re.compile(r"<!-- gates-red-finding: ([0-9a-f]{16}) -->")
+LOST_RE = re.compile(r"left no result|picked but ran in no part|no plan:|ran another plan")
 
 
 # ---------------------------------------------------------------- findings
@@ -102,7 +107,8 @@ def gate_red_lines(text: str) -> list[str]:
     gutter (capability-gate.py), so a nested gate's output inside a failing
     test's tail can never read as a finding of this run."""
     lines = [TS_PREFIX.sub("", l) for l in text.splitlines()]
-    starts = [i for i, l in enumerate(lines) if l.startswith("##[group]Run ") and "capability-gate.py" in l]
+    starts = [i for i, l in enumerate(lines) if l.startswith("##[group]Run ")
+              and ("capability-gate.py" in l or "gate_parts.py join" in l)]
     lines = lines[starts[-1]:] if starts else lines
     return [l[len("  RED: "):] for l in lines if l.startswith("  RED: ")]
 
@@ -115,7 +121,8 @@ def finding_id(step: str, key: str) -> str:
 # q-system tests step takes ~790s, so head plus base used the 35-minute budget
 # and every red filed "breaking commit not found". Its findings are per file,
 # read from pytest's FAILED/ERROR lines, and each probe runs that one file.
-PYTEST_FILE_STEPS = {"q-system tests, full directory": "q-system/.q-system/tests/"}
+PYTEST_FILE_STEPS = {"q-system tests, full directory": "q-system/.q-system/tests/",
+                     "prd-os tests": "plugins/prd-os/tests/"}
 PYTEST_FAIL_RE = re.compile(r"^(?:FAILED|ERROR) (\S+?\.py)(?:::|\s|$)")
 
 
@@ -126,7 +133,11 @@ def pytest_failed_files(step: str, log_text: str) -> list[str]:
         m = PYTEST_FAIL_RE.match(TS_PREFIX.sub("", line).strip())
         if not m:
             continue
-        path = m.group(1) if m.group(1).startswith(root) else root + m.group(1)
+        named = m.group(1)
+        # Two directory steps can share a job log; do not file the other root's file here.
+        if any(other != root and named.startswith(other) for other in PYTEST_FILE_STEPS.values()):
+            continue
+        path = named if named.startswith(root) else root + named
         if path not in files:
             files.append(path)
     return files
@@ -139,9 +150,15 @@ def findings_for(step: str, log_text: str) -> list[dict]:
             return [{"step": step, "kind": "test-failed", "path": p, "key": f"test-failed: {p}"} for p in files]
     if step == CAPABILITY_STEP:
         out = []
-        for red in gate_red_lines(log_text):
+        reds = gate_red_lines(log_text)
+        lost = [red for red in reds if LOST_RE.search(red)]
+        for red in reds:
+            if LOST_RE.search(red):
+                continue
             kind, path, key = normalize(red)
             out.append({"step": step, "kind": kind, "path": path, "key": key})
+        if lost:
+            out.append({"step": step, "kind": "lost", "path": None, "key": "tests did not run", "why": lost[0][:160]})
         if out:
             return out
         key = "exited red with no RED line"
@@ -240,6 +257,8 @@ class Prober:
             rc, out = self.run(sha, argv, {})
             if rc not in (0, 1):
                 raise ProbeError(f"capability gate exited {rc} at {sha[:7]}: {out.strip()[-200:]}")
+            if f"NOT RUN, needs macOS: {finding['path']} " in out:
+                raise ProbeError("this test needs a Mac and the probes run on Linux")
             for red in [l[len("  RED: "):] for l in out.splitlines() if l.startswith("  RED: ")]:
                 k2, p2, key2 = normalize(red)
                 if key2 == finding["key"]:
@@ -423,10 +442,76 @@ class FixtureGitHub:
 
 
 # ---------------------------------------------------------------- the run
+def read_night(gh, run_id, limit_minutes) -> tuple[list[dict], set[str], bool]:
+    """Findings, steps that ran, and whether every graded job was green."""
+    # GitHub also lists a check that another workflow posted, as kipi/road-report (run 52521666904).
+    graded = [j for j in gh.jobs(run_id) if not j["name"].startswith(("report-", "kipi/"))]
+    if not any(j["name"] == "gates" for j in graded):
+        raise RuntimeError(f"run {run_id} has no `gates` job")
+    lost = [f"{j['name']} ({j.get('conclusion')})" for j in graded
+            if j.get("conclusion") not in ("success", "failure")]
+    found, seen = [], set()
+    for job in graded:
+        # The gates join repeats these failures, so reading tests N would file them twice.
+        if re.fullmatch(r"tests \d+", job["name"]):
+            continue
+        failed = [s["name"] for s in (job.get("steps") or []) if s.get("conclusion") == "failure"]
+        if not failed:
+            continue
+        try:
+            log = gh.job_log(job["id"])
+        except RuntimeError:   # no log, no names: the night is told, and no open issue is judged by it
+            lost.append(f"{job['name']} (red in {', '.join(failed)}, its log could not be read)")
+            continue
+        for step in failed:
+            for finding in findings_for(step, log):
+                fid = finding_id(finding["step"], finding["key"])
+                if fid in seen:
+                    continue
+                seen.add(fid)
+                is_lost = finding["kind"] == "lost"
+                (lost if is_lost else found).append(finding["why"] if is_lost else finding)
+    if not found and not lost:
+        # A red job with no usable log must still reach the issue queue.
+        lost += [f"{j['name']} ({j.get('conclusion')})" for j in graded
+                 if j.get("conclusion") != "success"]
+
+    steps = {}
+    for job in graded:
+        # GitHub skips the "Post ..." clean-up of a failed job; that is no check.
+        for step in [s for s in job.get("steps") or [] if not s["name"].startswith("Post ")]:
+            steps.setdefault(step["name"], []).append(step.get("conclusion"))
+    ran = {name for name, conclusions in steps.items()
+           if all(c in ("success", "failure") for c in conclusions)}
+    if lost:
+        found.append({"step": NIGHT, "kind": "step", "path": None, "key": "not every part ran",
+                      "why": "did not finish: " + "; ".join(lost)})
+        ran = set()
+    else:
+        if not any("skipped" in conclusions for conclusions in steps.values()):
+            ran.add(NIGHT)     # a check that a failed set-up skipped did not run either
+        slow = []
+        for job in graded:
+            if not job.get("started_at") or not job.get("completed_at"):
+                continue
+            start, end = (datetime.fromisoformat(job[k].replace("Z", "+00:00")) for k in ("started_at", "completed_at"))
+            minutes = (end - start).total_seconds() / 60
+            if minutes >= LIMIT_SHARE * limit_minutes:
+                slow.append(f"{job['name']} took {minutes:.0f} of its {limit_minutes:.0f} minutes")
+        if slow:
+            found.append({"step": NIGHT, "key": "a job used 75 percent of its time limit",
+                          "why": "; ".join(slow)})
+    whole = all(j.get("conclusion") == "success" for j in graded)
+    return found, ran, whole
+
+
 def issue_text(group: dict, findings: list, run_url: str, repo: Path, base, head, probes) -> tuple[str, str]:
     sha, step = group["sha"], group["step"]
     subject = git(repo, "log", "-1", "--format=%s", sha, check=False)[:90]
-    if group["found"]:
+    if "why" in findings[0]:
+        title = f"gates-red: {step}: {findings[0]['key']}"
+        line = f"{group['why']}. Newest commit graded: {head}."
+    elif group["found"]:
         title = f"gates-red: {step}: red since {sha[:7]} {subject}"
         line = f"Breaking commit: {sha} ({subject}). {group['why']}."
     else:
@@ -435,6 +520,7 @@ def issue_text(group: dict, findings: list, run_url: str, repo: Path, base, head
     span = f"{base[:7]}..{head[:7]}" if base else f"(no green baseline)..{head[:7]}"
     body = "\n".join([
         f"<!-- gates-red-group: {step}@{sha} -->",
+        f"The nightly gates run {run_url}: {findings[0]['key']}." if "why" in findings[0] else
         f"The nightly gates run {run_url} is red on `{step}`.", "",
         line, f"Range searched: {span}; {probes} probe run(s) so far in this filer run.", "",
         "Findings:",
@@ -442,27 +528,14 @@ def issue_text(group: dict, findings: list, run_url: str, repo: Path, base, head
         "",
         "Read by the gates-red detector in fleet-health-daily.py, which files it to Linear "
         "triage. Closed by gates-red-filer.py once every finding above is gone from a nightly "
-        "run in which this step ran, or by report-green on a green night.",
+        "run in which this step ran, or after any whole green night.",
     ])
     return title[:240], body
 
 
-def run(gh, repo: Path, run_id: str, run_url: str, workflow: str) -> list[str]:
+def run(gh, repo: Path, run_id: str, run_url: str, workflow: str, limit_minutes=90) -> list[str]:
     actions = []
-    jobs = gh.jobs(run_id)
-    gates = next((j for j in jobs if j["name"] == "gates"), None)
-    if gates is None:
-        raise RuntimeError(f"run {run_id} has no `gates` job")
-    steps = gates.get("steps") or []
-    ran = {s["name"] for s in steps if s.get("conclusion") in ("success", "failure")}
-    failed = [s["name"] for s in steps if s.get("conclusion") == "failure"]
-    log = gh.job_log(gates["id"]) if failed else ""
-    found = []
-    for step in failed:
-        found += findings_for(step, log)
-    if not failed and gates.get("conclusion") not in ("success", None):
-        found.append({"step": "gates job", "kind": "step", "path": None,
-                      "key": f"job ended {gates.get('conclusion')} with no failed step"})
+    found, ran, whole = read_night(gh, run_id, limit_minutes)
     tonight = {finding_id(f["step"], f["key"]) for f in found}
 
     issues = gh.open_issues()
@@ -489,10 +562,14 @@ def run(gh, repo: Path, run_id: str, run_url: str, workflow: str) -> list[str]:
     # finding is filed the moment it is attributed; a later one joins the issue
     # an earlier one opened for the same (step, commit).
     prober = Prober(repo)
+    bisected = 0
     try:
-        for k, f in enumerate(new):
-            if k < MAX_BISECTED:
+        for f in new:
+            if "why" in f:
+                a = {"sha": head, "found": False, "why": f["why"]}
+            elif bisected < MAX_BISECTED:
                 a = attribute(prober, f, commits, base, head)
+                bisected += 1
             else:
                 a = {"sha": head, "found": False,
                      "why": f"not bisected: more than {MAX_BISECTED} new findings in one run"}
@@ -517,14 +594,16 @@ def run(gh, repo: Path, run_id: str, run_url: str, workflow: str) -> list[str]:
 
     for (step, _sha), i in groups.items():
         fids = set(FIND_RE.findall(i["body"]))
-        if not i.get("fresh") and step in ran and not (fids & tonight):
+        if not i.get("fresh") and (step in ran or whole) and not (fids & tonight):
             gh.close(i["number"], f"Green for this check in {run_url}")
             actions.append(f"closed #{i['number']}")
-    if found:
+    if found or whole:
         for i in issues:
             if not GROUP_RE.search(i["body"]):
-                gh.close(i["number"], "Superseded by one issue per (check, breaking commit) from "
-                                      f"gates-red-filer.py (ASK-3828). Tonight's run: {run_url}")
+                why = f"Green again: {run_url}" if whole else (
+                    "Superseded by one issue per (check, breaking commit) from "
+                    f"gates-red-filer.py (ASK-3828). Tonight's run: {run_url}")
+                gh.close(i["number"], why)
                 actions.append(f"closed legacy #{i['number']}")
     return actions
 
@@ -536,6 +615,7 @@ def main(argv=None) -> int:
     ap.add_argument("--run-id", required=True)
     ap.add_argument("--run-url", default="")
     ap.add_argument("--workflow", default="gates.yml")
+    ap.add_argument("--limit-minutes", type=float, default=90)
     ap.add_argument("--dry-run", action="store_true", help="read GitHub, print the writes")
     ap.add_argument("--fixture", help="a directory of JSON files standing in for GitHub")
     a = ap.parse_args(argv)
@@ -546,7 +626,7 @@ def main(argv=None) -> int:
         ap.error("--repo (or GH_REPO) is required without --fixture")
     else:
         gh = GitHub(a.repo, dry=a.dry_run)
-    for line in run(gh, repo, a.run_id, a.run_url or f"run {a.run_id}", a.workflow):
+    for line in run(gh, repo, a.run_id, a.run_url or f"run {a.run_id}", a.workflow, a.limit_minutes):
         print(f"gates-red-filer: {line}")
     return 0
 

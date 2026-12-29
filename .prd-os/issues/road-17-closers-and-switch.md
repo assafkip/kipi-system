@@ -37,6 +37,11 @@ deliverables_count: 8
 ---
 <!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-27 at=2026-12-23T11:58:48Z -->
 
+> **REPLACED on 2026-12-28 by steps D2 and D3 of the plan of 2026-12-27. Do not build this issue.**
+> D2 is the Linear setting and the way back from a false Done. D3 is the other closers.
+> The status above still says open, because the merge check knows no word for replaced. The text below is history.
+> See "Sixth amendment" in `.prd-os/prds/prd-one-road-2026-12-23.md`.
+
 # The other closers use the gate, then the gate is switched on
 
 ## Context

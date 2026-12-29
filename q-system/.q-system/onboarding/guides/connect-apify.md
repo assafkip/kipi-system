@@ -1,7 +1,7 @@
 # Connect Apify
 
 ## What This Does
-Apify lets Kipi scrape X/Twitter posts and engagement data. It's used only for X/Twitter in this system. LinkedIn uses Chrome browser, Reddit uses its own MCP server, Medium uses RSS feeds.
+Apify lets Kipi scrape X/Twitter posts and engagement data. It's used only for X/Twitter in this system. LinkedIn uses Chrome browser, Reddit uses the shared Arctic Shift tool, Medium uses RSS feeds.
 
 ## What the User Needs
 - An Apify account (free tier gives ~$5/month of credits, enough for light use)

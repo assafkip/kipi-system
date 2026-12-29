@@ -1,5 +1,16 @@
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/git-low-memory-path.sh\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Edit|Write|MultiEdit",
@@ -42,7 +53,7 @@
         ]
       },
       {
-        "matcher": "mcp__(.*[Ll]inear.*__.+|[0-9a-f]{8}-[0-9a-f-]{27}__([A-Z].*|.*[Ii]ssue.*))",
+        "matcher": "mcp__(.*[Ll]inear.*__.+|[0-9a-f]{8}-[0-9a-f-]{27}__([A-Z].*|.*[Ii]ssue.*|(save|delete|restore|retire|share|unshare|submit|merge|resolve|request|mark|prepare)_.*|create_(attachment|initiative).*|update_diff.*))",
         "hooks": [
           {
             "type": "command",

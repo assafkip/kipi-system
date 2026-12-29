@@ -75,7 +75,6 @@ No worries if the timing isn't right.
 - Never attach a deck unsolicited
 - One question, not three
 - Sign off with just your first name
-- No "I'd love to" or "I'd be thrilled to"
 
 ## Output Format
 

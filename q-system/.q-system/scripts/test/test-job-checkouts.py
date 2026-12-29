@@ -160,6 +160,8 @@ table = json.loads(TABLE_PATH.read_text())
 exceptions = set(table.get("shared_exceptions") or {})
 COPIES_PATH = UNDER_REPO / "q-system" / ".q-system" / "deployed-copies.json"
 copies = frozenset(l for c in json.loads(COPIES_PATH.read_text())["copies"] for l in c["labels"])
+# A script that is in no repo is outside every checkout too, so the same checks hold it (ASK-7444).
+copies |= frozenset(table.get("machine_only") or {})
 
 print("-- every template renders, and only the named exceptions point at the shared checkout")
 check("every committed template renders", bad_renders, [])

@@ -2,9 +2,11 @@
 """Auto-commit hook - groups changed files by area and creates organized commits.
 
 Runs on Stop (async). Creates one commit per area with conventional commit messages.
-Never pushes the checked-out branch. Skips if no uncommitted changes. At the end
-it hands session notes to notes-publish.py, which copies them onto origin's
-notes-only `kipi/notes` branch (ASK-2190; non-fatal, bounded by a timeout).
+Never pushes the checked-out branch. On the skeleton's default branch it does not
+commit at all: content it owns is landed through a separate worktree branch and PR
+(ASK-7918). Skips if no uncommitted changes. At the end it hands session notes to
+notes-publish.py, which copies them onto origin's notes-only `kipi/notes` branch
+(ASK-2190; non-fatal, bounded by a timeout).
 """
 import calendar
 import hashlib
@@ -14,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import os
+import tempfile
 import time
 from collections import defaultdict
 
@@ -647,6 +650,17 @@ def report_sparse_held(held):
         print(f"  - {path}")
     if len(held) > 20:
         print(f"  - ... and {len(held) - 20} more")
+
+
+def report_unclassified_on_skeleton(unclassified):
+    """Unclassified files on the skeleton's main belong to no auto-commit area.
+
+    They are human work: leave them dirty, and report them on the existing
+    ASK-5583 instead of the old hold alert (ASK-7918).
+    """
+    if unclassified and on_skeleton_default_branch():
+        report_unlandable(sorted(unclassified),
+                          "unclassified path; auto-commit does not own it")
 
 
 def report_skipped(unclassified):
@@ -1436,102 +1450,1233 @@ def git_operation_in_progress():
 # failed 3 nights running. Same drift as the memory case below, other prefix.
 SKELETON_MEMORY_PREFIXES = ("q-system/memory/", ".prd-os/")
 
-
-def on_skeleton_default_branch():
-    """True in the skeleton (instance-registry.json at the root, the same
-    self-detection notes-publish uses) with its default branch checked out."""
-    if not os.path.isfile(os.path.join(PROJ_DIR, "instance-registry.json")):
-        return False
-    head = run(["git", "symbolic-ref", "--short", "-q", "HEAD"]).stdout.strip()
-    if not head:
-        return False
-    r = run(["git", "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"])
-    default = r.stdout.strip().split("/", 1)[-1] if r.returncode == 0 and r.stdout.strip() else "main"
-    return head == default
-
-
+# The drain lands through a worktree branch cut from origin/<default>, never on the
+# shared checkout's default branch. The branch is pushed and a PR is opened; the
+# files are then removed from the shared checkout's working tree so the same alert
+# does not refire on every turn (ASK-7918).
+DRAIN_BRANCH_PREFIX = "sana/auto-commit-drain-"
+DRAIN_NAME_ATTEMPTS = 3
+DRAIN_ISSUE = "ASK-5583"
 HELD_CONTENT_MARKER = "held-content.json"
 
 
-def page_held_content(paths):
-    """Page Sana's queue ONCE per held content set. True if a page went out.
+def skeleton_default_branch():
+    """The skeleton's default branch name when it is the checked-out branch.
 
-    why: the held RCAs and canonical files are real work that must reach origin, and
-    the hook itself cannot land them (it never pushes, and a pre-commit here runs 8 to
-    30 min). Nothing else picks them up, so the fleet worker gets a ticket naming them
-    and lands them through a worktree branch and a PR. Once per held SET, because the
-    files stay on disk and every turn end re-derives the same hold (the report_skipped
-    scar is what a per-turn page becomes); a new file joining the set is a new event.
+    None outside the skeleton (instance-registry.json at the root is the same
+    self-detection notes-publish uses), or when a non-default branch is checked
+    out. The property is the branch, not a path list (ASK-5583).
     """
-    key = json.dumps([os.path.abspath(PROJ_DIR), sorted(paths)])
-    marker = os.path.join(_refusal_marker_dir("auto-commit-skeleton-held"), HELD_CONTENT_MARKER)
+    if not os.path.isfile(os.path.join(PROJ_DIR, "instance-registry.json")):
+        return None
+    head = run(["git", "symbolic-ref", "--short", "-q", "HEAD"]).stdout.strip()
+    if not head:
+        return None
+    r = run(["git", "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"])
+    default = (r.stdout.strip().split("/", 1)[-1]
+               if r.returncode == 0 and r.stdout.strip() else "main")
+    return default if head == default else None
+
+
+def on_skeleton_default_branch():
+    """True in the skeleton with its default branch checked out."""
+    return skeleton_default_branch() is not None
+
+
+def _unlandable_marker_dir():
+    # A different directory from the old held-content marker: a marker written by
+    # the old hold-and-alert path must not suppress the new report.
+    return _refusal_marker_dir("auto-commit-skeleton-unlandable")
+
+
+def _marker_matches(marker, key):
     try:
         with open(marker, encoding="utf-8") as fh:
-            if fh.read().strip() == key:
-                return False
+            return fh.read().strip() == key
     except OSError:
-        pass
-    notify = os.environ.get("KIPI_AUTOCOMMIT_NOTIFY") or os.path.join(
-        PROJ_DIR, "q-system", ".q-system", "scripts", "slack-notify.sh")
-    if not os.path.isfile(notify):
-        print(f"auto-commit: no pager at {notify}; the held files reached the "
-              "transcript only")
         return False
-    shown = ", ".join(sorted(paths)[:5]) + (" ..." if len(paths) > 5 else "")
-    msg = (f"auto-commit held {len(paths)} content file(s) on the skeleton's default "
-           f"branch in {os.path.abspath(PROJ_DIR)}: {shown}. Land them through a "
-           "worktree branch cut from origin/main and a PR (ASK-5583); local main "
-           "takes no unattended commit.")
-    r = run_pager(notify, msg)
-    if r.returncode != 0:
-        print(f"auto-commit: pager failed rc={r.returncode}; will retry next turn")
-        return False
+
+
+def _write_marker(marker, key):
     os.makedirs(os.path.dirname(marker), exist_ok=True)
     with open(marker, "w", encoding="utf-8") as fh:
         fh.write(key + "\n")
+
+
+def _keyed_marker(directory, key):
+    """One marker per reported set, so two different sets cannot ping-pong."""
+    digest = hashlib.sha256(key.encode()).hexdigest()[:16]
+    return os.path.join(directory, f"{HELD_CONTENT_MARKER}.{digest}")
+
+
+def _clear_marker_dir(directory):
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        try:
+            os.remove(os.path.join(directory, name))
+        except OSError:
+            pass
+
+
+def page_held_content(paths, reason="the PR drain could not take them"):
+    """Fallback report for a held set: one alert, never the old hold fingerprint.
+
+    The primary report is a comment on the existing ASK-5583 (report_unlandable).
+    This alert exists for the case where that comment cannot be posted. Its text
+    deliberately differs from the ASK-7918 alert, whose fingerprint must not fire
+    again.
+    """
+    key = json.dumps([os.path.abspath(PROJ_DIR), sorted(paths)])
+    marker = _keyed_marker(_unlandable_marker_dir(), key)
+    if _marker_matches(marker, key):
+        return False
+    notify = os.environ.get("KIPI_AUTOCOMMIT_NOTIFY") or os.path.join(
+        PROJ_DIR, "q-system", ".q-system", "scripts", "slack-notify.sh")
+    if not os.path.isfile(notify):
+        print(f"auto-commit: no pager at {notify}; the unlanded files reached the "
+              "transcript only")
+        return False
+    shown = ", ".join(sorted(paths)[:5]) + (" ..." if len(paths) > 5 else "")
+    msg = (f"auto-commit could not drain {len(paths)} file(s) from the skeleton's "
+           f"default branch in {os.path.abspath(PROJ_DIR)}: {shown}. {reason}. "
+           f"They stay uncommitted in the shared checkout; tracked by {DRAIN_ISSUE}.")
+    # The fallback also reaches Linear (slack-notify.sh -> alert-to-linear.py),
+    # so it must not carry client names when the primary comment failed.
+    msg = _redact_for_linear(msg, shown)
+    try:
+        r = run_pager(notify, msg)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"auto-commit: unlanded pager failed ({e}); will retry next turn")
+        return False
+    if r.returncode != 0:
+        print(f"auto-commit: unlanded pager failed rc={r.returncode}; will retry "
+              "next turn")
+        return False
+    _write_marker(marker, key)
     return True
 
 
 def clear_held_content_marker():
+    """Clear the legacy hold marker only.
+
+    The fallback pager dedupe markers live in _unlandable_marker_dir. Clearing
+    them on a Stop that finds only unclassified files re-sent the same alert on
+    every Stop (PR #1660 review, major); they are reconciled against the dirty
+    paths instead, and cleared when the tree is clean.
+    """
+    _clear_marker_dir(_refusal_marker_dir("auto-commit-skeleton-held"))
+
+
+def clear_unlandable_markers():
+    """A clean tree ends the fallback pager event."""
+    _clear_marker_dir(_unlandable_marker_dir())
+
+
+def clear_ask_5583_marker():
+    """A clean tree ends the report event; the next one is a new event."""
+    _clear_marker_dir(_refusal_marker_dir("auto-commit-skeleton-ask5583"))
+
+
+def reconcile_ask_5583_markers(current_paths):
+    """Forget a report when its paths are no longer all dirty.
+
+    A report is one event for the life of its path set. While any member is
+    still dirty the same event persists, even if other files come and go. Once
+    a member leaves the tree, the next appearance of that path is a new event,
+    even when another held file keeps the tree dirty. Before this, the marker
+    survived until the whole tree was clean, so remove/recreate of the same
+    path produced one comment forever (PR #1660 review, minor).
+
+    Legacy markers stored only [project, note] and cannot answer whether their
+    paths are still dirty. Drop them so they cannot suppress a new report; the
+    worst case is one repeated comment after this change ships.
+    """
+    current = set(current_paths)
+    directory = _refusal_marker_dir("auto-commit-skeleton-ask5583")
     try:
-        os.remove(os.path.join(_refusal_marker_dir("auto-commit-skeleton-held"),
-                               HELD_CONTENT_MARKER))
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        marker = os.path.join(directory, name)
+        try:
+            with open(marker, encoding="utf-8") as fh:
+                key = json.loads(fh.read().strip())
+        except (OSError, ValueError):
+            continue
+        paths = None
+        if isinstance(key, list) and len(key) >= 3 and isinstance(key[2], list):
+            paths = {str(path) for path in key[2]}
+        if paths is not None and paths <= current:
+            continue
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+
+
+def reconcile_unlandable_markers(current_paths):
+    """Forget a fallback pager report when its paths are no longer all dirty.
+
+    The primary ASK-5583 marker has the same rule. Clearing fallback markers on
+    a Stop with only unclassified work made an unchanged tree page on every
+    Stop; leaving them until the tree is wholly clean missed a path removed
+    and recreated while another held file kept the tree dirty (PR #1660 review,
+    major and minor).
+    """
+    current = set(current_paths)
+    directory = _unlandable_marker_dir()
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        marker = os.path.join(directory, name)
+        try:
+            with open(marker, encoding="utf-8") as fh:
+                key = json.loads(fh.read().strip())
+        except (OSError, ValueError):
+            continue
+        paths = None
+        if isinstance(key, list) and len(key) >= 2 and isinstance(key[1], list):
+            paths = {str(path) for path in key[1]}
+        if paths is not None and paths <= current:
+            continue
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+
+
+def clear_report_markers_for(paths):
+    """End the ASK-5583 and fallback report events for paths just landed.
+
+    Reconcile runs at the start of a Stop. A path that drains, then is edited
+    and blocked again before the next Stop, is still dirty at that reconcile,
+    so the old marker survived a successful drain and suppressed the new report
+    (PR #1660 review, minor). Clearing at the moment the path lands closes that
+    window. Markers for paths still unlanded are left alone.
+    """
+    paths = set(paths)
+    if not paths:
+        return
+    stores = ((_refusal_marker_dir("auto-commit-skeleton-ask5583"), 2),
+              (_unlandable_marker_dir(), 1))
+    for directory, index in stores:
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            continue
+        for name in names:
+            marker = os.path.join(directory, name)
+            try:
+                with open(marker, encoding="utf-8") as fh:
+                    key = json.loads(fh.read().strip())
+            except (OSError, ValueError):
+                continue
+            if not (isinstance(key, list) and len(key) > index
+                    and isinstance(key[index], list)):
+                continue
+            recorded = {str(path) for path in key[index]}
+            if not recorded & paths:
+                continue
+            try:
+                os.remove(marker)
+            except OSError:
+                pass
+
+
+def _redact_for_linear(text, shown):
+    """The report with client/deal terms masked by the repo's own guard.
+
+    A guard that cannot load must not turn the report into a leak: the path
+    list is replaced with a count instead of posted verbatim.
+    """
+    guard = os.environ.get("KIPI_AUTOCOMMIT_CLIENT_GUARD")
+    if not guard:
+        guard = os.path.normpath(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", ".q-system",
+            "scripts", "client-name-guard.py"))
+        if not os.path.isfile(guard):
+            guard = os.path.join(PROJ_DIR, "q-system", ".q-system", "scripts",
+                                 "client-name-guard.py")
+    if not os.path.isfile(guard):
+        return text.replace(shown, "[paths withheld: client-name guard unavailable]")
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("kipi_client_name_guard",
+                                                      guard)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.redact(text, module.load_tokens() or [])
+    except Exception as e:
+        print(f"auto-commit: client-name guard could not redact the report ({e})")
+        return text.replace(shown, "[paths withheld: client-name guard unavailable]")
+
+
+def _post_ask_5583(note, paths):
+    """Report unlanded files on the existing ASK-5583, once per note and path set.
+
+    The auto-commit path's consumer is the ticket that already owns landing these
+    files. A fresh alert with no consumer is the ASK-7918 defect, so the primary
+    route is a comment on ASK-5583, not a new ticket. Best effort: a missing
+    linear-sync.py, a missing key or a network failure returns False and the
+    caller falls back to the pager.
+    """
+    script = os.environ.get("KIPI_AUTOCOMMIT_LINEAR_SYNC") or os.path.join(
+        PROJ_DIR, "q-system", ".q-system", "scripts", "linear-sync.py")
+    if not os.path.isfile(script):
+        return False
+    key = json.dumps([os.path.abspath(PROJ_DIR), note, sorted(paths)])
+    marker = _keyed_marker(_refusal_marker_dir("auto-commit-skeleton-ask5583"), key)
+    if _marker_matches(marker, key):
+        return True
+    evidence = ("auto-commit.py on the skeleton's default branch; the files "
+                "remain dirty and uncommitted in the shared checkout")
+    try:
+        r = subprocess.run(
+            [sys.executable, script, "progress", DRAIN_ISSUE, note,
+             "--agent", "sana", "--evidence", evidence],
+            cwd=PROJ_DIR, capture_output=True, text=True, timeout=45)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"auto-commit: could not report on {DRAIN_ISSUE} ({e})")
+        return False
+    if r.returncode != 0:
+        print(f"auto-commit: could not report on {DRAIN_ISSUE}: "
+              f"{(r.stderr or r.stdout).strip()[-300:]}")
+        return False
+    _write_marker(marker, key)
+    return True
+
+
+def report_unlandable(paths, reason):
+    """Leave `paths` dirty and uncommitted, and report them on ASK-5583."""
+    paths = sorted(set(paths))
+    if not paths:
+        return False
+    shown = ", ".join(paths[:5]) + (" ..." if len(paths) > 5 else "")
+    note = (f"auto-commit left {len(paths)} file(s) unlanded on the skeleton's "
+            f"default branch in {os.path.abspath(PROJ_DIR)}: {shown}. {reason}. "
+            f"They stay dirty and uncommitted; tracked by {DRAIN_ISSUE}.")
+    print("auto-commit: " + note)
+    if _post_ask_5583(_redact_for_linear(note, shown), paths):
+        return True
+    return page_held_content(paths, reason)
+
+
+def _git_in(cwd, args, timeout=None, stdin=None):
+    return subprocess.run(["git", "-C", cwd] + args, capture_output=True,
+                          text=True, timeout=timeout, input=stdin)
+
+
+def _path_hash(path):
+    """The working-tree blob hash of one path, or None when git cannot read it."""
+    r = run(["git", "hash-object", "--", path])
+    if r.returncode != 0:
+        return None
+    return r.stdout.strip() or None
+
+
+def _drain_candidates(paths):
+    """(candidates, blocked, tracked). Only auto-commit-owned paths are candidates.
+
+    `paths` already came from group_files, so classify() owns every one of them.
+    A path is still not the drain's to take when it is staged (another writer
+    claimed it), absent (a deletion), or a .claude loss/new sibling held by
+    ASK-4386. Those stay dirty and are reported, never stashed or discarded.
+    """
+    existing = []
+    blocked = []
+    for path in sorted(paths):
+        full = os.path.join(PROJ_DIR, path)
+        if os.path.islink(full) or not os.path.isfile(full):
+            blocked.append(path)
+        else:
+            existing.append(path)
+    tracked = set()
+    if existing:
+        r = run(["git", "ls-files", "-z", "--"] + existing)
+        if r.returncode == 0:
+            tracked = {p for p in r.stdout.split("\0") if p}
+    staged = set()
+    r = run(["git", "diff", "--cached", "--name-only", "-z", "HEAD"])
+    if r.returncode == 0:
+        staged = {p for p in r.stdout.split("\0") if p}
+    claude_held = held_claude_paths(existing, PROJ_DIR) if existing else set()
+    candidates = []
+    for path in existing:
+        if path in staged or path in claude_held:
+            blocked.append(path)
+        else:
+            candidates.append(path)
+    return sorted(candidates), sorted(set(blocked)), tracked
+
+
+def _origin_head(default):
+    """(local HEAD equals origin/<default>, base sha) for the drain."""
+    r = run(["git", "rev-parse", "--verify", "--quiet",
+             f"origin/{default}^{{commit}}"])
+    if r.returncode != 0 or not r.stdout.strip():
+        return False, None
+    base = r.stdout.strip()
+    head = run(["git", "rev-parse", "HEAD"])
+    return head.returncode == 0 and head.stdout.strip() == base, base
+
+
+def _apply_to_worktree(path, wt, tracked):
+    """Copy one path's current content into the drain worktree, race-checked.
+
+    Returns the source's working-tree blob hash on success, else None.
+    """
+    before = _path_hash(path)
+    if before is None:
+        return None
+    if tracked:
+        patch = run(["git", "diff", "--binary", "--no-renames", "HEAD", "--", path])
+        if patch.returncode != 0 or not patch.stdout:
+            return None
+        applied = _git_in(wt, ["apply", "--whitespace=nowarn", "-"],
+                          timeout=60, stdin=patch.stdout)
+        if applied.returncode != 0:
+            return None
+    else:
+        src = os.path.join(PROJ_DIR, path)
+        dst = os.path.join(wt, path)
+        try:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(src, "rb") as fh, open(dst, "wb") as out:
+                shutil.copyfileobj(fh, out)
+            shutil.copymode(src, dst)
+        except OSError:
+            return None
+    # A human writing the file while the drain runs must not have a half-written
+    # state committed, and must not have it cleaned away afterwards.
+    after = _path_hash(path)
+    in_wt = _git_in(wt, ["hash-object", "--", path])
+    if after != before or in_wt.returncode != 0 or in_wt.stdout.strip() != before:
+        if tracked:
+            _git_in(wt, ["restore", "--worktree", "--source=HEAD", "--", path],
+                    timeout=60)
+        else:
+            try:
+                os.remove(os.path.join(wt, path))
+            except OSError:
+                pass
+        return None
+    return before
+
+
+def _drop_worktree(root):
+    shutil.rmtree(root, ignore_errors=True)
+    _git_in(PROJ_DIR, ["worktree", "prune"], timeout=60)
+
+
+def _drain_branch_name(candidates, attempt=0):
+    """The branch name for one drain event. Unique per event, not per second.
+
+    Scar (ASK-7918 cap RCA, 2026-12-24): the name was a one-second-granularity
+    UTC stamp plus a digest of the path set, and the name is the drain's ONLY
+    de-duplication key. Two Stop hooks draining the same path set inside one
+    wall-clock second computed the same name, `git worktree add -b` exited 255
+    with "a branch named ... already exists", and a NEW drain event silently
+    became a no-op that exited 0. Invisible on a slow box, red on CI, which runs
+    the file in 6.6s. Nanoseconds + pid is the convention this module already
+    uses for recovery refs (preserve_paused_turn) and temp roots.
+    """
+    digest = hashlib.sha256("\0".join(candidates).encode()).hexdigest()[:10]
+    now_ns = time.time_ns()
+    stamp = (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now_ns // 10**9))
+             + f"{now_ns % 10**9:09d}")
+    tail = f"-{attempt}" if attempt else ""
+    return (f"{DRAIN_BRANCH_PREFIX}{DRAIN_ISSUE}-{stamp}-{os.getpid()}-"
+            f"{digest}{tail}")
+
+
+def _open_drain_worktree(candidates, wt, base, attempts=DRAIN_NAME_ATTEMPTS):
+    """Open a drain worktree on a fresh branch, retrying a name collision.
+
+    Nanoseconds make a collision vanishingly unlikely; this makes it survivable
+    rather than probabilistic, because a collision used to turn a drain event
+    into a silent no-op (see _drain_branch_name). Returns (branch, result) with
+    the LAST git result, so the caller reports the real git error either way.
+    """
+    r = None
+    for attempt in range(attempts):
+        branch = _drain_branch_name(candidates, attempt)
+        r = _git_in(PROJ_DIR, ["worktree", "add", "-b", branch, wt, base],
+                    timeout=120)
+        if r.returncode == 0:
+            return branch, r
+        if "already exists" not in (r.stderr or "") + (r.stdout or ""):
+            return branch, r
+        print(f"auto-commit: drain branch {branch} already exists; retrying "
+              "with a fresh name")
+    return branch, r
+
+
+def _delete_remote_branch(branch):
+    """Best-effort delete of a drain branch whose content moved on."""
+    if not branch or not branch.startswith(DRAIN_BRANCH_PREFIX):
+        return
+    r = _git_in(PROJ_DIR, ["push", "-q", "origin", "--delete", branch],
+                timeout=60)
+    if r.returncode != 0:
+        print(f"auto-commit: could not delete stale drain branch {branch}: "
+              f"{(r.stderr or r.stdout).strip()[-200:]}")
+
+
+def _cleanup_scratch_dir():
+    """A same-filesystem scratch dir inside .git, so os.replace is atomic."""
+    r = run(["git", "rev-parse", "--absolute-git-dir"])
+    base = r.stdout.strip() if r.returncode == 0 else ""
+    if not base or not os.path.isdir(base):
+        base = os.path.join(PROJ_DIR, ".git")
+    try:
+        return tempfile.mkdtemp(prefix="kipi-cleanup-", dir=base)
+    except OSError:
+        return None
+
+
+def _cleanup_recovery_dir(create=True):
+    """Where a landed inode stays linked until the next run proves it quiet."""
+    r = run(["git", "rev-parse", "--absolute-git-dir"])
+    base = r.stdout.strip() if r.returncode == 0 else ""
+    if not base or not os.path.isdir(base):
+        base = os.path.join(PROJ_DIR, ".git")
+    directory = os.path.join(base, "kipi-cleanup-recovery")
+    if not create:
+        return directory
+    try:
+        os.makedirs(directory, exist_ok=True)
+    except OSError:
+        return None
+    return directory
+
+
+def _discard_cleanup_recovery(blob, meta):
+    for path in (blob, meta):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def _restore_cleanup_recovery(record, blob, meta):
+    """Put a changed recovery inode back when the working tree is as left."""
+    path = record.get("path")
+    if not isinstance(path, str):
+        return False
+    full = os.path.join(PROJ_DIR, path)
+    if record.get("left_exists"):
+        if not os.path.lexists(full) or _path_hash(full) != record.get("left_hash"):
+            return False
+    elif os.path.lexists(full):
+        return False
+    try:
+        os.replace(blob, full)
+    except OSError:
+        return False
+    try:
+        os.remove(meta)
+    except OSError:
+        pass
+    print(f"auto-commit: a write that landed during cleanup is back at {full}")
+    return True
+
+
+def _reap_cleanup_recoveries():
+    """Drop quiet recovery inodes; restore any inode a late writer changed.
+
+    Cleanup unlinks the scratch name but keeps a hard link, so a writer that
+    raced the final descriptor census cannot strand its bytes in an unlinked
+    inode. On a later run an unchanged inode with no open descriptor can go.
+    A changed one goes back to the working tree when that path is still exactly
+    as cleanup left it; otherwise it stays linked and is reported.
+    """
+    directory = _cleanup_recovery_dir(create=False)
+    if not os.path.isdir(directory):
+        return
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        meta = os.path.join(directory, name)
+        blob = meta[:-5] + ".blob"
+        try:
+            with open(meta, encoding="utf-8") as fh:
+                record = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or not isinstance(record.get("path"), str):
+            continue
+        if not os.path.lexists(blob):
+            try:
+                os.remove(meta)
+            except OSError:
+                pass
+            continue
+        if _path_hash(blob) != record.get("hash") or _has_open_descriptor(blob):
+            if _restore_cleanup_recovery(record, blob, meta):
+                continue
+            print(f"auto-commit: a write that raced cleanup is preserved at {blob}")
+            continue
+        _discard_cleanup_recovery(blob, meta)
+
+
+def _link_cleanup_recovery(moved, path, tracked, expected, left_exists,
+                           left_hash, index):
+    directory = _cleanup_recovery_dir()
+    if directory is None:
+        return None
+    ident = f"{time.time_ns()}-{os.getpid()}-{index}"
+    blob = os.path.join(directory, ident + ".blob")
+    meta = os.path.join(directory, ident + ".json")
+    try:
+        os.link(moved, blob)
+    except OSError:
+        return None
+    try:
+        with open(meta, "w", encoding="utf-8") as fh:
+            json.dump({"path": path, "tracked": bool(tracked),
+                       "hash": expected, "left_exists": bool(left_exists),
+                       "left_hash": left_hash}, fh)
+    except OSError:
+        _discard_cleanup_recovery(blob, meta)
+        return None
+    return blob, meta
+
+
+def _index_mode(path):
+    r = run(["git", "ls-files", "-s", "-z", "--", path])
+    if r.returncode == 0 and r.stdout:
+        first = r.stdout.split("\0", 1)[0]
+        if first.split(" ", 1)[0] == "100755":
+            return 0o755
+    return 0o644
+
+
+def _head_file(path, scratch, name):
+    """The HEAD blob of a tracked path, as a real file in scratch."""
+    r = subprocess.run(["git", "-C", PROJ_DIR, "show", f"HEAD:{path}"],
+                       capture_output=True)
+    if r.returncode != 0:
+        return None
+    out = os.path.join(scratch, name)
+    try:
+        with open(out, "wb") as fh:
+            fh.write(r.stdout)
+        os.chmod(out, _index_mode(path))
+    except OSError:
+        return None
+    return out
+
+
+def _put_back(moved, full, scratch, tag):
+    """Restore a moved file, never overwriting a path that appeared meanwhile."""
+    if not os.path.lexists(full):
+        try:
+            os.replace(moved, full)
+            return True
+        except OSError:
+            return False
+    recovery = os.path.join(
+        os.path.dirname(full),
+        f".{os.path.basename(full)}.kipi-recovered-{os.getpid()}-{tag}")
+    try:
+        os.replace(moved, recovery)
+        print(f"auto-commit: a concurrent write at {full} was kept; the drained "
+              f"copy is at {recovery}")
+    except OSError:
+        pass
+    return False
+
+
+def _has_open_descriptor(path):
+    """True when a process holds `path` open, or when that cannot be known.
+
+    Cleanup calls this after moving the path out of the shared checkout. A
+    writer that opened it before the move still owns the inode, so unlinking
+    would strand that writer's next write. Linux is read through /proc; macOS
+    through lsof. A missing or failed census fails closed, leaving the file
+    dirty rather than risking the write (PR #1660 review, major).
+    """
+    try:
+        st = os.stat(path)
+    except OSError:
+        return True
+    if os.path.isdir("/proc/self/fd"):
+        wanted = (st.st_dev, st.st_ino)
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            names = []
+        checked = False
+        for name in names:
+            if not name.isdigit():
+                continue
+            fd_dir = os.path.join("/proc", name, "fd")
+            try:
+                fds = os.listdir(fd_dir)
+            except OSError:
+                continue
+            checked = True
+            for fd in fds:
+                try:
+                    other = os.stat(os.path.join(fd_dir, fd))
+                except OSError:
+                    continue
+                if (other.st_dev, other.st_ino) == wanted:
+                    return True
+        if checked:
+            return False
+    lsof = shutil.which("lsof")
+    if lsof is None:
+        for candidate in ("/usr/sbin/lsof", "/usr/bin/lsof"):
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                lsof = candidate
+                break
+    if lsof is None:
+        return True
+    try:
+        r = subprocess.run([lsof, "-n", "-P", "-F", "p", "--", path],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    if r.returncode == 1:
+        return False
+    if r.returncode != 0:
+        return True
+    return bool(r.stdout.strip())
+
+
+def _cleanup_landed(entries):
+    """Remove the landed copies from the shared checkout, only if unchanged.
+
+    entries are (path, tracked, expected working-tree blob hash). The path is
+    moved aside first and the moved inode is re-hashed, so a write that lands
+    after the first check is carried by the rename and restored. A writer that
+    still holds the moved inode open makes the cleanup unsafe: the write may
+    land after the re-hash, and unlinking would strand it. That case is restored
+    too, not reported landed (PR #1660 review, major).
+
+    The last descriptor census cannot be atomic with the unlink. A hard link to
+    the moved inode therefore stays in the git dir: a write that lands before,
+    during, or after the unlink remains reachable, and a later run either drops
+    the quiet link or puts the changed inode back. Nothing is reported landed
+    until the post-unlink inode is known unchanged with no writer.
+    """
+    _reap_cleanup_recoveries()
+    landed = []
+    left = []
+    scratch = None
+    keep_scratch = False
+    for index, (path, tracked, expected) in enumerate(entries):
+        if _path_hash(path) != expected:
+            left.append(path)
+            continue
+        if tracked:
+            staged = run(["git", "diff", "--cached", "--name-only", "-z",
+                          "HEAD", "--", path])
+            if staged.returncode != 0 or staged.stdout.strip("\0"):
+                left.append(path)
+                continue
+        else:
+            in_index = run(["git", "ls-files", "-z", "--", path])
+            if in_index.returncode != 0 or in_index.stdout.strip("\0"):
+                left.append(path)
+                continue
+        if scratch is None:
+            scratch = _cleanup_scratch_dir()
+            if scratch is None:
+                left.append(path)
+                continue
+        full = os.path.join(PROJ_DIR, path)
+        moved = os.path.join(scratch, f"{index}.src")
+        try:
+            os.replace(full, moved)
+        except OSError:
+            left.append(path)
+            continue
+        open_before = _has_open_descriptor(moved)
+        moved_hash = _path_hash(moved)
+        if open_before or moved_hash != expected or _has_open_descriptor(moved):
+            if not _put_back(moved, full, scratch, index):
+                keep_scratch = True
+            left.append(path)
+            continue
+        recovery = _link_cleanup_recovery(moved, path, tracked, expected,
+                                          False, None, index)
+        if recovery is None:
+            if not _put_back(moved, full, scratch, index):
+                keep_scratch = True
+            left.append(path)
+            continue
+        blob, meta = recovery
+        left_exists = False
+        left_hash = None
+        if tracked:
+            head_file = _head_file(path, scratch, f"{index}.head")
+            if head_file is None:
+                _discard_cleanup_recovery(blob, meta)
+                if not _put_back(moved, full, scratch, index):
+                    keep_scratch = True
+                left.append(path)
+                continue
+            left_hash = _path_hash(head_file)
+            linked = False
+            try:
+                os.link(head_file, full)
+                linked = True
+            except FileExistsError:
+                pass
+            except OSError:
+                _discard_cleanup_recovery(blob, meta)
+                if not _put_back(moved, full, scratch, index):
+                    keep_scratch = True
+                left.append(path)
+                continue
+            finally:
+                try:
+                    os.remove(head_file)
+                except OSError:
+                    pass
+            if not linked:
+                _discard_cleanup_recovery(blob, meta)
+                if os.path.lexists(full):
+                    try:
+                        os.remove(moved)
+                    except OSError:
+                        keep_scratch = True
+                elif not _put_back(moved, full, scratch, index):
+                    keep_scratch = True
+                left.append(path)
+                continue
+            left_exists = True
+        try:
+            with open(meta, "w", encoding="utf-8") as fh:
+                json.dump({"path": path, "tracked": bool(tracked),
+                           "hash": expected, "left_exists": left_exists,
+                           "left_hash": left_hash}, fh)
+        except OSError:
+            pass
+        try:
+            os.remove(moved)
+        except OSError:
+            _discard_cleanup_recovery(blob, meta)
+            keep_scratch = True
+            left.append(path)
+            continue
+        open_after = _has_open_descriptor(blob)
+        if open_after or _path_hash(blob) != expected:
+            record = {"path": path, "tracked": bool(tracked),
+                      "hash": expected, "left_exists": left_exists,
+                      "left_hash": left_hash}
+            if not _restore_cleanup_recovery(record, blob, meta):
+                print(f"auto-commit: a write that raced cleanup is preserved "
+                      f"at {blob}")
+            left.append(path)
+            continue
+        landed.append(path)
+    if scratch is not None:
+        if keep_scratch:
+            print(f"auto-commit: cleanup scratch kept at {scratch}")
+        else:
+            shutil.rmtree(scratch, ignore_errors=True)
+    return landed, left
+
+
+def _acquire_drain_lock():
+    """Non-blocking single-flight for the whole drain. False = another run owns it."""
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    directory = _refusal_marker_dir("auto-commit-drain-lock")
+    try:
+        os.makedirs(directory, exist_ok=True)
+        fh = open(os.path.join(directory, "lock"), "a+")
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return False
+    return fh
+
+
+def _release_drain_lock(fh):
+    if fh is None:
+        return
+    try:
+        import fcntl
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except (ImportError, OSError):
+        pass
+    try:
+        fh.close()
     except OSError:
         pass
 
 
-def hold_skeleton_default_branch(groups):
-    """Commit NOTHING on the skeleton's default branch (ASK-3525, ASK-4647, ASK-5583).
+def _reap_cleanup_recoveries_single_flight():
+    """Reap recovery inodes on a clean Stop, never during another drain."""
+    lock = _acquire_drain_lock()
+    if lock is False:
+        return
+    try:
+        _reap_cleanup_recoveries()
+    finally:
+        _release_drain_lock(lock)
 
-    why: this hook commits on the checked-out branch and never pushes it. On the
-    skeleton that branch is main, so every Stop put local main further ahead of
-    origin/main, lessons-daily's sync_skel_to_main then left it alone and
-    kipi-update.sh's provenance check refused (`propagate FAILED` 2026-10-05, 10-12,
-    10-19). ASK-3525 held memory/, ASK-4647 added .prd-os/, and the drift moved to the
-    next prefix: ffc287ff, cb9c8846, 170d0ecd (RCAs, canonical) left local main 3
-    ahead on 2026-11-23 and `kipi update --dry` aborted. A path list loses to the
-    next path, so the property is the branch. The files stay on disk, uncommitted
-    (the sync's dirty guard reads only .claude/ and plugins/, so they do not block
-    it); content files page Sana's queue to land by PR. The skeleton is a public repo,
-    so its own handoff is published nowhere (notes-publish.py, founder choice b
-    2026-09-28).
+
+def _drain_publication_file():
+    """Where a successful drain records its PR for cleanup-only retries."""
+    return os.path.join(
+        _refusal_marker_dir("auto-commit-drain-publications"),
+        "publications.json")
+
+
+def _read_drain_publications():
+    """Valid publication records; a corrupt file is treated as none."""
+    try:
+        with open(_drain_publication_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    publications = data.get("publications") if isinstance(data, dict) else None
+    if not isinstance(publications, list):
+        return []
+    valid = []
+    for pub in publications:
+        if not isinstance(pub, dict) or not isinstance(pub.get("entries"), list):
+            continue
+        entries = []
+        for entry in pub["entries"]:
+            if (isinstance(entry, dict)
+                    and isinstance(entry.get("path"), str)
+                    and isinstance(entry.get("tracked"), bool)
+                    and isinstance(entry.get("hash"), str)):
+                entries.append({"path": entry["path"],
+                                "tracked": entry["tracked"],
+                                "hash": entry["hash"]})
+        if entries:
+            valid.append({"branch": str(pub.get("branch") or ""),
+                          "url": str(pub.get("url") or ""),
+                          "entries": entries})
+    return valid
+
+
+def _write_drain_publications(publications):
+    path = _drain_publication_file()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"publications": publications}, fh)
+        os.replace(tmp, path)
+        return True
+    except OSError as e:
+        print(f"auto-commit: could not record the drain publication ({e})")
+        return False
+
+
+def _record_drain_publication(branch, url, entries):
+    """Record a pushed PR before cleanup, so a later Stop retries cleanup only."""
+    publications = _read_drain_publications()
+    publications.append({
+        "branch": branch,
+        "url": url,
+        "entries": [{"path": path, "tracked": tracked, "hash": expected}
+                    for path, tracked, expected in entries],
+    })
+    return _write_drain_publications(publications)
+
+
+def _set_drain_publication_entries(branch, entries):
+    """Keep only the still-unlanded entries of a publication, or remove it."""
+    publications = _read_drain_publications()
+    kept = []
+    for pub in publications:
+        if pub["branch"] != branch:
+            kept.append(pub)
+            continue
+        remaining = [{"path": path, "tracked": tracked, "hash": expected}
+                     for path, tracked, expected in entries]
+        if remaining:
+            pub["entries"] = remaining
+            kept.append(pub)
+    _write_drain_publications(kept)
+
+
+def _create_drain_pr(branch, default, count):
+    """Open the drain PR. Returns its URL, or None on any gh failure."""
+    title = f"chore({DRAIN_ISSUE}): land auto-commit content held on skeleton {default}"
+    body = (f"Automated drain of {count} file(s) the auto-commit path "
+            f"owns on the skeleton's {default}. Local {default} takes no "
+            f"unattended commit.\n\nRefs: {DRAIN_ISSUE}")
+    try:
+        pr = subprocess.run(
+            ["gh", "pr", "create", "--base", default, "--head", branch,
+             "--title", title, "--body", body],
+            cwd=PROJ_DIR, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"auto-commit: gh pr create failed ({e}); branch {branch} is pushed")
+        return None
+    if pr.returncode != 0:
+        print(f"auto-commit: gh pr create failed rc={pr.returncode}: "
+              f"{(pr.stderr or pr.stdout).strip()[-300:]}; branch {branch} "
+              "is pushed")
+        return None
+    return pr.stdout.strip().splitlines()[-1] if pr.stdout.strip() else branch
+
+
+def _retry_published_cleanups(paths):
+    """Retry the cleanup half of PRs this checkout already published.
+
+    Returns (landed, left, covered). `covered` paths must not be published
+    again while their PR exists. Publication and cleanup used to be one
+    transaction: a transient open descriptor left the file dirty after the PR
+    was created, and the next Stop opened a second PR for identical content
+    (PR #1660 review, major).
+    """
+    dirty = set(paths)
+    landed = []
+    left = []
+    covered = set()
+    remaining = []
+    changed = False
+    for pub in _read_drain_publications():
+        entries = [(entry["path"], entry["tracked"], entry["hash"])
+                   for entry in pub["entries"]]
+        if not pub["url"]:
+            # The branch is pushed but its PR was never created. Retry that one
+            # branch instead of pushing an identical new branch on every Stop
+            # (PR #1660 review, major). A changed path or hash means the branch
+            # no longer matches the tree: delete it and drain the new bytes.
+            current = []
+            stale = False
+            for entry in entries:
+                path, _tracked, expected = entry
+                if path not in dirty or _path_hash(path) != expected:
+                    stale = True
+                    break
+                current.append(entry)
+            if stale:
+                _delete_remote_branch(pub["branch"])
+                changed = True
+                continue
+            url = _create_drain_pr(
+                pub["branch"], skeleton_default_branch() or "main", len(current))
+            if url is None:
+                covered.update(entry[0] for entry in current)
+                left.extend(entry[0] for entry in current)
+                remaining.append(pub)
+                continue
+            pub["url"] = url
+            changed = True
+            entries = current
+            print(f"auto-commit: opened {url} for {len(entries)} file(s) "
+                  f"({pub['branch']})")
+        current = []
+        for entry in entries:
+            path, _tracked, expected = entry
+            if path not in dirty:
+                changed = True
+                continue
+            if _path_hash(path) != expected:
+                # The path was edited after its PR was published, so that PR
+                # no longer covers the working-tree bytes. Drop the stale
+                # record and let the new content drain instead of keeping it
+                # covered forever (PR #1660 review, major).
+                changed = True
+                continue
+            current.append(entry)
+        covered.update(entry[0] for entry in current)
+        done, still = _cleanup_landed(current)
+        landed.extend(done)
+        left.extend(still)
+        still_set = set(still)
+        keep = [entry for entry in current if entry[0] in still_set]
+        if keep:
+            pub["entries"] = [{"path": path, "tracked": tracked, "hash": expected}
+                              for path, tracked, expected in keep]
+            remaining.append(pub)
+        if len(keep) != len(entries):
+            changed = True
+    if changed:
+        _write_drain_publications(remaining)
+    return sorted(set(landed)), sorted(set(left)), covered
+
+
+def _drain_skeleton_content_locked(paths):
+    """Land auto-commit-owned content through a worktree branch and a PR.
+
+    Returns (landed, unlanded) path lists. The shared checkout's default branch
+    is never committed to, reset, stashed or checked out. Unlanded paths are left
+    exactly as they were found.
+    """
+    paths = sorted(set(paths))
+    if not paths:
+        return [], []
+    default = skeleton_default_branch()
+    if default is None:
+        return [], paths
+
+    retry_landed, retry_left, covered = _retry_published_cleanups(paths)
+    landed = list(retry_landed)
+    unlanded = list(retry_left)
+
+    def result(extra_landed=(), extra_unlanded=()):
+        all_landed = set(landed) | set(extra_landed)
+        all_unlanded = (set(unlanded) | set(extra_unlanded)) - all_landed
+        return sorted(all_landed), sorted(all_unlanded)
+
+    if any(not pub["url"] for pub in _read_drain_publications()):
+        # A pushed branch still has no PR, so gh is failing. Do not push another
+        # branch for any content until that PR exists (PR #1660 review, major).
+        return result(extra_unlanded=paths)
+
+    candidates, blocked, tracked = _drain_candidates(paths)
+    candidates = [p for p in candidates if p not in covered]
+    for path in blocked:
+        print(f"auto-commit: not drained {path} (staged, absent, or a held "
+              ".claude loss); it stays uncommitted")
+    unlanded.extend(p for p in blocked if p not in unlanded)
+    at_origin, base = _origin_head(default)
+    if not at_origin:
+        print(f"auto-commit: the skeleton's {default} is not at origin/{default}; "
+              "nothing drained")
+        return result(extra_unlanded=paths)
+    if not candidates:
+        return result()
+    root = tempfile.mkdtemp(prefix="kipi-auto-commit-drain-")
+    wt = os.path.join(root, "wt")
+    branch, r = _open_drain_worktree(candidates, wt, base)
+    if r.returncode != 0:
+        print(f"auto-commit: could not open a drain worktree at origin/{default}: "
+              f"{(r.stderr or r.stdout).strip()[-300:]}")
+        _drop_worktree(root)
+        return result(extra_unlanded=paths)
+    applied = []
+    entries = []
+    for path in candidates:
+        expected = _apply_to_worktree(path, wt, path in tracked)
+        if expected is not None:
+            applied.append(path)
+            entries.append((path, path in tracked, expected))
+        else:
+            unlanded.append(path)
+    if not applied:
+        print("auto-commit: no held file could be applied to the drain worktree")
+        _drop_worktree(root)
+        return result()
+    header = (f"chore: land {len(applied)} auto-commit content file(s) from "
+              "skeleton main")
+    body = [f"- {p}" for p in applied[:20]]
+    if len(applied) > 20:
+        body.append(f"- ... and {len(applied) - 20} more files")
+    body += ["", f"Refs: {DRAIN_ISSUE} (auto-commit skeleton drain; local main "
+                 "takes no unattended commit)"]
+    msg = header + "\n\n" + "\n".join(body)
+    staged = _git_in(wt, ["add", "--sparse", "--"] + applied, timeout=60)
+    committed = (staged.returncode == 0 and
+                 _git_in(wt, ["commit", "-m", msg, "--"] + applied,
+                         timeout=1800).returncode == 0)
+    if not committed:
+        print("auto-commit: the drain worktree commit failed; the held files stay "
+              "uncommitted")
+        _drop_worktree(root)
+        return result(extra_unlanded=applied)
+    pushed = _git_in(wt, ["push", "-q", "origin",
+                          f"HEAD:refs/heads/{branch}"], timeout=180)
+    if pushed.returncode != 0:
+        print(f"auto-commit: pushing {branch} failed; the held files stay "
+              "uncommitted")
+        _drop_worktree(root)
+        return result(extra_unlanded=applied)
+    url = _create_drain_pr(branch, default, len(applied))
+    if url is None:
+        # The branch is already pushed. Keep it as a pending publication so the
+        # next Stop retries this same PR instead of pushing another identical
+        # branch (PR #1660 review, major).
+        _record_drain_publication(branch, "", entries)
+        _drop_worktree(root)
+        return result(extra_unlanded=applied)
+    print(f"auto-commit: opened {url} for {len(applied)} file(s) from the "
+          f"skeleton's {default} ({branch})")
+    _record_drain_publication(branch, url, entries)
+    _drop_worktree(root)
+    new_landed, left = _cleanup_landed(entries)
+    _set_drain_publication_entries(
+        branch, [entry for entry in entries if entry[0] in set(left)])
+    return result(extra_landed=new_landed, extra_unlanded=left)
+
+
+def drain_skeleton_content(paths):
+    """Single-flight the drain, then re-read the tree before copying anything.
+
+    A second Stop while the first is still draining must not open a duplicate
+    PR. Once it gets the lock it re-reads the changed paths, because the first
+    run may already have cleaned them.
+    """
+    lock = _acquire_drain_lock()
+    if lock is False:
+        print("auto-commit: another drain is already running; leaving these "
+              "files for that run")
+        return [], []
+    try:
+        current = get_changed_files()
+        fresh = [p for p in sorted(set(paths)) if p in current]
+        if not fresh:
+            return [], []
+        return _drain_skeleton_content_locked(fresh)
+    finally:
+        _release_drain_lock(lock)
+
+
+def hold_skeleton_default_branch(groups):
+    """Commit NOTHING on the skeleton's default branch (ASK-3525..ASK-7918).
+
+    Memory/ledgers stay held: they are machine state, not work to land. Content
+    the auto-commit path owns is drained through a worktree branch and a PR, so
+    local main stays at origin/main AND the files reach origin. Anything the
+    drain cannot take stays dirty and is reported on the existing ASK-5583 rather
+    than re-alerting the hold with no consumer.
     """
     if not on_skeleton_default_branch():
         return groups
     held = [p for paths in groups.values() for p in paths]
     content = sorted(p for p in held if not p.startswith(SKELETON_MEMORY_PREFIXES))
-    # One line per file, with its kind (PR #879 review, minor): for a memory-only hold
-    # this stdout line is the only record of what was left uncommitted.
     for p in sorted(held):
         kind = "memory/ledger" if p.startswith(SKELETON_MEMORY_PREFIXES) else "content"
-        print(f"auto-commit: skeleton default branch: held {kind} {p} "
-              "(uncommitted, so local main stays at origin/main)")
+        if p in content:
+            print(f"auto-commit: skeleton default branch: held {kind} {p} "
+                  "(uncommitted, so local main stays at origin/main); draining "
+                  "it through a worktree branch and PR")
+        else:
+            print(f"auto-commit: skeleton default branch: held {kind} {p} "
+                  "(uncommitted, so local main stays at origin/main)")
     if content:
-        page_held_content(content)
-    else:
-        clear_held_content_marker()
+        landed, unlanded = drain_skeleton_content(content)
+        if landed:
+            # A landed path's earlier report is over. Do not let its marker
+            # dedupe a distinct blocked edit before the next clean Stop.
+            clear_report_markers_for(landed)
+        for path in landed:
+            print(f"auto-commit: landed {path} from the shared checkout; its "
+                  "working-tree copy is clean")
+        if unlanded:
+            report_unlandable(unlanded, "the PR drain could not take them")
+        else:
+            clear_held_content_marker()
     return {}
-
 
 # Every fleet issue branch is "sana/<issue>" (linear-worker.sh, converge.sh, pr-owner.py
 # OWN_PREFIX). Kept for a main checkout that has an agent branch checked out.
@@ -1770,13 +2915,31 @@ def _commit_main():
 
     files = get_changed_files()
     if not files:
+        # A drain can leave a late descriptor write in a recovery inode while
+        # the shared tree is clean at HEAD. Reap before declaring "no changes"
+        # so the bytes come back, then read the tree again (PR #1660 review,
+        # major). Single-flight: a concurrent drain owns its own recoveries.
+        _reap_cleanup_recoveries_single_flight()
+        files = get_changed_files()
+    if not files:
         clear_refusal_markers()
         clear_commit_refusal_marker()
         # The held set is gone (landed and held aside, or cleaned): the next hold of
         # the same paths is a new event and pages again (PR #879 review round 2, major).
         clear_held_content_marker()
+        clear_unlandable_markers()
+        # The tree is clean, so the ASK-5583 report event has ended too. A tree
+        # that stays dirty with unclassified files never reaches this path, which
+        # is what keeps its comment from repeating on every Stop.
+        clear_ask_5583_marker()
         print("auto-commit: no changes")
         return
+
+    if on_skeleton_default_branch():
+        # A report ends when any of its paths leaves the tree, not only when
+        # the whole tree is clean (PR #1660 review, minor).
+        reconcile_ask_5583_markers(files)
+        reconcile_unlandable_markers(files)
 
     groups, unclassified = group_files(files)
     groups, sparse_held = hold_sparse_deletions(groups)
@@ -1789,6 +2952,7 @@ def _commit_main():
     if refusals:
         report_refusal(refusals)
         report_skipped(unclassified)
+        report_unclassified_on_skeleton(unclassified)
         return
     clear_refusal_markers()
     # The claude-loss hold runs AFTER the shrink check, like the skeleton hold, so a held
@@ -1806,6 +2970,7 @@ def _commit_main():
         clear_commit_refusal_marker()
         print("auto-commit: no committable changes")
         report_skipped(unclassified)
+        report_unclassified_on_skeleton(unclassified)
         return
 
     print(f"auto-commit: {len(files)} files in {len(groups)} groups")
@@ -1815,6 +2980,7 @@ def _commit_main():
         clear_commit_refusal_marker()
 
     report_skipped(unclassified)
+    report_unclassified_on_skeleton(unclassified)
     print("auto-commit: done")
 
 

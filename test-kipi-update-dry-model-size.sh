@@ -117,6 +117,11 @@ build_fleet() {
   cp "$REAL"/*.py "$REAL"/*.sh "$skel/" 2>/dev/null
   cp "$REAL"/*.json "$REAL"/*.yml "$skel/" 2>/dev/null
   cp -R "$REAL/plugins" "$skel/plugins" 2>/dev/null
+  # The disk floor is zero in this copy only: under 5 GB free on this Mac the control run
+  # would skip the model too (ASK-7854).
+  sed 's/^MODEL_FREE_FLOOR_KB=.*/MODEL_FREE_FLOOR_KB=0/' "$REAL/kipi-update.sh" > "$skel/kipi-update.sh"
+  grep -q '^MODEL_FREE_FLOOR_KB=0$' "$skel/kipi-update.sh" ||
+    { echo "FAIL: could not zero the disk floor in the test's copy"; exit 1; }
   chmod +x "$skel/kipi-update.sh"
   cat > "$skel/instance-registry.json" <<JSON
 {
@@ -159,7 +164,7 @@ grep -q "dry-run model refused" "$LOG" && fail "real run refused with ample free
 
 LOG2="$T/a/run-refuse.log"
 # Exactly the floor: any estimate above 0 KB must refuse.
-KIPI_DRY_MODEL_FREE_KB=$((5 * 1024 * 1024)) \
+KIPI_DRY_MODEL_FREE_KB=0 \
   /bin/bash "$T/a/skeleton/kipi-update.sh" --dry-run --only fake > "$LOG2" 2>&1
 if grep -q "SKIP: dry-run model refused: model needs .*the 5 GB floor" "$LOG2"; then
   pass "fake free space refuses with a named reason"

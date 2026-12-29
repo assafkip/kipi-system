@@ -453,11 +453,8 @@ def test_a_pytest_summary_with_subtests_is_counted(tmp_path):
 def test_a_failing_subtest_shows_a_break(tmp_path):
     # pytest names it "SUBFAILED[case](i=0) file::Class::test", not "FAILED file::...".
     repo = _tool_repo(tmp_path, SUBTESTS, check="python3 -m pytest -q tests/test_tool.py")
-    tool = repo / "scripts/tool.py"
-    good = tool.read_text()
-    tool.write_text(good.replace("42", "41"))
-    assert _issue(repo, "mutant", "wrong-answer").returncode == 0
-    tool.write_text(good)
+    assert _issue(repo, "mutant", "wrong-answer", "--file", "scripts/tool.py", "--anchor", "42",
+                  "--replacement", "41").returncode == 0
     r = _issue(repo, "verify")
     assert r.returncode == 0, r.stdout + r.stderr
     rows = json.loads(r.stdout)["mutants"]["rows"]

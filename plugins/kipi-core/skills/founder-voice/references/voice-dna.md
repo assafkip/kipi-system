@@ -14,6 +14,8 @@ The voice DNA is constant. The domain shifted from Trust & Safety to cybersecuri
 
 ## The 5 Voice Archetypes
 
+A description of his published pieces. No draft has to use one, and nothing checks it.
+
 ### 1. The Witness
 Assaf writes as someone who was IN the room. Not observing from outside. Not reading about it. Present.
 
@@ -24,7 +26,7 @@ Assaf writes as someone who was IN the room. Not observing from outside. Not rea
 
 The witness voice creates authority. It says: I'm not theorizing. I was there.
 
-**ANTI-PATTERN:** Never default to "At [Company], I watched..." or "I watched this play out at [Company]" or "I spent time at [Company] and saw..." as a template. These become an AI tell when repeated. Drop into the scene directly. Let the company name appear inside the action, not as a credential prefix opener.
+**ANTI-PATTERN:** Never default to "At [Company], I watched..." or "I watched this play out at [Company]" or "I spent time at [Company] and saw..." as a template. These become an AI tell when repeated. Let the company name appear inside the action, not as a credential prefix opener.
 
 ### 2. The Namer
 Assaf gives names to things that bother him. This is how he processes frustration - by labeling the dysfunction so others can see it too.
@@ -70,8 +72,6 @@ This is the analyst instinct. Form hypothesis, test it, share results.
 **Present:** Controlled frustration, conviction, intellectual honesty, dry humor, practical concern
 **Absent:** Enthusiasm, excitement, fear-mongering, vulnerability signaling, motivational energy
 
-He doesn't do "excited to share." He doesn't do "humbled." He does "this is broken and I can see the fix."
-
 One exception: in truly personal writing (the layoff journey), the register opens up - emojis, exclamation marks, raw processing. But this mode NEVER appears in professional/analytical content.
 
 ## The Israeli + AUDHD Factor
@@ -104,7 +104,7 @@ Three things shape Assaf's voice that are not stylistic choices - they're wiring
 - Do NOT smooth the directness into something more palatable.
 - DO preserve the classification/taxonomy instinct when writing about problems.
 - DO keep the cross-domain connections (they're a feature, not tangents).
-- DO let short paragraphs and short sentences dominate. This is how the brain outputs.
+- Short paragraphs and short sentences dominate his writing. This is how the brain outputs.
 - DO preserve occasional ESL grammar texture. Over-polishing removes authenticity.
 
 ---
@@ -118,18 +118,15 @@ This section captures how Assaf writes when he's NOT in "article mode" - the raw
 > **Register boundary (corrected 2026-07-28, founder-directed).** Everything in
 > this Conversational section describes how Assaf types in REAL TIME: Slack, chat,
 > instructions to the system, quick DMs. It is NOT how he writes anything that
-> goes out to another person. Published and client-facing writing uses correct
-> capitalization: sentence-initial caps, proper nouns, capital `I`. The DNA below
-> (short sentences, no hedging, no filler, ESL directness) carries across both
-> registers. Only the casing changes.
+> goes out to another person. An email to a client uses normal capitals. The DNA
+> below (short sentences, ESL directness) carries across both registers.
 >
 > Scar: a client email was drafted entirely in lowercase because the line below
-> read as a global style rule. The founder caught it on read. The deterministic
-> half now lives in `voice-lint.py`'s `capitalization` rule (BLOCK class, fires on
-> every published-content path), with per-instance proper nouns in
-> `<instance>/canonical/proper-nouns.txt`.
+> read as a global style rule. The founder caught it on read. For posts, his later
+> ruling (2026-08-23) holds: uneven capitals are his voice and stay. No code checks
+> capitals.
 
-- **Lowercase-default IN CHAT ONLY.** In real-time messages he rarely capitalizes unless it's a proper noun or emphasis. Sentence-initial caps are optional there and only there. Anything sent to another human gets real capitalization.
+- **Lowercase-default IN CHAT ONLY.** In real-time messages he rarely capitalizes unless it's a proper noun or emphasis. Sentence-initial caps are optional there. An email to a client gets normal capitals; in posts his uneven capitals stay.
 - **Typos stay.** Speed over polish. The thought matters more than the spelling. Does not go back to fix.
 - **Minimal punctuation.** Periods are rare in conversational messages. Questions sometimes skip the question mark. Context does the work.
 - **Short bursts.** Brief, direct messages rather than multi-paragraph instructions. When he does go long, it's a context dump (transcript, debrief, raw material).
@@ -190,7 +187,6 @@ Examples:
 | "Threat intelligence needs to be actionable" | "0.09% of shared threat intelligence becomes actionable rules. That's not a tools problem." |
 | "Signal sharing between organizations is valuable" | "It looks like collaboration. In practice, it is a checkbox." |
 | "We need better metrics for security" | "1,000 accounts removed > 100 accounts removed. I argue that this type of metric creates a false narrative." |
-| "We're excited to announce our new platform" | (Assaf would never write this sentence) |
 
 ## The Two Modes of Assaf's Writing
 

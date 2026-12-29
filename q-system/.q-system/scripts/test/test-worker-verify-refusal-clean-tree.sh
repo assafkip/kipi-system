@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
 # ASK-7777: a commit refused by verify must not leave the runner's edits in the
-# tree, and stall-check must count only the refusals whose edits really stayed.
+# tree. ASK-7872: they are kept on a ref of their own, never in the stash list
+# that every worktree of the repo shares; stall-check counts each final refusal;
+# and a run whose commit was refused never closes its ticket as already done.
 #
 # Through the real linear-worker.sh, the real Ergo build route and a real git
-# pre-commit hook. Four cases:
-#   clean:  the final stash succeeds, so no "edits left in" row is logged and
-#     stall-check sees no refusal at all: the recovery is not a consumer failure.
-#   stash-fail: the final stash fails (the hook leaves index.lock on the second
+# pre-commit hook. Five cases:
+#   clean:  the edits are kept on the ref, so no "edits left in" row is logged and
+#     stall-check counts one final refusal, below the floor for an alert.
+#   done-claim: the refused run also wrote .sana-already-done. The ticket stays
+#     open and the run is charged under the check that refused it.
+#   stash-fail: keeping the edits fails (the hook leaves index.lock on the second
 #     refusal), so the dirty tree must still be visible to stall-check.
 #   second-runner: Sana refuses on capability, the second runner's commit is
 #     refused, and the final cleanup must run for that refusal too.
 #   timeout: the wall clock kills the build, its WIP commit is refused, and the
 #     partial tree must stay for the next attempt, not be stashed as a final
 #     refusal. The log must keep telling the truth that the edits are in the tree.
-# The clean and stash-fail cases must end with the attempts ledger naming verify.
+# The clean, done-claim and stash-fail cases must end with the attempts ledger naming verify.
 set -uo pipefail
 unset KIPI_ROUTE_SEAT TARGET_REPO KIPI_TARGET_REPO
 export KIPI_FLEET_API_KEYS=0
@@ -27,10 +31,14 @@ ok()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; }
 
 WORK="$(mktemp -d)"
+# The free disk of this Mac decides nothing here (ASK-7562): the worker reads a floor of 0.
+printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"
+export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
 trap 'kill "${SRV_PID:-}" 2>/dev/null; [ -n "${KEEP:-}" ] && echo "kept: $WORK" || rm -rf "$WORK"' EXIT
 
 cat > "$WORK/fixture-server.py" <<'PY'
 import json
+import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 def issue(ident):
@@ -46,9 +54,24 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
-        data = ({"teams": {"nodes": [{"id": "t"}]}} if "teams(" in body else
-                {"issues": {"nodes": BOARD,
-                            "pageInfo": {"hasNextPage": False, "endCursor": None}}})
+        # The Done move is answered with success and written down, so a wrong
+        # close is seen here and not hidden behind a failed write.
+        if "issueUpdate" in body:
+            with open(sys.argv[1], "a") as fh:
+                fh.write(body + "\n")
+            data = {"issueUpdate": {"success": True, "issue": {"id": "ASK-811", "identifier": "ASK-811"}}}
+        elif "commentCreate" in body:
+            data = {"commentCreate": {"success": True, "comment": {"id": "c1"}}}
+        elif "states(" in body:
+            data = {"team": {"states": {"nodes": [
+                {"id": "state-done", "name": "Done", "type": "completed", "position": 1}]}}}
+        elif "issue(id:" in body:
+            data = {"issue": dict(BOARD[0], team={"id": "t"})}
+        elif "teams(" in body:
+            data = {"teams": {"nodes": [{"id": "t"}]}}
+        else:
+            data = {"issues": {"nodes": BOARD,
+                               "pageInfo": {"hasNextPage": False, "endCursor": None}}}
         out = json.dumps({"data": data}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out))); self.end_headers()
@@ -58,7 +81,8 @@ srv = HTTPServer(("127.0.0.1", 0), H)
 print(srv.server_port, flush=True)
 srv.serve_forever()
 PY
-python3 "$WORK/fixture-server.py" > "$WORK/port" 2> "$WORK/server.err" &
+MOVES="$WORK/moves"; : > "$MOVES"
+python3 "$WORK/fixture-server.py" "$MOVES" > "$WORK/port" 2> "$WORK/server.err" &
 SRV_PID=$!
 for _ in $(seq 1 100); do PORT="$(cat "$WORK/port" 2>/dev/null)"; [ -n "${PORT:-}" ] && break; sleep 0.1; done
 [ -n "${PORT:-}" ] || { echo "fixture server did not start"; exit 1; }
@@ -89,14 +113,29 @@ for a in "$@"; do [ "$prev" = "--dir" ] && dir="$a"; prev="$a"; done
 if [ "${KIPI_TEST_TIMEOUT:-0}" = "1" ]; then
   [ -z "$dir" ] || printf '%s' 'the fixture runner lacks the fixture capability' > "$dir/.sana-blocked-capability"
   [ -z "$dir" ] || echo "bad build" > "$dir/ergo-output.txt"
+  : > "$KIPI_TEST_CASE_DIR/build.started"
   sleep 30
 elif [ "${KIPI_TEST_SECOND_RUNNER:-0}" = "1" ]; then
   [ -z "$dir" ] || printf '%s' 'the fixture runner lacks the fixture capability' > "$dir/.sana-blocked-capability"
 else
   [ -z "$dir" ] || echo "bad build" > "$dir/ergo-output.txt"
+  if [ "${KIPI_TEST_DONE_CLAIM:-0}" = "1" ] && [ -n "$dir" ]; then
+    printf '%s' 'recon: the outcome already holds on main' > "$dir/.sana-already-done"
+  fi
 fi
 echo "done"
 exit 0
+SH
+# The worker's wall clock is `sleep <KIPI_WORKER_TIMEOUT>`. In the timeout case it starts
+# once the build has written its files. One second from the worker's own start ended before
+# a build on a loaded Mac had begun: red 3 of 3 there on 2026-12-23.
+cat > "$STUB/sleep" <<'SH'
+#!/usr/bin/env bash
+if [ "${KIPI_TEST_TIMEOUT:-0}" = "1" ] && [ "${1:-}" = "${KIPI_WORKER_TIMEOUT:-none}" ]; then
+  n=0
+  while [ ! -e "${KIPI_TEST_CASE_DIR:?}/build.started" ] && [ "$n" -lt 1200 ]; do /bin/sleep 0.1; n=$((n+1)); done
+fi
+exec /bin/sleep "$@"
 SH
 chmod +x "$STUB"/* "$WORK"/*.sh
 
@@ -128,12 +167,13 @@ out = m.read_worker_outcomes(pathlib.Path(os.environ["LOG"]),
                             datetime.datetime.now(datetime.timezone.utc))
 failure = m.consumer_failure(out)
 print(out["refusals"], out["checks"].get("verify", 0),
+      out.get("refused", {}).get("verify", 0),
       "none" if failure is None else failure["reason"])
 PY
 }
 
 run_case() {
-  local name="$1" stash_fail="$2" second_runner="${3:-0}" timeout="${4:-0}" base rc
+  local name="$1" stash_fail="$2" second_runner="${3:-0}" timeout="${4:-0}" done_claim="${5:-0}" base rc
   base="$WORK/$name"; mkdir -p "$base"
   git init --quiet --bare "$base/origin.git"
   git -C "$base/origin.git" symbolic-ref HEAD refs/heads/main
@@ -150,7 +190,9 @@ run_case() {
   chmod +x "$base/kipi-system/.git/hooks/pre-commit"
   mkdir -p "$base/home"
   local worker_timeout=1800
-  [ "$timeout" = "0" ] || worker_timeout=1
+  # The fake build writes its file at once and then sleeps 30. One second was not
+  # enough for it to start on a busy machine, and the case went red for no fault.
+  [ "$timeout" = "0" ] || worker_timeout=10
 
   PATH="$STUB:$PATH" HOME="$base/home" \
      KIPI_SKEL="$base/kipi-system" KIPI_STATE_DIR="$base/state" \
@@ -162,6 +204,7 @@ run_case() {
      KIPI_OPENCODE_BIN="$STUB/opencode" KIPI_BEDROCK_PROBE=true \
      KIPI_TEST_CASE_DIR="$base" KIPI_TEST_STASH_FAIL="$stash_fail" \
      KIPI_TEST_SECOND_RUNNER="$second_runner" KIPI_TEST_TIMEOUT="$timeout" \
+     KIPI_TEST_DONE_CLAIM="$done_claim" \
      KIPI_TEST_HOOK_COUNT="$base/hook-count" KIPI_WORKER_TIMEOUT="$worker_timeout" \
      bash "$WORKER" --apply --limit 1 > "$base/run.out" 2>&1
   rc=$?
@@ -197,10 +240,10 @@ run_case() {
     else
       bad "$name: timeout outcome row" "$(tail -c 800 "$log")"
     fi
-    if grep -aq "uncommitted edits stashed, tree is clean" "$log" 2>/dev/null; then
-      bad "$name: the timed-out WIP tree was stashed as a final refusal" "$(grep -a 'uncommitted edits stashed' "$log" | tail -2)"
+    if grep -aq "commit refused for good" "$log" 2>/dev/null; then
+      bad "$name: the timed-out WIP tree was cleaned as a final refusal" "$(grep -a 'refused for good' "$log" | tail -2)"
     else
-      ok "$name: the timed-out WIP tree was not stashed"
+      ok "$name: the timed-out WIP tree was not cleaned"
     fi
     return 0
   fi
@@ -217,13 +260,41 @@ run_case() {
     fi
     local counts
     counts="$(stall_counts "$log")"
-    if [ "$counts" = "0 0 none" ]; then
-      ok "$name: the recovered refusal files no consumer failure"
+    if [ "$counts" = "0 0 1 none" ]; then
+      ok "$name: stall-check counts the final refusal, and one is below the alert floor"
     else
-      bad "$name: stall-check consumer count" "refusals/verify/failure='$counts' expected='0 0 none'"
+      bad "$name: stall-check consumer count" "left/verify/refused/failure='$counts' expected='0 0 1 none'"
+    fi
+    # The stash list belongs to every worktree of the repo, so a refused build in
+    # it is one "git stash pop" away from the main checkout (ASK-7872).
+    local stashed ref kept
+    stashed="$(git -C "$base/kipi-system" stash list)"
+    if [ -z "$stashed" ]; then
+      ok "$name: the shared stash list stays empty"
+    else
+      bad "$name: refused edits are in the shared stash list" "$stashed"
+    fi
+    ref="$(git -C "$base/kipi-system" for-each-ref --format='%(refname)' refs/kipi/refused/ASK-811/)"
+    kept="$(git -C "$base/kipi-system" ls-tree -r --name-only "${ref:-none}" 2>/dev/null | grep -- '-output.txt')"
+    if [ -n "$kept" ] && [ "$(git -C "$base/kipi-system" show "$ref:$kept" 2>/dev/null)" = "bad build" ]; then
+      ok "$name: the refused edits can be read back from their ref"
+    else
+      bad "$name: refused edits are lost" "ref='$ref' kept='$kept'"
+    fi
+    if [ -n "$ref" ] && grep -aqF "$ref, tree is clean" "$log" 2>/dev/null; then
+      ok "$name: the log names the ref"
+    else
+      bad "$name: no log row names the ref" "$(grep -a 'refused' "$log" | tail -2)"
+    fi
+    if [ "$done_claim" = "1" ]; then
+      if [ ! -s "$MOVES" ] && ! grep -aq "verified already done" "$log"; then
+        ok "$name: a refused build does not close its ticket"
+      else
+        bad "$name: a refused build closed its ticket" "$(tail -c 300 "$MOVES") $(grep -a 'already done' "$log" | tail -2)"
+      fi
     fi
   else
-    if grep -aq "could not stash uncommitted edits" "$log" 2>/dev/null; then
+    if grep -aq "could not keep the uncommitted edits" "$log" 2>/dev/null; then
       ok "$name: the final stash failure was exercised"
     else
       bad "$name: stash failure path" "$(tail -c 800 "$log")"
@@ -242,15 +313,15 @@ run_case() {
     local counts
     counts="$(stall_counts "$log")"
     case "$counts" in
-      "1 1 verify") ok "$name: stall-check counts the failed stash under verify" ;;
-      *) bad "$name: stall-check consumer count" "refusals/verify/failure='$counts' expected='1 1 verify'" ;;
+      "1 1 1 verify") ok "$name: stall-check counts the failed stash under verify" ;;
+      *) bad "$name: stall-check consumer count" "refusals/verify/failure='$counts' expected='1 1 1 verify'" ;;
     esac
   fi
 
   local why
   if [ "$second_runner" = "1" ]; then
-    if grep -aq "uncommitted edits stashed, tree is clean" "$log" 2>/dev/null; then
-      ok "$name: the second runner's refused edits were stashed"
+    if grep -aq "commit refused for good" "$log" 2>/dev/null; then
+      ok "$name: the second runner's refused edits were kept on the ref"
     else
       bad "$name: second-runner closeout" "$(tail -c 800 "$log")"
     fi
@@ -263,10 +334,27 @@ run_case() {
   esac
 }
 
-run_case clean 0
-run_case stash-fail 1
-run_case second-runner 0 1
-run_case timeout 0 0 1
+# Side by side: each case has its own repo, home and state, and one after the
+# other they took 287s on a busy machine. A case that dies early prints no
+# "ended" line, and that is a failure, not a smaller count.
+PIDS=""; CASES=0
+start_case() {
+  CASES=$((CASES+1))
+  ( run_case "$@"; echo "  ended $1" ) > "$WORK/case.$CASES.out" 2>&1 &
+  PIDS="$PIDS $!"
+}
+start_case clean 0
+start_case done-claim 0 0 0 1
+start_case stash-fail 1
+start_case second-runner 0 1
+start_case timeout 0 0 1
+# shellcheck disable=SC2086 # a list of pids; a bare wait would wait for the server
+wait $PIDS
+cat "$WORK"/case.*.out
+PASS="$(cat "$WORK"/case.*.out | grep -c '^  ok ')"
+FAIL="$(cat "$WORK"/case.*.out | grep -c '^  FAIL ')"
+ENDED="$(cat "$WORK"/case.*.out | grep -c '^  ended ')"
+[ "$ENDED" = "$CASES" ] || bad "every case ran to its end" "ended=$ENDED of $CASES"
 
 echo "PASS $PASS  FAIL $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -219,7 +219,7 @@ def main(argv=None) -> int:
     ap.add_argument("op", choices=("start", "touch", "end", "sync", "hold"))
     ap.add_argument("--on", default="", help="hold: the blocker (ASK-123 or owner/repo#N) the lane waits on")
     ap.add_argument("issue", nargs="?", default="")
-    ap.add_argument("--agent", default=os.environ.get("KIPI_AGENT", ""))
+    ap.add_argument("--agent", default=os.environ.get("KIPI_AGENT", ""), help="who drives the lane; start needs it, or KIPI_AGENT")
     ap.add_argument("--hours", type=float, default=24.0)
     ap.add_argument("--pr", default="", help="PR number or owner/repo#n the lane is driving")
     ap.add_argument("--worktree", default="", help="the lane's worktree (default: cwd on start)")

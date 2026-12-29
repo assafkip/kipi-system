@@ -91,7 +91,8 @@ promise("P01", "dry by default: it prints and writes nothing, not even its state
         "writes nothing, not even its state", "--apply acts")
 promise("P02", "hourly, from its own pinned checkout; the job never sets the clock",
         "Hourly as com.kipi.pr-owner", "the job never does")
-promise("P03", "a .kipi-no-dispatch file skips the repo", "`.kipi-no-dispatch` file skips it", "(kill switch)")
+promise("P03", "a .kipi-no-dispatch file pauses the repo: one ready line per open PR, no write",
+        "a `.kipi-no-dispatch` in its path or its dispatch copy", "(kill switch)", 'one "ready" line per open PR')
 promise("P04", "the archive guard is asked before anything reads the repo",
         "before anything reads the repo", "the archive guard refuses it")
 promise("P05", "a missing archive hook refuses the run", "A missing hook refuses the", "REFUSED: the archive guard")
@@ -220,7 +221,7 @@ promise("P59", "no day wait on a moved head: whatever the outcome, only the same
         "the day rule is left only for an unreadable tip or a crash; a refused push is recorded failed, tried "
         "again on a new head up to RESTACK_MAX_REFUSED times; the line gives pr-owner's next run in PT",
         "THE DAY RULE IS GONE", "the day rule only held", "so only then the day", "RESTACK_MAX_REFUSED",
-        "NEVER TWICE ON THE SAME PAIR OF HEADS", 'outcome in ("ran", "conflicted", "refused")',
+        "NEVER TWICE ON THE SAME PAIR OF HEADS", 'RESTACK_FINISHED = ("ran", "conflicted", "refused")',
         "A REFUSED PUSH IS ABOUT THE BRANCH", "restacks only if", "RESTACK_APART", "the remote refused twice",
         "refused (the remote rejected", "push was refused", "refusals = ", "outcome=\"refused\"",
         '"refused" if outcome == "refused"', "was refused (", '{nxt}"), "refused"',
@@ -230,12 +231,26 @@ promise("P60", "a same-repo kipi-sync/ carry waits for no 48h and no 12h, and a 
         "no 48h age and no 12h quiet", "Red files one alert per head", "IS NEVER CLOSED HERE",
         "plus one alert per head when", "Same repo only: a fork can name", "never closed here", "so the wait was a wait on nobody")
 
-promise("P61", "a lessons PR whose restack conflicted at the same two heads returns to the age gate's close; "
-        "a moved base is a different merge and is restacked; its not-done line names lessons-daily.sh, not the worker or ladder",
-        "holds distilling while its PR is open", "repeating an identical merge",
-        "Once the conflict is recorded at this PR head and base",
+promise("P61", "a fleet PR whose restack already answered at the same two heads, or whose push was refused twice, "
+        "leaves the restack gate for the red table and the age gate, whatever its branch; a moved base is a different "
+        "merge and is restacked; a lessons PR's not-done line names lessons-daily.sh, an updater PR's kipi-update.sh",
+        "every hour for ever. #1531 found it", "This PR's restack already gave its answer",
+        'outcome == "refused" and int(prior.get("refusals") or 0) >= RESTACK_MAX_REFUSED',
         "restacks a moved PR head or main", "the same two heads go to the 48h",
         "which closes the PR, and lessons-daily.sh")
+promise("P63", "the reviewer's exit 14 is a refusal (cap, reopen or size), not a failed review: no alert, not asked again at that "
+        "head; the refusal record names the next actor, and an unreadable record says so",
+        "REVIEW_REFUSED_RC", "the reviewer refused this head (", "its refusal record could not be read",
+        "review-rounds.py")
+
+promise("P62", "the live record is read and written only by the job's own run: a program that loads pr-owner.py is refused "
+        "until it names a file in KIPI_PR_OWNER_STATE",
+        "THE LIVE RECORD IS ONLY FOR THE JOB'S OWN RUN", "was loaded by another program, so it does not touch",
+        "refuses a loaded copy here, before a comment or a requeue")
+
+promise("P64", "a handoff that writes nothing is reported once per PR head, so a handoff that never moves "
+        "ages out of stall-check's ledger and can be flagged again",
+        "recorded once per PR head", "handoff that never moves")
 
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
@@ -243,6 +258,7 @@ EXEMPT = [
     ("counts only `sana/` heads", "history: the audit"),
     ("human-shaped PR was never selected", "history: the audit"),
     ("wip_release moves a PR only when", "history: the audit"),
+    ("spec-merge-gate: REFUSED PR #\\d+", "the gate's own text, matched by a regex"),
     ("in front of closes only", "history: the first design, replaced by 'it gates every write' (P08)"),
 ]
 
@@ -375,6 +391,9 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
     # spec-merge-gate.py (ASK-4947) has its own suite; here it allows unless SPEC_RC says otherwise.
     if len(argv) > 2 and argv[1].endswith("spec-merge-gate.py"):
         return SPEC_RC[0], ("spec-merge-gate: REFUSED PR #" + argv[2] + " at x: stand-in") if SPEC_RC[0] else "", ""
+    # The refusal reader is real: it runs on this test's worker state dir.
+    if len(argv) > 1 and argv[1].endswith("review-rounds.py"):
+        return REAL_RUN(argv, timeout, env, cwd)
     if argv[:2] == ["gh", "pr"] and len(argv) > 2 and argv[2] in WRITE_VERBS:
         WRITE_ENVS.append(env)
     ok = lambda obj: (0, json.dumps(obj), "")  # noqa: E731
@@ -430,6 +449,7 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
         return 1, "", "test: only the temp copy of slack-notify.sh may run"
     if argv[:2] == ["bash", "-c"] and ALLOW_BASH_C[0]:
         return REAL_RUN(argv, timeout, env, cwd)
+    if argv[-1] == "close-overdue": return 0, "", ""   # no hatch is open
     return 1, "", "unfaked: " + " ".join(argv)
 
 
@@ -1037,9 +1057,9 @@ SLUG_ASKED.clear()
 HOOK.write_text(DENY_STAND_IN)
 rc, D = run_main("D", ["--apply"], NOW)
 HOOK.write_text(HOOK_TEXT)
-holds("P03", "the kill-switched repo: no gh call names it, its slug is never looked up, the log says why",
-      ([a for a in D if KS in " ".join(a)], REPOS[KS]["path"] in SLUG_ASKED, "is present (kill switch)" in OUT["D"]),
-      ([], False, True))
+holds("P03", "the kill-switched repo: its open PRs are listed and nothing else is asked, the log says why",
+      ([a[:3] for a in D if KS in " ".join(a)], "is present (kill switch)" in OUT["D"], OUT["D"].count(f"ready {KS}#1 ")),
+      ([["gh", "pr", "list"]], True, 1))
 holds("P04", "the archived repo: no gh call names it, and the guard is asked before its slug is looked up",
       ([a for a in D if PS in " ".join(a)], REPOS[PS]["path"] in SLUG_ASKED), ([], False))
 holds("P04", "the guard's refusal is in the log, and the third repo is still owned",
@@ -1486,6 +1506,47 @@ holds("P12", "... and 9 is the code pr-review-agent.sh itself names as the machi
       (9, True))
 
 REPOS.clear()
+sp = fresh_state("G6r")
+GRF = repo("o/grefused", "grefused")
+add(GRF, 1, "feat/a")
+REVIEW_RC[0] = 14
+rc0, G6c = run_main("G6c", ["--apply"], NOW)
+rec14 = (json.loads(sp.read_text()).get("reviews") or {}).get(f"{GRF}#1")
+rc1, G6d = run_main("G6d", ["--apply"], NOW + H)
+REVIEW_RC[0] = 0
+holds("P63", "the reviewer's exit 14: recorded as asked, no alert, exit 0, and not asked again an hour later",
+      ([a[3] for a in reviews(G6c)], rc0, bool(rec14), len(sink_calls(G6c, 1)), [a[3] for a in reviews(G6d)], rc1),
+      (["1"], 0, True, 0, [], 0))
+holds("P63", "... and 14 is the code pr-review-agent.sh itself exits with on a refusal",
+      (po.REVIEW_REFUSED_RC, "REVIEW_REFUSED=14" in (SCRIPTS / "pr-review-agent.sh").read_text()), (14, True))
+holds("P63", "no refusal record: the line says its next step is in the log",
+      "its refusal record could not be read" in OUT["G6c"], True)
+
+
+def _write_refusal(slug, n, head, actor):
+    key = re.sub(r"[^A-Za-z0-9._-]", "_", slug.replace("/", "_"))
+    (REVIEWS_DIR / f"{key}__pr-{n}.refused.json").write_text(json.dumps({
+        "pr": n, "slug": slug, "head_sha": head,
+        "reason": "too big: 400 changed lines", "next_actor": actor,
+        "at": po.iso(NOW)}))
+
+
+for _tag, _slug, _actor in (
+        ("G6ra", "o/grefusedcap", "cap-ladder.py"),
+        ("G6rb", "o/grefusedagent", "the agent that opened PR #1")):
+    REPOS.clear()
+    fresh_state(_tag)
+    _gr = repo(_slug, _slug.rsplit("/", 1)[1])
+    add(_gr, 1, "feat/a")
+    _write_refusal(_slug, 1, head_of(_slug, 1), _actor)
+    REVIEW_RC[0] = 14
+    _rc, _sent = run_main(_tag, ["--apply"], NOW)
+    REVIEW_RC[0] = 0
+    holds("P63", "the refusal's actor is read from the record: " + _actor,
+          (_rc, "the reviewer refused this head (refused: too big: 400 changed lines; "
+                f"next step: {_actor})" in OUT[_tag]), (0, True))
+
+REPOS.clear()
 fresh_state("G7")
 GK = repo("o/gcrash", "gcrash")
 add(GK, 1, "feat/a")
@@ -1708,8 +1769,18 @@ holds("P61", "lessons PR, an unreadable live base tip cannot prove a move -> the
 holds("P61", "lessons PR, the recorded attempt had no base tip -> no same-pair hold, restack",
       _dec(_l_young, {"restacks": {"o/fx#1306": {"head": _rs_head, "main": "",
                                                 "outcome": "conflicted", "at": NOW}}}), "restack")
-holds("P61", "control: a worker branch keeps its rebase owner after the same conflict",
-      _dec(_rs, _l_cf), "restack")
+holds("P61", "a worker branch after the same conflict -> the age gate too; its rebase round comes from its ticket",
+      _dec(_rs, _l_cf), "young")
+holds("P61", "a worker branch, the live base moved since the conflict -> restack",
+      _dec(dict(_rs, base_now="9afb04d7a2b9b9c87806f824ee5ff4d214032023"), _l_cf), "restack")
+_named = os.environ.pop("KIPI_PR_OWNER_STATE")
+try:
+    _got = str(po.state_path())
+except SystemExit as exc:
+    _got = str(exc)
+os.environ["KIPI_PR_OWNER_STATE"] = _named
+holds("P62", "loaded by this test with no KIPI_PR_OWNER_STATE -> refused, and told what to set",
+      ("REFUSED" in _got, "KIPI_PR_OWNER_STATE" in _got), (True, True))
 
 print("-- a conflicted restack is not done and is not repeated on the same two heads (ASK-7759 wave 3)")
 _cf_runs: list = []
@@ -1745,6 +1816,35 @@ holds("P59", "a refused push is recorded failed, tried on a new head, then held 
       ("refused", "refused", 4, "refused", True))
 holds("P59", "the next-step line gives pr-owner's next run as a PT time",
       re.search(r"looks again at \d{4}-\d\d-\d\d \d\d:\d\d PT", _r1[1]) is not None, True)
+
+print("-- a handoff with no write is recorded once per PR head (ASK-8116)")
+_h_pr = {"slug": "o/handoff", "number": 64, "head": "a" * 40,
+         "branch": "sana/ask-64", "base": "main"}
+_h_calls = []
+_save_record, _save_state = po.record_stall_action, po.save_state
+po.save_state = lambda path, state: None
+
+
+def _h_record(pr, action):
+    _h_calls.append((pr["head"], action))
+    return 0, "recorded", ""
+
+
+po.record_stall_action = _h_record
+for _action in ("ladder", "outside-filed"):
+    _h_calls.clear()
+    _h_pr["head"] = "a" * 40
+    _h_state = {}
+    for _at in (NOW, NOW + H):
+        _h_ok, _h_what, _h_write = po.act(_h_pr, {"action": _action, "reason": "handoff"}, _h_state, _at)
+        assert _h_ok, _h_what
+    _h_pr["head"] = "b" * 40
+    po.act(_h_pr, {"action": _action, "reason": "handoff"}, _h_state, NOW + 2 * H)
+    holds("P64", f"{_action}: two hourly passes at one head record once; a moved head records once more",
+          ([action for _head, action in _h_calls], [head for head, _action in _h_calls],
+           (_h_state.get("stall_handoffs") or {}).get("o/handoff#64", {}).get("mark")),
+          ([_action, _action], ["a" * 40, "b" * 40], f"{_action}:{'b' * 40}"))
+po.record_stall_action, po.save_state = _save_record, _save_state
 
 # ================================================================ coverage
 print("-- coverage: every promise-shaped line of pr-owner.py has a row")

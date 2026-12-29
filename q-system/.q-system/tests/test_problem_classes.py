@@ -8,6 +8,7 @@ runs in a temp home: no GitHub, no Linear, no live log.
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -162,15 +163,19 @@ def test_c09_reads_a_held_checkout_and_is_silent_on_a_healthy_day(home):
     """Its one symptom line had printed once, on 2026-12-16, so the class was due to close
     while a checkout sat held (ASK-7953). `diverged` is the default ff row's standing answer for
     a client tree with its own commits, there on every tick, healthy or not: counted, the class
-    could never close, and two planned fixes would have read as two failed ones."""
+    could never close, and two planned fixes would have read as two failed ones. `unlanded` is a
+    planned wait that ends by itself (ASK-7405). `rewritten` ends only when somebody compares two
+    histories, so it counts."""
     c09 = next(c for c in pc.load_ledger() if c["id"] == "C09")
     log = home / ".local/state/kipi/kipi-system/logs/checkout-follow.out.log"
     log.parent.mkdir(parents=True)
     held = ["conflict 1, diverged 4, no-upstream 1, ok 11", "diverged 4, dirty-overlap 1, ok 11",
             "diverged 4, no-upstream 1, ok 12, staged 1", "busy-stuck 1, ok 16", "a-new-word 1, ok 16",
-            "diverged 4, kept 1, ok 13", "ok 17, refresh-failed 1", "ok 16, unfinished 1"]
+            "diverged 4, kept 1, ok 13", "ok 17, refresh-failed 1", "ok 16, unfinished 1",
+            "ok 16, rewritten 1"]
     well = ["diverged 4, no-upstream 1, ok 12", "busy 1, diverged 4, no-upstream 1, ok 11", "ok 17",
-            "delegated 1, diverged 4, missing 1, no-upstream 1, ok 10", "fetch-failed 1, ok 16"]
+            "delegated 1, diverged 4, missing 1, no-upstream 1, ok 10", "fetch-failed 1, ok 16",
+            "no-upstream 1, ok 15, unlanded 1"]
     for text, n in [(t, 1) for t in held] + [(t, 0) for t in well]:
         log.write_text(f"2026-12-23T22:32:09Z tick: {text}\n")
         assert len(pc.read_seen([c09], at(0))[0]["C09"]) == n, text
@@ -220,17 +225,28 @@ def git(repo, *a):
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo, check=True, capture_output=True, text=True)
 
 
+def own_tree(home):
+    """The script with the shipped classes in a tree that holds no RCA. Run from this repo, the
+    first RCA of the class these tests hold (C01, 2026-12-24) lifted the stop and turned them red."""
+    script = home / "tree/q-system/.q-system/scripts" / SCRIPT.name
+    if not script.exists():
+        script.parent.mkdir(parents=True)
+        shutil.copy(SCRIPT, script)
+        shutil.copy(pc.LEDGER, script.parent.parent)
+    return script
+
+
 def commit_door(home, repo, msg):
     f = home / "MSG"
     f.write_text(msg)
     env = {**os.environ, "KIPI_CLASS_HOME": str(home), "KIPI_STATE_DIR": str(home / "state")}
-    return subprocess.run([sys.executable, str(SCRIPT), "commit-msg", str(f)], cwd=repo, env=env, capture_output=True, text=True)
+    return subprocess.run([sys.executable, str(own_tree(home)), "commit-msg", str(f)], cwd=repo, env=env, capture_output=True, text=True)
 
 
-def seed_live_class(home):
-    """Hold shipped class C01 through the state file that refresh writes."""
+def seed_live_class(home, cid="C01"):
+    """Hold a shipped class through the state file that refresh writes."""
     now = datetime.now(timezone.utc)
-    c = next(c for c in pc.load_ledger() if c["id"] == "C01")
+    c = next(c for c in pc.load_ledger() if c["id"] == cid)
     title = "An approved head carries its approval (ASK-1)"
     # Printed every hour: the shipped ledger adds fixes at fixed dates, and with two prints one of
     # them fell inside the 1 h deploy lag before "60 hours ago", so main was red on 2026-12-23.
@@ -255,6 +271,51 @@ def test_the_commit_door_refuses_a_session_and_never_a_paid_worker_build(home, w
     assert out.returncode == rc, out.stderr
     assert ("RCA first" in out.stderr) == bool(rc)
     assert commit_door(home, repo, "Tidy the roster page (ASK-1)\n").returncode == 0
+
+
+# The message the gate refused on 2026-12-29, as the commit was to say it, and one of a real flaky test.
+CALLED_FLAKY = "A check another workflow posted is no lost part, and a Mac test is not called flaky (ASK-3829)"
+IS_FLAKY = "The flaky lane test waits for the real clock again (ASK-3829)"
+OWN = "sana/ASK-3829-c4m-nightly-seen"
+
+
+@pytest.mark.parametrize("branch,msg,rc", [
+    (OWN, CALLED_FLAKY, 0),
+    (OWN.lower(), CALLED_FLAKY, 0),
+    ("sana/ASK-3829-c4p-exemption", CALLED_FLAKY, 1),
+    ("sana/ASK-3829-c4p-exemption", IS_FLAKY, 1),
+    ("sana/ask-3829", IS_FLAKY, 1),
+    # An order whose id begins like the exempted one, or is the beginning of it, is another order.
+    ("sana/ASK-3829-c4m-nightly", CALLED_FLAKY, 1),
+    ("sana/ASK-3829-c4m-nightly-seen-2", CALLED_FLAKY, 1),
+])
+def test_an_exemption_of_one_order_holds_for_that_order_only(home, branch, msg, rc):
+    seed_live_class(home, "C11")
+    repo = home / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", branch)
+    (repo / "a.sh").write_text("x\n")
+    git(repo, "add", "a.sh")
+    out = commit_door(home, repo, msg + "\n")
+    assert out.returncode == rc, out.stderr
+    assert ("RCA first: C11" in out.stderr) == bool(rc)
+    if rc:
+        assert "Add the order id of this branch" in out.stderr, "the refusal names the narrow entry first"
+
+
+def test_a_merged_pr_is_exempt_by_its_branch_and_a_ticket_entry_still_holds_for_every_order():
+    row = {"repo": "kipi-system", "title": TITLE + " (ASK-9)", "mergedAt": pc.iso(T0)}
+    prs = [{**row, "number": 1, "headRefName": "sana/ASK-9-one"}, {**row, "number": 2, "headRefName": "sana/ASK-9-two"}]
+
+    def placed(key):
+        c = {**CLS, "match": {**CLS["match"], "not_tickets": {key: "a new page about it"}}}
+        return [f["pr"] for f in pc.place_prs([c], prs)[0]["C02"]]
+    assert placed("ASK-9-one") == ["kipi-system#2"]
+    assert placed("ASK-9") == []
+    # Naming the order in the title is no way in: the branch says whose work it is.
+    prs[1]["title"] = TITLE + " after ASK-9-one"
+    assert placed("ASK-9-one") == ["kipi-system#2"]
+    assert placed("ASK-8") == ["kipi-system#1", "kipi-system#2"]
 
 
 # ---- wiring and the shipped ledger -------------------------------------------

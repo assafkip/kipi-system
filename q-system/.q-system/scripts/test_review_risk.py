@@ -10,6 +10,7 @@ receipts) is written into a throwaway tempdir; no case reads a live data path.
             the same seat, another sha, or a non-approval does not
   receipt   a live PASS receipt for the issue on this head allows it
   exempt    a capability fragment named after a secret test is not a credential change
+  road      the files that decide a merge on kipi/road are HIGH, their neighbours are not
   errors    no paths fails closed (exit 2, never 0)
   mutation  remove the launchd class from a copy of the script: the plist case
             must flip to exit 0, or this test proves nothing
@@ -27,6 +28,9 @@ TIER = HERE / "review-tier.py"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 PLIST = ["automation/com.kipi.example-job.plist"]
 DOCS = ["docs/notes.md", "README.md"]
+ROAD = [".github/workflows/road.yml", ".github/workflows/verify.yml", "q-system/.q-system/road-files.json",
+        *(f"q-system/.q-system/scripts/{x}.py" for x in ("spec-merge-gate", "road-repair", "order-close-delta")),
+        *(f"plugins/kipi-dsse/scripts/{x}.py" for x in ("issue_runner", "prd_road"))]
 FAILS = []
 
 
@@ -105,6 +109,39 @@ def main():
 
         rc, _ = run(tmp, [])
         check("errors: no paths fails closed (exit 2)", rc == 2, f"rc={rc}")
+
+        # What decides a merge on kipi/road (PR 1871 was graded normal and got one reader). Paths of this
+        # repo; an instance has no road.yml, so a missing file is refused only where that one is.
+        root = HERE.parents[2]
+        for path in ROAD:
+            rc, out = run(tmp, [path])
+            check(f"road: {path} is HIGH", rc == 11 and "road_judge" in json.dumps(out), f"rc={rc} {out}")
+            check(f"road: {path} exists", (root / path).is_file() or not (root / ROAD[0]).is_file())
+        # A change of these can post another required green, or takes away the push guard that refuses one (PR 1895).
+        for path in ("lefthook.yml", "q-system/.q-system/scripts/prepush-workflow-guard.py",
+                     *(f".github/workflows/{x}.yml" for x in ("validate", "reviewer-floor", "reviewer-hosted"))):
+            rc, out = run(tmp, [path])
+            check(f"green: {path} is HIGH", rc == 11 and "road_judge" in json.dumps(out), f"rc={rc} {out}")
+        # The modules those load decide the answer too (review of PR 1874): the road's own list is the source.
+        data = json.loads((HERE.parent / "road-files.json").read_text())
+        listed = [x for x in (*data["files"], *data["runner"]) if not pathlib.Path(x).name.startswith(("test_", "test-"))]
+        for path in listed:
+            rc, out = run(tmp, [path])
+            check(f"road: {path}, on the road's list, is HIGH", rc == 11 and "road_judge" in json.dumps(out), f"rc={rc} {out}")
+        check("road: the list names what the first review missed", {"plugins/kipi-dsse/scripts/issue_findings.py",
+              "plugins/kipi-dsse/scripts/concurrency.py", "plugins/prd-os/scripts/prd_split.py"} <= set(listed))
+        alone = tmp / "copy/scripts/review-tier.py"
+        alone.parent.mkdir(parents=True)
+        shutil.copy(TIER, alone)
+        shutil.copy(HERE / "review-outcome-watch.py", alone.parent)
+        for text, want in (("{", 11), ('{"files": []}', 11), (None, 0)):   # broken: every change is HIGH; no list: the names above
+            if text: (alone.parents[1] / "road-files.json").write_text(text)
+            else: (alone.parents[1] / "road-files.json").unlink()
+            check(f"road: a list of {text!r} makes an app change exit {want}", run(tmp, ["app/main.py"], script=alone)[0] == want)
+        for path in (".github/workflows/gates.yml", "q-system/.q-system/scripts/road-replay.py",
+                     "q-system/.q-system/tests/test_road_repair.py", "app/verify.yml"):
+            rc, out = run(tmp, [path])
+            check(f"road: the neighbour {path} stays NORMAL", rc == 0, f"rc={rc} {out}")
 
         # Negative self-test: the plist case must depend on the launchd class.
         mutant = tmp / "review-tier.py"

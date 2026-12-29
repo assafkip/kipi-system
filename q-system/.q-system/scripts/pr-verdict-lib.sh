@@ -294,6 +294,14 @@ review_declined_to_start() {
 # lets a review that never ran set a REQUIRED status.
 review_is_usable() {
   local f="${1:-}"
+  # A REVIEW STILL BEING WRITTEN IS NOT A VERDICT (ASK-7900). run_engine writes
+  # "<review>.live" before the engine starts and removes it when the process
+  # returns. A file that still has one is either being written now or its writer
+  # died. Its partial text can carry a complete EARLIER-round findings block
+  # (PR #1505's half file did), so the shape checks below cannot tell it apart.
+  # The cap counts this predicate, and the review chain uses the same answer to
+  # send an unusable engine to the next fallback.
+  [ ! -e "${f}.live" ] || return 1
   has_complete_findings_block "$f" || return 1
   review_could_not_read "$f" && return 1
   ! review_declined_to_start "$f"
@@ -324,22 +332,122 @@ review_is_usable() {
 # Only that is read: an echoed "verdict: approve" in the author's text must not
 # turn a refusal into a stated verdict (independent review, 2026-10-13). A
 # transcript with no such marker (claude -p) is all final answer.
+# A TOOL CALL AFTER THAT MARKER IS NOT THE FINAL ANSWER (ASK-7900). The `exec`
+# line starts output from the PR, which can carry an earlier round's complete
+# findings block. Stop there, so only the reviewer's own words decide usability.
+#
+# A `codex` LINE INSIDE THAT OUTPUT IS NOT A REVIEWER TURN EITHER (ASK-7900
+# review). A reviewer that stops while reading an earlier rendered Codex review
+# leaves a transcript whose last `codex` marker belongs to the earlier review,
+# so the text after it is the earlier review's answer. The marker is only a real
+# turn boundary when the answer after it is not already in the earlier-round
+# record the transcript read.
+_review_file_contains() {   # <file> <text>
+  local file="$1" text="$2" content
+  [ -n "$text" ] || return 1
+  [ -f "$file" ] && [ -r "$file" ] || return 1
+  content="$(cat "$file" 2>/dev/null)" || return 1
+  case "$content" in
+    *"$text"*) return 0 ;;
+  esac
+  return 1
+}
+_reviewer_answer_is_quoted() {   # <review-file> <answer> <marker-line>
+  local f="$1" answer="$2" upto="$3" base path cwd cmd
+  [ -n "$answer" ] || return 1
+  base="$(dirname "$f")"
+  # review_comment_body names the full review it rendered.
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    _review_file_contains "$path" "$answer" && return 0
+  done < <(sed -n "1,${upto}p" "$f" 2>/dev/null \
+             | sed -n 's/.*Full review on disk: `\([^`]*\)`.*/\1/p')
+  # The simple read commands the reviewer uses on the earlier-round record.
+  # Resolve relative names against the command's `in <dir>` and the review's
+  # own directory, because a half transcript can be read from another cwd.
+  while IFS= read -r cmd; do
+    [ -n "$cmd" ] || continue
+    cwd=""
+    case "$cmd" in
+      *" in "*) cwd="${cmd##* in }"; cmd="${cmd% in *}" ;;
+    esac
+    cmd="${cmd#/bin/zsh -lc }"
+    cmd="${cmd#\"}"; cmd="${cmd%\"}"
+    cmd="${cmd#\'}"; cmd="${cmd%\'}"
+    case "$cmd" in
+      cat\ *|head\ *|tail\ *|sed\ -n\ *|sed\ *) path="${cmd##* }" ;;
+      *) continue ;;
+    esac
+    path="${path#\"}"; path="${path%\"}"
+    path="${path#\'}"; path="${path%\'}"
+    [ -n "$path" ] || continue
+    case "$path" in
+      /*) _review_file_contains "$path" "$answer" && return 0 ;;
+      *)
+        [ -n "$cwd" ] && _review_file_contains "$cwd/$path" "$answer" && return 0
+        _review_file_contains "$base/$path" "$answer" && return 0
+        ;;
+    esac
+  done < <(awk -v upto="$upto" 'NR > upto { exit }
+             { plain = $0; gsub(/\033\[[0-9;]*[A-Za-z]/, "", plain) }
+             plain ~ /^exec[[:space:]]*$/ { if (getline > 0 && NR <= upto) print }' "$f" 2>/dev/null)
+  return 1
+}
+_reviewer_strip_trailing_harness_lines() {
+  awk '
+    { lines[NR] = $0 }
+    END {
+      end = NR
+      while (end > 0) {
+        plain = lines[end]
+        gsub(/\033\[[0-9;]*[A-Za-z]/, "", plain)
+        sub(/\r$/, "", plain)
+        if (plain ~ /^[[:space:]]*$/) { end--; continue }
+        if (plain ~ /^hook: /) { end--; continue }
+        break
+      }
+      for (i = 1; i <= end; i++) print lines[i]
+    }'
+}
 _reviewer_final_answer() {
-  awk '{ lines[NR] = $0 } /^codex[[:space:]]*$/ { last = NR }
-       END { for (i = last + 1; i <= NR; i++) print lines[i] }' "${1:-}" 2>/dev/null
+  local f="${1:-}" last answer
+  [ -s "$f" ] || return 0
+  last="$(awk '{ plain = $0
+                 gsub(/\033\[[0-9;]*[A-Za-z]/, "", plain)
+                 if (plain ~ /^codex[[:space:]]*$/) last = NR }
+               END { print last + 0 }' "$f" 2>/dev/null)"
+  answer="$(awk -v last="$last" '{ lines[NR] = $0 }
+             END { for (i = last + 1; i <= NR; i++) {
+                     plain = lines[i]
+                     gsub(/\033\[[0-9;]*[A-Za-z]/, "", plain)
+                     if (plain ~ /^exec[[:space:]]*$/) break
+                     print lines[i]
+                   } }' "$f" 2>/dev/null)"
+  answer="$(printf '%s\n' "$answer" | _reviewer_strip_trailing_harness_lines)"
+  [ -n "$answer" ] || return 0
+  _reviewer_answer_is_quoted "$f" "$answer" "$last" && return 0
+  printf '%s\n' "$answer"
 }
 review_could_not_read() {
-  local f="${1:-}" block upper verdict
+  local f="${1:-}" final block upper verdict
   [ -s "$f" ] || return 1
-  block="$(findings_block "$f")"
-  [ -n "$block" ] || return 1
-  grep -qE '^(blocker|major|minor|nit)\|' <<<"$block" && return 1
+  final="$(mktemp)"
+  _reviewer_final_answer "$f" > "$final"
+  block="$(findings_block "$final")"
+  if [ -z "$block" ]; then
+    rm -f "$final"
+    return 0
+  fi
+  if grep -qE '^(blocker|major|minor|nit)\|' <<<"$block"; then
+    rm -f "$final"
+    return 1
+  fi
   # extract_verdict matches upper-case labels and tokens; real reviews write
   # "Verdict:" and "**Verdict: APPROVE WITH NITS.**", so read an upper-cased copy
   upper="$(mktemp)"
-  _reviewer_final_answer "$f" | tr '[:lower:]' '[:upper:]' > "$upper"
+  tr '[:lower:]' '[:upper:]' < "$final" > "$upper"
   verdict="$(extract_verdict "$upper")"
-  rm -f "$upper"
+  rm -f "$final" "$upper"
   [ -z "$verdict" ]
 }
 
@@ -492,10 +600,7 @@ pr_head_sha() {
 # PR. A run that never got there (another session's claim, a worktree that could
 # not be made) leaves the previous run's word standing. That is safe in the
 # direction that matters: "armed" goes false only when a human turns auto-merge
-# off or when automerge_disarm does it at gate 50 (ASK-2036) -- the disarmer is
-# the SECOND writer of this record and writes it at the same call site, so the
-# next reader never sees a stale "armed" over a PR it just
-# unqueued. converge re-arms anything recorded "unarmed"/"unknown" or absent
+# off. converge re-arms anything recorded "unarmed"/"unknown" or absent
 # (ASK-310), which is a no-op on a PR that is in fact armed. Absent means absent -- the
 # reader gets an empty string and must claim nothing.
 record_automerge() {
@@ -701,7 +806,7 @@ automerge_arm() {
 # verdict. The arm has to come back off.
 #
 # SINCE ASK-3832 rework_gate never returns 50, so the worker no longer calls
-# this. It stays for converge.sh, whose gate-50 branch is now unreachable.
+# this. The arm above does, when it armed what it should not have.
 #
 # THE SAFE DIRECTION IS TO WRITE, NOT TO SKIP. gh is only skipped when the probe
 # says EXPLICITLY false: disabling auto-merge on a PR that does not have it is a
@@ -779,8 +884,7 @@ _sha_norm() { printf '%s' "${1:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower
 #                     re-review at the new sha. NEVER merge, never auto-approve.)
 #   There is no 50 any more. It was "degraded" (ASK-2036) and ASK-3832 removed
 #   it: a degraded (Opus fallback) approval is an approval. The 5th argument is
-#   accepted and IGNORED, because converge.sh still passes the flag. See the
-#   degraded section below.
+#   accepted and IGNORED. See the degraded section below.
 #
 # WHY MERGEABILITY IS PART OF THE GATE (ASK-212, sp-71b63e62)
 # ----------------------------------------------------------
@@ -1051,7 +1155,73 @@ later_round_drop_rows() {
     echo "  WARN: later-round scope: $mod is missing, so no row is dropped" >&2
     return 0
   fi
-  KIPI_LRD_CUR="$cur" KIPI_LRD_PRIOR="$prior" python3 -I "$mod" "$diff"
+  if [ "${KIPI_REVIEW_END_LINE:-1}" = "0" ]; then
+    KIPI_LRD_CUR="$cur" KIPI_LRD_PRIOR="$prior" python3 -I "$mod" "$diff"; return
+  fi
+  # ASK-3829 S3: the end line admits a new repair finding only with changed-line evidence.
+  # A blocker is not exempt here. Missing lines and unreadable input still fail toward keeping.
+  if KIPI_LRD_CUR="$cur" KIPI_LRD_PRIOR="$prior" python3 -I - "$mod" "$diff" "$f" "$@" <<'PY'
+import importlib.util, os, re, sys
+spec = importlib.util.spec_from_file_location("review_discipline", sys.argv[1])
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+diff, review = sys.argv[2:4]; text = None
+raw_blocks = os.environ.get("KIPI_LRD_PRIOR", "").split("\n\x1e\n")
+blocks = [mod.parse_block_rows(b) for b in raw_blocks if b.strip()]
+if not blocks: sys.exit(0)
+if diff:
+    try: text = open(diff, encoding="utf-8", errors="replace").read()
+    except OSError:
+        print("  WARN: later-round scope: the delta diff is unreadable, so no row is dropped for scope", file=sys.stderr)
+if text is not None and not mod.read_delta(text)[1]: text = None  # an empty diff names no changed line
+cur = mod.parse_block_rows(os.environ.get("KIPI_LRD_CUR", ""))
+tagged = [(("major" if r[0].startswith("blocker|") else r[0].split("|", 1)[0]) + "|" + str(i), r[1], r[2]) for i, r in enumerate(cur)]
+def why_of(prior): return {int(r[0].split("|")[1]): why for r, why in mod.drop_rows(tagged, prior, text)}
+last = blocks[-1]; reasons = why_of(blocks)
+# A closed fault that the repair brings back on a changed line blocks, so closure alone does not
+# move a blocker or major. Without changed lines it cannot be told: a blocker stays, as before.
+placed = why_of([last]) if text is not None else reasons
+open_files = {p for o in last for p, _, _ in mod.locs(o[2])}
+prose = re.sub(r"(?ms)^FINDINGS:.*?^END FINDINGS[ \t]*$", "", open(review, encoding="utf-8", errors="replace").read())
+names = "python3|python|bash|sh|zsh|git|grep|rg|node|npm|npx|pytest|sed|awk|jq|gh|cd|printf|echo|cat|ls|find|make"
+start = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S+[ \t]+)*(?:" + names + r") ")
+def command(line):
+    s = line.lstrip(); return s.startswith(("```", "~~~", "$ ")) or start.match(s) or any(start.match(x) for x in re.findall(r"`([^`\n]*)`", line))
+shown = any(command(line) for line in prose.splitlines()); out = []
+for i, r in enumerate(cur):
+    sev = r[0].split("|", 1)[0]; high = sev in ("blocker", "major")
+    lined = any(a is not None for _, a, _ in mod.locs(r[2]))
+    if high and (not lined or (sev == "blocker" and text is None)): continue
+    why = (placed if high else reasons).get(i)
+    if why: out.append(r[0] + "\t" + why); continue
+    if not (high and lined and text is not None and not shown): continue
+    if mod._files(r[2], "") & open_files or any(mod._same(r, o, "") for o in last): continue
+    out.append(r[0] + "\tnames a changed line but the review shows no command")
+# A follow-up of an earlier round, said in other words, is not a second ticket (PR #1810 round 1).
+old = [m for p in sys.argv[4:] if p != review and os.path.isfile(p)
+       for m in re.findall(r"(?m)^    follow-up \([^)]*\): (.*)$", open(p, encoding="utf-8", errors="replace").read())]
+old = mod.parse_block_rows("\n".join(old))
+for line in out:
+    row, why = line.rsplit("\t", 1)
+    known = any(mod._same(mod.parse_block_rows(row)[0], o, "") for o in old)
+    print(row + "\t" + ("already filed, " if known else "") + why)
+PY
+  then
+    return 0
+  fi
+  echo "  WARN: repair-read end line failed, so no row is dropped" >&2
+}
+
+# review_followup_file <severity> <claim> <location>
+# Files one repair-read spillover (ASK-3829 S3). A run without --post files nothing but does write
+# a verdict record, and a later --post reuses it: so there the row stays and blocks (PR #1810
+# round 1, a blocker went green with no ticket). A replay writes no record and shows the result.
+review_followup_file() {
+  local sev="$1" claim="$2" loc="$3" pr="${PR:-}" arg
+  if [ "${POST:-0}" != "1" ] && [ "${REPLAY:-0}" != "1" ]; then echo "    not filed without --post, so it blocks" >&2; return 1; fi
+  [ "${POST:-0}" = "1" ] || { printf '    WOULD FILE (dry run): spillover add --severity %s -- %s (%s)\n' "$sev" "$claim" "$loc" >&2; return 0; }
+  local -a sha_args=(); while IFS= read -r arg; do sha_args+=("$arg"); done < <(reviewed_sha_args "${SKEL:-}" "${HEAD_SHA:-}")
+  # Bash 3.2 can read an empty array as unset under set -u; the + guard keeps it empty.
+  ( cd "${SKEL:-}" && python3 "${SKEL:-}/plugins/prd-os/scripts/prd_runner.py" spillover add --source "${ISSUE:-PR-$pr}" --severity "$sev" ${sha_args[@]+"${sha_args[@]}"} --desc "PR #$pr review, follow-up of a repair read: $claim ($loc)" ) </dev/null >&2
 }
 
 # later_round_drop_apply <review-file> <delta-diff-or-empty> [<earlier-review-file>...]
@@ -1059,27 +1229,78 @@ later_round_drop_rows() {
 # names each one and why, so the drop is printed IN the review a human reads (ASK-6756).
 # Prints the number dropped (0 when nothing is). A failed rewrite drops nothing and says so:
 # the rows stay and gate as before, which is the old behaviour, never a silent approval.
+# With the end line on, a blocking drop is filed first. A failed filing stays in the block.
 later_round_drop_apply() {
-  local f="$1" drops tmp n
+  local f="$1" drops tmp n row reason sev claim loc nb special arg ordinary="" follow=""
+  local -a parts=()
   drops="$(later_round_drop_rows "$@")"
   if [ -z "$drops" ]; then printf '0\n'; return 0; fi
+  if [ "${KIPI_REVIEW_END_LINE:-1}" != "0" ]; then
+    while IFS=$'\t' read -r row reason; do
+      parts=(); while IFS= read -r arg; do parts+=("$arg"); done < <(findings_row_parts "$row")
+      sev="${parts[0]}"; claim="${parts[1]}"; loc="${parts[2]}"; special=0
+      case "$(printf '%s' "$claim" | tr -d ' ' | tr '[:upper:]' '[:lower:]')" in '[security]'*|'[data-loss]'*) special=1 ;; esac
+      nb="$(printf '%s\n' "$row" | awk -F'|' "$_NB_MARK_AWK"'{ print nb() ? 1 : 0 }')"
+      if { [ "$sev" = "blocker" ] || [ "$sev" = "major" ]; } && { [ "$nb" = "0" ] || [ "$special" = "1" ]; }; then
+        # "already filed" is written by later_round_drop_rows from the earlier review files.
+        if [ "${reason#already filed, }" != "$reason" ] || review_followup_file "$sev" "$claim" "$loc"; then
+          follow="$follow$row"$'\t'"$reason"$'\n'; continue
+        fi
+        echo "  WARN: follow-up filing failed; keeping $row in the findings block" >&2; continue
+      fi
+      ordinary="$ordinary$row"$'\t'"$reason"$'\n'
+    done <<< "$drops"
+    drops="${ordinary}${follow}"; drops="${drops%$'\n'}"
+    if [ -z "$drops" ]; then printf '0\n'; return 0; fi
+  else ordinary="$drops"$'\n'
+  fi
   tmp="$(mktemp "${f}.lrd.XXXXXX")" || { echo "  WARN: later-round scope could not write beside $f; nothing dropped" >&2; printf '0\n'; return 0; }
   printf '%s\n' "$drops" | awk -F'\t' '
     NR == FNR { drop[$1] = 1; next }
     ($0 in drop) { next }
     { print }' - "$f" > "$tmp" && cat "$tmp" > "$f" && rm -f "$tmp" || { rm -f "$tmp"; echo "  WARN: later-round scope could not rewrite $f; nothing dropped" >&2; printf '0\n'; return 0; }
   n="$(printf '%s\n' "$drops" | grep -c .)"
-  {
-    printf '\nDROPPED BY THE PARSER (ASK-6756): %s finding(s) removed before the verdict.\n' "$n"
-    printf 'A later round reviews only the delta and never reopens a finding an earlier round closed.\n'
-    printf '%s\n' "$drops" | awk -F'\t' '{ print "    dropped (" $2 "): " $1 }'
-  } >> "$f"
+  if [ -n "$ordinary" ]; then
+    local on="$(printf '%s' "$ordinary" | grep -c .)"
+    {
+      printf '\nDROPPED BY THE PARSER (ASK-6756): %s finding(s) removed before the verdict.\n' "$on"
+      printf 'A later round reviews only the delta and never reopens a finding an earlier round closed.\n'
+      printf '%s' "$ordinary" | awk -F'\t' '{ print "    dropped (" $2 "): " $1 }'
+    } >> "$f"
+  fi
+  if [ -n "$follow" ]; then
+    local fn="$(printf '%s' "$follow" | grep -c .)" verb="filed"
+    [ "${POST:-0}" = "1" ] || verb="would be filed"
+    {
+      printf '\nFOLLOW-UPS OF A REPAIR READ (ASK-3829): %s finding(s) %s in the PRD OS list, once each, not blocking.\n' "$fn" "$verb"
+      printf 'A repair read is held by an earlier finding still live, or by a changed line with a command that shows the fault.\n'
+      printf '%s' "$follow" | awk -F'\t' '{ print "    follow-up (" $2 "): " $1 }'
+    } >> "$f"
+  fi
   printf '%s\n' "$drops" | awk -F'\t' '{ print "    scope drop (" $2 "): " $1 }' >&2
   printf '%s\n' "$n"
 }
 
+# review_before <review-file> <pr> <stamp>: the file is a round written before <stamp>.
+# The name is <owner>_<repo>__pr-<n>-<stamp>.md. A cut at "-pr-<n>-" never matched it, so a
+# replay saw no earlier round at all (found in the live proof of ASK-3829 S3).
+review_before() {
+  local s; s="$(basename "$1" .md)"; s="${s##*pr-$2-}"
+  [ -n "$3" ] && [[ "$s" < "$3" ]]
+}
+
+# end_line_counts <review-file>
+# Counts the live gate and the follow-ups from only the latest repair-read section.
+end_line_counts() {
+  local f="$1" block n m
+  block="$(findings_block "$f")"
+  n="$(printf '%s\n' "$block" | awk -F'|' "$_NB_MARK_AWK"'/^blocker[|]/{n++} /^major[|]/{if (!nb()) n++} END{print n+0}')"
+  m="$(awk '/^FOLLOW-UPS OF A REPAIR READ/{m=0;seen=1;next} seen && /^    follow-up \(/{m++} END{print m+0}' "$f")"
+  printf 'blocked=%s follow-up=%s\n' "$n" "$m"
+}
+
 # approval_carry_paths <repo> <base-ref> <approved-sha> <head-sha>
-# Prints `carry` when the PR's own diff at <head-sha> is byte-identical to its diff at
+# Prints `carry` when the PR's own diff at <head-sha> is the same as its diff at
 # <approved-sha>, else `no: <reason>`. Pure git, no network.
 #
 # WHY THIS SHAPE (ASK-6902). ASK-6785 carried an approval over any push that only edited
@@ -1091,17 +1312,80 @@ later_round_drop_apply() {
 # a line of the PR falls through to the delta review (--base <last reviewed sha>), and at
 # the cap to cap-ladder.py.
 #
-# "The PR's own diff" = git diff --full-index of merge-base(<base-ref>, sha) to sha. Full
-# index lines mean a merge of main that touched a PR file (new pre-image blob) also refuses,
-# so main's edits never ride into a PR file unread. A stale <base-ref> after an update-branch
-# merge leaves main's commits inside the head's diff, so it refuses too: the safe side.
+# "The PR's own diff" = git diff --full-index of merge-base(<base-ref>, sha) to sha. A merge
+# of main that touched a PR file carries when the merge commit is exactly what git makes of its
+# parents and the PR's own change is the same without index hashes and hunk line numbers
+# (ASK-3829 S4). PR 1819, 2026-12-28: main added a line higher up in a shared file, only an
+# index line and one hunk number moved, and the approval was dropped with no round left. The
+# merge is made again because a line moved to another place with the same context gives the same
+# diff text. A stale <base-ref> after an update-branch merge leaves main's commits inside the
+# head's diff, so it refuses too: the safe side.
 # Refused, each with its reason:
 #   - <approved-sha> is not an ancestor of <head-sha> (rebase, force-push)
 #   - a merge base is unknown, or a diff cannot be read
 #   - the approved head's PR diff is empty (nothing was approved to carry)
 #   - the PR's own diff changed between the two heads
+# ONE CHANGE OF THE PR'S DIFF CARRIES (ASK-4947): the commit in which `issue_runner.py close`
+# closes the work order. The close needs the approval, so it always lands after it, and it cost
+# PR 1503 and PR 1573 a round with nothing to read. order-close-delta.py proves from the diff that
+# the push holds that and no other line; without the script, or on any other answer, no carry.
+# A PUSH WITH MERGES IN IT IS JUDGED MERGE BY MERGE. Read, main taken in, closed: over the whole
+# range main's own files looked like part of the close, and PR 1667 paid a round (2026-12-24).
+# Every merge and every stretch between two merges must carry by itself, by the rules above, so
+# a conflict resolved by hand or one more line in a merge commit is still read.
+# TWO ORDERS CLOSE ONE AFTER THE OTHER: PR 1702 held two, each close carried from the commit before
+# it, and both together were "not part of a close" (2026-12-24). So, last, commit by commit.
 approval_carry_paths() {
-  local repo="$1" base="$2" approved="$3" head="$4" mb_a mb_h d_a d_h
+  local repo="$1" base="$2" at="$3" head="$4" why step first
+  why="$(_approval_carry_step "$@")"
+  if [ "$why" != "carry" ]; then
+    # Each merge as two steps: up to its first parent, then the merge itself.
+    for step in $(git -C "$repo" rev-list --first-parent --merges --reverse --parents "$at..$head" 2>/dev/null | awk '{print $2; print $1}') "$head"; do
+      why="$(_approval_carry_step "$repo" "$base" "$at" "$step")"
+      [ "$why" = "carry" ] || break
+      at="$step"
+    done
+  fi
+  if [ "$why" != "carry" ]; then
+    first="$why"; at="$3"
+    for step in $(git -C "$repo" rev-list --first-parent --reverse "$at..$head" 2>/dev/null); do
+      why="$(_approval_carry_step "$repo" "$base" "$at" "$step")"
+      [ "$why" = "carry" ] || { why="$first"; break; }
+      at="$step"
+    done
+  fi
+  echo "$why"
+}
+
+# _own_change: the diff on stdin without blob hashes and hunk line numbers. A file mode on the index
+# line stays, so a mode change still differs. ^ keeps both patterns off added, removed and context lines.
+_own_change() {
+  LC_ALL=C sed -E -e 's/^index [0-9a-f]{40,}\.\.[0-9a-f]{40,}/index/' \
+    -e 's/^@@ -[0-9]+(,[0-9]+)? [+][0-9]+(,[0-9]+)? @@/@@ -\1 +\2 @@/'
+}
+
+# _same_own_change <repo> <base> <approved> <head> <approved-diff> <head-diff>
+# True only for one clean merge of the base on top of the approved commit that leaves the PR's own
+# change the same. Every git or sed failure is a no.
+_same_own_change() {
+  local repo="$1" base="$2" approved="$3" head="$4" d_a="$5" d_h="$6" parents made tree
+  approved="$(git -C "$repo" rev-parse --verify "${approved}^{commit}" 2>/dev/null)" || return 1
+  parents="$(git -C "$repo" rev-list --parents -n 1 "$head" 2>/dev/null)" || return 1
+  # shellcheck disable=SC2086
+  set -- $parents
+  [ "$#" -eq 3 ] && [ "$2" = "$approved" ] || return 1
+  git -C "$repo" merge-base --is-ancestor "$3" "$base" 2>/dev/null || return 1
+  made="$(git -C "$repo" merge-tree --write-tree "$2" "$3" 2>/dev/null)" || return 1
+  tree="$(git -C "$repo" rev-parse --verify "$1^{tree}" 2>/dev/null)" || return 1
+  [ -n "$made" ] && [ "$made" = "$tree" ] || return 1
+  # A binary patch has no context lines, so its hashes are the only sign of what it was made on.
+  case $'\n'"$d_a"$'\n'"$d_h" in *$'\nGIT binary patch'*) return 1 ;; esac
+  d_a="$(_own_change <<<"$d_a")" && d_h="$(_own_change <<<"$d_h")" || return 1
+  [ -n "$d_a" ] && [ "$d_a" = "$d_h" ]
+}
+
+_approval_carry_step() {
+  local repo="$1" base="$2" approved="$3" head="$4" mb_a mb_h d_a d_h close
   [ -n "$repo" ] && [ -n "$base" ] && [ -n "$approved" ] && [ -n "$head" ] || { echo "no: missing input"; return 0; }
   # A missing object is said as missing, not as a rebase (PR #1082 review, minor).
   git -C "$repo" cat-file -e "${head}^{commit}" 2>/dev/null || { echo "no: ${head:0:12} is not in $repo"; return 0; }
@@ -1113,7 +1397,14 @@ approval_carry_paths() {
   d_a="$(git -C "$repo" diff --full-index --binary --no-renames "$mb_a" "$approved" 2>/dev/null)" || { echo "no: cannot read the approved PR diff"; return 0; }
   d_h="$(git -C "$repo" diff --full-index --binary --no-renames "$mb_h" "$head" 2>/dev/null)" || { echo "no: cannot read the PR diff at ${head:0:12}"; return 0; }
   [ -n "$d_a" ] || { echo "no: the approved head has an empty PR diff"; return 0; }
-  [ "$d_a" = "$d_h" ] || { echo "no: the push changes the PR's own diff, so a delta review reads it"; return 0; }
+  if [ "$d_a" != "$d_h" ]; then
+    if _same_own_change "$repo" "$base" "$approved" "$head" "$d_a" "$d_h"; then echo "carry"; return 0; fi
+    close="$(python3 "$_PV_LIB_DIR/order-close-delta.py" "$repo" "$approved" "$head" 2>/dev/null)" || close=""
+    case "$close" in
+      "order-close "*) ;;
+      *) echo "no: the push changes the PR's own diff, so a delta review reads it (${close:-order-close-delta.py gave no answer})"; return 0 ;;
+    esac
+  fi
   echo "carry"
 }
 
@@ -1535,6 +1826,25 @@ try: print(json.load(open(sys.argv[1])).get("verdict",""))
 except Exception: pass' "$f" 2>/dev/null || true
 }
 
+# record_carried_head <record> <new head> <old head>: the one writer of the carry fields (ASK-3829).
+# head_sha stays the commit a model read. Two callers move an approval, pr-review-agent.sh and
+# converge.sh, each after GitHub showed it on the new head. An old head the approval does not stand on
+# writes nothing; a second carry keeps the read commit as its start.
+record_carried_head() {
+  python3 - "$@" <<'PY' || echo "  WARN: could not record the carried approval on $2" >&2
+import json, os, sys
+rec, new, old = sys.argv[1:4]
+d = json.load(open(rec))
+read = d.get("head_sha")
+stands = d.get("carried_head") if read and d.get("carried_head_of") == read else read
+if old and old in (read, stands):
+    d.update(carried_head=new, carried_head_of=read)
+    with open(rec + ".carry.tmp", "w") as fh:
+        json.dump(d, fh, indent=2)
+    os.replace(rec + ".carry.tmp", rec)
+PY
+}
+
 # head_sha_from_record <verdict-json>
 # Reads the `head_sha` field: the commit the review actually examined. EMPTY for
 # every record written before ASK-216, for a corrupt record, and for a run where
@@ -1546,6 +1856,24 @@ head_sha_from_record() {
   python3 -c 'import json,sys
 try: print(json.load(open(sys.argv[1])).get("head_sha","") or "")
 except Exception: pass' "$f" 2>/dev/null || true
+}
+
+# approved_head_from_record <verdict-json>
+# The head an approval stands on, a carried one included (approved_waits.py approval_head, ASK-3829).
+# This feeds rework_gate; head_sha_from_record stays the start of a delta. Without the module beside
+# this file it answers head_sha: an empty answer would read as approved.
+approved_head_from_record() {
+  local f="$1"
+  [ -s "$f" ] || return 0
+  python3 "$_PV_LIB_DIR/approved_waits.py" approval-head "$f" 2>/dev/null || head_sha_from_record "$f"
+}
+
+# read_sum_from_record <verdict-json>: a checksum of what the reviewer read and said, without the
+# carry fields, so a carried approval is not counted as one more review round (ASK-3829).
+read_sum_from_record() {
+  python3 -c 'import json,sys
+d = json.load(open(sys.argv[1]))
+print(json.dumps({k: v for k, v in d.items() if k not in ("carried_head", "carried_head_of")}, sort_keys=True))' "$1" 2>/dev/null | cksum
 }
 
 # degraded_from_record <verdict-json>
@@ -1568,8 +1896,7 @@ except Exception: pass' "$f" 2>/dev/null || true
 # certified Claude reviewing Claude as the independent second opinion.
 #
 # WHO READS IT NOW (ASK-3832). Not rework_gate: a degraded approval is an
-# approval (RULE-2026-11-06-C). converge.sh still passes it to the gate, where
-# it is ignored, and linear-worker.sh reads it to say in its run log that an
+# approval (RULE-2026-11-06-C). linear-worker.sh reads it to say in its run log that an
 # approval it is arming came from the fallback. Both engine defaults have read
 # `claude` since #319, so `1` appears only on an `--engine codex` run that hit
 # an outage. case 9 of test-degraded-approval-gate.sh pins this contract so the
@@ -1599,4 +1926,14 @@ try:
     r = json.load(open(sys.argv[1]))
     if "degraded" in r: print("1" if r["degraded"] else "0")
 except Exception: pass' "$f" 2>/dev/null || true
+}
+
+# Asked by linear-worker.sh, which seals the order, and by converge.sh, which writes a receipt of
+# its own only where no order is sealed (ASK-3829).
+road_mode() {  # road_mode <slug>: chief is parked by the founder
+  case "${1:-}" in
+    *chief*) printf 'off\n' ;;
+    kipi-system|*/kipi-system)
+      case "${KIPI_ROAD:-}" in off|on) printf '%s\n' "$KIPI_ROAD" ;; *) printf 'report\n' ;; esac ;;
+    *) printf 'off\n' ;; esac
 }

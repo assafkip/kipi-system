@@ -46,6 +46,11 @@ is then not an addition, unless it adds check() lines (a check-style file has
 no defs). When that record is missing or its original is empty (an older transcript,
 a call still pending), the Write to a test file counts as an addition, conservatively.
 
+A SUBAGENT is judged by its own calls (ASK-7634). Its payload names the main session's
+transcript and its own agent_id; until 2026-12-24 the gate read the main session's calls
+there, so an agent that had looked at nothing passed because the main session had read a
+file, and was blocked for a test another actor added.
+
 Fails OPEN on missing/unreadable transcript or malformed input: a hook that fails
 closed on its own infrastructure blocks the fix too. Kill switch for the founder's
 shell only: NEW_VIEW_GATE_OFF=1.
@@ -55,6 +60,7 @@ exit 0 = pass, exit 2 = block (stderr goes to the model). stdlib only.
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -298,6 +304,23 @@ def view_key(tool: str, inp: dict) -> str | None:
     return None
 
 
+def actor_transcript(payload):
+    """The transcript of the actor that makes this call, or None when it is not on disk.
+
+    An agent's file is <session>/subagents/agent-<id>.jsonl, or one level deeper for a
+    workflow's agents (subagents/workflows/<run>/). Never the main session's file instead:
+    another actor's calls are the wrong evidence (token-guard.py actor_transcript_path).
+    """
+    path, agent_id = payload.get("transcript_path"), payload.get("agent_id")
+    if not agent_id or not path:
+        return path
+    name = f"agent-{agent_id}.jsonl"
+    if Path(name).name != name:
+        return None
+    folder = Path(path).with_suffix("") / "subagents"
+    return next((p for p in (folder / name, *folder.glob(f"workflows/*/{glob.escape(name)}")) if p.is_file()), None)
+
+
 def _records(transcript_path):
     p = Path(transcript_path) if transcript_path else None
     if not p or not p.exists():
@@ -314,8 +337,11 @@ def _records(transcript_path):
     return out
 
 
-def tool_calls(records) -> list[tuple[str, dict]]:
-    """(name, input) for every tool call that was not refused or errored."""
+def tool_calls(records, before=None) -> list[tuple[str, dict]]:
+    """(name, input) for every tool call that was not refused or errored, up to the call
+    with id `before`: the one being judged. An agent's own file already holds it when this
+    hook runs, and it then counted as "the last test added", so every write was refused
+    even after a read (real session, 2026-12-24)."""
     records = [r for r in records if isinstance(r, dict)]
     failed = set()
     stored = {}
@@ -335,6 +361,8 @@ def tool_calls(records) -> list[tuple[str, dict]]:
         if not isinstance(msg, dict):
             continue
         for item in msg.get("content", []) or []:
+            if before and isinstance(item, dict) and item.get("type") == "tool_use" and item.get("id") == before:
+                return calls
             if (isinstance(item, dict) and item.get("type") == "tool_use"
                     and item.get("id") not in failed):
                 name, inp = item.get("name", ""), item.get("input") or {}
@@ -381,13 +409,13 @@ def main() -> int:
     if not kind:
         return 0
     try:
-        records = _records(payload.get("transcript_path"))
+        records = _records(actor_transcript(payload))
     except Exception:
         return 0
     if records is None:
         return 0
     try:
-        calls = tool_calls(records)
+        calls = tool_calls(records, payload.get("tool_use_id"))
         if has_new_view(calls):
             return 0
         prior = last_addition(calls) >= 0
@@ -402,6 +430,8 @@ def main() -> int:
     # ASK-2473: with no earlier addition, "since the last test was added" was false.
     when = ("no NEW view was taken since the last test/phase was added" if prior
             else "no view was taken yet this session")
+    if payload.get("agent_id"):
+        when += " (your own calls count here, not the main session's)"
     print(
         f"BLOCKED by new-view-gate: this write adds a {kind} ({path}) and {when}.\n"
         "Adding another test or phase from the same view tests the view, not the "

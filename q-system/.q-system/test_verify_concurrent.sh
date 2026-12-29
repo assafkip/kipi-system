@@ -18,7 +18,7 @@
 # Same shape as the adversarial suite next door: fresh throwaway repos, the real
 # script, assert the exit code. No mocks.
 set -uo pipefail
-VERIFY_SRC="${1:?usage: test_verify_concurrent.sh /path/to/verify.sh}"
+VERIFY_SRC="${1:-$(cd "$(dirname "$0")" && pwd)/verify.sh}"
 SELECT_SRC="$(dirname "$VERIFY_SRC")/verify_select.py"
 pass=0; fail=0
 

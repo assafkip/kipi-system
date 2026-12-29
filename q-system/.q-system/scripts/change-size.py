@@ -13,16 +13,17 @@ one day. A written rule about this is one people drift from, so this is a script
 WHAT IT DECIDES, from the diff alone. Never from a description, a commit body or
 an agent's opinion of its own change:
 
+  size  one PR stays under PR_MAX_LINES (RULE-2026-12-25-SMALL)
   tier  S   at most 20 changed lines of app code
         M   at most 150
         L   anything larger, or ANY escalator below
         The tier is the HUMAN ceremony: how much review the change earns.
-  tests every declared test that SCANS the tree (72 of 236 today: it reads files
-        nobody named, so no selection can be trusted to include it); plus the
-        declared test artifacts that name a changed file, or name a script
-        that uses it, one step out (an edge is a mention on a line that executes;
-        a comment that talks about a script does not run it); for a fixture, the
-        tests that name its directory; plus any changed or newly declared test.
+  tests every declared test that SCANS the tree OR works out the repository root
+        (750 of 965 on 2026-12-29: it reads files nobody named, so no selection
+        can be trusted to include it); plus declared test artifacts that name a
+        changed file, or a script that uses it, one step out (an edge is a mention
+        on a line that executes; a comment does not run it); for a fixture, tests
+        naming its directory; plus any changed or newly declared test.
 
 ESCALATORS force the FULL SUITE (and tier L) whatever the line count says. Line
 count alone never does: a large diff names more files, so it selects more tests,
@@ -57,8 +58,8 @@ THE ASYMMETRY. Everything uncertain resolves UPWARD. An unreadable diff, a
 missing base ref, a crash in here: the caller runs the FULL suite. This script can
 make a run cheaper only when it can name exactly why that is safe. Since
 2026-09-30 a push to main is scoped too, so the full suite runs only in the
-nightly gates.yml. That workflow is disabled as of 2026-09-30, and while it is
-off a selection that was too narrow is caught by no scheduled job at all.
+nightly gates.yml. It runs every night again and files its red as a GitHub issue
+labelled gates-red.
 
 It prints and exits 0 (2 on an unreadable diff). It enforces nothing by itself:
 capability-gate.py --diff-base is the caller that acts on it, and validate.yml
@@ -80,10 +81,15 @@ import json
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import capability_manifest  # noqa: E402
 
 S_MAX_LINES = 20
 M_MAX_LINES = 150
+PR_MAX_LINES = 300      # the one PR limit (founder 2026-12-25, ASK-4617). Tests count.
 CAPABILITY_DIR = "q-system/.q-system/capability/"
 EXPECTED_TESTS_DIR = CAPABILITY_DIR + "expected_tests/"
 
@@ -293,13 +299,32 @@ _GENERIC_DIRS = frozenset({"test", "tests", "fixtures", "fixture", "scripts", "d
 # count that says so.
 _SCAN_RE = re.compile(
     r"\b(?:r?glob|iterdir|listdir|scandir|walk|fnmatch)\b"
-    r"|\bfind\s+[\"\'$./]|\bls\s+[-\"\'$./]|git\s+ls-files"
+    r"|\bfind\s+[\"\'$./]|\bls\s+[-\"\'$./]|\bls-(?:files|tree)\b|\bgit[\"',\s]+grep\b"
     r"|\bgrep\s+(?:-\w+\s+)*-[A-Za-z]*r"
     r"|\bfor\s+\w+\s+in\s+[^\n]*\*")
 
+# PR 1870 merged green while test_lean_tree.py was red: it calls git with a list.
+# Many tests hand the root to a script that walks it, so the question is whether
+# the test knows the root. When it does nobody can tell what it reads and it is
+# picked; `covers` takes it off again. The steps up are counted, not spelled
+# (review of PR 1880); too many counted is the safe side. Not seen: a root from
+# an imported helper under another name.
+_ROOT_RE = re.compile(r"\bparents\[\d\]|show-toplevel|\bREPO_ROOT\b")
+_STEP_UP_RE = re.compile(r"\.parent\b|\bdirname\b|\bpardir\b|(?<![.\w])\.\.(?![.\w])")
 
-def scans_the_tree(text: str) -> bool:
-    return _SCAN_RE.search(text) is not None
+
+def knows_the_root(text: str, path: str) -> bool:
+    """Return whether the test knows the repository root."""
+    if _ROOT_RE.search(text) or "/" not in path:
+        return True
+    lines = executable_text(text).splitlines()
+    return (any(len(_STEP_UP_RE.findall(line)) >= 2 for line in lines)
+            or sum(len(_STEP_UP_RE.findall(line)) for line in lines) > path.count("/"))
+
+
+def scans_the_tree(text: str, path: str = "?/" * 9 + "test") -> bool:
+    # no path given means a test far from the root.
+    return _SCAN_RE.search(text) is not None or knows_the_root(text, path)
 
 
 def _segment_re(seg: str) -> str:
@@ -452,8 +477,8 @@ def dependents(path: str, index: tuple[dict, dict]) -> list[str]:
     and are used by almost everything, so the transitive walk reaches the width cap
     on most changes and IS the full suite. One step closes the case the review
     named, a lib with its own test plus a caller whose test breaks with it. A break
-    two steps out is caught only by the nightly full run (disabled as of
-    2026-09-30), never at merge."""
+    two steps out is caught only by the nightly full run (which files its red as a
+    GitHub issue labelled gates-red), never at merge."""
     return sorted(c for c in files_naming(path, index) if c != path)
 
 
@@ -526,7 +551,7 @@ def plan(changed: list[tuple[str, int]], declared: dict[str, str], code_texts: d
     # fragment at a time. They are excluded from the width cap below -- a fixed
     # floor is not evidence that THIS diff is suite-wide.
     declared_covers = {t: pats for t, pats in (covers or {}).items() if pats}
-    scanners = {t for t, text in declared.items() if scans_the_tree(text)}
+    scanners = {t for t, text in declared.items() if scans_the_tree(text, t)}
     always = {t for t in scanners if t not in declared_covers}
     live = name_index({c: executable_text(text) for c, text in code_texts.items()}) if code_texts else ({}, {})
     test_index = name_index(declared) if declared else ({}, {})
@@ -638,6 +663,74 @@ def _git(root: Path, *args: str) -> str:
     return r.stdout
 
 
+PR_LOCKS = frozenset(
+    "package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb "
+    "poetry.lock uv.lock Pipfile.lock Cargo.lock Gemfile.lock composer.lock go.sum".split())
+
+
+def pr_uncounted(path: str, skeleton: bool) -> bool:
+    p = Path(path)
+    return (path.startswith((".prd-os/", "lesson-candidates/", "q-system/lessons/"))
+            or p.name in PR_LOCKS
+            or p.name.endswith((".min.js", ".min.css", ".map"))
+            or path == "q-system/.q-system/test-seconds.json"
+            or any(part in {"node_modules", "vendor", "vendored", "third_party"}
+                   for part in p.parts[:-1])
+            or (not skeleton and is_synced(path)))
+
+
+def pr_size(root: Path, base: str, head: str = "HEAD") -> dict:
+    if not base:
+        raise ValueError("no base revision")
+    rows = re.findall(r"(\d+|-)\t(\d+|-)\t(?:([^\0]+)\0|\0[^\0]*\0([^\0]+)\0)",
+                      _git(Path(root), "diff", "--numstat", "-z", "-M",
+                           "--diff-filter=d", f"{base}...{head}"))
+    skeleton = (Path(root) / "instance-registry.json").exists()
+    files = []
+    for a, d, path, moved in rows:
+        n = (0 if a == "-" else int(a)) + (0 if d == "-" else int(d))
+        if n and not pr_uncounted(path or moved, skeleton):
+            files.append([path or moved, n])
+    files.sort(key=lambda row: row[1], reverse=True)
+    return {"lines": sum(n for _, n in files), "limit": PR_MAX_LINES, "files": files}
+
+
+def pr_rule_start(script=None) -> int | None:
+    # A PR opened before the rule reached main is let through. Git keeps that
+    # time. First-parent: on a real merge the branch commit is not on main's
+    # own line, and the merge commit is when the constant arrived.
+    here = Path(__file__ if script is None else script).resolve()
+    refs = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main",
+            "refs/remotes/origin/master")
+    try:
+        if _git(here.parent, "rev-parse", "--is-shallow-repository").strip() == "true":
+            return None
+        have = set(_git(here.parent, "for-each-ref", "--format=%(refname)", *refs).split())
+        ref = next((r for r in refs if r in have), None)
+        if ref is None:
+            return None
+        out = _git(here.parent, "log", "--first-parent", "-SPR_MAX_LINES = ",
+                   "--reverse", "--format=%ct", ref, "--", here.name).split()
+        return int(out[0]) if out else None
+    except (RuntimeError, OSError, ValueError, IndexError):
+        return None
+
+
+def pr_door(root: Path, base: str) -> dict:
+    try:
+        size = pr_size(root, base)
+    except (RuntimeError, ValueError, OSError) as exc:
+        return {"answer": "unknown", "why": f"could not count the PR ({exc})",
+                "lines": 0, "files": []}
+    lines, files = size["lines"], size["files"]
+    def result(answer, why):
+        return {"answer": answer, "why": why, "lines": lines, "files": files}
+
+    if lines <= size["limit"]:
+        return result("fits", "")
+    why = f"{lines} changed lines, the limit is {size['limit']} (tests count)"
+    return result("too-big", why)
+
 def read_changed(root: Path, base: str, head: str) -> tuple[list[tuple[str, int]], str]:
     """Three-dot: what the branch changed since it left base, which is what a PR
     is. --no-renames so a rename is a delete plus an add and BOTH names are
@@ -680,6 +773,8 @@ def read_declared(root: Path) -> tuple[dict[str, str], dict[str, str], dict[str,
             pats = entry.get("covers")
             if isinstance(pats, list) and pats and all(isinstance(p, str) and p for p in pats):
                 covers[path] = list(pats)
+    for entry in capability_manifest.undeclared_tests(root, set(out)):
+        out[entry["path"]] = (root / entry["path"]).read_text(errors="ignore")
     return out, fragments, covers
 
 
@@ -713,7 +808,29 @@ def main(argv=None) -> int:
     ap.add_argument("--base", required=True)
     ap.add_argument("--repo-root", default=".")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--pr-door", action="store_true")
+    ap.add_argument("--ledger", metavar="FILE")
+    ap.add_argument("--pr", metavar="SLUG#N")
+    ap.add_argument("--head", metavar="SHA")
     args = ap.parse_args(argv)
+    if args.pr_door:
+        root = Path(args.repo_root).resolve()
+        verdict = pr_door(root, args.base)
+        if args.ledger and verdict["answer"] != "fits":
+            # No duplicate check: the size report counts a head once.
+            row = {"ts": datetime.now(timezone.utc).isoformat(), "pr": args.pr or "",
+                   "head": args.head or "", "answer": verdict["answer"],
+                   "lines": verdict["lines"], "why": verdict["why"]}
+            try:
+                with open(args.ledger, "a") as fh:
+                    fh.write(json.dumps(row) + "\n")
+            except OSError as exc:
+                print(f"  WARN: could not write the size-door record: {exc}", file=sys.stderr)
+        files = ", ".join(f"{p} ({n})" for p, n in (verdict.get("files") or [])[:5])
+        print("\t".join(" ".join(str(v).split()) for v in (
+            verdict.get("answer", "unknown"), verdict.get("lines", 0),
+            verdict.get("why") or "-", files or "-")))
+        return 0
     try:
         verdict = plan_for_repo(Path(args.repo_root).resolve(), args.base)
     except (RuntimeError, ValueError, OSError) as exc:

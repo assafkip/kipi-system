@@ -49,6 +49,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import datetime, timezone
 
@@ -831,16 +832,13 @@ def _claim_module():
     return _CLAIM_MODULE
 
 
-def live_claim(worktrees_dir: str, identifier: str) -> str:
-    """Why this issue's worker tree is claimed by a live run, or "" when it is not.
+def live_claim_file(path: str) -> str:
+    """Why one .linear-claims.json is a live or unreadable claim, or "" (ASK-7562).
 
-    The worker takes its claim with linear-claim.py inside
-    <worktrees>/<id-lowercase>, the tree it will work in, with --holder-pid set
-    to its own pid. That lock is the live claim: it exists for exactly as long
-    as a run holds the tree, and a killed run leaves a holder that reads dead.
-    FAIL CLOSED on anything unreadable: a claim nobody can read is respected.
+    The rule is linear-claim.py's holder_death_reason, loaded once by
+    _claim_module. FAIL CLOSED on anything unreadable: a claim nobody can read
+    is respected. A claim whose holder is dead reads "".
     """
-    path = os.path.join(worktrees_dir, (identifier or "").lower(), ".linear-claims.json")
     if not os.path.isfile(path):
         return ""
     try:
@@ -863,6 +861,19 @@ def live_claim(worktrees_dir: str, identifier: str) -> str:
     if gone is not None:
         return ""
     return f"a live claim by {record.get('agent')} (session {record.get('session')})"
+
+
+def live_claim(worktrees_dir: str, identifier: str) -> str:
+    """Why this issue's worker tree is claimed by a live run, or "" when it is not.
+
+    The worker takes its claim with linear-claim.py inside
+    <worktrees>/<id-lowercase>, the tree it will work in, with --holder-pid set
+    to its own pid. That lock is the live claim: it exists for exactly as long
+    as a run holds the tree, and a killed run leaves a holder that reads dead.
+    FAIL CLOSED on anything unreadable: a claim nobody can read is respected.
+    """
+    path = os.path.join(worktrees_dir, (identifier or "").lower(), ".linear-claims.json")
+    return live_claim_file(path)
 
 
 def open_prs(issue_id: str) -> list:
@@ -891,6 +902,19 @@ def open_prs(issue_id: str) -> list:
 # The worker's own record of every issue the fleet has run: linear-worker.sh
 # ATTEMPTS, written only by attempts-ledger.py. Read here, never written.
 ATTEMPTS_LEDGER_NAME = "linear-worker-attempts.json"
+
+
+def fresh_attempts(ident):
+    """Clear the worker's spend on a part that just landed (ASK-4617)."""
+    state_dir = os.environ.get("KIPI_STATE_DIR") or os.path.expanduser("~/.config/kipi")
+    path = os.path.join(state_dir, ATTEMPTS_LEDGER_NAME)
+    ledger = os.path.join(os.path.dirname(os.path.abspath(__file__)), "attempts-ledger.py")
+    if not os.path.isfile(path):
+        return
+    out = subprocess.run([sys.executable, ledger, path, "clear-flag", ident, "count"],
+                         capture_output=True, text=True)
+    if out.returncode != 0:   # said, not raised: the state move has already landed
+        print(f"linear-sync: attempts not cleared for {ident}: {out.stderr.strip()[:200]}", file=sys.stderr)
 
 
 def worker_history(state_dir: str, identifier: str) -> str:
@@ -1148,7 +1172,7 @@ def cmd_requeue(args) -> int:
 
 
 ISSUE_FOR_DONE_Q = """
-query($id: String!) { issue(id: $id) { id identifier title state { name type } team { id }
+query($id: String!) { issue(id: $id) { id identifier title description state { name type } team { id }
                                        labels { nodes { name } } } }
 """
 
@@ -1234,21 +1258,33 @@ def cmd_done(args) -> int:
         # Three answers reach this writer since ASK-7806 (PR #1386 review, minor):
         # already true, made true by a step outside the repo, or no change is right.
         # The evidence says which; this line must not claim the first for all three.
+        new_desc, part_text, open_left = _exec_ticket_gate().land_part(issue.get("description") or "")
+        back = open_left > 0
+        target_id = requeue_state_id((issue.get("team") or {}).get("id") or "") if back else done[0]["id"]
+        if back and not target_id:
+            print(f"BLOCK: {ident}: the team has no Backlog or Todo state", file=sys.stderr)
+            return EXIT_USAGE
+        moved = (f"{part_text} holds with no repo change; {open_left} part(s) are "
+                 "still open, so back to Backlog for the next worker run") if back else "Moving to Done."
         body = (f"**{who}** · {stamp}\n\nVerified with no repo change: the evidence below shows the "
                 f"outcome holds (already true, made true by a step outside the repo, or no change is "
-                f"the right answer), so there is no PR. Moving to Done. Evidence:\n\n```\n{evidence}\n```")
+                f"the right answer), so there is no PR. {moved} Evidence:\n\n```\n{evidence}\n```")
         made = (graphql(COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": body}}) or {})
         if not (made.get("commentCreate") or {}).get("success"):
             print(f"BLOCK: {ident}: the evidence comment did not post, nothing moved. Raw: {made}", file=sys.stderr)
             return EXIT_USAGE
-        res = (graphql(ISSUE_UPDATE, {"id": issue["id"], "input": {"stateId": done[0]["id"]}}) or {})
+        update = {"stateId": target_id, **({"description": new_desc} if part_text else {})}
+        res = (graphql(ISSUE_UPDATE, {"id": issue["id"], "input": update}) or {})
         if not (res.get("issueUpdate") or {}).get("success"):
-            print(f"BLOCK: {ident}: evidence posted but Linear did not move it to Done. Raw: {res}", file=sys.stderr)
+            print(f"BLOCK: {ident}: evidence posted but Linear did not move it. Raw: {res}", file=sys.stderr)
             return EXIT_USAGE
+        if back:
+            fresh_attempts(ident)
     except LinearAPIError as exc:
         print(f"BLOCK: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    print(f"{ident}: moved to {done[0].get('name') or 'Done'} (verified already done)")
+    print(f"{ident}: {moved}" if back else
+          f"{ident}: moved to {done[0].get('name') or 'Done'} (verified already done)")
     return EXIT_OK
 
 

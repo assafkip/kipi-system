@@ -124,13 +124,10 @@ jobs:
         run: bash q-system/.q-system/test_verify_adversarial.sh q-system/.q-system/verify.sh
       # ASK-1900. The concurrency half, wired in the SAME commit that adds it --
       # its sibling above shipped unwired and a Codex review had to find that.
-      # Neither suite is visible to the capability gate: TEST_PATTERNS carries
-      # test-*.sh and not test_*.sh, so a file named like these two is discovered
-      # by nothing. This caller is the only thing that runs it.
+      # The capability gate runs both as well since ASK-7804; here they run on every change.
       - name: concurrent suite (collision is not a failed check)
         run: bash q-system/.q-system/test_verify_concurrent.sh q-system/.q-system/verify.sh
-      # The push door (--changed, 2026-09-30), wired in the SAME commit for the
-      # same reason as the two above: discovered by nothing else.
+      # The push door (--changed, 2026-09-30), wired in the SAME commit as the two above.
       - name: changed suite (push runs only the owning tests, never nothing)
         run: bash q-system/.q-system/test_verify_changed.sh q-system/.q-system/verify.sh
       # LAST, so a refusal here never hides a suite result (PR #677 round 1).
@@ -150,6 +147,16 @@ jobs:
           gh api "repos/$REPO/pulls/$PR/commits" --paginate --jq '.[].commit.message' > pr-commits.tmp
           python3 q-system/.q-system/scripts/pr-closing-keyword-check.py --repo "$REPO" --pr "$PR" \
             --body-file pr-body.tmp --commits-file pr-commits.tmp
+      # ASK-4947: auto-merge asks no gate, so an armed PR whose work order is open merged that way.
+      # Armed comes from the event, not from the API: this job's token may not read it, and what the
+      # step cannot read is green. !cancelled(): a red test must not hide it, nor it a test.
+      - name: an armed PR holds no open work order (ASK-4947)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          ARMED: ${{ github.event.pull_request.auto_merge != null }}
+        run: python3 q-system/.q-system/scripts/spec-merge-gate.py "$PR" --ci-armed "$ARMED"
       # ASK-7854: `echo "$X" | grep -q` under pipefail reads a true match as "not found"
       # at random. No NEW line of that shape lands, and the baseline of the lines still
       # left (files other open PRs held) may only shrink against the diff base.
@@ -168,6 +175,10 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           PUSH_BEFORE: ${{ github.event.before }}
+      # The checker comes from main, not from the PR it is checking.
+      - name: check out main's re-verifier
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: git worktree add --detach "$RUNNER_TEMP/main" HEAD^1
       # CONTRACT 2, RECOMPUTED FROM THE COMMITTED BYTES (ASK-1819). Local verify runs as the
       # agent's own OS user, and three forgeries reached a green there (ASK-1810 findings 1,
       # 2 and 7b): a downgraded verify_contract in the untracked state file, a check that
@@ -179,6 +190,40 @@ jobs:
       # never posted blocks forever). !cancelled(): it reports even under a red step above.
       - name: re-verify contract 2 for every issue this PR closes (ASK-1819)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        working-directory: ${{ runner.temp }}/main
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 plugins/kipi-dsse/scripts/ci_reverify.py --base "$BASE"
+          # ci_reverify reads the ticket's repeats from the API again (ASK-7719).
+          GH_TOKEN: ${{ github.token }}
+          # Without it the checker loads the PR's own change-size.py into its own process.
+          KIPI_SIZE_CLASSIFIER: ${{ runner.temp }}/main/q-system/.q-system/scripts/change-size.py
+        # With the PR's own copy a PR could change the code that checks it. HEAD^1 is main
+        # as merged, not base.sha, which can go stale. The limit: verify.yml itself is still
+        # the PR's own copy, and the road judge from main is what holds a merge.
+        run: python3 plugins/kipi-dsse/scripts/ci_reverify.py --repo "$GITHUB_WORKSPACE" --base HEAD^1 --head HEAD^2
+  # The PR's code runs here, and nothing it does can reach another job's result.
+  # It is never red because most PRs do not ask this question. road-repair.py reads the last step from GitHub's record.
+  road-way-in:
+    name: road way-in
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Configure git identity for tests that spawn git
+        run: |
+          git config --global user.name "kipi-ci"
+          git config --global user.email "ci@kipi.invalid"
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -r q-system/.q-system/requirements-verify.txt
+      - run: git worktree add --detach "$RUNNER_TEMP/main" HEAD^1
+      - name: measure a test on main and on this merge
+        id: measure
+        continue-on-error: true
+        run: python3 "$RUNNER_TEMP/main/q-system/.q-system/scripts/road-repair.py" --measure "$GITHUB_WORKSPACE"
+      - name: a test is red on main and green here
+        if: steps.measure.outcome == 'success'
+        run: echo "GitHub measured a test red on main and green here"

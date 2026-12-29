@@ -6,9 +6,10 @@ Founder, 2026-11-09: "No agent can be waiting on things that are never gonna get
 done... It should be fixed in code."
 
 SCAR. ASK-3834's lane held V8 on ASK-4195 and V6 on ASK-4277. Both are spillover
-tickets filed through the fleet-alert path, which linear-worker.sh is_fleet_alert()
-skips. The lane waited on work nothing would ever do. test_no_handoff_to_nobody.py
-checks the WORDING of a message and never a real wait; this checks the wait.
+tickets filed through the fleet-alert path, which linear-worker.sh
+is_fleet_alert() skips. The lane waited on work nothing would ever do.
+test_no_handoff_to_nobody.py checks the WORDING of a message and never a real
+wait; this checks the wait.
 
 EVERY CASE USES FIXTURES. Linear, GitHub, the fleet set and the lane dir are all
 replaced, so no case reads or writes a live path. The control cases (a ticket the
@@ -107,8 +108,11 @@ def fake_pr(wc, monkeypatch, *, state="OPEN", cross=False, in_fleet=True, killed
     po = wc.pr_owner()
     repo = wc.tmp / "kipi-system"
     repo.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(wc.tmp))   # the home project is paused in its dispatch copy alone
+    copy = wc.tmp / ".local/state/kipi/dispatch/kipi-system"
+    copy.mkdir(parents=True, exist_ok=True)
     if killed:
-        (repo / ".kipi-no-dispatch").write_text("")
+        ((copy if killed == "copy" else repo) / ".kipi-no-dispatch").write_text("")
     rows = [("kipi-system", str(repo), "")] if in_fleet else []
     created = stamp(datetime.now(timezone.utc) - timedelta(hours=age_h))
     head = "a" * 40
@@ -191,6 +195,7 @@ def test_each_refusal_names_its_reason(wc, ident, word):
     ({"cross": True}, "outside"),
     ({"in_fleet": False}, "fleet"),
     ({"killed": True}, "kill switch"),
+    ({"killed": "copy"}, "kill switch"),
     ({"archived": True}, "archive"),
 ])
 def test_a_pr_pr_owner_does_not_own_refuses(wc, monkeypatch, kw, word):
@@ -323,6 +328,12 @@ def test_local_projects_is_the_dispatch_set_minus_kill_switches(wc, monkeypatch)
     mod = load("wait-has-consumer.py", "wait_has_consumer_lp")
     mod._MODS.update({"po": po, "lr": lr})
     assert mod.local_projects() == {"ProjOn"}
+    # The home project is paused in its dispatch copy alone (PR 1886 round 1).
+    monkeypatch.setenv("HOME", str(wc.tmp))
+    monkeypatch.setattr(po, "slug_for", lambda root, path, targets: "o/on")
+    (wc.tmp / ".local/state/kipi/dispatch/on").mkdir(parents=True)
+    (wc.tmp / ".local/state/kipi/dispatch/on/.kipi-no-dispatch").write_text("")
+    assert mod.local_projects() == set()
 
 
 def test_hold_does_not_erase_an_end_that_lands_during_the_check(lm, monkeypatch):
@@ -338,13 +349,12 @@ def test_hold_does_not_erase_an_end_that_lands_during_the_check(lm, monkeypatch)
     assert cur.get("ended") and "holds" not in cur
 
 
-def test_hold_on_an_expired_marker_refuses(lm, monkeypatch):
+def test_hold_on_an_expired_marker_refuses(lm):
     start(lm)
     p = lm.tmp / "lanes" / "ASK-3834.json"
     cur = json.load(open(p))
-    cur["until"] = stamp(NOW - timedelta(hours=1))
+    cur["until"] = stamp(NOW - timedelta(minutes=1))
     p.write_text(json.dumps(cur))
-    monkeypatch.setattr(lm, "check_blocker", lambda b, w="": (True, "x"))
     assert lm.main(["hold", "ASK-3834", "--on", "ASK-5001"]) == 1
 
 
@@ -354,7 +364,7 @@ def test_an_unreadable_lane_marker_is_not_a_consumer(wc):
         wc.consumer_for("ASK-5002")
 
 
-# --- ASK-4306 round 4: nightly queues count only inside their cap (PR #712 review, round 3) ---
+# --- ASK-4306 round 4: scheduled queues count only inside their whole-window cap (PR #712 review, round 3) ---
 
 @pytest.mark.parametrize("ident,mode", [("ASK-7001", "draft"), ("ASK-7002", "redraft")])
 def test_a_ticket_inside_the_drafters_cap_has_a_consumer(wc, monkeypatch, ident, mode):
@@ -362,6 +372,74 @@ def test_a_ticket_inside_the_drafters_cap_has_a_consumer(wc, monkeypatch, ident,
     ok, text = wc.consumer_for(ident)
     assert ok, text
     assert "linear-dor-drafter.py" in text and "inside 24h" in text
+
+
+def test_the_whole_day_cap_is_the_per_run_limit_times_the_two_hour_cadence(wc):
+    assert wc._plist_capacity("com.kipi.linear-dor.plist") == 8 * 12
+    assert wc._plist_capacity("com.kipi.linear-alert-triage.plist") == 60 * 12
+
+
+def _queued_issue(ident, title):
+    return {"identifier": ident, "title": title, "description": "needs a spec",
+            "state": {"type": "backlog"},
+            "project": {"name": "kipi-system"},
+            "labels": {"nodes": [{"name": "owner:sana"}]}}
+
+
+def _real_dor_queue(wc, monkeypatch, issues):
+    """The drafter's own prioritise() over fake issues, with only Linear replaced."""
+    dd = wc._load("dd", "linear-dor-drafter.py", "linear_dor_drafter_for_wait")
+    monkeypatch.setattr(dd, "fetch_draftable", lambda ls, tid: list(issues))
+    ls = wc.linear_sync()
+    board_graphql = ls.graphql
+
+    def fake_graphql(query, variables):
+        if "teams(" in query:
+            return {"teams": {"nodes": [{"id": "team"}]}}
+        return board_graphql(query, variables)
+
+    monkeypatch.setattr(ls, "graphql", fake_graphql)
+    real = load("wait-has-consumer.py", "wait_has_consumer_real_queue")
+    monkeypatch.setattr(real, "_load", wc._load)
+    monkeypatch.setattr(real, "linear_sync", wc.linear_sync)
+    monkeypatch.setattr(wc, "_dor_queue", real._dor_queue)
+    return dd
+
+
+def test_plan_shaped_tickets_ahead_consume_every_run_so_the_target_is_nobody(wc, monkeypatch):
+    # ASK-7914 review round 3: the drafter selects a plan-shaped ticket and writes
+    # nothing (exec_shape_reason), so it stays at the front of every two-hour run.
+    # The real ASK-5396 fixture is the scar; eight of them starve position 9 forever.
+    fixture = json.loads((pathlib.Path(__file__).parent / "fixtures" / "exec_ticket"
+                          / "ASK-5396.json").read_text())
+    dd = _real_dor_queue(wc, monkeypatch, [
+        _queued_issue(f"ASK-{n}", fixture["title"]) for n in range(100, 108)
+    ] + [_queued_issue("ASK-7001", "Fix the queue consumer")])
+    assert dd.exec_shape_reason(fixture["title"], "").startswith("draft not written")
+    ok, text = wc.consumer_for("ASK-7001")
+    assert not ok, text
+    assert "plan-shaped" in text
+
+
+def test_a_plan_shaped_target_is_never_written_a_dor(wc, monkeypatch):
+    fixture = json.loads((pathlib.Path(__file__).parent / "fixtures" / "exec_ticket"
+                          / "ASK-5396.json").read_text())
+    _real_dor_queue(wc, monkeypatch, [_queued_issue("ASK-7001", fixture["title"])])
+    ok, text = wc.consumer_for("ASK-7001")
+    assert not ok, text
+    assert "plan-shaped" in text
+
+
+def test_a_ticket_inside_the_next_two_hour_runs_has_a_consumer(wc, monkeypatch):
+    # ASK-7914 review: position 9 and 61 are next-run work, not beyond a nightly cap.
+    monkeypatch.setattr(wc, "_dor_queue", lambda: [("draft", f"ASK-{n}") for n in range(100, 108)] + [("draft", "ASK-7001")])
+    ok, text = wc.consumer_for("ASK-7001")
+    assert ok, text
+    assert "inside 24h" in text and "cap 96 per 24h" in text
+    monkeypatch.setattr(wc, "_triage_queue", lambda: [f"ASK-{n}" for n in range(2000, 2060)] + ["ASK-4195"])
+    ok, text = wc.consumer_for("ASK-4195")
+    assert ok, text
+    assert "cap 720 per 24h" in text
 
 
 def test_a_ticket_the_drafter_only_marks_terminal_is_nobody(wc, monkeypatch):
@@ -373,7 +451,7 @@ def test_a_ticket_the_drafter_only_marks_terminal_is_nobody(wc, monkeypatch):
 
 
 def test_a_ticket_behind_the_drafters_cap_is_nobody(wc, monkeypatch):
-    cap = wc._plist_limit("com.kipi.linear-dor.plist")
+    cap = wc._plist_capacity("com.kipi.linear-dor.plist")
     monkeypatch.setattr(wc, "_dor_queue", lambda: [("draft", f"ASK-{n}") for n in range(100, 100 + cap)] + [("draft", "ASK-7001")])
     ok, text = wc.consumer_for("ASK-7001")
     assert not ok
@@ -386,14 +464,16 @@ def test_a_ticket_behind_the_drafters_cap_is_nobody(wc, monkeypatch):
 def test_the_cap_is_read_from_a_plist_string_never_from_prose(wc, tmp_path, monkeypatch):
     # PR #715 review round 1 nit: a --limit in a comment must not be read as the cap.
     p = tmp_path / "fake.plist"
-    p.write_text("<!-- old: --limit 999 -->\n<array><string>run --limit 7 --apply</string></array>\n")
+    p.write_text("<!-- old: --limit 999 -->\n<array><string>run --limit 7 --apply</string></array>\n"
+                 "<key>StartInterval</key><integer>7200</integer>\n")
     monkeypatch.setattr(wc, "SCRIPTS", tmp_path)
     assert wc._plist_limit("fake.plist") == 7
+    assert wc._plist_capacity("fake.plist") == 7 * 12
 
 
 def test_the_alert_spillover_case_still_refuses_when_it_is_behind_the_cap(wc, monkeypatch):
-    # ASK-4195, the scar: the nightly triage takes 60 of 1,094. Behind the cap it is nobody.
-    cap = wc._plist_limit("com.kipi.linear-alert-triage.plist")
+    # ASK-4195, the scar: one night's 1,094 alerts exceed a whole day's cap.
+    cap = wc._plist_capacity("com.kipi.linear-alert-triage.plist")
     monkeypatch.setattr(wc, "_triage_queue", lambda: [f"ASK-{n}" for n in range(2000, 2000 + cap + 5)] + ["ASK-4195"])
     ok, text = wc.consumer_for("ASK-4195")
     assert not ok and "queued behind" in text and "fleet alert" in text
@@ -467,6 +547,16 @@ def test_a_young_pr_with_no_live_lane_is_refused(wc, monkeypatch):
     assert not ok
     assert text.startswith("nothing picks this up:")
     assert "young" in text
+
+
+def test_a_young_pr_with_pr_owners_order_is_read_like_pr_owner_reads_it(wc, monkeypatch, tmp_path):
+    fake_pr(wc, monkeypatch, age_h=1)
+    monkeypatch.setattr(wc.pr_owner(), "reviewer_state", lambda *a: ("approved", "APPROVE"))
+    state = tmp_path / "owner.json"
+    state.write_text(json.dumps({"orders": {"assafkip/kipi-system#9": {"order": "ASK-1-pr9", "head": "a" * 40}}}))
+    monkeypatch.setenv("KIPI_PR_OWNER_STATE", str(state))
+    ok, text = wc.consumer_for("assafkip/kipi-system#9")
+    assert ok and "decide(): seal" in text, text
 
 
 def test_a_reopened_pr_with_no_live_lane_is_refused(wc, monkeypatch):

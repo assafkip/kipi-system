@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Watchdog for the founder's launchd jobs -- surfaces silent job deaths.
 
+The cap ladder is watched while paused or disabled because capped changes wait on it.
+Its no-mover findings page once per state change, with stuck changes in one message.
+
 Auto-discovers every ~/Library/LaunchAgents/<prefix>*.plist for the OS's base
 job families (WATCHED_PREFIXES) plus any instance-local families listed in
 EXTRA_PREFIXES_FILE, and Slack-pings (deduped) on TWO silent-death modes:
@@ -45,6 +48,8 @@ import traceback
 from pathlib import Path
 
 SELF_LABEL = "com.kipi.launchd-health"
+LADDER_LABEL = "com.kipi.cap-ladder"
+NO_MOVER_LABEL = LADDER_LABEL + ".no-mover"
 FAIL_PING_TTL_SECONDS = 6 * 3600  # re-ping a still-failing job at most this often
 HERE = Path(__file__).resolve().parent
 NOTIFY_SCRIPT = HERE / "slack-notify.sh"
@@ -63,6 +68,9 @@ WATCHED_PREFIXES = (
     "com.claudedaddy.",  # social posters (Pinterest/X/YouTube/refill/repo)
     "com.ask.",          # ASK AI podcast
     "com.assaf.",        # competitive-analysis morning
+    "com.accountant.",   # daily_books; founder's books job (ASK-7895)
+    "com.leads.",        # daily + respond; founder's lead pipeline (ASK-7895)
+    "com.learned.",      # collect/file/respond; learning pipeline (ASK-7895)
 )
 
 # Instance-local additions, one prefix per line ('#' starts a comment). Lives in
@@ -87,6 +95,7 @@ IGNORED_PREFIXES = (
     "com.docker.",
     "com.google.",
     "com.contourdesign.",
+    "homebrew.mxcl.",   # Homebrew services (postgresql@15); third-party (ASK-7895)
 )
 
 # Host-local denylist additions, same format as EXTRA_PREFIXES_FILE. The skeleton
@@ -422,6 +431,33 @@ def status_problem(label, paused, paused_consumers=None):
     return (label, "not_loaded", "installed but not running")
 
 
+def job_recovered(label, stopped=None, ran_clean=None):
+    """Positive evidence that a bundle member absent from findings recovered.
+
+    Unknown is NOT recovered. A deliberately stopped job and a job whose plist
+    is gone are intentionally absent; a clean launchctl status and a declared
+    verdict exit are recovered. Used only by legacy bundle retirement.
+
+    `ran_clean` is the caller's launchctl-print probe. Status 0 alone is not
+    recovery: a loaded job that has never exited also reports status 0.
+    """
+    stopped = load_stopped_labels() if stopped is None else stopped
+    kind, code = job_status(label)
+    if kind == "ok":
+        try:
+            probe = ran_clean if ran_clean is not None else _fleet_health()._ran_clean
+            return bool(probe(label))
+        except Exception:  # noqa: BLE001 - no evidence is not recovery
+            return False
+    if kind == "failing":
+        return bool(verdict_reason(label, code))
+    if label in stopped:
+        return True
+    if kind == "not_loaded" and not (LAUNCH_AGENTS / f"{label}.plist").exists():
+        return True
+    return False
+
+
 def discover_problems():
     """List (label, kind, detail) for every installed job that is failing or
     installed-but-unloaded, plus one `unwatched_family` finding per family that
@@ -566,6 +602,39 @@ def _notify_sender():
     return _NOTIFY_SENDER
 
 
+def notify_label():
+    """The label slack-notify.sh prefixes to every alert it files.
+
+    Retirement looks up the legacy aggregate under the fingerprint of the
+    message the notifier actually filed, so this is the same resolution the
+    shell script runs: explicit env first, then the git checkout basename, then
+    the degenerate-label guard. A mismatch here leaves the old aggregate open
+    next to its per-job replacements.
+    """
+    label = os.environ.get("KIPI_NOTIFY_LABEL") or os.environ.get("KIPI_INSTANCE_NAME") or ""
+    if not label:
+        top = ""
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                capture_output=True, text=True, timeout=10)
+            if result.returncode == 0:
+                top = result.stdout.strip()
+        except Exception:  # noqa: BLE001 - fall back to the working directory
+            pass
+        if not top:
+            top = os.getcwd()
+        label = os.path.basename(top)
+    if label in ("", "/", ".", ".."):
+        label = "unknown-project"
+    return label
+
+
+def notify_message(message):
+    """`message` as slack-notify.sh files it, with the instance prefix."""
+    return f"[{notify_label()}] {message}"
+
+
 def send_ping(message):
     """Attempt the page. Returns True only when it could actually have LEFT.
 
@@ -680,6 +749,38 @@ def _fleet_health():
     return _FLEET_HEALTH
 
 
+_ALERT_TO_LINEAR = None
+
+
+def _alert_to_linear():
+    """Lazily load alert-to-linear.py for whole-batch legacy migration."""
+    global _ALERT_TO_LINEAR
+    if _ALERT_TO_LINEAR is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "a2l_watchdog", HERE / "alert-to-linear.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _ALERT_TO_LINEAR = module
+    return _ALERT_TO_LINEAR
+
+
+def retire_legacy_alerts(alerts):
+    """Retire the old aggregate only after every per-job alert landed.
+
+    `alerts` is (message, delivered) for this run's due alerts. A failed or
+    undelivered job keeps the aggregate open, because it is still the only
+    ticket carrying that job. Migration failures never stop the watchdog.
+    """
+    try:
+        return _alert_to_linear().retire_legacy_watchdog_batch(alerts)
+    except Exception as exc:  # noqa: BLE001 - migration must not stop the watchdog
+        print(f"legacy aggregate retirement skipped: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return []
+
+
 def linear_findings(problems):
     """Turn watchdog problems into fleet-health finding dicts, ready to file."""
     fleet_health = _fleet_health()
@@ -726,9 +827,24 @@ def file_linear_findings(problems, apply=True):
         return {"created": 0, "existing": 0, "skipped_no_key": owed, "owed": owed}
     if not findings:
         return {"created": 0, "existing": 0, "skipped_no_key": 0, "owed": 0}
+    filer = _fleet_health()
+    migration = {}
     try:
-        outcome = _fleet_health().file_findings(
-            findings, apply=apply, filer="launchd-health-check.py")
+        import inspect
+        if "recovery_check" in inspect.signature(
+                filer.file_findings).parameters:
+            try:
+                stopped = load_stopped_labels()
+            except Exception:  # noqa: BLE001 - unknown stopped is not recovery
+                stopped = set()
+            migration["recovery_check"] = (
+                lambda label: job_recovered(label, stopped))
+    except (TypeError, ValueError):
+        pass  # an older filer has no recovery-evidence contract
+    try:
+        outcome = filer.file_findings(
+            findings, apply=apply, filer="launchd-health-check.py",
+            bundle=False, **migration)
     except Exception as exc:  # noqa: BLE001
         print(f"linear filing skipped: {exc}", file=sys.stderr)
         return {"created": 0, "existing": 0, "skipped_no_key": len(findings),
@@ -738,6 +854,12 @@ def file_linear_findings(problems, apply=True):
     # without that number the reporter below can only trust the failure buckets
     # it happens to know the names of.
     outcome["owed"] = len(findings)
+    by_key = outcome.get("by_key")
+    if by_key:
+        outcome["per_job"] = {
+            f["subject"]: by_key.get(f["key"], "unreported")
+            for f in findings
+        }
     return outcome
 
 
@@ -788,6 +910,21 @@ def unfiled_count(outcome):
     return max(outcome["owed"] - landed, fallback)
 
 
+def job_filing_failed(outcome, label):
+    """True/False when the filer reported per-job outcomes; None when it did not.
+
+    None means an older or stubbed filer returned only aggregate buckets. The
+    caller keeps the old conservative batch warning for that case rather than
+    inventing an attribution the data cannot support. A bucket the filer did
+    not report for this job is treated as not filed, the same allowlist rule
+    `unfiled_count` applies to the whole batch.
+    """
+    per_job = outcome.get("per_job")
+    if per_job is None:
+        return None
+    return per_job.get(label, "unreported") not in LANDED_BUCKETS
+
+
 def linear_report_line(outcome, dry_run):
     """The filing result as one line that cannot lie by omission.
 
@@ -830,6 +967,69 @@ def _intent_module():
         spec.loader.exec_module(module)
         _INTENT = module
     return _INTENT
+
+
+_LADDER = None
+
+
+def _ladder():
+    """Load the ladder only for the stuck-change check, not for every watchdog import."""
+    global _LADDER
+    if _LADDER is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "cap_ladder_for_health", HERE / "cap-ladder.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if not os.environ.get("CAP_LADDER_GH"):
+            gh = _fleet_health()._find_gh()
+            module.GH = [gh] if gh else module.GH
+        _LADDER = module
+    return _LADDER
+
+
+def ladder_problems(problems, state):
+    """Check the job and its stuck changes independently so one failure hides neither."""
+    if not isinstance(state, dict):
+        state = {}
+    carried = [
+        (key, "no_mover", row.get("detail", ""))
+        for key, row in state.items()
+        if isinstance(row, dict) and row.get("kind") == "no_mover"
+    ]
+    result = []
+    for label, kind, detail in problems:
+        if label == LADDER_LABEL and kind in ("paused", "paused_consumer"):
+            result.append((label, "ladder_off", "paused in a launchd pause ledger"))
+        else:
+            result.append((label, kind, detail))
+
+    if not any(label == LADDER_LABEL for label, _kind, _detail in result):
+        try:
+            detail = ""
+            if job_status(LADDER_LABEL)[0] == "not_loaded":
+                detail = "not loaded and no plist"
+            elif _intent_module().read_overrides().get(LADDER_LABEL) == "disabled":
+                detail = "disabled in launchd, so it does not come back at the next login"
+            if detail:
+                result.append((LADDER_LABEL, "ladder_off", detail))
+        except Exception as exc:  # noqa: BLE001 - the second check must still run
+            print(f"ladder launchd overrides could not be read: {exc}", file=sys.stderr)
+
+    try:
+        rows, unread = _ladder().unmoved()
+    except Exception as exc:  # noqa: BLE001 - a watchdog reports an unread check
+        unread_row = (NO_MOVER_LABEL, "ladder_unread", f"check could not run: {exc}")
+        return result + [unread_row] + carried
+
+    known = {key for key, _detail in rows}
+    result.extend((key, "no_mover", detail) for key, detail in rows)
+    result.extend(row for row in carried
+                  if row[0].split("#", 1)[0] in unread and row[0] not in known)
+    if unread:
+        print("ladder unread repositories: " + ", ".join(sorted(unread)), file=sys.stderr)
+    return result
 
 
 def file_intent_coverage(intent, findings, coverage_tuple, dry_run):
@@ -989,6 +1189,17 @@ def run_intent_check(dry_run, broken_labels=frozenset()):
     commit(delivered=bool(everyone_told or delivered))
 
 
+def job_alert_message(label, kind, detail):
+    """One job's alert line. The label is the identity, so it leads.
+
+    ASK-7895: the old aggregate rendered every due job into one message, which
+    alert-to-linear.py's rollup rule fingerprinted as one condition. A line per
+    job is what makes the job label part of the fingerprint input.
+    """
+    shown = "installed but NOT running" if kind == "not_loaded" else detail
+    return f"launchd watchdog: {label} ({shown})"
+
+
 def problems_to_ping(problems, state, now):
     """Problems whose kind changed since the last ping, or whose last ping is
     older than the TTL (dedupe spam, but re-ping when failing -> not_loaded)."""
@@ -1005,7 +1216,12 @@ def problems_to_ping(problems, state, now):
         prev = state.get(label, {})
         kind_changed = prev.get("kind") != kind
         last_pinged = prev.get("pinged_at", 0)
-        if kind_changed or now - last_pinged >= FAIL_PING_TTL_SECONDS:
+        repeat = (
+            label != LADDER_LABEL
+            and kind not in ("ladder_off", "no_mover", "ladder_unread")
+            and now - last_pinged >= FAIL_PING_TTL_SECONDS
+        )
+        if kind_changed or repeat:
             due.append((label, kind, detail))
     return due
 
@@ -1089,7 +1305,7 @@ def close_recovered_tickets(dry_run):
 
 
 def run(dry_run):
-    problems = discover_problems()
+    problems = ladder_problems(discover_problems(), load_state())
 
     # BEFORE the early return below, not after. `problems` is empty exactly when
     # every watched job is loaded and healthy -- which is the state a job running
@@ -1129,19 +1345,41 @@ def run(dry_run):
         return
 
     if due:
-        parts = [
-            f"{label} (installed but NOT running)" if kind == "not_loaded"
-            else f"{label} ({detail})"
-            for label, kind, detail in due
-        ]
-        message = f"launchd watchdog: {len(due)} job issue(s) -- " + ", ".join(parts)
-        if unfiled_count(filed):
-            # Slack is the only channel the founder actually reads. Fixing the
-            # stdout counter alone would leave this ping saying "here are the
-            # problems" while the issues meant to hold them never reached the
-            # board. No NEW ping: the one that was already firing carries it.
-            message += f" [NOT filed to Linear: {unfiled_count(filed)}]"
-        record_pings(state, due, now, send_ping(message))
+        unfiled = unfiled_count(filed)
+        alert_outcomes = []
+        mover_due = [row for row in due if row[1] == "no_mover"]
+        if mover_due:
+            # alert-to-linear.py only counts a repeat inside its quiet window, so the
+            # ticket has to say where the whole list is.
+            changes = ", ".join(f"{key} ({detail})" for key, _kind, detail in mover_due)
+            message = (
+                f"launchd watchdog: {NO_MOVER_LABEL} ({len(mover_due)} change(s) "
+                f"used up their reviews and had no mover for 24 hours: {changes}; all of them now: "
+                "the NO_MOVER lines in ~/.config/kipi/launchd-health.out)")
+            record_pings(state, mover_due, now, send_ping(message))
+        for label, kind, detail in (row for row in due if row[1] != "no_mover"):
+            message = job_alert_message(label, kind, detail)
+            failed = job_filing_failed(filed, label)
+            if failed is None:
+                failed, not_filed = bool(unfiled), unfiled
+            else:
+                not_filed = 1
+            if failed and kind in LINEAR_DETECTOR_BY_KIND:
+                # Slack is the only channel the founder actually reads. Fixing
+                # the stdout counter alone would leave this alert saying "here
+                # is the problem" while the issue meant to hold it never reached
+                # the board. Only the job whose own filing failed carries the
+                # warning; a batch-wide count on every job mislabels the ones
+                # that landed.
+                message += f" [NOT filed to Linear: {not_filed}]"
+            delivered = send_ping(message)
+            # alert-to-linear fingerprints the notifier's prefixed text, so
+            # retirement must see that same identity, not the raw message.
+            alert_outcomes.append((notify_message(message), delivered))
+            record_pings(state, [(label, kind, detail)], now, delivered)
+        # Every per-job alert is its own alert-to-linear process. Only this
+        # caller saw the whole set, so only it may retire the legacy aggregate.
+        retire_legacy_alerts(alert_outcomes)
 
     problem_labels = {label for label, _, _ in problems}
     for label in [k for k in state if k not in problem_labels]:

@@ -107,6 +107,28 @@ else
   bad "the caller does not special-case contention; it clears a live holder's ref"
 fi
 
+# --- 3. a tree in use is waited for, never replaced by the builder's own (ASK-7973) ---
+# The caller's own block and the real review_worktree, over a repo whose checkout sits at the
+# commit under review, as a builder's does.
+R3="$TMP/builder"; git init -q "$R3"; echo one > "$R3/f.txt"; git -C "$R3" add -A
+git -C "$R3" -c user.email=t@t -c user.name=t commit -qm one
+eval "$(sed -n '/^review_worktree() {/,/^}/p' "$AGENT")"
+awk '/^if \[ -n "\$HEAD_SHA" \] && git -C "\$REVIEW_REPO" cat-file -e/{on=1} on && /^elif \[ -n "\$HEAD_SHA" \]; then/{exit} on' "$AGENT" > "$TMP/caller.sh"
+echo "fi" >> "$TMP/caller.sh"
+grep -q 'review_worktree' "$TMP/caller.sh" || { echo "FAIL: the caller's block was not extracted" >&2; exit 1; }
+second_reader() {  # second_reader <seconds the first one still holds the tree> <longest wait>
+  sleep "$1" >/dev/null 2>&1 & printf '%s' "$!" > "$TMP/tree3.lock"
+  ( HEAD_SHA="$(git -C "$R3" rev-parse HEAD)"; REVIEW_REPO="$R3"; REVIEW_ROOT="$R3"; REVIEW_SLUG=t/t; PR=7
+    KIPI_REVIEW_TREE_WAIT="$2"; DISK_FLOOR_PY=""
+    review_tree_path() { echo "$TMP/tree3"; }
+    assert_pr_ref_not_stale() { return 0; }
+    . "$TMP/caller.sh"; echo "read: $REVIEW_ROOT" ) 2>&1; echo "rc $?"
+}
+OUT3="$(second_reader 20 5)"
+case "$OUT3" in *"read:"*) bad "a held tree was replaced: $OUT3" ;; *"rc 9") ok "a tree held past the wait ends the run with 9, and nothing is read" ;; *) bad "a held tree: $OUT3" ;; esac
+OUT3="$(second_reader 3 30)"
+case "$OUT3" in *"read: $TMP/tree3"*"rc 0") ok "a tree that comes free is waited for and read" ;; *) bad "a tree that came free: $OUT3" ;; esac
+
 echo ""
 if [ "$FAILED" -gt 0 ]; then echo "FAILED: $FAILED"; exit 1; fi
 echo "PASS: $PASS checks green"

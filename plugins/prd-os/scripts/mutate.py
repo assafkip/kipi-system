@@ -69,6 +69,10 @@ text. They are declared once in REFUSAL_TAGS below and named here:
 this file's syntax tree and the declared set by importing it, so a tag added
 without a declaration or without a line above goes red.
 
+A subject inside a git tree is broken in a COPY of that tree (tree_copy.py), so
+nobody can commit or read the mutant (ASK-7973). Everything below is about the
+file the experiment runs on: the copy's, or the subject itself outside git.
+
 The subject file is always restored, and the restore is verified by digest
 rather than assumed. "Always" covers a failing command, a command that deletes
 or chmods the subject, an unexpected exception, and SIGINT/SIGTERM. It does NOT
@@ -89,6 +93,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import tree_copy  # noqa: E402
 
 FAILED_EXPERIMENT = 2
 
@@ -130,7 +137,7 @@ def refuse(reason: str, args, tag: str = "FAILED-TO-APPLY") -> int:
     if getattr(args, "as_json", False):
         print(json.dumps({
             "label": getattr(args, "label", ""),
-            "file": getattr(args, "file", ""),
+            "file": getattr(args, "shown", getattr(args, "file", "")),
             "applied": False,
             "verdict": tag,
             "reason": reason,
@@ -222,10 +229,44 @@ def main(argv=None) -> int:
                 "Concurrent runs restore each other's mutants and both report a clean tree.",
                 args,
             )
-        return _experiment(args)
+        return _in_a_copy(args)
     finally:
         fcntl.flock(lock_fh, fcntl.LOCK_UN)
         lock_fh.close()
+
+
+def _in_a_copy(args) -> int:
+    """Run the experiment on a copy of the subject's git tree. Outside git, on the subject."""
+    top = tree_copy.tree_of(args.file)
+    if not top:
+        return _experiment(args)
+    here = os.path.realpath(os.getcwd())
+    if here != top and not here.startswith(top + os.sep):
+        # A relative path in the command would reach the real tree, where nothing is broken.
+        return refuse(f"run it from inside {top}, the tree that holds {args.file}", args)
+    # The caller may spell the tree through a symlink (/tmp for /private/tmp).
+    inside = os.path.relpath(os.path.realpath(args.file), top)
+    spelled = os.path.abspath(args.file)
+    tops = {top, spelled[:-len(inside) - 1]} if spelled.endswith(os.sep + inside) else {top}
+    environ = dict(os.environ)
+    try:
+        with tree_copy.tree_copy(top) as copy:
+            def move(text):
+                for one in tops:
+                    text = tree_copy.moved(text, one, copy)
+                return text
+            args.shown, args.file = args.file, os.path.join(copy, inside)
+            args.cmd = [move(word) for word in args.cmd]
+            os.environ.update({k: move(v) for k, v in environ.items()})
+            os.chdir(os.path.join(copy, os.path.relpath(here, top)))
+            try:
+                return _experiment(args)
+            finally:
+                os.chdir(here)
+                os.environ.update(environ)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        why = (getattr(exc, "stderr", "") or str(exc)).strip()
+        return refuse(f"cannot copy the tree {top}: {why}", args)
 
 
 def _experiment(args) -> int:
@@ -375,7 +416,7 @@ def _mutant_pass(args, path, original, original_mode, mutated,
 
     receipt = {
         "label": args.label,
-        "file": path,
+        "file": getattr(args, "shown", path),
         "applied": True,
         "anchor_matches": matches,
         "digest_before": digest_before,
