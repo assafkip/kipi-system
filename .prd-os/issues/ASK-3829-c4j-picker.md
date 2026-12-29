@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-c4j-picker
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -45,4 +45,21 @@ Live check: the next real pull request that touches a script shows test_lean_tre
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T08:15:20Z
+Reason: review of PR 1880: covers-lint.py calls the same function and has to pass the path of the test
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/test_change_size.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_change_size.py', 'python3 q-system/.q-system/scripts/covers-lint.py']
+- disallowed_files: []
+- run_step: the next real pull request that touches a script shows test_lean_tree.py in its picked list
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/covers-lint.py', 'q-system/.q-system/scripts/test_change_size.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_change_size.py', 'python3 q-system/.q-system/scripts/covers-lint.py']
+- disallowed_files: []
+- run_step: the next real pull request that touches a script shows test_lean_tree.py in its picked list
