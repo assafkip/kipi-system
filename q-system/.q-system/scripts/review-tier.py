@@ -291,6 +291,11 @@ RISK_CLASSES = {
         r"|cap-ladder\.py|pr-owner\.py"
         r"|repo-slug-lib\.sh|review-rounds\.py|review-redrive\.py|pr-verdict-lib\.sh"
         r"|reviewer-floor\.sh|review-cap-decide\.py|receipt-carry-approval\.sh)$"),
+    # What decides a merge on kipi/road, and what opens and closes the order it asks for (ASK-3829).
+    # Measured 2026-12-28: PR 1871, a way past the closed order, was graded normal and got one reader.
+    "road_judge": re.compile(
+        r"(^|/)\.github/workflows/(road|verify)\.yml$|(^|/)road-files\.json$"
+        r"|(^|/)(spec-merge-gate|road-repair|order-close-delta|prd_road|issue_runner)\.py$"),
     "destructive_ops": re.compile(
         r"destructive|merge-bypass-gate|rm-guard|force-push", re.IGNORECASE),
 }

@@ -10,6 +10,7 @@ receipts) is written into a throwaway tempdir; no case reads a live data path.
             the same seat, another sha, or a non-approval does not
   receipt   a live PASS receipt for the issue on this head allows it
   exempt    a capability fragment named after a secret test is not a credential change
+  road      the files that decide a merge on kipi/road are HIGH, their neighbours are not
   errors    no paths fails closed (exit 2, never 0)
   mutation  remove the launchd class from a copy of the script: the plist case
             must flip to exit 0, or this test proves nothing
@@ -27,6 +28,9 @@ TIER = HERE / "review-tier.py"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 PLIST = ["automation/com.kipi.example-job.plist"]
 DOCS = ["docs/notes.md", "README.md"]
+ROAD = [".github/workflows/road.yml", ".github/workflows/verify.yml", "q-system/.q-system/road-files.json",
+        *(f"q-system/.q-system/scripts/{x}.py" for x in ("spec-merge-gate", "road-repair", "order-close-delta")),
+        *(f"plugins/kipi-dsse/scripts/{x}.py" for x in ("issue_runner", "prd_road"))]
 FAILS = []
 
 
@@ -105,6 +109,18 @@ def main():
 
         rc, _ = run(tmp, [])
         check("errors: no paths fails closed (exit 2)", rc == 2, f"rc={rc}")
+
+        # What decides a merge on kipi/road (PR 1871 was graded normal and got one reader). Paths of this
+        # repo; an instance has no road.yml, so a missing file is refused only where that one is.
+        root = HERE.parents[2]
+        for path in ROAD:
+            rc, out = run(tmp, [path])
+            check(f"road: {path} is HIGH", rc == 11 and "road_judge" in json.dumps(out), f"rc={rc} {out}")
+            check(f"road: {path} exists", (root / path).is_file() or not (root / ROAD[0]).is_file())
+        for path in (".github/workflows/gates.yml", "q-system/.q-system/scripts/road-replay.py",
+                     "q-system/.q-system/tests/test_road_repair.py", "app/verify.yml"):
+            rc, out = run(tmp, [path])
+            check(f"road: the neighbour {path} stays NORMAL", rc == 0, f"rc={rc} {out}")
 
         # Negative self-test: the plist case must depend on the launchd class.
         mutant = tmp / "review-tier.py"
