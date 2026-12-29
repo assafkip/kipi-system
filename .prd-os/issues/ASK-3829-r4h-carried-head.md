@@ -5,6 +5,7 @@ status: in-progress
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
+  - q-system/.q-system/hold-label-consumers.json
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_carried_head.py.json
   - q-system/.q-system/scripts/approved_waits.py
   - q-system/.q-system/scripts/cap-ladder.py
