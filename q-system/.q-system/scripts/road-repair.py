@@ -3,21 +3,22 @@
 
     road-repair.py --samples
     road-repair.py --run-head SHA [--post NAME]
-    road-repair.py --open [--post NAME]
+    road-repair.py --heads | --look [--since ISO]
     road-repair.py --measure DIR
 
 A judge that passes road-files.json's samples answers normally. A broken one lets only a PR touching
 listed road files go green, after a neutral kipi/road-repair marker; every other PR waits. WAITING is
 completed + neutral for kipi/road-report, but a pending commit status for required kipi/road. Without --post, main's
-required checks choose the name. --open asks distinct open-PR heads into the default branch, four at once.
+required checks choose the name. --heads lists the open-PR heads for road.yml.
+--look takes back a green kipi/road that main's judge did not write, and leaves kipi/road-fake on the commit.
 A good judge's WAITING also opens for runner files when GitHub measured a test red on main and green here.
 --measure DIR compares HEAD^1 (main) with HEAD (GitHub's test merge). A test can be written to look at the change
 instead of testing it: that is in plain sight of the reviewer, who stays required.
-Exit 75: GitHub gave no answer three times, the judge ran out of time, or an --open head/listing failed.
+Exit 75: GitHub gave no answer three times, the judge ran out of time, or a head/listing failed.
 Not seen: other wrong real-PR answers or faults in the judge or road.yml; break-glass-main-protection.sh is the exit.
 """
 from __future__ import annotations
-import argparse, concurrent.futures, importlib.util, json, os, re, subprocess, sys, tempfile, time, urllib.parse
+import argparse, importlib.util, json, os, re, subprocess, sys, tempfile, time, urllib.parse
 import xml.etree.ElementTree as ET; from pathlib import Path
 HERE, ROOT = Path(__file__).resolve().parent, Path(__file__).resolve().parents[3]
 JUDGE, LIST, PREFIX = HERE / "spec-merge-gate.py", HERE.parent / "road-files.json", "repos/{owner}/{repo}/"
@@ -46,13 +47,19 @@ def asked_name():
 def post(n, sha, name, conclusion, title):
     title = title[:120]
     if name == "kipi/road":   # why a status: see report() in spec-merge-gate.py
+        env = os.environ
+        run = ["-f", "target_url={GITHUB_SERVER_URL}/{GITHUB_REPOSITORY}/actions/runs/{GITHUB_RUN_ID}".format_map(env)
+               ] if "GITHUB_RUN_ID" in env else []
         gh(["api", PREFIX + "statuses/" + sha, "-f", f"state={'success' if conclusion == 'success' else 'pending'}",
-            "-f", "context=kipi/road", "-f", f"description={title}"])
+            "-f", "context=kipi/road", "-f", f"description={title}", *run])
     else:
         answer = (["-f", "status=completed", "-f", f"conclusion={conclusion or 'neutral'}"]
                   if conclusion or name.endswith("-report") else ["-f", "status=in_progress"])
         gh(["api", PREFIX + "check-runs", "-f", f"name={name}", "-f", f"head_sha={sha}", *answer,
             "-f", f"output[title]={title}", "-f", f"output[summary]={title}"])
+    if name != "kipi/road-repair" and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"green={'true' if name == 'kipi/road' and conclusion == 'success' else 'false'}\n")
     print(title)
 
 def open_prs():
@@ -209,39 +216,88 @@ def measure(directory):
         print(f"measured: {'yes' if good else 'no'}: {', '.join(proven[:3]) or 'none'}"); return int(not good)
     except Exception as exc: print(f"measured: no: {exc}"); return 1
 
-def ask_open(name):
+def fake(url, created, head, main, ask):
+    """Why a green kipi/road is not the judge's. "" when it is, None while its run still goes on.
+    A branch's own workflow posts as the same app, with any text and any url. GitHub alone writes a run's record, and
+    main's road.yml alone names a job for the head and a step for the green. ask(path): GitHub's JSON, {} for a 404."""
+    found = re.fullmatch(r"https://github\.com/[^/]+/[^/]+/actions/runs/([0-9]+)", url or "")
+    if not found: return "it names no run"
+    run = ask(f"actions/runs/{found[1]}")
+    if run.get("path") != ".github/workflows/road.yml": return "its run is of another workflow"
+    if run["event"] not in ("workflow_run", "workflow_dispatch") or run["head_branch"] != main:
+        return "its run is not from main"
+    # The button also starts on a tag that is called main, with the tag's file.
+    if run["event"] == "workflow_dispatch" and ask(f"compare/refs/heads/{main}...{run['head_sha']}").get(
+            "status") not in ("identical", "behind"): return "its run is not from main"
+    listed = ask(f"actions/runs/{found[1]}/jobs?per_page=100")
+    job = next((x for x in listed.get("jobs", []) if x["name"] == f"road {head}"), None)
+    if job is None: return None if listed.get("total_count", 0) > 100 else "its run judged another head"
+    if job["status"] != "completed": return None
+    if not any(x["name"] == "kipi/road is green" and x["conclusion"] == "success" for x in job["steps"]):
+        return "its run did not say green"
+    # An old green of this head can be shown again after a later WAITING, so the time has to fit too.
+    return "" if job["started_at"] <= created <= job["completed_at"] else "it was written outside its run's time"
+
+def thrice(call, what):
     for left in (2, 1, 0):
-        try:
-            rows = open_prs()
-            break
-        except Exception as exc:
-            print(f"::warning::road-repair: the open pull requests could not be read: {exc}")
-            time.sleep(PAUSE if left else 0)
-    else:
-        print("road: asked 0 heads; 0 got no answer")
-        return 75
-    heads = sorted({head for _, head, base, default in rows if base == default})
-    def again(sha):
-        try: return run_head(sha, name)
-        except Exception: return 75
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        answers = list(pool.map(again, heads))
-    missed = sum(answer != 0 for answer in answers)
-    print(f"road: asked {len(heads)} heads; {missed} got no answer")
+        try: return call()
+        except Exception as exc: print(f"::warning::road-repair: {what}: {exc}", file=sys.stderr)
+        time.sleep(PAUSE if left else 0)
+
+LOOK = """query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){defaultBranchRef{name}
+pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number headRefOid baseRefName
+commits(last:1){nodes{commit{status{context(name:"kipi/road"){state targetUrl createdAt}}}}}}}}}"""
+
+def look(since):
+    """Take back every green on an open pull request that is not the judge's, and leave a record on the commit.
+    Too late when auto merge is on: GitHub merged 3 seconds after a fake (2026-12-29). This finds, it does not prevent."""
+    def api(path):
+        try: return json.loads(gh(["api", PREFIX + path]))
+        except RuntimeError as exc:
+            if "HTTP 404" in str(exc): return {}
+            raise
+    repo = thrice(lambda: json.loads(gh(["api", "graphql", "-F", "owner={owner}", "-F", "repo={repo}", "-f",
+                                         "query=" + LOOK]))["data"]["repository"], "the greens could not be read")
+    if repo is None: return 75
+    main, missed = repo["defaultBranchRef"]["name"], 0
+    for pr in repo["pullRequests"]["nodes"]:
+        n, head, status = pr["number"], pr["headRefOid"], pr["commits"]["nodes"][0]["commit"]["status"]
+        road = status and status["context"]
+        if pr["baseRefName"] != main or not road or road["state"] != "SUCCESS" or road["createdAt"] < since: continue
+        answer = thrice(lambda: [fake(road["targetUrl"], road["createdAt"], head, main, api)], f"PR #{n}")
+        missed += answer is None
+        why = answer and answer[0]
+        if not why: continue   # the judge's own, still running, or no answer: nothing is written
+        print(f"road: FAKE GREEN on PR #{n} at {head[:8]}: {why}")
+        said = f"road: this green was not the judge's: {why}. Find who posted it, then run road.yml with ask-open"
+        to = ["api", f"{PREFIX}statuses/{head}", "-f"]
+        # The record is a success, because readers take any other word for a failed test.
+        writes = [[*to, "context=kipi/road", "-f", "state=pending", "-f", f"description={said[:140]}"],
+                  [*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={why}"]]
+        missed += sum(thrice(lambda: gh(args) or "done", f"PR #{n}") is None for args in writes)
     return 75 if missed else 0
+
+def heads():
+    rows = thrice(open_prs, "the open pull requests could not be read")
+    found = list(dict.fromkeys(head for _, head, base, default in rows or [] if base == default))
+    if found: print(json.dumps(found))
+    return 75 if rows is None else 0
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     way = ap.add_mutually_exclusive_group(required=True)
     way.add_argument("--samples", action="store_true")
     way.add_argument("--run-head", metavar="SHA")
-    way.add_argument("--open", action="store_true")
+    way.add_argument("--heads", action="store_true")
+    way.add_argument("--look", action="store_true")
     way.add_argument("--measure", metavar="DIR")
     ap.add_argument("--post", metavar="NAME")
+    ap.add_argument("--since", metavar="ISO", default="")
     a = ap.parse_args(argv)
     if a.samples: return samples()
     if a.measure is not None: return measure(a.measure)
-    name = a.post if a.post is not None else asked_name()
-    return ask_open(name) if a.open else run_head(a.run_head, name)
+    if a.heads: return heads()
+    if a.look: return look(a.since)
+    return run_head(a.run_head, a.post if a.post is not None else asked_name())
 if __name__ == "__main__":
     sys.exit(main())
