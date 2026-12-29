@@ -6,15 +6,18 @@ WHY. Measured 2026-12-23 over 155 green pull request runs: validate took a media
 the same work in about a third of the time. This file changes WHERE a test runs,
 never WHETHER: change-size.py stays the one picker.
 
-THREE STEPS, one per job in validate.yml:
-  plan   capability-gate.py --diff-base B --plan-out plan.json. Picks once and calls
-         write_plan here. One pick, because machines that each picked for
-         themselves could disagree, and a test they all leave to another runs nowhere.
+FOUR COMMANDS. validate.yml uses the first three, one per job; the nightly uses all four:
+  plan   capability-gate.py [--diff-base B] --plan-out plan.json. Picks once and calls
+         write_plan here: the diff's tests with B, every declared test without it. One pick,
+         because machines that each picked for themselves could disagree, and a test they
+         all leave to another runs nowhere.
   run    gate_parts.py run --plan plan.json --part K --out DIR. Runs part K through
          capability-gate.py's own runner and writes DIR/part-K.json.
   join   gate_parts.py join --plan plan.json --results DIR. The required check.
          Red unless the plan succeeded, every part left a result for THIS plan with
          no error, and every picked test is in exactly one part.
+  tree   gate_parts.py tree TREE --part K --of M. Splits every pytest test file under
+         TREE over M machines and runs part K directly.
 
 THE JOIN FAILS CLOSED. GitHub reports a skipped required job as passed, and a job
 whose `needs` failed is skipped. So validate.yml runs the join with `if: always()`,
@@ -128,6 +131,16 @@ def read_seconds(root: Path) -> dict[str, float]:
     return seconds
 
 
+def spread(cost: dict[str, float], n: int) -> list[list[str]]:
+    """PURE. Longest first onto the currently emptiest of exactly n parts."""
+    parts, load = [[] for _ in range(n)], [0.0] * n
+    for path in sorted(cost, key=lambda p: (-cost[p], p)):
+        i = load.index(min(load))
+        parts[i].append(path)
+        load[i] += cost[path]
+    return parts
+
+
 def divide(entries: list[dict], seconds: dict[str, float], workers: int) -> list[list[str]]:
     """PURE. The parts, each longest first. Every entry is in exactly one."""
     cost = {}
@@ -136,12 +149,17 @@ def divide(entries: list[dict], seconds: dict[str, float], workers: int) -> list
         cost[e["path"]] = s * (workers if e.get("serial") is True else 1)
     n = math.ceil(sum(cost.values()) / (workers * PART_TARGET_S)) if cost else 0
     n = max(1, min(MAX_PARTS, len(cost), n))
-    parts, load = [[] for _ in range(n)], [0.0] * n
-    for path in sorted(cost, key=lambda p: (-cost[p], p)):
-        i = load.index(min(load))
-        parts[i].append(path)
-        load[i] += cost[path]
-    return parts
+    return spread(cost, n)
+
+
+def tree_parts(root: Path, tree: str, of: int) -> list[list[str]]:
+    """Every file pytest collects under `tree` by default, in exactly one of `of` parts. No plan
+    travels: each machine works out the same answer from the same commit."""
+    paths = {p.relative_to(root).as_posix() for pattern in ("test_*.py", "*_test.py")
+             for p in (root / tree).rglob(pattern)}
+    seconds = read_seconds(root)
+    # In name order inside a part, as pytest walks a directory.
+    return [sorted(part) for part in spread({p: seconds.get(p, UNKNOWN_S) for p in paths}, of)]
 
 
 def digest(parts: list[list[str]]) -> str:
@@ -269,6 +287,11 @@ def main(argv=None) -> int:
     t.add_argument("--out")
     t.add_argument("--write", action="store_true")
     t.add_argument("--repo-root", default=".")
+    tr = sub.add_parser("tree")
+    tr.add_argument("tree", metavar="TREE")
+    tr.add_argument("--part", required=True, type=int)
+    tr.add_argument("--of", required=True, type=int)
+    tr.add_argument("--repo-root", default=".")
     j = sub.add_parser("join")
     j.add_argument("--plan", required=True)
     j.add_argument("--results", required=True)
@@ -297,6 +320,17 @@ def main(argv=None) -> int:
             os.chmod(temporary, target.stat().st_mode & 0o777 if target.exists() else 0o644)
             os.replace(temporary, target)
         return 0
+    if a.cmd == "tree":
+        if not 1 <= a.part <= a.of:
+            ap.error(f"part {a.part} is not one of {a.of}")
+        root = Path(a.repo_root).resolve()
+        parts = tree_parts(root, a.tree, a.of)
+        files, total = parts[a.part - 1], sum(map(len, parts))
+        if not total:
+            ap.error(f"{a.tree} holds no test file")
+        print(f"tree part {a.part} of {a.of}: {len(files)} of {total} test files", flush=True)
+        # `pytest` with no file would run the whole repo.
+        return subprocess.run(["pytest", *files, "-q"], cwd=root).returncode if files else 0
     plan_file = Path(a.plan)
     if a.cmd == "run":
         plan = json.loads(plan_file.read_text())
