@@ -197,6 +197,7 @@ source "$lib" && automerge_arm "$pr" "$dir" "$log"
 printf '%s|%s|%s\n' "$AUTOMERGE_ARM_STATE" "$AUTOMERGE_ARM_NEW" "$AUTOMERGE_ARM_ERR"
 '''
 ARMER = cmd("CAP_LADDER_ARM", ["bash", "-c", ARM_SCRIPT, str(HERE / "pr-verdict-lib.sh")])
+SPEC_GATE = cmd("CAP_LADDER_SPEC_GATE", [sys.executable, str(HERE / "spec-merge-gate.py")])
 PS = cmd("CAP_LADDER_PS", ["ps", "-Ao", "pid=,args="])
 
 # Every path this script writes, every outside writer it calls, and the live
@@ -793,6 +794,24 @@ def waits_on_github(slug: str, pr: dict | None) -> str:
                        draft=bool(pr.get("isDraft")), rollup=pr.get("statusCheckRollup") or [],
                        auto_merge=pr.get("autoMergeRequest"))
     return f"PR #{pr['number']} {aw.kept_word(line)}: {line}" if line else ""
+
+
+def order_open(slug: str, pr: dict, tgts: list) -> bool:
+    """B8 of the hard cases: the worker named the ladder, the ladder named GitHub, and both waited.
+    The worker's road_close closes the order, never this script."""
+    if pr.get("autoMergeRequest"):
+        return False
+    aw = _approved_waits()
+    rollup = pr.get("statusCheckRollup")
+    if aw.ci_word(rollup) != "green" or aw.risk_held(rollup):
+        return False
+    path = next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
+    if not path:
+        return False
+    number, head = pr["number"], pr["headRefOid"]
+    rc, out = run(SPEC_GATE + [str(number), "--dir", path])
+    return (rc == 2 and f"REFUSED PR #{number} at {head[:8]}:" in out
+            and "reads status:" in out)
 
 
 def review_sigs(slug: str, pr_number, reviews: Path, head: str | None,
@@ -5693,11 +5712,20 @@ def main(argv=None) -> int:
             # path on purpose: a canceled or Done ticket does not outrank an approval of
             # the PR's own head, and pr-owner.py already merges an approved, green PR
             # whatever its ticket says. No rung is spent and nothing is stamped, so the
-            # next run reads it again: CI red, a moved head or a conflict climbs as today.
+            # next run reads it again: CI red, a moved head or a conflict climbs as today. An open
+            # PRD OS order is GitHub's blind spot (ASK-3829): climb, but never close an approved PR.
             kept = waits_on_github(slug, pr)
+            stuck = False
+            if kept and t.get("state_type") not in DEAD_TYPES and order_open(slug, pr, tgts):
+                if not finish_over(row, pr, slug):
+                    say(f"{issue}: its PRD OS order is still open; the ladder takes the next rung")
+                    kept = ""
+                else:
+                    kept += "; its PRD OS order is still open and every rung is used"
+                    stuck = True
             if kept:
                 say(f"{issue}: {kept}; no rung is spent, the ladder looks again at its next run")
-                enter(report, row, "approved_waits", issue, pr, slug, kept, wait=True)
+                enter(report, row, "approved_waits", issue, pr, slug, kept, wait=True, red=stuck)
                 state[issue] = row
                 continue
             # THE PR IS THE UNIT OF WORK, NOT THE TICKET (ASK-7106). After lane_hold
