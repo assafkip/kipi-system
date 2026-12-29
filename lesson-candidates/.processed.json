@@ -3807,5 +3807,11 @@
     "status": "published",
     "date": "2026-12-26",
     "lesson_id": "track-delivery-per-item-not-per-send-when-one-logical-unit-s"
+  },
+  "0000000000000r5t": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-28",
+    "lesson_id": "test-lesson-of-the-order-proof"
   }
 }
