@@ -243,10 +243,10 @@ def commit_door(home, repo, msg):
     return subprocess.run([sys.executable, str(own_tree(home)), "commit-msg", str(f)], cwd=repo, env=env, capture_output=True, text=True)
 
 
-def seed_live_class(home):
-    """Hold shipped class C01 through the state file that refresh writes."""
+def seed_live_class(home, cid="C01"):
+    """Hold a shipped class through the state file that refresh writes."""
     now = datetime.now(timezone.utc)
-    c = next(c for c in pc.load_ledger() if c["id"] == "C01")
+    c = next(c for c in pc.load_ledger() if c["id"] == cid)
     title = "An approved head carries its approval (ASK-1)"
     # Printed every hour: the shipped ledger adds fixes at fixed dates, and with two prints one of
     # them fell inside the 1 h deploy lag before "60 hours ago", so main was red on 2026-12-23.
@@ -271,6 +271,51 @@ def test_the_commit_door_refuses_a_session_and_never_a_paid_worker_build(home, w
     assert out.returncode == rc, out.stderr
     assert ("RCA first" in out.stderr) == bool(rc)
     assert commit_door(home, repo, "Tidy the roster page (ASK-1)\n").returncode == 0
+
+
+# The message the gate refused on 2026-12-29, as the commit was to say it, and one of a real flaky test.
+CALLED_FLAKY = "A check another workflow posted is no lost part, and a Mac test is not called flaky (ASK-3829)"
+IS_FLAKY = "The flaky lane test waits for the real clock again (ASK-3829)"
+OWN = "sana/ASK-3829-c4m-nightly-seen"
+
+
+@pytest.mark.parametrize("branch,msg,rc", [
+    (OWN, CALLED_FLAKY, 0),
+    (OWN.lower(), CALLED_FLAKY, 0),
+    ("sana/ASK-3829-c4p-exemption", CALLED_FLAKY, 1),
+    ("sana/ASK-3829-c4p-exemption", IS_FLAKY, 1),
+    ("sana/ask-3829", IS_FLAKY, 1),
+    # An order whose id begins like the exempted one, or is the beginning of it, is another order.
+    ("sana/ASK-3829-c4m-nightly", CALLED_FLAKY, 1),
+    ("sana/ASK-3829-c4m-nightly-seen-2", CALLED_FLAKY, 1),
+])
+def test_an_exemption_of_one_order_holds_for_that_order_only(home, branch, msg, rc):
+    seed_live_class(home, "C11")
+    repo = home / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", branch)
+    (repo / "a.sh").write_text("x\n")
+    git(repo, "add", "a.sh")
+    out = commit_door(home, repo, msg + "\n")
+    assert out.returncode == rc, out.stderr
+    assert ("RCA first: C11" in out.stderr) == bool(rc)
+    if rc:
+        assert "Add the order id of this branch" in out.stderr, "the refusal names the narrow entry first"
+
+
+def test_a_merged_pr_is_exempt_by_its_branch_and_a_ticket_entry_still_holds_for_every_order():
+    row = {"repo": "kipi-system", "title": TITLE + " (ASK-9)", "mergedAt": pc.iso(T0)}
+    prs = [{**row, "number": 1, "headRefName": "sana/ASK-9-one"}, {**row, "number": 2, "headRefName": "sana/ASK-9-two"}]
+
+    def placed(key):
+        c = {**CLS, "match": {**CLS["match"], "not_tickets": {key: "a new page about it"}}}
+        return [f["pr"] for f in pc.place_prs([c], prs)[0]["C02"]]
+    assert placed("ASK-9-one") == ["kipi-system#2"]
+    assert placed("ASK-9") == []
+    # Naming the order in the title is no way in: the branch says whose work it is.
+    prs[1]["title"] = TITLE + " after ASK-9-one"
+    assert placed("ASK-9-one") == ["kipi-system#2"]
+    assert placed("ASK-8") == ["kipi-system#1", "kipi-system#2"]
 
 
 # ---- wiring and the shipped ledger -------------------------------------------
