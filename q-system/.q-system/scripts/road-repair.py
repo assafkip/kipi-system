@@ -265,7 +265,7 @@ def backed(n, head, rows, ask):
     The rule is the one by which an order imports an approval; only its questions go through `ask`."""
     # First, because a job can write the comment too, as the same bot.
     if (rows[0].get("creator") or {}).get("login") == "github-actions[bot]": return "a job posted it"
-    module, comments = reviewer(), []
+    module = reviewer()
     def get(_, path):
         path = path.removeprefix(PREFIX)
         if path.startswith(f"commits/{head}/statuses"): return rows
@@ -273,16 +273,17 @@ def backed(n, head, rows, ask):
         except RuntimeError as exc:
             if "HTTP 422" not in str(exc): raise
             found = {}
-        comments.extend([found] if "issues/comments/" in path else []); return found
-    module._gh_json = get; pr = str(n)
-    for retry in (False, True):
-        try: found = module._approval("{owner}/{repo}", pr, head); break
-        except ValueError as exc:
-            if "A light lane status" in (why := str(exc)): return ""
-            if retry or "is not on" not in why: return why
-            match = re.search(r"([0-9]+)$", str((comments[-1] if comments else {}).get("issue_url", "")))
-            if not match or (ask(f"pulls/{match[1]}").get("head") or {}).get("sha") != head: return why
-            pr = match[1]   # A replacement PR at the same head owns the comment (PR 1863 replaced 1842).
+        # receipt-carry-approval.sh reads past the floor's red too: it can land on top of an approval.
+        if "/statuses" in path:
+            return [x for x in found if not (x["state"] == "failure" and (x.get("creator") or {}).get("login") == "github-actions[bot]")]
+        # A PR can replace another at the same head (1863 replaced 1842). Each reader's comment is on the one it read.
+        other = re.search(r"/issues/([0-9]+)$", str(found.get("issue_url", ""))) if "issues/comments/" in path else None
+        if other and other[1] != str(n) and (ask(f"pulls/{other[1]}").get("head") or {}).get("sha") == head:
+            found = {**found, "issue_url": f"/issues/{n}"}
+        return found
+    module._gh_json = get
+    try: found = module._approval("{owner}/{repo}", str(n), head)
+    except ValueError as exc: return "" if "A light lane status" in str(exc) else str(exc)
     date = ask(f"commits/{found['status']['url'].rsplit('/', 1)[-1]}")["commit"]["committer"]["date"]
     return "its review is older than the commit" if any(c and c.get("created_at", "") < date for c in (found["comment"], found.get("second_comment"))) else ""
 
@@ -373,7 +374,7 @@ def look(since):
                 print(f"road: FAKE GREEN on PR #{n} at {head[:8]}: {REVIEW}: {why}")
                 said = f"{REVIEW} is not from a review: {why}"
                 mark = [*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={said[:140]}"]
-                said = f"no review stands behind this green: {why[:50]}. Way out: pr-review-agent.sh {n} --post"
+                said = f"no review stands behind this green: {why[:50]}. Way out: pr-review-agent.sh {n} --post --full"
                 hold = [*to, f"context={REVIEW}", "-f", "state=pending", "-f", f"description={said}"]
                 missed += not written([mark] if merged else [mark, hold], f"PR #{n}")
         if not road: continue

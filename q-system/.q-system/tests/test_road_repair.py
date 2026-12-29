@@ -441,6 +441,7 @@ def reviewed(*rows, old=(row(sha=OLD),), said=comment(), other=OLD, merged=None,
 
 JOB, BARE = "github-actions[bot]", row(link=None)
 SECOND = [row("risk: reviewer + second signal: APPROVE", None), row(link=2, context="kipi/codex-approved"), row("risk hold (high): APPROVE", state="pending")]
+FLOOR = row("no reviewer verdict at this head (floor: absent is not approved)", None, by=JOB, state="failure", sha=OLD)
 UNREAD = {"a job posted it, with a real comment": reviewed(row(by=JOB), said=comment(by=JOB)), "no comment": reviewed(BARE),
           "the comment is gone": reviewed(row(), said="HTTP 404"), "a refusal": reviewed(row(), said=comment(body="## Verdict: REQUEST CHANGES\n")),
           "another login's comment": reviewed(row(), said=comment(by="x")), "another PR's comment": reviewed(row(), said=comment(on=8)),
@@ -455,18 +456,20 @@ def test_a_green_that_no_review_stands_behind_is_held_and_recorded(road, how):
     posts, said = look(road, UNREAD[how])
     assert list(posts) == ["kipi/road-fake", REVIEW] and posts[REVIEW]["state"] == "pending", said
     held = posts[REVIEW]["description"]
+    # Without --full the reviewer posts its record again, without a link when there was none (PR #1917 r1).
     # pr-owner.py reads "cap" and approved_waits.py reads "risk hold" in a pending one as their own.
-    assert len(held) <= 140 and held.endswith("pr-review-agent.sh 7 --post") and "cap" not in held.lower() and not held.startswith("risk hold")
+    assert len(held) <= 140 and held.endswith("pr-review-agent.sh 7 --post --full") and "cap" not in held.lower() and not held.startswith("risk hold")
     assert posts["kipi/road-fake"]["description"].startswith(f"{REVIEW} is not from a review")
 
 
 @pytest.mark.parametrize("github", [
     reviewed(row()), reviewed(row(CARRIED, None)), reviewed(*SECOND), reviewed(row(LIGHT, None)),
     reviewed(row(CARRIED, None), old=[row(LIGHT, None, sha=OLD)]), reviewed(BARE, row()), reviewed(row(), said=comment(on=8), other=HEAD),
+    reviewed(*SECOND, said=comment(on=8), other=HEAD), reviewed(row(CARRIED, None), old=[FLOOR, row(sha=OLD)]),
     reviewed(row(state="pending"), BARE), reviewed(BARE, base="side"), reviewed(BARE, merged=NOW, known={"state": "SUCCESS"}),
     reviewed(BARE, merged="2020", at="2020")],
     ids=["a comment", "carried", "a second reader", "the light lane", "a carried light lane", "posted again without its link",
-         "a PR that replaced another at this head", "held before", "not into main", "recorded before", "long ago"])
+         "a PR that replaced another at this head", "the other reader read the one it replaced", "carried from under the floor's red", "held before", "not into main", "recorded before", "long ago"])
 def test_a_green_with_a_review_behind_it_stays_untouched(road, github):
     assert look(road, github)[0] == {}
 

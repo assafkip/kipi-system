@@ -7,10 +7,12 @@ parent_prd: linear:ASK-3829
 allowed_files:
   - q-system/.q-system/scripts/road-repair.py
   - q-system/.q-system/tests/test_road_repair.py
+  - q-system/.q-system/hold-label-consumers.json
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_repair.py
   - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_repairs_list.py
+  - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_hold_label_consumers.py
 required_reviews: []
 work_order: stated
 new_files: []
