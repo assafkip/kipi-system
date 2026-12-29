@@ -1502,6 +1502,21 @@ def _load_queue():
 _CALLER_FACTS = {"project": "KIPI_ALERT_PROJECT", "repo_path": "KIPI_ALERT_REPO_PATH"}
 
 
+@contextlib.contextmanager
+def _stated_by(facts: dict):
+    """Only `facts` hold inside, never what the alert that runs the drain stated:
+    a case of chief retried under a kipi-system alert landed in kipi-system."""
+    mine = {v: os.environ.pop(v, None) for v in _CALLER_FACTS.values()}
+    os.environ.update({v: facts[k] for k, v in _CALLER_FACTS.items() if facts.get(k)})
+    try:
+        yield
+    finally:
+        for var, value in mine.items():
+            os.environ.pop(var, None)
+            if value is not None:
+                os.environ[var] = value
+
+
 def _queue_for_retry(message: str, fp: str, reason: str) -> tuple[str | None, str]:
     """Queue a failed create. Returns (key, note); key is None if not queued.
 
@@ -1896,21 +1911,13 @@ def drain_queued_alerts(limit: int = DRAIN_PER_RUN,
     out: list[tuple[bool, str]] = []
     for item in items[:max(0, limit)]:
         key = item["key"]
-        # What THIS entry's caller stated, never the alert that happens to run the
-        # drain: a case of chief retried under a kipi-system alert landed there. An
-        # entry from before it kept these has its best candidate in `repo`.
-        mine = {v: os.environ.pop(v, None) for v in _CALLER_FACTS.values()}
+        # An entry from before it kept the facts has its best candidate in `repo`.
         facts = item if "project" in item else {"project": item.get("repo")}
-        os.environ.update({v: facts[k] for k, v in _CALLER_FACTS.items() if facts.get(k)})
         try:
-            code, line = file_alert(item["message"], now=now)
+            with _stated_by(facts):
+                code, line = file_alert(item["message"], now=now)
         except Exception as exc:
             code, line = EXIT_FAILED, f"unexpected {exc!r}"
-        finally:
-            for var, value in mine.items():
-                os.environ.pop(var, None)
-                if value is not None:
-                    os.environ[var] = value
         filed = _FILED_LINE.match(line) if code == EXIT_OK else None
         if filed:
             _append_op(queue, {"op": "drain", "key": key,
@@ -1933,7 +1940,8 @@ def drain_queued_alerts(limit: int = DRAIN_PER_RUN,
             stuck = (f"[alert-to-linear] a queued alert failed {tries} retries "
                      f"and was left in the Linear queue for /linear-drain: "
                      f"{item.get('title', '')}")
-            s_code, s_line = file_alert(stuck, now=now)
+            with _stated_by({}):
+                s_code, s_line = file_alert(stuck, now=now)
             out.append((s_code == EXIT_OK, f"escalated {key}: {s_line}"))
         break
     return out

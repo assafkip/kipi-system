@@ -130,6 +130,17 @@ def test_a_retry_does_not_take_the_repo_path_of_the_alert_that_runs_it(fake, mon
     assert fake.payload["projectId"] == "p-chief" and os.environ["KIPI_ALERT_REPO_PATH"] == str(tmp_path)
 
 
+def test_the_alert_about_a_stuck_queue_is_not_filed_in_the_project_of_the_running_one(fake, monkeypatch, tmp_path):
+    _chief_row(tmp_path, monkeypatch)
+    monkeypatch.setattr(mod, "RETRY_CAP", 1)
+    real = fake.graphql
+    fake.graphql = lambda q, v=None: {} if "issueCreate" in q and "com.kipi.one" in v["input"]["title"][:60] else real(q, v)
+    mod.file_alert("[x] launchd watchdog: com.kipi.one (exit 1)", now=1000.0)
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", "chief")
+    mod.drain_queued_alerts(now=2000.0)
+    assert "failed 1 retries" in fake.payload["title"] and fake.payload["projectId"] == "p-kipi"
+
+
 def test_no_note_when_the_repo_of_the_alert_resolved(fake, monkeypatch, tmp_path):
     _chief_row(tmp_path, monkeypatch)
     monkeypatch.setenv("KIPI_ALERT_PROJECT", "bot")
