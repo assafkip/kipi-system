@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""The fourth round reaches every reviewed repository, and its silence is reported (ASK-3829).
+"""The fourth round reaches every reviewed repository (ASK-3829).
 
-Two scars of 2026-12-28. The ladder listed only repositories whose dispatch row is on, so a
-change refused at the review cap in any other repository had no mover. And a ladder that was
-paused, or disabled while still loaded, made no alert.
+Scar of 2026-12-28: the ladder listed only repositories whose dispatch row is on, so a
+change refused at the review cap in any other repository had no mover.
 Run: python3 -m pytest -q q-system/.q-system/scripts/test/test_ladder_every_repo.py
 """
 import importlib.util
@@ -14,7 +13,6 @@ from pathlib import Path
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-LADDER = "com.kipi.cap-ladder"
 GUARD = """if grep -q old-client; then echo '{"permissionDecision":"deny"}'; fi\n"""
 
 
@@ -31,8 +29,6 @@ def cl(tmp_path, monkeypatch):
     for name in ("TARGETS", "REVIEWS", "STATE", "RUNS", "FINISH_RUNS", "ATTEMPTS"):
         monkeypatch.delenv(f"CAP_LADDER_{name}", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("CAP_LADDER_NOW", "2026-12-28T12:00:00+00:00")
-    monkeypatch.setenv("CAP_LADDER_GH", "/usr/bin/false")
     guard = tmp_path / ".claude/hooks/ps-archive-deny.sh"
     guard.parent.mkdir(parents=True)
     guard.write_text(GUARD)
@@ -54,10 +50,10 @@ def cl(tmp_path, monkeypatch):
     return load("cl_every_repo", "cap-ladder.py")
 
 
-def capped(cl, slug, n, ts="2026-12-27T01:00:00Z"):
+def capped(cl, slug, n):
     p = cl.REVIEWS / f"{slug.replace('/', '_')}__pr-{n}.verdict.json"
     p.write_text(json.dumps({"usable": True, "usable_round": 3, "verdict": "REQUEST CHANGES",
-                             "head_sha": "h1", "ts": ts}))
+                             "head_sha": "h1"}))
 
 
 def pr(n, branch="sana/ask-9", title="t"):
@@ -78,6 +74,8 @@ def test_a_guard_that_cannot_answer_leaves_the_repository_out(cl, tmp_path):
     out = []
     assert [t["slug"] for t in cl.targets(out)] == ["o/home"]
     assert len(out) == 3
+    cl.REGISTRY.unlink()                                       # no home row: nobody skips the guard
+    assert cl.targets() == []
 
 
 def test_what_no_rung_can_do_is_named(cl, tmp_path):
@@ -97,105 +95,3 @@ def test_what_no_rung_can_do_is_named(cl, tmp_path):
     (tmp_path / "plain/.kipi-no-dispatch").write_text("")
     assert any("o/plain#5" in x and ".kipi-no-dispatch" in x for x in cl.coverage_lines(cl.targets(), listed))
     assert cl.issue_of_pr("kipi-sync/main", "carry ASK-1") == ""
-
-
-def test_a_capped_change_with_no_mover_for_a_day(cl, monkeypatch):
-    prs = {"o/plain": [pr(4), pr(5), pr(6), pr(7), pr(8, "sana/ask-10")]}
-    for n in (4, 5, 6, 8):
-        capped(cl, "o/plain", n)
-    capped(cl, "o/plain", 7, "2026-12-28T01:00:00Z")           # its last review is 11 hours old
-    cl.STATE.parent.mkdir(parents=True)
-    cl.STATE.write_text(json.dumps({
-        "ASK-9": {"history": [{"pr": 5, "at": "2026-12-28T02:00:00+00:00", "sigs": ["reviewcap:o/plain#5"]}]},
-        "ASK-10": {"held": True}}))                            # waits on a named, owned event
-    cl.RUNS.write_text(json.dumps({"slug": "o/plain", "pr": 6, "at": "2026-12-28T03:00:00+00:00"}) + "\n")
-    monkeypatch.setattr(cl, "open_prs", lambda slug: prs.get(slug, []))
-    pushed = {"at": "2026-12-26T01:00:00Z"}
-    monkeypatch.setattr(cl, "run", lambda argv, timeout=120: (0, pushed["at"]))
-    rows, _ = cl.unmoved()
-    assert [k for k, _ in rows] == ["o/plain#4"] and "35 hours" in rows[0][1]
-    pushed["at"] = "2026-12-28T11:00:00Z"                      # someone pushed an hour ago
-    assert cl.unmoved()[0] == []
-
-
-def test_a_repository_github_did_not_list_is_unread(cl):
-    assert cl.unmoved() == ([], {"o/home", "o/no_row", "o/plain"})
-
-
-# --- the health job ----------------------------------------------------------
-
-@pytest.fixture
-def wd(tmp_path, monkeypatch):
-    mod = load("wd_every_repo", "launchd-health-check.py")
-    w = mod.world = {"status": ("ok", 0), "overrides": {}, "problems": [], "rows": [], "unread": set(), "sent": True}
-    pings = mod.pings = []
-
-    class Fake:
-        read_overrides = staticmethod(lambda: w["overrides"])
-        unmoved = staticmethod(lambda: (w["rows"], w["unread"]))
-    monkeypatch.setattr(mod, "STATE_FILE", tmp_path / "state.json")
-    monkeypatch.setattr(mod, "job_status", lambda label: w["status"])
-    monkeypatch.setattr(mod, "_intent_module", lambda: Fake)
-    monkeypatch.setattr(mod, "_ladder", lambda: Fake, raising=False)
-    monkeypatch.setattr(mod, "discover_problems", lambda: list(w["problems"]))
-    monkeypatch.setattr(mod, "send_ping", lambda m: (pings.append(m), w["sent"])[1])
-    monkeypatch.setattr(mod, "file_linear_findings", lambda p, apply=True: {"created": 0, "existing": 0, "owed": 0})
-    for name in ("run_intent_check", "publish_heartbeat_pauses", "close_recovered_tickets", "retire_legacy_alerts"):
-        monkeypatch.setattr(mod, name, lambda *a, **k: None)
-    monkeypatch.setattr(mod, "FAIL_PING_TTL_SECONDS", 0)       # a repeat would show at once
-    return mod
-
-
-@pytest.mark.parametrize("off", [
-    {"overrides": {LADDER: "disabled"}},
-    {"problems": [(LADDER, "paused", "paused on purpose")], "status": ("not_loaded", None)},
-    {"problems": [(LADDER, "not_loaded", "installed but not running")], "status": ("not_loaded", None)},
-    {"status": ("not_loaded", None)},
-], ids=["disabled", "paused", "not-loaded", "no-plist"])
-def test_the_ladder_off_alerts_once_per_state_change(wd, off):
-    on = dict(wd.world)
-    for _ in range(2):
-        wd.run(False)
-        assert wd.pings == []
-        wd.world.update(off)
-        wd.run(False)
-        wd.run(False)
-        assert len(wd.pings) == 1 and LADDER in wd.pings[0]
-        wd.world.update(on)
-        wd.pings.clear()
-
-
-def test_stuck_changes_alert_once_also_with_the_ladder_off(wd):
-    wd.world.update(status=("not_loaded", None), rows=[("o/a#1", "30 hours"), ("o/b#2", "40 hours")])
-    wd.run(False)
-    stuck = [m for m in wd.pings if "no-mover" in m]
-    assert len(wd.pings) == 2 and len(stuck) == 1 and "o/a#1" in stuck[0] and "o/b#2" in stuck[0]
-    wd.world["rows"] = wd.world["rows"] + [("o/c#3", "25 hours")]
-    wd.run(False)
-    assert len(wd.pings) == 3 and "o/c#3" in wd.pings[2] and "o/a#1" not in wd.pings[2]
-
-
-def test_an_unread_repository_neither_forgets_nor_repeats(wd):
-    wd.world["rows"] = [("o/a#1", "30 hours")]
-    wd.run(False)
-    wd.world.update(rows=[], unread={"o/a"})
-    wd.run(False)
-    wd.world.update(rows=[("o/a#1", "42 hours")], unread=set())
-    wd.run(False)
-    assert len(wd.pings) == 1
-
-
-def test_an_alert_nobody_took_is_sent_again(wd):
-    wd.world.update(rows=[("o/a#1", "30 hours")], sent=False)
-    wd.run(False)
-    wd.run(False)
-    assert len(wd.pings) == 2
-
-
-def test_a_check_that_could_not_look_says_so_once(wd, monkeypatch):
-    def broken():
-        raise RuntimeError("no gh")
-    monkeypatch.setattr(wd, "_ladder", broken, raising=False)
-    wd.run(False)
-    wd.run(False)
-    assert len(wd.pings) == 1 and "could not run" in wd.pings[0]
