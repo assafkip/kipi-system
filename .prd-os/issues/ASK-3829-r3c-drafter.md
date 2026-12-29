@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-r3c-drafter
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -46,4 +46,21 @@ Live check: from the jobs' copy, the drafter runs on the 13 named tickets, and p
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T00:41:09Z
+Reason: a fixture of the redrive suite quotes the section heading in a code block, which prd_split.py reads as the section
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-dor-drafter.py', 'q-system/.q-system/tests/test_dor_draft_is_an_order.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_dor_draft_is_an_order.py', 'python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py']
+- disallowed_files: []
+- run_step: from the jobs' copy, the drafter runs on the 13 named tickets, and prd_split.py accepts more of them than the 0 of 13 before
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-dor-drafter.py', 'q-system/.q-system/tests/test_dor_draft_is_an_order.py', 'q-system/.q-system/scripts/test/test-linear-dor-drafter-redrive.sh']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_dor_draft_is_an_order.py', 'python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py', 'bash q-system/.q-system/scripts/test/test-linear-dor-drafter-redrive.sh']
+- disallowed_files: []
+- run_step: from the jobs' copy, the drafter runs on the 13 named tickets, and prd_split.py accepts more of them than the 0 of 13 before
