@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-c3d-owed-again-2
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -48,4 +48,21 @@ Live check: a dry run on the real file answers for pull request 1838, the drill 
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T11:18:00Z
+Reason: the root cause of the three rounds goes with the repair
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/stall-check.py', 'q-system/.q-system/tests/test_road_repairs_list.py', 'q-system/.q-system/tests/test_stall_check.py', 'q-system/.q-system/tests/test_pr_owner_stall_record.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_repairs_list.py q-system/.q-system/tests/test_stall_check.py q-system/.q-system/tests/test_pr_owner_stall_record.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py']
+- disallowed_files: []
+- run_step: a dry run on the real file answers for pull request 1838, the drill that was closed without a merge
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/stall-check.py', 'q-system/.q-system/tests/test_road_repairs_list.py', 'q-system/.q-system/tests/test_stall_check.py', 'q-system/.q-system/tests/test_pr_owner_stall_record.py', 'q-system/output/rca/rca-ask3829-pr1890-three-rounds-2026-12-29.md']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_repairs_list.py q-system/.q-system/tests/test_stall_check.py q-system/.q-system/tests/test_pr_owner_stall_record.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py']
+- disallowed_files: []
+- run_step: a dry run on the real file answers for pull request 1838, the drill that was closed without a merge
