@@ -368,6 +368,15 @@ risk_promote() {
   fi
 }
 
+# _risk_seat_reading <sha> -> 0 while a start of the script's own seat still reads this head.
+_risk_seat_reading() {
+  local stamp="${KIPI_STATE_DIR:-$HOME/.local/state/kipi}/risk-second-seat/${REVIEW_SLUG:-repo}__pr-$PR.$1" pid
+  pid="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["pid"]))' "$stamp" 2>/dev/null)"
+  [ -n "$pid" ] || return 1
+  case "$(ps -o command= -p "$pid" 2>/dev/null)" in *pr-review-agent.sh*) return 0 ;; esac
+  return 1
+}
+
 # risk_demote <sha>
 #                     the hold's other exit: called by the advisory (codex) engine
 #                     run when it answers this sha with anything but an approval,
@@ -402,9 +411,13 @@ risk_demote() {
   # Only a held approval is demoted. A receipt or a second approval that lifted
   # the hold means the PR is not held, and its approval stands.
   risk_hold "$sha" && return 0
-  out="$(python3 - "$rec" "$sec" "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" <<'PY'
+  # A start by hand refused at its cap is no answer while the script's own seat still reads
+  # this head (PR 1861): that seat decides. The seat itself (KIPI_RISK_SEAT_SHA) still demotes.
+  local reading=0
+  [ "${KIPI_RISK_SEAT_SHA:-}" != "$sha" ] && _risk_seat_reading "$sha" && reading=1
+  out="$(python3 - "$rec" "$sec" "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$reading" <<'PY'
 import json, os, sys
-rec, sec, sha, ts = sys.argv[1:5]
+rec, sec, sha, ts, reading = sys.argv[1:6]
 try:
     d = json.load(open(rec))
 except (OSError, ValueError):
@@ -419,6 +432,8 @@ except (OSError, ValueError):
 s = s if isinstance(s, dict) else {}
 at_head = s.get("head_sha") == sha and s.get("usable") is True
 new = s.get("verdict") if at_head and s.get("verdict") in ("REQUEST CHANGES", "BLOCK") else ""
+if not new and reading == "1":
+    print("reading"); sys.exit(0)
 d["primary_verdict"], d["primary_review"] = d.get("verdict"), d.get("review")
 d["verdict"] = d["stated"] = d["derived"] = new
 if new:
@@ -432,6 +447,7 @@ print(new or "none")
 PY
 )"
   [ -n "$out" ] || return 0
+  [ "$out" = reading ] && { echo "  approval of ${sha:0:12} kept: the second seat is still reading it"; return 0; }
   local state="failure" desc
   desc="risk hold: second seat said $out at this head; rework from its findings"
   if [ "$out" = none ]; then

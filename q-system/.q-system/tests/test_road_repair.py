@@ -25,8 +25,8 @@ down = int((box / "down").read_text()) if (box / "down").exists() else 0
 if down:
     (box / "down").write_text(str(down - 1))
     sys.exit("HTTP 503")
-if any(a.endswith("/check-runs") for a in args):
-    if (box / "refuse").exists() and "name=" + (box / "refuse").read_text() in args: sys.exit("HTTP 403")
+if any(a.endswith("/check-runs") or "/statuses/" in a for a in args):
+    if (box / "refuse").exists() and {k + (box / "refuse").read_text() for k in ("name=", "context=")} & set(args): sys.exit("HTTP 403")
     with (box / "posted").open("a") as f: f.write(json.dumps(args) + "\\n")
 elif any("pulls?state=open" in a for a in args): print((box / "open").read_text())
 elif any("/compare/main..." in a for a in args): print((box / "compare").read_text())
@@ -76,7 +76,9 @@ def road(tmp_path):
         assert done.returncode == code, done.stdout + done.stderr
         posts = (box / "posted").read_text().splitlines() if (box / "posted").exists() else []
         fields = [dict(a.split("=", 1) for a in json.loads(p) if "=" in a) for p in posts]
-        return {f["name"]: f for f in fields}, done.stdout
+        for f, p in zip(fields, posts):   # a commit status names itself in `context` and its commit in the path
+            f["path"] = next(a for a in json.loads(p) if a.startswith("repos/"))
+        return {f.get("name") or f["context"]: f for f in fields}, done.stdout
     ask.run, ask.box = run, box
     return ask
 
@@ -163,10 +165,12 @@ def test_it_answers_under_the_required_name_unless_github_says_that_main_does_no
     posts, said = road(judge, files, post=())
     answer = posts[name]
     assert {n for n in posts if n != "kipi/road-repair"} == {name}, said
-    if files == [JUDGE]:
+    if name == "kipi/road":   # GitHub counts the Actions token's commit status there, and not its check run
+        assert (answer["path"], answer["state"]) == ("repos/{owner}/{repo}/statuses/" + HEAD,
+                                                     "success" if files == [JUDGE] else "pending"), said
+        assert "name" not in answer and "conclusion" not in answer and 0 < len(answer["description"]) <= 140
+    elif files == [JUDGE]:
         assert (answer["status"], answer["conclusion"]) == ("completed", "success"), said
-    elif name == "kipi/road":   # GitHub counts neutral as passed for a required check
-        assert answer["status"] == "in_progress" and "conclusion" not in answer, said
     else:
         assert (answer["status"], answer["conclusion"]) == ("completed", "neutral"), said
 
@@ -176,8 +180,8 @@ def test_one_command_asks_again_for_every_open_pull_request_into_main(road):
     rows = f"7\t{HEAD}\tmain\tmain\n8\t{'b' * 40}\tmain\tmain\n9\t{'c' * 40}\tside\tmain"
     road(BROKEN["stops"], ["app.py"], rows, how=["--open"])
     asked = [json.loads(p) for p in (road.box / "posted").read_text().splitlines()]
-    assert sorted(a for p in asked for a in p if a.startswith("head_sha=")) == [f"head_sha={HEAD}", f"head_sha={'b' * 40}"]
-    assert all("name=kipi/road" in p and "status=in_progress" in p for p in asked)
+    assert sorted(a[-40:] for p in asked for a in p if "/statuses/" in a) == [HEAD, "b" * 40]
+    assert all("context=kipi/road" in p and "state=pending" in p for p in asked)
 
 
 def test_one_pull_request_without_an_answer_makes_that_command_fail(road):

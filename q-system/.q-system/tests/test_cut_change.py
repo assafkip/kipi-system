@@ -1,4 +1,4 @@
-"""cut-change.py plans how one change over the limit is cut into parts (ASK-3829).
+"""cut-change.py cuts one change over the limit into parts and proves that no line is lost (ASK-3829).
 
 A scratch origin with refs/pull/7/head stands in for GitHub: nothing here leaves the machine."""
 import json
@@ -87,6 +87,13 @@ def test_parts_fit_hold_code_with_its_test_and_drop_what_main_has(rig):
     assert rig.cut("plan")[1]["parts"] == 3   # main took it back, so it is a part again
 
 
+def test_a_change_of_the_mode_is_not_taken_for_landed(rig):
+    (rig.clone / "run.sh").touch(mode=0o755)
+    rig.change({"run.sh": "echo 1\n"}, main={"run.sh": "echo 1\n"})
+    rig.cut("plan")
+    assert [p["files"] for p in rig.plan["parts"]] == [["run.sh"]]
+
+
 def test_a_call_through_an_import_that_is_not_new_is_seen(rig):
     rig.commit("main", {"alpha.py": "import jobs\n", "jobs.py": "x = 1\n"})
     rig.change({"alpha.py": "import jobs\n" + lines("a", 200) + "jobs.go()\n", "tests/test_alpha.py": "import alpha\n",
@@ -99,6 +106,19 @@ def test_a_part_has_the_size_that_is_left_of_it_on_main(rig):
     landed = lines("a", 200) + "one\ntwo\nthree\n"
     rig.change({"README.md": landed + lines("z", 120)}, main={"README.md": landed})
     assert rig.cut("plan")[0] == 0 and rig.plan["parts"][0]["lines"] == 120
+
+
+@pytest.mark.parametrize("old,new", [("+a_5 = 5\n", ""), ("+a_5 = 5\n", "+a_5 = 5\n+extra = 1\n")])
+def test_prove_goes_red_when_a_line_is_lost_or_added(rig, old, new):
+    rig.change({**TWO, ".prd-os/issues/ASK-1.md": "the old order\n"})
+    assert rig.cut("prove")[0] == 2   # no plan yet
+    rig.cut("plan")
+    assert rig.cut("prove")[0] == 0
+    part = next(p for p in rig.out.glob("*.patch") if old in p.read_text())
+    text, count = part.read_text(), 100 + new.count("\n") - 1
+    part.write_text(text.replace(old, new).replace("+1,100 @@\n+a_0", f"+1,{count} @@\n+a_0"))
+    code, answer = rig.cut("prove")
+    assert (code, answer["outcome"]) == (3, "not-equal") and "tool_a.py" in answer["why"]
 
 
 def test_what_cannot_get_under_the_limit_is_named_with_its_size(rig):

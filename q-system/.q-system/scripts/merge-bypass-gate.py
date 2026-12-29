@@ -653,9 +653,9 @@ def _split_head_pin(rest: list[str]) -> tuple[list[str], str | None]:
 # does. Spent budget -> the gh call fails -> unknown -> deny.
 # The local `git` calls on the push side are NOT on this budget: an exhausted
 # _remote_url returns None, which reads as "not GitHub" -> allow.
-# The green lookup is TWO round-trips, not four: `pr view`, then protection,
-# status and check-runs in PARALLEL (PR #974 r2 measured the serial version
-# flipping to deny at ~0.55s/call, inside the 0.4-0.6s range seen live).
+# The green lookup is TWO round-trips, not five: `pr view`, then protection,
+# status, check-runs and the status list in PARALLEL (PR #974 r2 measured the
+# serial version flipping to deny at ~0.55s/call, inside the 0.4-0.6s range seen live).
 #
 # COUNTED FROM THE PROCESS'S FIRST LINE, WITH ROOM FOR THE START (ASK-4947). It was 4.0 from the
 # start of the decision. With a slow GitHub the whole hook then took 4.3 to 4.7 s at load 75 and
@@ -750,12 +750,11 @@ def _github_reports_required_green(rest: list[str], cwd: str,
     What it trusts, and what it never trusts:
       - the required list comes from branch protection on the PR's base branch,
         never a hardcoded list, so a newly required check is honoured unread;
-      - the results come from the commit status and check-run APIs for the PR's
-        CURRENT headRefOid, so a green on an older sha counts for nothing;
+      - the results come from the combined-status, status-list and check-run APIs for the
+        PR's CURRENT headRefOid, so a green on an older sha counts for nothing;
       - never a local file. The receipt path below is the same actor's word.
-    Any failed call, spent budget, missing check, pagination gap, or required
-    check pinned to an app with no matching check run -> False, and the caller
-    falls through to the existing refusal.
+    Any failed protection, combined-status or check-run call, spent budget, missing check,
+    pagination gap, or untrusted evidence for a pinned check -> False; the caller refuses.
 
     Residual: an actor holding the admin credential can POST a success status
     for a context with no app pin. That is equally true for `--auto`, so this
@@ -786,11 +785,12 @@ def _github_reports_required_green(rest: list[str], cwd: str,
     if pin is not None and pin != head:
         return False  # the caller pinned a head that is no longer the head
 
-    req_res, status_res, runs_res = _gh_parallel([
+    req_res, status_res, runs_res, list_res = _gh_parallel([
         ["api", f"repos/{{owner}}/{{repo}}/branches/{base}/protection"
                 "/required_status_checks"],
         ["api", f"repos/{{owner}}/{{repo}}/commits/{head}/status?per_page=100"],
         ["api", f"repos/{{owner}}/{{repo}}/commits/{head}/check-runs?per_page=100"],
+        ["api", f"repos/{{owner}}/{{repo}}/commits/{head}/statuses?per_page=100"],  # last: only a pinned status needs it
     ], cwd, deadline)
     if (req_res and req_res[0] != 0
             and "Branch not protected" in (req_res[2] or "") + (req_res[1] or "")):
@@ -837,12 +837,26 @@ def _github_reports_required_green(rest: list[str], cwd: str,
                                   for cr in hits)
 
     status_seen = {s.get("context") for s in statuses if isinstance(s, dict)}
+    listed = _parse_json(list_res)
+    listed = [s for s in listed if isinstance(s, dict)] if isinstance(listed, list) else []
     for ctx, app_id in required.items():
         if app_id is not None:
-            # Pinned: only a check run from that app counts. A commit status
-            # carries no app id here, so it cannot prove the pin (fail closed).
-            if not run_ok(ctx, app_id):
+            # A run names its app; a status names only its creator, and only in the list. kipi/road is a status
+            # because GitHub does not count its check run (ASK-3829, step C4), and `gh` with the Mac's login can
+            # post one of that name on top of the real one. So only the newest counts, and only from GitHub Actions.
+            has_run = any(n == ctx and a == app_id for n, a in latest)
+            named = [s for s in listed if s.get("context") == ctx]
+            has_status = ctx in status_seen or bool(named)
+            if not (has_run or has_status) or (has_run and not run_ok(ctx, app_id)):
                 return False
+            if has_status:
+                if not named or app_id != 15368:
+                    return False
+                newest = max(named, key=lambda s: s.get("id") or 0)
+                creator = newest.get("creator")
+                if (newest.get("state") != "success" or not isinstance(creator, dict)
+                        or creator.get("login") != "github-actions[bot]"):
+                    return False
             continue
         # Unpinned: EVERY piece of evidence must agree, never any one of them.
         # An `or` let a success status hide a failed same-name run (PR #974 r1).

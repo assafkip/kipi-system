@@ -187,6 +187,34 @@ def case_child_is_marked() -> None:
               rc == 0 and log.read_text().strip() == "mark=1", log.read_text())
 
 
+def case_1861() -> None:
+    """2026-12-28: a start by hand was refused at the cap and took the approval back while the
+    script's own second reader was still reading. That one approved at the same head."""
+    for name, changed, starts, restored in (
+            ("another model approved at this head", {}, 1, True),
+            ("the same, both starts spent", {}, 2, True),
+            ("it refused", {"verdict": "REQUEST CHANGES"}, 1, False),
+            ("the primary's own model", {"reviewed_by": fx("pr-1861.primary.json")["reviewed_by"]}, 1, False),
+            ("its approval is of another head", {"head_sha": "0" * 40}, 2, False),
+            ("its record is not usable", {"usable": False}, 1, False)):
+        with tempfile.TemporaryDirectory() as td:
+            t = world(td)
+            pr, prim = fx("pr-1861.gh.json"), fx("pr-1861.primary.json")
+            put(t, f"{KEY}__pr-1861.verdict.json", prim)
+            put(t, f"codex/{KEY}__pr-1861.verdict.json", {**fx("pr-1861.second.json"), **changed})
+            stamp(t, 1861, pr["headRefOid"], dead_pid(), starts)
+            if restored:
+                dry = sweep(load(), pr, False)
+                check("E10: the dry line names no start of a reader",
+                      len(dry) == 1 and "would restore" in dry[0] and "start the" not in dry[0], dry)
+            out = sweep(load(), pr, True)
+            now, r = rec(t, f"{KEY}__pr-1861.verdict.json"), runs(t)
+            ok = (now.get("verdict") == "APPROVE" and "verdict_from" not in now
+                  and len(r) == 1 and "--gate-only" in r[0]) if restored else (now == prim and not r)
+            check(f"E10: 1861, demoted with no verdict, {name}: "
+                  + ("restored, one gate-only run" if restored else "left as it is"), ok, (out, now, calls(t)))
+
+
 def case_live_seat() -> None:
     with tempfile.TemporaryDirectory() as td:
         t = world(td)
@@ -276,6 +304,7 @@ def main() -> int:
     case_live_seat()
     case_dry()
     case_green_and_other_head()
+    case_1861()
     case_main_wired()
     case_child_is_marked()
     print(f"{len(FAILS)} failed")

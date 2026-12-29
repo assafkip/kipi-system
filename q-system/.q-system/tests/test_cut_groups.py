@@ -107,3 +107,18 @@ def test_the_two_ends_of_a_rename_stay_together():
 def test_every_file_is_in_exactly_one_part():
     files = {**tool("alpha", text="import zeta"), **tool("zeta"), "notes.md": (4, "see zeta.py"), "x.sh": (400, "")}
     assert sorted(f for own, _ in cut(files) for f in own) == sorted(files)
+
+
+def test_the_room_for_a_text_is_counted_after_code_that_lands_as_one():
+    files = {**tool("alpha", 100, "import beta"), **tool("beta", 100, "import alpha"), "why.md": (60, "alpha.py")}
+    assert cut(files) == [({"alpha.py", "test_alpha.py", "beta.py", "test_beta.py"}, []), ({"why.md"}, [1])]
+
+
+def test_untested_code_lands_after_every_tested_part():
+    files = {**tool("alpha"), "gate.sh": (200, "python3 alpha.py"), **tool("zeta")}
+    assert cut(files)[2] == ({"gate.sh"}, [1, 2])
+
+
+def test_of_two_tests_the_one_that_fits_goes_with_the_code():
+    files = {"alpha.py": (200, ""), "test_alpha_a.py": (250, "import alpha"), "test_alpha_b.py": (50, "import alpha")}
+    assert cut(files) == [({"alpha.py", "test_alpha_b.py"}, []), ({"test_alpha_a.py"}, [1])]

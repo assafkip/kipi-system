@@ -1,0 +1,27 @@
+{
+  "pr": 1861,
+  "issue": "ASK-3829",
+  "verdict": "",
+  "stated": "",
+  "derived": "",
+  "source": "findings",
+  "engine": "claude",
+  "reviewed_by": "codex:secondary/gpt-6-astra",
+  "degraded": false,
+  "invoker": "manual",
+  "usable": true,
+  "round": 3,
+  "review": "~/.config/kipi/pr-reviews/assafkip_kipi-system__pr-1861-20261228-205004.md",
+  "head_sha": "a70b9c77250a40e1552b1c59c9e739e26caa3b28",
+  "ts": "2026-12-29T04:51:37Z",
+  "review_base": "0fb2c7f22fa78222b6422415e57145714d9fd941",
+  "usable_round": 3,
+  "tools": true,
+  "seats_failed": [
+    "codex:primary rc=77: fleet-run: codex:primary skipped, down since 16:48: ERROR: Your workspace is out of credits. Add credits to continue."
+  ],
+  "primary_verdict": "APPROVE",
+  "primary_review": "~/.config/kipi/pr-reviews/assafkip_kipi-system__pr-1861-20261228-205004.md",
+  "verdict_from": "second-seat",
+  "demoted_at": "2026-12-29T04:51:57Z"
+}
