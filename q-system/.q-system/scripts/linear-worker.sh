@@ -2696,6 +2696,8 @@ write_run_records() {  # the one place a finish run and an open-PR run are recor
       --head-before "${RUN_HEAD_BEFORE:-}" --head-after "${RUN_HEAD_AFTER:-}" >/dev/null 2>>"$LOG" \
       || say "WARN: could not write the run record for PR #$RUN_PR"
   fi
+  # Counted with its `ran` row, never without one: cap-ladder.py climbs only past an ended run, so a cap of failed rounds held for ever.
+  [ -z "${CONFLICT_ROUND:-}" ] || [ "$outcome" != ran ] || bump_conflict_round "$ISSUE"
 }
 
 # --- conflict-round ledger (ASK-212) ----------------------------------------
@@ -4790,9 +4792,11 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
   # review, finding 1 -- major). `worktree add -B` RESETS the branch to the
   # start point. origin/main is correct for fresh work and destructive for a PR
   # that is already open: the agent gets a tree holding NONE of the PR's
-  # commits, resolves a conflict it cannot see, and its push is refused or
-  # (with the forced push the conflict prompt ordered until ASK-3829) deletes
-  # the approved diff from the remote branch. The PR's head is origin/$BRANCH; when there is a PR, that is the
+  # commits, and the rebase prompt (until ASK-3829) then told it to
+  # `git push --force-with-lease`, which deletes the approved diff from the
+  # remote branch. The lease does not catch it -- the fetch above just
+  # refreshed origin/$BRANCH, so the lease sees no surprise and allows the
+  # push. The PR's head is origin/$BRANCH; when there is a PR, that is the
   # only defensible start point.
   BASE="origin/$DEFAULT_BRANCH"
   RESUMED_HEAD=""   # per ticket; already_done_exit reads it
@@ -5052,11 +5056,10 @@ first green commit (step 6 says who opens the PR)"
     esac
   fi
 
-  # 4. SPEND THE CONFLICT ROUND, at the dispatch and nowhere earlier. Every
+  # 4. THE CONFLICT ROUND starts here; write_run_records counts it when it ended. Every
   # decline above this line left the budget intact (PR #25 review, finding 2),
   # so the counter and the log line below both describe rounds that really ran.
   if [ -n "$CONFLICT_ROUND" ]; then
-    bump_conflict_round "$ISSUE"
     say "$ISSUE: PR #$EXISTING_PR is '$PR_VERDICT' but $MERGE_STATE -- dispatching rebase round $CONFLICT_ROUND/$MAX_CONFLICT_ROUNDS"
     take_main_in "$TREE" || say "WARN: $ISSUE: could not take origin/$DEFAULT_BRANCH into $TREE (see $LOG); this conflict round is counted, and at the cap cap-ladder.py takes the PR"
     # What the PR has, not the tree: lean-tree.sh may have taken main in above, and that round needs its order too.
@@ -6289,6 +6292,7 @@ $REFUSE_NOTE"
         # $BRANCH, so no cleanup can take them; the next run pushes again.
         push_why="$(printf '%s' "$push_out" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-240)"
         say "WARN: $ISSUE could not push $BRANCH: ${push_why:-git gave no reason}; commits stay on $BRANCH"
+        [ -z "$CONFLICT_ROUND" ] || ROAD_HELD="the push did not arrive, the next run pushes it again"
       fi
     fi
   fi
@@ -6531,7 +6535,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # issue for every later run, which is worse than the wrong log line this
     # replaces.
     if [ -n "$CONFLICT_ROUND" ] && [ "$FINAL_CURRENT_SHA" = "$ROAD_HEAD" ]; then
-      say "$ISSUE NOT converged: PR #$PR_NUM is approved, its head did not move and it still conflicts: ${ROAD_HELD:-the push did not arrive, the next run pushes it again}"
+      say "$ISSUE NOT converged: PR #$PR_NUM is approved, its head did not move and it still conflicts: ${ROAD_HELD:-GitHub still shows the old head}"
     elif [ "$FINAL_GATE" = "40" ]; then
       say "$ISSUE NOT converged: PR #$PR_NUM still reads '$FINAL_VERDICT' recorded at $FINAL_REVIEWED_SHA while the head is $FINAL_CURRENT_SHA -- this round's review wrote no record, so the code at the head is still unreviewed. Re-review next run ($(drift_rounds_for "$ISSUE")/$MAX_DRIFT_ROUNDS drift round(s) spent)."
     else

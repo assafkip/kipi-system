@@ -115,7 +115,6 @@ def test_an_order_somebody_else_opened_is_continued(world):
     assert "\nstatus: closed" in world.git("show", f"{world.head}:{renamed}")
 
 
-
 def move_main(world, delete=False):
     """Conflict the approved tool change; main also owns a mark-like fixture."""
     record = world.state / "pr-reviews/o_kipi-system__pr-7.verdict.json"
@@ -155,7 +154,7 @@ def test_a_conflict_after_the_close_is_repaired_and_armed(world):
     move_main(world)
     disarm(world)
     answers = 'cp "$TREE/tool.txt" "$ONE_PR/conflict-seen"'
-    assert (world.work(edit="resolved\n", answers=answers, no_push=""), world.head) == (0, old) and "NOT converged" in world.said, world.said
+    assert (world.work(edit="resolved\n", answers=answers, no_push=""), world.head, world.count("reads")) == (0, old, 1) and "NOT converged" in world.said, world.said
     assert world.work(no_push=None) == 0, world.said
     assert not any(word in (world.top / "prompt-2").read_text() for word in ("git rebase", "force-with-lease"))
     assert all(mark in (world.top / "conflict-seen").read_text() for mark in ("<<<<<<<", "=======", ">>>>>>>"))
@@ -221,7 +220,8 @@ def test_a_worker_killed_in_the_conflict_goes_on(world):
     move_main(world)
     disarm(world)
     assert world.work(crash="") == 1, world.said
-    assert merge_open(world)
+    # A run that did not end is no round: at that cap cap-ladder.py waited for a run and the worker for the cap.
+    assert merge_open(world) and "conflict_rounds" not in (world.state / "linear-worker-attempts.json").read_text()
     assert world.work(crash=None, edit="resumed\n") == 1, world.said
     assert not merge_open(world)
     assert_merged(world, old)
