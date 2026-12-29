@@ -116,4 +116,28 @@ for bad in -50 '"1"' '[1]' true 3; do
 done
 ok "F1: stamp starts -50, a string, a list, a bool or 3 with a dead pid -> no start, demoted dead"
 
+# G: 2026-12-28, PR 1861. A second start by hand is refused at the cap while the script's own
+# seat is still reading this head. Only that seat may take the approval back.
+sed 's/^risk_kick_second_seat .*/risk_demote "'"$SHA"'"/' "$WORK/caller.sh" > "$WORK/demote.sh"
+printf '#!/usr/bin/env bash\nsleep 20; :\n' > "$WORK/scripts/pr-review-agent.sh"
+bash "$WORK/scripts/pr-review-agent.sh" & LIVE=$!
+reset; rm -f "$SEC"
+printf '{"pid": %s, "starts": 1}' "$LIVE" > "$STAMP"
+prim_before="$(shasum "$PRIM")"
+bash "$WORK/demote.sh" > "$WORK/g1.out" 2>&1
+[ "$(shasum "$PRIM")" = "$prim_before" ] || fail "G1: a refused start demoted while the seat reads: $(cat "$WORK/g1.out")"
+[ ! -f "$WORK/gh.calls" ] || fail "G1: a status was posted: $(cat "$WORK/gh.calls")"
+KIPI_RISK_SEAT_SHA="$SHA" bash "$WORK/demote.sh" > "$WORK/g2.out" 2>&1
+[ "$(field "$PRIM" verdict_from)" = "second-seat" ] || fail "G2: the seat's own refusal did not demote: $(cat "$WORK/g2.out")"
+reset
+printf '{"pid": %s, "starts": 1}' "$LIVE" > "$STAMP"
+bash "$WORK/demote.sh" > "$WORK/g3.out" 2>&1
+[ "$(field "$PRIM" verdict)" = "REQUEST CHANGES" ] || fail "G3: findings at the head did not stand: $(cat "$WORK/g3.out")"
+kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
+reset; rm -f "$SEC"
+printf '{"pid": %s, "starts": 1}' "$LIVE" > "$STAMP"
+bash "$WORK/demote.sh" > "$WORK/g4.out" 2>&1
+[ "$(field "$PRIM" verdict_from)" = "second-seat" ] || fail "G4: with no seat alive the refusal did not demote"
+ok "G: no verdict demotes only when no other start is reading this head; findings always do"
+
 echo "PASS: $PASS checks"
