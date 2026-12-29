@@ -772,4 +772,6 @@ def test_the_push_gate_reads_the_refused_import(tmp_path):
                        cwd=repo, capture_output=True, text=True,
                        env={**os.environ, "CLAUDE_PROJECT_DIR": str(repo)})
     assert r.returncode == 0, r.stdout + r.stderr
-    assert gate.unanswered(repo, "acme/widget", reviews, new, old)[0]
+    _sz._git(repo, "add", "-f", ".prd-os/reviews")   # the answer travels with the repair
+    _sz._git(repo, "commit", "-q", "-m", "the answer")
+    assert gate.unanswered(repo, "acme/widget", reviews, _head(repo), old)[0]

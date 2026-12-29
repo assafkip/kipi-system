@@ -283,13 +283,15 @@ def _decide(tree: Path, order: str) -> None:
     rows = _finding_rows(tree, order, True)
     bad = [f for f in rows if f.get("severity") not in ("minor", "nit")]
     if bad:   # Decide nothing until every pending finding can be decided by the same rule.
-        raise Stop("; ".join(
-            f"{f['id']} ({f.get('severity')}, {f.get('affected_path')}): decide it with "
-            f"issue_findings.py set-disposition {order} {f['id']} accepted|rejected, then seal again"
-            for f in bad))
+        raise Stop("; ".join([
+            *(f"{f['id']} ({f.get('severity')}, {f.get('affected_path')}) has no committed answer"
+              for f in bad),
+            f"the next repair run answers each with issue_findings.py set-disposition {order} <id> "
+            f"accepted|rejected and commits .prd-os/reviews/{order}-answers.json with the repair",
+        ]))
     for f in rows:
         r = _run([sys.executable, str(HERE / "issue_findings.py"), "set-disposition", order,
-                  f["id"], "rejected", "--rationale", RULE], tree, _env())
+                  f["id"], "rejected", "--rationale", RULE, "--by-rule"], tree, _env())
         if r.returncode:
             raise Machine(f"set-disposition {f['id']}: exit {r.returncode}: {r.stderr[-600:].strip()}")
 

@@ -3688,7 +3688,7 @@ def _local_review_rows(repo: str, pr: str) -> list[dict]:
 
 
 def _import_findings(paths: Paths, state: dict, rounds: list[dict],
-                     repo: str = "", pr: str = "") -> tuple[int, int]:
+                     repo: str = "", pr: str = "", head: str = "") -> tuple[int, int]:
     """Write every round's findings through issue_findings.py add. Returns (rc, added).
 
     The same writer /issue-review uses, so the rows are byte-for-byte the standard shape
@@ -3733,7 +3733,8 @@ def _import_findings(paths: Paths, state: dict, rounds: list[dict],
     r = subprocess.run(
         [sys.executable, str(Path(__file__).resolve().parent / "issue_findings.py"), "add",
          issue_id, "--source", source,
-         "--allowed-files-json", json.dumps(state.get("allowed_files_snapshot", []))],
+         "--allowed-files-json", json.dumps(state.get("allowed_files_snapshot", [])),
+         *(["--review", head] if head else [])],
         input=json.dumps(new), capture_output=True, text=True,
         env={**os.environ, "CLAUDE_PROJECT_DIR": str(paths.repo_root)})
     if r.returncode != 0:
@@ -3764,9 +3765,10 @@ def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
     try:
         if (refused := _refused_review(repo, pr, paths.repo_root, _git_head_sha(paths.repo_root))):
             rounds = _reviewer_rounds(repo, pr, refused[1], refused[2])
-            rc, added = _import_findings(paths, state, rounds, repo, pr)
+            rc, added = _import_findings(paths, state, rounds, repo, pr, refused[0])
             if rc:
                 return rc
+            issue_findings.stamp_review(paths.repo_root, state["issue_id"], refused[0])
             state["refused_head"] = refused[0]   # prepush-approved-head.py lets no repair past an unread refusal
             _write_state(paths, state)
             print(json.dumps({"imported": [], "verdict": "refused", "head": refused[0],
@@ -3777,7 +3779,9 @@ def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
                 "pushed: answer each one with issue_findings.py set-disposition <issue id> "
                 "<finding id> accepted --search '<pattern of the fault>' --rationale '<what was "
                 "repaired>' (the search names every other place, each gets its own --place), or "
-                "rejected with the reason; then `issue_runner.py triage` has to exit 0.\n")
+                "rejected with the reason; then `issue_runner.py triage` has to exit 0. Commit "
+                f"`.prd-os/reviews/{state['issue_id']}-answers.json` with the repair: "
+                "a close from another tree has no other source.\n")
             return 2
         head, found = _read_pr_verdict(repo, pr, _git_head_sha(paths.repo_root))
         status, comment = found["status"], found["comment"]
@@ -3819,9 +3823,10 @@ def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
             return 2
     # The findings go in before any slot is claimed: a ledger refusal is still a refusal
     # that burns nothing, and a crash after this point leaves true rows a retry dedupes.
-    rc, added = _import_findings(paths, state, rounds_seen, repo, pr)
+    rc, added = _import_findings(paths, state, rounds_seen, repo, pr, head)
     if rc != 0:
         return rc
+    issue_findings.take_answers(paths.repo_root, state["issue_id"])
     # Every refusal is above this line, so a refused import never burns a review slot.
     #
     # ONE IMPORTED VERDICT IS THE WHOLE REVIEW, AT EVERY SIZE CLASS. Founder ruling

@@ -23,7 +23,8 @@ ALLOWED, each because a new read is needed anyway or is not needed at all:
 
 A SECOND RULE (ASK-4617). A repair pushed onto a head the reviewer refused waits until
 `issue_runner.py import-review` has read the refusal's findings into the work order and each one
-has an answer. A tree with no work order (a fleet worker, a restack) is never refused by this rule.
+has an answer. The answers are committed too. A tree with no work order (a fleet worker, a restack)
+is never refused by this rule.
 
 A PUSH IS NEVER REFUSED ON A GUESS. No record, no answer from GitHub, a commit that is not here:
 each one is said on stderr and the push goes through. This saves minutes; it guards no code.
@@ -163,14 +164,17 @@ def pr_state(slug: str, number: int) -> dict:
         raise Unknown(f"GitHub gave no answer for PR {number}: {type(e).__name__}") from e
 
 
-def _open_finding_ids(root: Path, issue_id: str) -> list[str]:
+def _open_finding_ids(root: Path, issue_id: str) -> list[dict]:
     """Asked of the ledger's own command: a second copy of its path rule would fail open."""
-    p = subprocess.run([sys.executable, str((root / RUNNER).with_name("issue_findings.py")), "list", issue_id,
-                        "--only-pending", "--only-in-scope"], cwd=root, capture_output=True, text=True,
+    p = subprocess.run([sys.executable, str((root / RUNNER).with_name("issue_findings.py")), "unready", issue_id],
+                       cwd=root, capture_output=True, text=True,
                        env={**os.environ, "CLAUDE_PROJECT_DIR": str(root)})
     if p.returncode != 0:
         raise Unknown(f"the findings of {issue_id} could not be listed: {p.stderr.strip()[:120]}")
-    return re.findall(r'"id": "(finding-\d+)"', p.stdout)
+    try:
+        return [{"id": row["id"], "why": row["why"]} for row in json.loads(p.stdout)]
+    except (ValueError, TypeError, KeyError) as e:
+        raise Unknown(f"the findings of {issue_id} could not be read: {e}") from e
 
 
 def unanswered(root, slug: str, reviews: Path, new: str, old: str) -> tuple[bool, str]:
@@ -216,11 +220,12 @@ def unanswered(root, slug: str, reviews: Path, new: str, old: str) -> tuple[bool
                            f"python3 {RUNNER} import-review --pr {number} --repo {slug}  "
                            "(it exits 2 and lists what to answer)")
         return True, f"{where}; findings not checked, {why}"
-    ids = _open_finding_ids(root, state["issue_id"])
-    if ids:
-        return False, (f"{where}, and {len(ids)} finding(s) have no answer yet: {', '.join(ids)}. "
+    rows = _open_finding_ids(root, state["issue_id"])
+    if rows:
+        detail = ", ".join(f"{row['id']} ({row['why']})" for row in rows)
+        return False, (f"{where}, and {len(rows)} finding(s) are not ready for the close: {detail}. "
                        "Answer each with issue_findings.py set-disposition, accepted with --search "
-                       "or rejected with the reason, then push")
+                       "or rejected with the reason; commit the record, then push")
     return True, ""
 
 

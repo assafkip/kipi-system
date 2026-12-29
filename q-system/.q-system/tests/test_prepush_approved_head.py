@@ -249,9 +249,10 @@ def test_the_shipped_file_itself_refuses_and_lets_through(lane):
     ("BLOCK", False, None, False, "import-review --pr 7 --repo acme/widget"),
     ("REQUEST CHANGES", True, {"id": "finding-1", "disposition": "pending", "out_of_scope": False},
      False, "finding-1"),
-    ("REQUEST CHANGES", True, {"id": "finding-1", "disposition": "accepted", "out_of_scope": False}, True, ""),
+    ("REQUEST CHANGES", True, {"id": "finding-1", "disposition": "rejected", "rationale": "no", "out_of_scope": False},
+     False, "not committed"),
     ("REQUEST CHANGES", True, {"id": "finding-1", "disposition": "pending", "out_of_scope": True}, True, ""),
-], ids=["unread", "block", "pending", "accepted", "out of scope"])
+], ids=["unread", "block", "pending", "answer not committed", "out of scope"])
 def test_a_refusal_waits_for_its_findings_to_be_read_and_answered(lane, verdict, read, row, through, needle):
     lane.order([] if row is None else [row], **({"refused_head": lane.approved} if read else {}))
     lane.record(verdict=verdict)
