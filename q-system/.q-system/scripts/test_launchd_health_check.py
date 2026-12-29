@@ -22,6 +22,8 @@ _spec = importlib.util.spec_from_file_location(
 )
 wd = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(wd)
+# It reads the live launchd and GitHub; test/test_ladder_every_repo.py covers it.
+wd.ladder_problems = lambda problems, _state: problems
 
 failures = []
 

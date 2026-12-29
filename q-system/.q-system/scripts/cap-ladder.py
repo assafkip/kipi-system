@@ -140,6 +140,7 @@ RUNNER_FLAG = "ladder_runner_codex"   # read by linear-worker.sh ladder_runner_f
 JOB = "cap-ladder.py (com.kipi.cap-ladder, every 2h)"
 LANE_PREFIX = "sana/"
 SYNC_PREFIX = "kipi-sync/"
+UNREAD_REPOS = set()                  # repositories gh did not list in this process
 
 
 def env_path(name: str, default: Path) -> Path:
@@ -524,11 +525,13 @@ def open_prs(slug: str) -> list:
     rc, out = run(GH + ["pr", "list", "-R", slug, "--state", "open", "--limit", "200", "--json",
                         "number,headRefName,headRefOid,title,baseRefName,url,mergeable,isDraft,statusCheckRollup,autoMergeRequest,body"])
     if rc != 0:
+        UNREAD_REPOS.add(slug)
         say(f"WARN gh could not list open PRs in {slug}; its caps wait for the next run")
         return []
     try:
         return json.loads(out or "[]")
     except ValueError:
+        UNREAD_REPOS.add(slug)
         return []
 
 
@@ -3976,6 +3979,85 @@ def _at_time(value):
     except ValueError:
         return None
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+
+
+def _last_move(slug, number, issue, state, runs):
+    """Combine one PR's records without borrowing another issue's history."""
+    stamps = []
+    for directory in (REVIEWS, REVIEWS / "codex"):
+        filename = f"{slug.replace('/', '_')}__pr-{number}.verdict.json"
+        try:
+            record = json.loads((directory / filename).read_text())
+        except (OSError, ValueError):
+            continue  # Only verdicts count. A refusal is not a move.
+        if isinstance(record, dict):
+            stamps.append(record.get("ts"))
+
+    issue_row = state.get(issue) or {}
+    for history in issue_row.get("history") or []:
+        if not isinstance(history, dict):
+            continue
+        same_pr = str(history.get("pr")) == str(number)
+        same_sig = any(str(sig).endswith(f"{slug}#{number}")
+                       for sig in history.get("sigs") or [])
+        if same_pr or same_sig:
+            stamps.append(history.get("at"))
+
+    for run_row in runs:
+        if run_row.get("slug") != slug or str(run_row.get("pr")) != str(number):
+            continue
+        if run_row.get("outcome", "ran") != "ran":
+            continue
+        stamps.append(run_row.get("at"))
+
+    moves = [_at_time(value) for value in stamps]
+    return max((move for move in moves if move is not None), default=None)
+
+
+def unmoved(hours: int = 24) -> tuple:
+    """Find capped PRs stuck beyond the window so the watchdog can report them."""
+    UNREAD_REPOS.clear()
+    state = read_state()
+    try:
+        lines = RUNS.read_text().splitlines()
+    except OSError:
+        lines = []
+    runs = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            runs.append(row)
+    cutoff = now() - timedelta(hours=hours)
+    rows = []
+    for target in targets():
+        slug = target["slug"]
+        for pr in open_prs(slug):
+            number = pr["number"]
+            head = pr.get("headRefOid")
+            branch = pr.get("headRefName") or ""
+            issue = issue_of_pr(branch, pr.get("title", ""))
+            sigs = review_sigs(slug, number, REVIEWS, head, branch=branch, issue=issue)
+            issue_row = state.get(issue) or {}
+            if not sigs or issue_row.get("held"):
+                continue
+            last = _last_move(slug, number, issue, state, runs)
+            if last is None or last < cutoff:
+                rc, out = run(GH + [
+                    "api", f"repos/{slug}/commits/{head}", "--jq", ".commit.committer.date"])
+                pushed = _at_time(out) if rc == 0 else None
+                if pushed is not None and (last is None or pushed > last):
+                    last = pushed
+                if last is None or last < cutoff:
+                    if last is None:
+                        detail = "no recorded move"
+                    else:
+                        age = int((now() - last).total_seconds() // 3600)
+                        detail = f"{age} hours"
+                    rows.append((f"{slug}#{number}", detail))
+    return rows, set(UNREAD_REPOS)
 
 
 def _review_file_for_row(reviews: Path, row: dict):
