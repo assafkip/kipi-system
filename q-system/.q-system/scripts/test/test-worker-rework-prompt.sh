@@ -193,6 +193,11 @@ for name in fresh rework rebase rereview codex; do
   if [ -z "$lost" ]; then ok "$name prompt carries each whole-first lesson once"
   else bad "$name prompt carries each whole-first lesson once" "missing or doubled:$lost"; fi
 done
+# The shared text orders no refusal: the second runner has a file for a missing capability only, so
+# a scope refusal from it was parked as "the spec is sound" (PR #1925 round 1). Step 7 (a) has the file.
+if [ -n "$WHOLE_SRC" ] && ! grep -qiw "refuse" <<< "$WHOLE_SRC"; then ok "the shared text orders no refusal"
+else bad "the shared text orders no refusal" "empty, or it says refuse"; fi
+has fresh "or the step's owner is outside its Files" "step 7 (a) takes an owner outside the DoR's Files"
 
 # 4. THE REPLY TEMPLATE REACHES SANA VERBATIM, quotes included.
 has rework '"<one line per finding: fixed + the test that now covers it, or answered + the file:line>"' \

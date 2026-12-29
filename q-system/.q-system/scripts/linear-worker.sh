@@ -5211,11 +5211,11 @@ Push to the SAME branch $BRANCH. Do not open a second PR."
     # beside three scripts that owned the step already.
   WHOLE_FIRST="LOOK AT THE WHOLE BEFORE YOU BUILD (RULE-2026-12-29-WHOLE-FIRST):
   - Find the script that already owns this step. Search origin/$DEFAULT_BRANCH twice (git -C $TREE grep): with the words of the state, then with other words. Open what you find and extend that owner. New code only when no script can take the step, with the reason.
-  - An owner outside the DoR's Files: refuse and name it, never build a second one beside it.
+  - An owner outside the DoR's Files: name it, never build a second one beside it.
   - One step, one owner: name what your change replaces, and remove it.
   - Test the hardest real case first (refused twice, two writers, a process killed in the middle), easy made-up ones last.
   - When a review or a test names a fault, look for the same fault everywhere and answer each place.
-  - Second break of the same kind: stop repairing. Refuse with the shared cause and two ways forward, each with its size.
+  - Second break of the same kind: stop repairing. Report the shared cause and two ways forward, each with its size.
   - Write both searches, what you found and what you removed in your progress note, or in your last message if you may not post one."
   PROMPT="You are Sana, the kipi Systems Engineer, working Linear issue $ISSUE.${ROAD_REFUSED:-}$REWORK${ROAD_ASKED:-}
 
@@ -5250,6 +5250,7 @@ $WHOLE_FIRST
    the right answer is not a repo change at all):
 
    a) THE SPEC IS WRONG (unbounded, contradictory, names files that do not exist,
+      or the step's owner is outside its Files, a second break shows another cause,
       no achievable outcome). The environment is fine; the issue is not workable as written:
         printf '%s' \"<why it cannot be executed as written, and what a workable DoR would scope>\" > $TREE/.sana-needs-scope
       This routes to linear-dor-drafter.py to be re-scoped.
