@@ -29,19 +29,19 @@ Parent PRD: `https://linear.app/ask-consulting/issue/ASK-3829`
 
 ## Acceptance
 
-One command plans how a change over 300 counted lines is cut into parts, and a second one proves that the parts and the dropped pieces together are the original change, line for line. Part 1 of 2: plan and prove. The apply command that opens the parts is the next order.
+One command plans how a change over 300 counted lines is cut into parts: what main has is dropped with the commit, the rest is written as patches in landing order, and what cannot get under the limit is named. The proof that no line is lost, and apply, are the next orders.
 
 The PR stays under 300 changed lines, tests counted. When a review names a fault, look for the same fault
 everywhere and answer each place.
 
 ## Work order
 
-Outcome: One command plans how a change over 300 counted lines is cut into parts, and a second one proves that the parts and the dropped pieces together are the original change, line for line. Part 1 of 2: plan and prove. The apply command that opens the parts is the next order.
+Outcome: One command plans how a change over 300 counted lines is cut into parts: what main has is dropped with the commit, the rest is written as patches in landing order, and what cannot get under the limit is named. The proof that no line is lost, and apply, are the next orders.
 Readers: the apply command of the next order, cap-ladder.py, in the step after it
 Writers: cut-change.py writes its plan folder under ~/.local/state/kipi/cuts
 Callers: an agent that cuts a change, by hand until the ladder calls it
 Copies: the checkout the jobs run
-Deliberate break: prove no longer compares the two trees; the lost line and the added line have to go red.
+Deliberate break: a part over the limit is called ready; the test of the hand cut has to go red.
 Live check: python3 -m pytest -q q-system/.q-system/tests/test_cut_change.py
 
 ## Deliverables

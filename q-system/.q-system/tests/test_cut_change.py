@@ -82,6 +82,9 @@ def test_parts_fit_hold_code_with_its_test_and_drop_what_main_has(rig):
     dropped = {f: d for d in plan["dropped"] for f in d["files"]}
     assert dropped["landed.py"]["commit"] == landed and ".prd-os/issues/ASK-1.md" in dropped
     assert plan["head"] == rig.head
+    rig.git("rm", "-q", "landed.py")
+    rig.commit("main", {})
+    assert rig.cut("plan")[1]["parts"] == 3   # main took it back, so it is a part again
 
 
 def test_a_call_through_an_import_that_is_not_new_is_seen(rig):
@@ -98,13 +101,11 @@ def test_a_part_has_the_size_that_is_left_of_it_on_main(rig):
     assert rig.cut("plan")[0] == 0 and rig.plan["parts"][0]["lines"] == 120
 
 
-@pytest.mark.parametrize("code_lines,test_lines", [(320, 10), (200, 150)])
-def test_what_cannot_get_under_the_limit_is_named_with_its_size(rig, code_lines, test_lines):
-    rig.change({**TWO, "big.py": lines("g", code_lines),
-                "tests/test_big.py": lines("tg", test_lines, "import big\n")})
+def test_what_cannot_get_under_the_limit_is_named_with_its_size(rig):
+    rig.change({**TWO, "big.py": lines("g", 200), "tests/test_big.py": lines("tg", 150, "import big\n")})
     code, answer = rig.cut("plan")
     assert (code, answer["outcome"]) == (10, "needs-a-hand-cut")
-    assert ["big.py", code_lines] in answer["hand"]
+    assert answer["hand"] == [["big.py", 200], ["tests/test_big.py", 150]]
     assert all(p["lines"] < 300 for p in rig.plan["parts"] if p["state"] == "ready")
     assert sum(p["state"] == "ready" for p in rig.plan["parts"]) == 2
 

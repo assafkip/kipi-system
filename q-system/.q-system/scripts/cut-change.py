@@ -80,13 +80,16 @@ def plan(repo, head, main, out):
     for f in repo.names("diff", "--no-renames", "--name-only", "-z", base, head):
         if RECORDS.match(f):
             dropped.setdefault(("a record of the original's order, each part gets its own", None), []).append(f)
-        elif f in differs:
+            continue
+        touched = repo.git("log", "--format=%H", f"{base}..{main}", "--", f).split()
+        blob = {c: repo.git("rev-parse", "-q", "--verify", f"{c}:{f}", ok=(0, 1, 128))
+                for c in {base, main, head, *touched}}
+        # Main had this very file once and went on with it. If main took it back, it is not there.
+        landed = [c for c in touched if blob[c] == blob[head] and blob[main] != blob[base]]
+        if f in differs and not landed:
             files.append(f)
         else:
-            # The first commit that gave main this very file, for main may have changed it again since.
-            touched = repo.git("log", "--format=%H", f"{base}..{main}", "--", f).split()
-            blob = {c: repo.git("rev-parse", "-q", "--verify", f"{c}:{f}", ok=(0, 1, 128)) for c in [head, *touched]}
-            commit = ([c for c in touched if blob[c] == blob[head]][-1:] or touched[:1] or [None])[0]
+            commit = (landed[-1:] or touched[:1] or [None])[0]
             dropped.setdefault(("main has it already", commit), []).append(f)
 
     def text(f):   # what may name another file: all of a test, else the added lines and the imports
