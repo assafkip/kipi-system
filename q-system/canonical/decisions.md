@@ -931,3 +931,32 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Enforcement:** CODE
 - **Held by:** `PR_MAX_LINES` in `q-system/.q-system/scripts/change-size.py` and `size_door` in `q-system/.q-system/scripts/pr-review-agent.sh`; the texts by `q-system/.q-system/tests/test_small_change_rule.py`.
 - **Revisit:** when the report per ticket shows more rounds or hours than before the rule.
+
+### RULE-2026-12-28-ONEPATH: PRD OS is the only way code and tickets move
+- **Origin:** [USER-DIRECTED] (founder, 2026-12-28): go for all steps of the plan of 2026-12-27 except the two for Chief, C6 and D4. About the release from the rule of 2026-12-25 that only Chief tickets run, verbatim: "This work may run now although only Chief tickets were allowed since 12-25. Record that release with these words of mine, for the tickets of this plan only."
+- **Decision:** a change merges only when its own order is closed with its receipts, and a ticket is Done only with a receipt. The steps, and what each replaces, are in the sixth amendment of `.prd-os/prds/prd-one-road-2026-12-23.md`. The release covers the tickets of this plan and nothing else. Chief stays parked, and C6 and D4 wait until he resumes it.
+- **What stays off:** the review cap job (`cap-ladder.py`) stays off outside Chief, by his ruling of 2026-12-25. This go does not switch it on.
+- **No waiting:** no step waits for a day, a quiet period or a count of normal changes. Founder, 2026-12-27, verbatim: "nothing needs to wait for anything, you can manufacture all of the tests yourself."
+- **Date:** 2026-12-28
+- **Enforcement:** PARTIAL
+- **Held by:** `q-system/.q-system/scripts/spec-merge-gate.py` and `.github/workflows/road.yml`, which only report today.
+- **Not yet:** the check is not required on main (step C4), and Done asks for no receipt (steps D1 to D3). ASK-3829.
+- **Revisit:** when he resumes Chief.
+
+### RULE-2026-12-28-JUDGE: The road check starts on workflow_run and reports until the switch
+- **Origin:** [SYSTEM-INFERRED] Decided by the lead session on 2026-12-28. The founder was not asked and did not rule on it.
+- **Decision:** the judge starts on `workflow_run`, after `verify`, and not on `pull_request_target` as the plan said. GitHub's protection that blocks `pull_request_target` on public repositories stays on. The check reports as `kipi/road-report` until step C4. Only then does `kipi/road` become a required check.
+- **Why:** GitHub blocks `pull_request_target` on public repositories since 2026-12-02. `workflow_run` also takes its workflow from main, so a PR still cannot change its own judge, and no protection has to be switched off.
+- **Date:** 2026-12-28
+- **Enforcement:** CODE
+- **Held by:** `.github/workflows/road.yml`.
+- **Revisit:** at step C4.
+
+### RULE-2026-12-28-LANEEND: Step S6 comes after step C3
+- **Origin:** [SYSTEM-INFERRED] Decided by the lead session on 2026-12-28. The founder was not asked and did not rule on it.
+- **Decision:** step S6, a lane may end when a script owns the next step, is built after step C3 and not in the first wave. S7 stays after S6. C3 also gives a young PR with a closed order, green tests and an approval its next step, and a lane's own mark does not count as a next step.
+- **Why:** today the only yes for a fresh PR comes from a mark that the agent writes itself, because `pr-owner.py` leaves PRs alone for 48 hours. A lane would end with nobody behind it.
+- **Date:** 2026-12-28
+- **Enforcement:** ADVISORY
+- **Advisory because:** it is an order of building, and neither step is built yet. The code that holds it comes with C3 and S6 themselves.
+- **Revisit:** when C3 is live.
