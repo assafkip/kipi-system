@@ -1254,7 +1254,13 @@ a = sys.argv[1:]
 open({str(road_log)!r}, "a").write(json.dumps(a) + chr(10))
 mode = pathlib.Path({str(road_mode)!r}).read_text()
 o, tree = a[a.index("--order") + 1], pathlib.Path(a[a.index("--repo-root") + 1])
-if a[0] == "verify" and mode != "0":
+if a[0] == "seal" and mode == "light":
+    print(json.dumps({{"result": "usage", "why": "import-review: no model review ran", "next": "a full read"}})); sys.exit(2)
+if a[0] == "seal" and mode == "0":
+    import subprocess
+    (tree / ".prd-os/issues" / (o + ".md")).write_text("status: closed")
+    subprocess.run(["git", "commit", "-qam", "Order closed: " + o], cwd=tree, check=True)
+elif a[0] == "seal" or a[0] == "verify" and mode not in ("0", "light"):
     print(json.dumps({{"road": "verify", "result": "x", "why": f"the test stays green in {{tree}}"}})); sys.exit(int(mode))
 f = tree / ".prd-os/issues" / (o + ".md"); f.parent.mkdir(parents=True, exist_ok=True); f.write_text("status: in-progress")
 print(json.dumps({{"road": a[0], "result": "passed"}}))
@@ -1365,6 +1371,95 @@ check("a paused project: the line, and no order, review or comment",
 run_main("--apply")
 check("the first run after the pause takes it in, an approval without an order too",
       (len(road_calls()), reviews(), 5 in MERGED), (2, 1, False))
+
+# An order that nobody closes holds the merge as surely as no order. Who opened it closes it.
+def taken_in(mode="0", **rec):
+    """The PR as the take-in left it: the order on the branch, the state folder, an approval at the head."""
+    fresh()
+    run_main("--apply")
+    SHA[5] = tip()
+    ORDERED.add(SHA[5])
+    g("fetch", "-q", "origin")
+    road_log.unlink()
+    road_mode.write_text(mode)
+    PUSHED[5], REVIEWER[5] = po.iso(NOW - 300), ("success", "APPROVE")
+
+
+full = lambda: len([a for a in SENT if "KIPI_REVIEW_LIGHT=0" in a and "review" in a])
+REVIEWER[5] = ("failure", FLOOR)
+PRS[:] = browser()
+taken_in()
+opened = SHA[5]
+PRS[:] = browser(mergeStateStatus="BLOCKED")
+rc_s, _ = run_main("--apply")
+g("fetch", "-q", "origin")
+check("an approved PR with our order: sealed in its first hour, pushed, and the approval is carried",
+      (rc_s, [c[0] for c in road_calls()], g("rev-parse", tip() + "^") == opened, g("log", "-1", "--format=%s", tip()), reviews(),
+       5 in MERGED), (0, ["seal"], True, "Order closed: ASK-3829-pr5", 1, False))
+check("... with the PR, the repo and the folder the take-in kept", road_calls()[0][1:],
+      ["ASK-3829", "--order", "ASK-3829-pr5", "--repo-root", road_calls()[0][5], "--state-dir",
+       str(po.state_path().parent / "orders/o_fx-pr-5"), "--pr", "5", "--repo", "o/fx"])
+SHA[5] = tip()
+PRS[:] = browser(mergeStateStatus="CLEAN")
+road_log.unlink()
+run_main("--apply")
+check("the next pass merges it and seals nothing", (road_calls(), 5 in MERGED), ([], True))
+MERGED.discard(5)
+REVIEWER[5] = ("failure", FLOOR)
+PRS[:] = browser()
+taken_in()
+g("checkout", "-q", "--detach", SHA[5]), (rd / "x.py").write_text("x = 2\n"), g("commit", "-qam", "a repair")
+g("push", "-q", "origin", "HEAD:refs/heads/patch-1")
+SHA[5] = tip()
+g("checkout", "-q", "main")
+run_main("--apply")
+check("a repair came after the order: verified again before the seal", [c[0] for c in road_calls()], ["verify", "seal"])
+REVIEWER[5] = ("failure", FLOOR)
+taken_in("light")
+run_main("--apply")
+first = (full(), tip() == SHA[5])
+rc_l, _ = run_main("--apply")
+check("an approval without a model: one full read is asked, and a second refusal is a failure, not a loop",
+      (first, full(), rc_l, 5 in MERGED), ((1, True), 0, 2, False))
+REVIEWER[5] = ("failure", FLOOR)
+taken_in()
+REVIEWER[5] = ("failure", FLOOR)
+_st = json.loads(po.state_path().read_text())
+_st.pop("reviews", None)   # exit 9: the machine ended the review, and nothing is recorded
+po.state_path().write_text(json.dumps(_st))
+SENT.clear()
+run_main("--apply")
+check("the review after our own push broke off: asked again in the next pass, not after 48 hours", reviews(), 1)
+REVIEWER[5] = ("failure", FLOOR)
+taken_in("3")
+run_main("--apply")
+first = comments()
+run_main("--apply")
+check("the seal is refused: one comment, not run again at this head", (len(first), comments(), len(road_calls())), (1, [], 1))
+REVIEWER[5] = ("failure", FLOOR)
+taken_in()
+REVIEWER[5] = ("failure", "REQUEST CHANGES")
+run_main("--apply")
+check("a refused review is not sealed", (road_calls(), 5 in MERGED), ([], False))
+
+# The road judge answers when verify ends. GitHub can lose that run, and then the PR waits for an answer nobody makes.
+asks = lambda: [a for a in SENT if a[:3] == ["gh", "workflow", "run"]]
+_deny, po.run = po.run, lambda argv, *a, **k: (SENT.append(list(argv)) or (0, "", "")) if argv[:2] == ["gh", "workflow"] else road_run(argv, *a, **k)
+ended = lambda mins, *names: [*ROLL_OK, {"__typename": "CheckRun", "name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS",
+                                         "completedAt": po.iso(NOW - mins * 60)}, *names]
+status = {"__typename": "StatusContext", "context": "kipi/road", "state": "PENDING"}
+for name, roll, want in (("20 minutes", ended(20), 1), ("10 minutes", ended(10), 0), ("20 minutes, answered", ended(20, status), 0)):
+    fresh()
+    PRS[:] = [raw(n, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=roll) for n in (3, 4)]
+    if not want:   # the button asks for main's PRs, not for a stacked one
+        PRS.append(raw(6, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=ended(20), baseRefName="stack"))
+    run_main("--apply")
+    check(f"verify ended {name} ago: the judge is asked again {want} time(s) for all PRs", asks(),
+          [["gh", "workflow", "run", "road.yml", "-R", "o/fx", "-f", "what=ask-open"]] * want)
+PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=ended(20))]
+fresh()
+rcs = [run_main("--apply")[0] for _ in range(2)]
+check("still unread at the next pass: asked again, and the run says it failed", (rcs, len(asks())), ([0, 2], 1))
 for k, v in _saved.items():
     setattr(po, k, v)
 fresh()
