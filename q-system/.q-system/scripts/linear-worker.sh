@@ -4555,7 +4555,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
       esac
       continue
       elif [ "$ROAD_RC" != 3 ]; then continue; fi
-      ROAD_REFUSED="$ROAD_WHY"
+      ROAD_REFUSED=$'\n\n## THE PRD OS ORDER REFUSED TO CLOSE\nThis goes before the review: repair the code so that the order can close. Refusal: '"$ROAD_WHY"
     fi
     # Below gate 10, and never at it (a refused order comes by here): a second read refused as too big must
     # not close an approved PR.
@@ -5109,12 +5109,8 @@ justify it. Silence bought by a fix is the most expensive kind.
 
 Push to the SAME branch $BRANCH. Do not open a second PR."
   fi
-  [ -z "${ROAD_REFUSED:-}" ] || REWORK="$REWORK
 
-## THE PRD OS ORDER REFUSED TO CLOSE
-Repair the code so its order can close. Refusal: $ROAD_REFUSED"
-
-  PROMPT="You are Sana, the kipi Systems Engineer, working Linear issue $ISSUE.$REWORK
+  PROMPT="You are Sana, the kipi Systems Engineer, working Linear issue $ISSUE.${ROAD_REFUSED:-}$REWORK
 
 You are in a DEDICATED GIT WORKTREE at $TREE, already on branch $BRANCH off origin/$DEFAULT_BRANCH.
 Work here. Never \`cd\` to $TARGET_REPO and never switch this branch -- the founder may be using that checkout.
