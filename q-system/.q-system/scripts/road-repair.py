@@ -238,6 +238,14 @@ def fake(url, created, head, main, ask):
     # An old green of this head can be shown again after a later WAITING, so the time has to fit too.
     return "" if job["started_at"] <= created <= job["completed_at"] else "it was written outside its run's time"
 
+def greens(head, ask):
+    """Every green kipi/road this commit ever had, also those that a later status hides."""
+    rows, page = [], 1
+    while len(rows) == 100 * (page - 1):
+        rows += ask(f"commits/{head}/statuses?per_page=100&page={page}")
+        page += 1
+    return [(x["target_url"], x["created_at"]) for x in rows if x["context"] == "kipi/road" and x["state"] == "success"]
+
 def thrice(call, what):
     for left in (2, 1, 0):
         try: return call()
@@ -245,12 +253,14 @@ def thrice(call, what):
         time.sleep(PAUSE if left else 0)
 
 LOOK = """query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){defaultBranchRef{name}
-pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number headRefOid baseRefName
-commits(last:1){nodes{commit{status{context(name:"kipi/road"){state targetUrl createdAt}}
-statusCheckRollup{contexts(first:100){totalCount nodes{... on CheckRun{name}}}}}}}}}}}"""
+open:pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){...p}
+merged:pullRequests(states:MERGED,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){...p}}}
+fragment p on PullRequestConnection{nodes{number headRefOid baseRefName mergedAt commits(last:1){nodes{commit{
+status{context(name:"kipi/road"){state targetUrl createdAt} known:context(name:"kipi/road-fake"){state}}
+statusCheckRollup{contexts(first:100){totalCount nodes{... on CheckRun{name}}}}}}}}}"""
 
 def look(since):
-    """Take back every green on an open pull request that is not the judge's, and leave a record on the commit.
+    """Take back every green that is not the judge's, and leave a record on the commit, also after a merge.
     Too late when auto merge is on: GitHub merged 3 seconds after a fake (2026-12-29). This finds, it does not prevent."""
     def api(path):
         try: return json.loads(gh(["api", PREFIX + path]))
@@ -261,15 +271,24 @@ def look(since):
                                          "query=" + LOOK]))["data"]["repository"], "the greens could not be read")
     if repo is None: return 75
     main, missed = repo["defaultBranchRef"]["name"], 0
-    for pr in repo["pullRequests"]["nodes"]:
-        n, head, commit = pr["number"], pr["headRefOid"], pr["commits"]["nodes"][0]["commit"]
-        road = (commit["status"] or {}).get("context")
+    # A merged one costs some calls in every look by the clock, and the token has 1000 an hour. So 6 hours, not a day.
+    lately = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 6 * 3600))
+    for pr in repo["open"]["nodes"] + repo["merged"]["nodes"]:
+        n, head, merged, commit = pr["number"], pr["headRefOid"], pr["mergedAt"], pr["commits"]["nodes"][0]["commit"]
+        status = commit["status"] or {}
+        road = status.get("context")
         # The judge makes no check run of this name. Any job called so does, and GitHub counts it. Over 100 can hide it.
         checks = (commit["statusCheckRollup"] or {}).get("contexts") or {"totalCount": 0, "nodes": []}
         if not road and (checks["totalCount"] > 100 or {"name": "kipi/road"} in checks["nodes"]):
             road = {"state": "SUCCESS", "targetUrl": "", "createdAt": since}
-        if pr["baseRefName"] != main or not road or road["state"] != "SUCCESS" or road["createdAt"] < since: continue
-        answer = thrice(lambda: [fake(road["targetUrl"], road["createdAt"], head, main, api)], f"PR #{n}")
+        if pr["baseRefName"] != main or not road: continue
+        if max(road["createdAt"], merged or "") < (since or (lately if merged else "")): continue
+        if status.get("known") if merged else road["state"] != "SUCCESS": continue
+        # After a merge a fake can hide behind a later pending, and an honest pending is no fake (PR #1888 r1).
+        def reason():
+            rows = greens(head, api) if merged and status.get("context") else [(road["targetUrl"], road["createdAt"])]
+            return [next((why for row in rows if (why := fake(*row, head, main, api))), "")]
+        answer = thrice(reason, f"PR #{n}")
         missed += answer is None
         why = answer and answer[0]
         if not why: continue   # the judge's own, still running, or no answer: nothing is written
@@ -277,8 +296,8 @@ def look(since):
         said = f"road: this green was not the judge's: {why}. Find who posted it, then run road.yml with ask-open"
         to = ["api", f"{PREFIX}statuses/{head}", "-f"]
         # The record is a success, because readers take any other word for a failed test.
-        writes = [[*to, "context=kipi/road", "-f", "state=pending", "-f", f"description={said[:140]}"],
-                  [*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={why}"]]
+        writes = [] if merged else [[*to, "context=kipi/road", "-f", "state=pending", "-f", f"description={said[:140]}"]]
+        writes.append([*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={why}"])
         missed += sum(thrice(lambda: gh(args) or "done", f"PR #{n}") is None for args in writes)
     return 75 if missed else 0
 
