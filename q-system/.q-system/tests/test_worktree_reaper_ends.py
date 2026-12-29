@@ -97,3 +97,10 @@ def test_the_shipped_config_and_schedule_keep_the_one_hour_promise():
         interval = plistlib.load(fh)["StartInterval"]
     assert cfg["finished_idle_hours"] * HOUR + interval <= HOUR
     assert mod.FULL_RUN_EVERY_S < interval and cfg["lock_stale_days"] <= 1
+
+
+def test_the_shipped_config_no_longer_holds_the_five_trees_of_2026_12_26():
+    # "the founder decides" kept them on every run after he had decided (2026-12-29).
+    held = {os.path.basename(path) for path in mod.load_config()["held_until"]}
+    assert not held & {"ask-3866-open", "ask-7562-kept-for-good", "ask-7562-log",
+                       "ask-7790-lock", "ask-7854-large"}
