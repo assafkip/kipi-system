@@ -132,6 +132,16 @@ def test_no_worker_means_one_cause_and_never_a_close(tmp_path, branch):
     assert not [x for x in world.log(env, "sync") if x[0] == "requeue"]
 
 
+def test_a_change_that_got_its_cause_gives_the_turn_to_the_next(tmp_path):
+    world, lane = load("ladder_world", "test/test_cap_ladder.py"), load("ladder_lane", "test/test_cap_ladder_suffix_lane.py")
+    env = lane.suffix_world(world, str(tmp_path), [(10, "sana/ask-1"), (11, "sana/ask-1-more")])
+    (gh := tmp_path / "gh-world.json").write_text(gh.read_text().replace("a" * 40, "b" * 40).replace("b" * 40, "a" * 40, 1))   # a head each
+    env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "kipi-system", "path": "", "reviewed_only": True}])
+    for n in (10, 11):
+        (tmp_path / f"reviews/o_r__pr-{n}.verdict.json").write_text('{"usable": true, "usable_round": 3, "verdict": "REQUEST CHANGES"}')
+    assert ["this run works PR o/r#10" in world.ladder(env, "--apply") for _ in "ab"] == [True, False]
+
+
 def test_a_capped_change_with_no_mover_for_a_day(cl, tmp_path, monkeypatch):
     prs = {"o/plain": [pr(4), pr(5), pr(6), pr(7), pr(8, "sana/ask-10")]}
     for n in (4, 5, 6, 8):

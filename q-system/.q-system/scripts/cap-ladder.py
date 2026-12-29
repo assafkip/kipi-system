@@ -5354,6 +5354,8 @@ def main(argv=None) -> int:
         bare = b.lower() == f"{LANE_PREFIX}{issue.lower()}"
         if own:
             own_capped.add((slug, pr["number"]))
+            if _reviewed_only(slug, tgts) and cause_given(state_now.get(issue) or {}, pr):
+                return 6               # it only waits for a builder: the ticket's next change has the turn
             if read_first(state_now.get(issue) or {}, slug, pr):
                 return 0
             return 1 if bare else 2
