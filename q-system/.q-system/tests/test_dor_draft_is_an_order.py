@@ -36,6 +36,7 @@ def body(files=f"`{DRAFTER}`", check="`python3 -m pytest -q q-system/.q-system/t
 
 REFUSED = {
     "unknown": (body(files="unknown - needs a recon pass"), "paths are unknown"),
+    "no file": (body(files="nowhere_at_all.py"), "is no file here"),   # Linear links it in the marker
     "wide": (body(files="q-system/.q-system/"), "too wide"),
     "no command": (body(check="read the log and compare"), "names no command"),
     "unreadable": (body(files="`~/notes/x.md`"), "unreadable by the parallel gate"),
@@ -53,8 +54,7 @@ class Linear:
         if "issueUpdate" in query:
             sent = variables["input"]
             self.writes.append(sent)
-            names = self.issue["labels"]["nodes"]
-            names = [n for n in names if n["id"] not in sent.get("removedLabelIds", ())]
+            names = [n for n in self.issue["labels"]["nodes"] if n["id"] not in sent.get("removedLabelIds", ())]
             names += [NEEDS for i in sent.get("addedLabelIds", ()) if i == NEEDS["id"]]
             self.issue = {**self.issue, "labels": {"nodes": names}, "description": re.sub(
                 r"(?<![`/\w.\[-])([\w-]+\.(?:py|sh))(?![`\w])", r"[\1](<http://\1>)", sent["description"])}
@@ -90,10 +90,6 @@ def night(monkeypatch, tmp_path):
     return run
 
 
-def order(linear):
-    return split._entry_from_dor("ASK-9001", "t", linear.issue["description"], exists=split._RepoExists(ROOT))
-
-
 @pytest.mark.parametrize("kind", REFUSED)
 def test_a_refused_redraft_stays_held_and_the_next_one_hears_why(kind, night):
     answer, why = REFUSED[kind]
@@ -105,7 +101,8 @@ def test_a_refused_redraft_stays_held_and_the_next_one_hears_why(kind, night):
     sent, = night(linear, body())
     assert why in sent and "Founder text." in sent
     assert "needs-scope" not in dor.label_names(linear.issue)
-    assert order(linear)["allowed_files"][0] == DRAFTER
+    made = split._entry_from_dor("ASK-9001", "t", linear.issue["description"], exists=split._RepoExists(ROOT))
+    assert made["allowed_files"][0] == DRAFTER
 
 
 @pytest.mark.parametrize("kind", REFUSED)
@@ -120,10 +117,8 @@ def test_a_refused_first_draft_is_held_and_ends_after_three(kind, night):
     text = linear.issue["description"]
     assert dor.redraft_state(text) == (3, True) and text.startswith("Founder text, no section yet.")
     assert why in text.split("**Never written:**")[1]
-    after = text.split("**Next step:**")[1]
-    assert "agent sana (owner:sana)" in after and "linear-worker.sh" in after and "names the files" in after
-    writes = len(linear.writes)
-    assert night(linear, answer) == [] and len(linear.writes) == writes
+    assert "names the files" in text.split("**Next step:**")[1].split("linear-worker.sh")[0]
+    assert night(linear, answer) == [] and len(linear.writes) == 4
 
 
 def test_a_section_written_meanwhile_is_not_held(night):

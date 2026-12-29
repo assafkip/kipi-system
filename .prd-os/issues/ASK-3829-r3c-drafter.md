@@ -7,10 +7,12 @@ parent_prd: linear:ASK-3829
 allowed_files:
   - q-system/.q-system/scripts/linear-dor-drafter.py
   - q-system/.q-system/tests/test_dor_draft_is_an_order.py
+  - q-system/.q-system/scripts/test/test-linear-dor-drafter-redrive.sh
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_dor_draft_is_an_order.py
   - python3 -m pytest -q q-system/.q-system/tests/test_ticket_parts.py
+  - bash q-system/.q-system/scripts/test/test-linear-dor-drafter-redrive.sh
 required_reviews: []
 work_order: stated
 new_files: []
