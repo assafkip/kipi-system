@@ -774,6 +774,7 @@ def _red_ticket(body):
 _real_find_gh, fh._find_gh = fh._find_gh, lambda *_a: "gh"
 try:
     _t, _sweep, _odd = _red_ticket(_RED_TEST), _red_ticket(_RED_SWEEP), _red_ticket("no marker")
+    _lost = _red_ticket(_RED_SWEEP.replace("Skeleton separation, phase 1", "nightly run"))
 finally:
     fh._find_gh = _real_find_gh
 check("a red nightly ticket is filed Urgent", _t.get("priority"), 1)
@@ -783,6 +784,8 @@ check("it carries the readiness section the worker asks for",
       [d["description"].count("\n## Definition of Ready\n") for d in (_t, _sweep, _odd)], [1, 1, 1])
 check("a red test names its file and the command that re-runs only it",
       "`pytest q-system/.q-system/tests/test_lean_call.py -q` exits 0" in _t["description"], True)
+check("a night that lost a part sends nobody to a red step (ASK-3829)",
+      "failing lines" in _lost["description"], False)
 check("a red sweep names its script and command",
       "**Files:** `validate-separation.py`" in _sweep["description"]
       and "`python3 validate-separation.py 1 --verbose` exits 0" in _sweep["description"], True)

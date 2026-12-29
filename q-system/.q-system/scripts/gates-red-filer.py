@@ -158,9 +158,7 @@ def findings_for(step: str, log_text: str) -> list[dict]:
             kind, path, key = normalize(red)
             out.append({"step": step, "kind": kind, "path": path, "key": key})
         if lost:
-            part = next((red for red in lost if re.search(r"part \d+ of \d+", red)), "")
-            out.append({"step": step, "kind": "lost", "path": None, "key": "tests did not run",
-                        "why": (part or "some tests did not run")[:160]})
+            out.append({"step": step, "kind": "lost", "path": None, "key": "tests did not run", "why": lost[0][:160]})
         if out:
             return out
         key = "exited red with no RED line"
@@ -459,8 +457,9 @@ def read_night(gh, run_id, limit_minutes) -> tuple[list[dict], set[str], bool]:
             continue
         try:
             log = gh.job_log(job["id"])
-        except RuntimeError:   # a machine that died leaves no log; its failed step is still filed
-            log = ""
+        except RuntimeError:   # no log, no names: the night is told, and no open issue is judged by it
+            lost.append(f"{job['name']} (red in {', '.join(failed)}, its log could not be read)")
+            continue
         for step in failed:
             for finding in findings_for(step, log):
                 fid = finding_id(finding["step"], finding["key"])
@@ -485,13 +484,13 @@ def read_night(gh, run_id, limit_minutes) -> tuple[list[dict], set[str], bool]:
                       "why": "did not finish: " + "; ".join(lost)})
         ran = set()
     else:
-        ran.add(NIGHT)
+        if not any("skipped" in conclusions for conclusions in steps.values()):
+            ran.add(NIGHT)     # a check that a failed set-up skipped did not run either
         slow = []
         for job in graded:
             if not job.get("started_at") or not job.get("completed_at"):
                 continue
-            start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
-            end = datetime.fromisoformat(job["completed_at"].replace("Z", "+00:00"))
+            start, end = (datetime.fromisoformat(job[k].replace("Z", "+00:00")) for k in ("started_at", "completed_at"))
             minutes = (end - start).total_seconds() / 60
             if minutes >= LIMIT_SHARE * limit_minutes:
                 slow.append(f"{job['name']} took {minutes:.0f} of its {limit_minutes:.0f} minutes")
@@ -517,6 +516,7 @@ def issue_text(group: dict, findings: list, run_url: str, repo: Path, base, head
     span = f"{base[:7]}..{head[:7]}" if base else f"(no green baseline)..{head[:7]}"
     body = "\n".join([
         f"<!-- gates-red-group: {step}@{sha} -->",
+        f"The nightly gates run {run_url}: {findings[0]['key']}." if "why" in findings[0] else
         f"The nightly gates run {run_url} is red on `{step}`.", "",
         line, f"Range searched: {span}; {probes} probe run(s) so far in this filer run.", "",
         "Findings:",

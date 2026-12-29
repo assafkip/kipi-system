@@ -399,11 +399,20 @@ def test_a_red_job_that_names_nothing_is_still_filed(nights):
     assert "tests 1 (failure)" in issues[1803]["body"] and issues[1802]["state"] == "open"
 
 
-def test_a_job_whose_log_is_gone_is_still_filed(nights, monkeypatch):
+def test_a_job_whose_log_is_gone_is_told_and_closes_nothing(nights, monkeypatch):
     def gone(self, job_id):
         raise RuntimeError("gh api: HTTP 404")
     monkeypatch.setattr(F.FixtureGitHub, "job_log", gone)
-    assert "`step failed`" in nights("1", trees_1=("failure", 9, {"prd-os tests": "failure"}, ""))[1803]["body"]
+    issues = nights("1", gates=("failure", 2, {CAP: "failure"}, ""))
+    assert issues[1802]["state"] == "open", "the red it names may be tonight's red too"
+    assert f"gates (red in {CAP}, its log could not be read)" in issues[1803]["body"]
+    assert "is red on" not in issues[1803]["body"]
+
+
+def test_a_night_whose_set_up_failed_does_not_end_the_streak(nights):
+    nights("1", trees_1=("cancelled", 30, {}, ""))
+    issues = nights("2", trees_1=("failure", 1, {"Install": "failure", QTESTS: "skipped"}, ""))
+    assert issues[1803]["state"] == "open"
 
 
 def test_a_job_near_its_limit_is_said_on_a_green_night(nights):

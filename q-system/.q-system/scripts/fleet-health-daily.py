@@ -2610,6 +2610,11 @@ def _gates_red_ready(issue: dict) -> str:
         command, script = " ".join(argv), next(a for a in argv[1:] if "/" in a or a.endswith(".py"))
         if paths and step in filer.PYTEST_FILE_STEPS:
             command = f"pytest {' '.join(paths)} -q"
+    elif step == filer.NIGHT:   # no check is red: a part did not run, or a job is near its limit
+        return ("## Definition of Ready\n\n- **Outcome:** a nightly run in which every part runs and "
+                "every job stays under 75 percent of its time limit\n- **Files:** `.github/workflows/gates.yml`\n"
+                "- **Check:** the GitHub issue names the jobs. After the merge, `gh workflow run gates.yml`, "
+                "and the issue closes.\n- **Blast radius:** main's own checks\n- **Not doing:** leaving out a test")
     else:
         step, command, script = "the failed step", "", ".github/workflows/gates.yml"
     since = f" Red since `{group.group(2)[:12]}`, as the filer named it." if group else ""
@@ -2663,7 +2668,7 @@ def gates_red_findings(repo_root=None, run=None, gh_dirs=None) -> list:
         return _gates_red_blind("unparseable gh output")
     return [{
         "subject": f"gates-red-{i['number']}",
-        "title": f"nightly gates.yml run is red: GitHub issue #{i['number']}",
+        "title": f"nightly gates.yml run is red, incomplete or near its limit: GitHub issue #{i['number']}",
         "body": (f"{i.get('url', '')}\n\nOpened by the `report-red` job in "
                  f"`.github/workflows/gates.yml` (last update {i.get('updatedAt', '?')}). "
                  "Each further red run comments on that issue, and the next green run "
