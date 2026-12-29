@@ -238,6 +238,14 @@ def fake(url, created, head, main, ask):
     # An old green of this head can be shown again after a later WAITING, so the time has to fit too.
     return "" if job["started_at"] <= created <= job["completed_at"] else "it was written outside its run's time"
 
+def greens(head, ask):
+    """Every green kipi/road this commit ever had, also those that a later status hides."""
+    rows, page = [], 1
+    while len(rows) == 100 * (page - 1):
+        rows += ask(f"commits/{head}/statuses?per_page=100&page={page}")
+        page += 1
+    return [(x["target_url"], x["created_at"]) for x in rows if x["context"] == "kipi/road" and x["state"] == "success"]
+
 def thrice(call, what):
     for left in (2, 1, 0):
         try: return call()
@@ -263,7 +271,8 @@ def look(since):
                                          "query=" + LOOK]))["data"]["repository"], "the greens could not be read")
     if repo is None: return 75
     main, missed = repo["defaultBranchRef"]["name"], 0
-    yesterday = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 26 * 3600))
+    # A merged one costs some calls in every look by the clock, and the token has 1000 an hour. So 6 hours, not a day.
+    lately = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 6 * 3600))
     for pr in repo["open"]["nodes"] + repo["merged"]["nodes"]:
         n, head, merged, commit = pr["number"], pr["headRefOid"], pr["mergedAt"], pr["commits"]["nodes"][0]["commit"]
         status = commit["status"] or {}
@@ -273,10 +282,13 @@ def look(since):
         if not road and (checks["totalCount"] > 100 or {"name": "kipi/road"} in checks["nodes"]):
             road = {"state": "SUCCESS", "targetUrl": "", "createdAt": since}
         if pr["baseRefName"] != main or not road: continue
-        if max(road["createdAt"], merged or "") < (since or (yesterday if merged else "")): continue
-        # A fake can hide behind a later pending, so a merged one has to be green. Its record says it was seen.
+        if max(road["createdAt"], merged or "") < (since or (lately if merged else "")): continue
         if status.get("known") if merged else road["state"] != "SUCCESS": continue
-        answer = ["it was merged and is not green"] if road["state"] != "SUCCESS" else thrice(lambda: [fake(road["targetUrl"], road["createdAt"], head, main, api)], f"PR #{n}")
+        # After a merge a fake can hide behind a later pending, and an honest pending is no fake (PR #1888 r1).
+        def reason():
+            rows = greens(head, api) if merged and status.get("context") else [(road["targetUrl"], road["createdAt"])]
+            return [next((why for row in rows if (why := fake(*row, head, main, api))), "")]
+        answer = thrice(reason, f"PR #{n}")
         missed += answer is None
         why = answer and answer[0]
         if not why: continue   # the judge's own, still running, or no answer: nothing is written
