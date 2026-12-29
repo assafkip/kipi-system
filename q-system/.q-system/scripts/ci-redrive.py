@@ -209,6 +209,7 @@ TITLE_ISSUE_RE = re.compile(r"\b([A-Za-z]{2,6}-\d+)\b")
 # `kipi/<engine>-approved` (advisory). Posted by pr-review-agent.sh, NOT by CI,
 # and already consumed by the reviewer's own comment on the Linear issue.
 REVIEWER_CONTEXT_RE = re.compile(r"^kipi/[a-z0-9-]+-approved$")
+ROAD_CHECK_RE = re.compile(r"^kipi/road(?:-(?:report|repair))?$")
 
 # A CheckRun that COMPLETED with one of these is red. Everything else -- queued,
 # in progress, skipped, neutral -- is not a failure, and treating "still running"
@@ -320,6 +321,16 @@ def is_reviewer_slot(name):
     return bool(REVIEWER_CONTEXT_RE.match((name or "").strip()))
 
 
+# WHY (ASK-3829, step C4). kipi/road stays in progress while the PR's order is open, for days if need be, and
+# GitHub calls it STALE after 14. That is no test: read as one, every arm waits for good or a rework starts.
+def is_road_check(name):
+    return bool(ROAD_CHECK_RE.match((name or "").strip()))
+
+
+def is_not_ci(name):
+    return is_reviewer_slot(name) or is_road_check(name)
+
+
 def failing_checks(pr):
     """Names of the CI checks that are red RIGHT NOW, sorted and de-duplicated.
 
@@ -334,7 +345,7 @@ def failing_checks(pr):
             continue
         if check.get("__typename") == "StatusContext":
             context = check.get("context") or "(unnamed status)"
-            if is_reviewer_slot(context):
+            if is_not_ci(context):
                 continue
             if (check.get("state") or "").upper() in FAILED_STATES:
                 names.add(context)
@@ -342,7 +353,7 @@ def failing_checks(pr):
         # CheckRun, and anything else the rollup grows later that speaks
         # status/conclusion. A check that has not COMPLETED has not failed.
         name = check.get("name") or "(unnamed check)"
-        if is_reviewer_slot(name):
+        if is_not_ci(name):
             continue
         if (check.get("status") or "").upper() != "COMPLETED":
             continue

@@ -298,9 +298,9 @@ def size_class(repo_root: Path) -> dict:
     return {"class": tier, "reasons": reasons, "base": base}
 
 
-def tiny_problem(repo_root: Path) -> str | None:
+def tiny_problem(repo_root: Path, own_order=None) -> str | None:
     """Why the committed change may not take the light road, or None: size S, and no risk mark by
-    review-tier.py. It reads commits only, so the order that tiny itself writes is not in it."""
+    review-tier.py. It reads commits only; own_order excludes tiny's committed order from the risk diff."""
     try:
         sized = size_class(repo_root)
         if sized["class"] != "S":
@@ -310,8 +310,12 @@ def tiny_problem(repo_root: Path) -> str | None:
         spec = importlib.util.spec_from_file_location("kipi_review_tier", tier_file)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        diff = ["diff", f"{sized['base']}...HEAD"]
+        if own_order:
+            # Tiny commits its order before review; review-tier marks every required_checks line as a risk.
+            diff += ["--", f":!{own_order}"]
         said = [subprocess.run(["git", *cmd], cwd=repo_root, capture_output=True, text=True, check=True).stdout
-                for cmd in (["diff", f"{sized['base']}...HEAD"], ["log", "--format=%s", f"{sized['base']}..HEAD"])]
+                for cmd in (diff, ["log", "--format=%s", f"{sized['base']}..HEAD"])]
         files, root = mod.parse_diff(said[0]), Path(repo_root).resolve()   # an empty diff raises
         if risks := mod.risk_classes(files):
             return f"risk class {sorted(risks)[0]}"

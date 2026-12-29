@@ -678,6 +678,8 @@ class ReviewTrial(unittest.TestCase):
         for diff in ("", head + "+    fcntl.flock(fh)  # one writer, no race\n",
                      f"diff --git a/x/merge-gate.py b/{self.PLAIN}\n+x\n", head + 'diff --git "a/\\303.py" "b/\\303.py"\n'):
             self.assertIsNone(self.ask(self.PLAIN, diff=diff), diff)
+        # Round two's diff: the file round one changed is not in it, so nobody knows what is in that.
+        self.assertIsNone(self.ask(self.PLAIN, "b/y.py", diff=head + "+x = 1\n"))
 
     def test_no_live_count_no_sonnet(self):
         for change in ({"off": True}, {"off": None}, {"start": "2026-01-01"}, {"counted_at": self.NOW - 4 * 86400},

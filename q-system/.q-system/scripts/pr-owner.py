@@ -699,7 +699,7 @@ def ci_state(rollup) -> tuple[str, list]:
     red, running, seen = [], [], 0
     for c in rollup or []:
         name = c.get("name") or c.get("context") or "?"
-        if ci_redrive().is_reviewer_slot(name):
+        if ci_redrive().is_not_ci(name):
             continue
         seen += 1
         if c.get("__typename") == "CheckRun" or "conclusion" in c:
@@ -844,7 +844,7 @@ def normalize(slug: str, name: str, path: str, raw: dict) -> dict:
         "mergeable": raw.get("mergeable") or "UNKNOWN",
         "merge_state": raw.get("mergeStateStatus") or "UNKNOWN",
         "armed": bool(raw.get("autoMergeRequest")),
-        "ci": ci, "ci_names": ci_names,
+        "ci": ci, "ci_names": ci_names, "rollup": raw.get("statusCheckRollup") or [],
         "touches_ledger": any((f.get("path") or "") == LEDGER for f in raw.get("files") or []),
         "provenance": ci_redrive().head_provenance(raw),
     }
@@ -1245,7 +1245,8 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     aw = approved_waits()
     rec = aw.record(worker_state_dir() / "pr-reviews", pr["slug"], pr["number"])
     ci_now = "green" if pr["ci"] == "green" or (pr["ci"] == "none" and pr.get("no_ci") is True) else pr["ci"]
-    kept = aw.waits_on(rec, pr["head"], pr["mergeable"], ci_now, draft=pr["draft"])
+    kept = aw.waits_on(rec, pr["head"], pr["mergeable"], ci_now, draft=pr["draft"],
+                       rollup=pr.get("rollup"), auto_merge=pr.get("armed"))
 
     lv = pr.get("lessons")
     if lv and lv["batch"] and lv["on_base"] == lv["batch"] and not kept:
