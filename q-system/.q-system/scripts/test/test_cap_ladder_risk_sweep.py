@@ -14,8 +14,7 @@ from it; the sweep keys on the gating status not being success while the record 
 Pinned:
   E1  1428 shape: held, seat answered with a refusal -> one --gate-only --post run, no model flag
   E2  1427 shape: no-verdict demotion, seat dead after 1 start -> approval restored, one run
-  E3  1427 shape with 2 dead starts, or 1390's empty stamp -> ONE more read by another model, once
-      per PR (ASK-3829); an answer stands, and a third death is a cap that climb() takes
+  E3  2 dead starts -> another model reads; unrun reads retry to 12, then cap
   E4  a live seat at the head -> nothing run
   E5  dry run -> a [dry] line, no record written, no run
   E6  gating status already success -> nothing
@@ -156,18 +155,15 @@ def case_dead_twice() -> None:
     head, name = pr["headRefOid"], f"{KEY}__pr-1427.verdict.json"
     seat = dict(old, head_sha=head, usable=True, reviewed_by="claude-opus-5")
     no = dict(prim, verdict="REQUEST CHANGES", carry_second_seat="claude")   # what risk_demote writes
-    for what, stamped, writes, verdict, capped in (
-            ("it approves", 2, {f"codex/{name}": dict(seat, verdict="APPROVE")}, "APPROVE", False),
-            ("it refuses", 2, {f"codex/{name}": dict(seat, verdict="REQUEST CHANGES"), name: no}, "REQUEST CHANGES", False),
-            ("it dies", 2, {}, "", True),
-            ("the stamp is empty, it dies", None, {}, "", True)):
+    for what, writes, verdict, capped in (
+            ("it approves", {f"codex/{name}": dict(seat, verdict="APPROVE")}, "APPROVE", False),
+            ("it refuses", {f"codex/{name}": dict(seat, verdict="REQUEST CHANGES"), name: no}, "REQUEST CHANGES", False),
+            ("it dies", {}, "", True)):
         with tempfile.TemporaryDirectory() as td:
             t = world(td)
             put(t, name, prim)
             put(t, f"codex/{name}", old)
             stamp(t, 1427, head, dead_pid(), 2)
-            if stamped is None:
-                (t / "seat" / f"{SLUG}__pr-1427.{head}").write_text("")
             (t / "act.py").write_text("".join(
                 f"open({str(t / 'reviews' / k)!r},'w').write({json.dumps(v)!r})\n" for k, v in writes.items()))
             m = load()
@@ -197,6 +193,38 @@ def case_dead_twice() -> None:
                 check(f"E3: {what}: no second extra read, at this head or the next", len(runs(t)) == 1, runs(t))
                 check(f"E3: {what}: the next head is capped at once",
                       m.review_sigs(SLUG, 1427, t / "reviews", "b" * 40) == [f"reviewcap:{SLUG}#1427"])
+
+
+def case_unrun_read() -> None:
+    pr, name = fx("pr-1427.gh.json"), f"{KEY}__pr-1427.verdict.json"
+    prim, head = dict(fx("pr-1427.primary.json"), usable_round=1), pr["headRefOid"]
+    seat = dict(fx("pr-1427.second.json"), head_sha=head, reviewed_by="claude-opus-5")
+    with tempfile.TemporaryDirectory() as td:
+        t = world(td)
+        put(t, name, prim); stamp(t, 1427, head, dead_pid(), 2)
+        (t / "act.py").write_text(
+            f"if not os.path.exists({str(t / 'once')!r}):\n"
+            f" open({str(t / 'once')!r},'w').write('')\n sys.exit(9)\n"
+            f"open({str(t / 'reviews' / 'codex' / name)!r},'w').write({json.dumps(dict(seat, verdict='APPROVE'))!r})\n")
+        m = load(); out = sweep(m, pr, True)
+        check("E3: exit 9 did not run the reader: restore the record, no cap, say so",
+              rec(t, name) == prim and len(runs(t)) == 1
+              and m.review_sigs(SLUG, 1427, t / "reviews", head) == [] and "did not run" in out[-1]
+              and "died too" not in out[-1], (out, rec(t, name)))
+        sweep(m, pr, True)
+        check("E3: the next sweep starts the handed-back read, whose APPROVE stands",
+              len(runs(t)) == 2 and rec(t, name).get("verdict") == "APPROVE", runs(t))
+    with tempfile.TemporaryDirectory() as td:
+        t = world(td)
+        put(t, name, prim); stamp(t, 1427, head, dead_pid(), 2)
+        (t / "act.py").write_text("sys.exit(9)\n")
+        m = load()
+        for _ in range(12): sweep(m, pr, True)
+        check("E3: twelve machine failures still made twelve starts", len(runs(t)) == 12, runs(t))
+        sweep(m, pr, True)
+        check("E3: start 13 does not run; review_sigs caps the PR",
+              len(runs(t)) == 12 and m.review_sigs(SLUG, 1427, t / "reviews", head)
+              == [f"reviewcap:{SLUG}#1427"], (runs(t), rec(t, name)))
 
 
 def case_answered_demoted() -> None:
@@ -356,6 +384,7 @@ def main() -> int:
     case_1428()
     case_1427(1)
     case_dead_twice()
+    case_unrun_read()
     case_answered_demoted()
     case_answered_unusable()
     case_live_seat()
