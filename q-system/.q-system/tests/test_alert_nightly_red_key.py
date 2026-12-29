@@ -15,6 +15,7 @@ Holds:
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 from pathlib import Path
@@ -68,7 +69,94 @@ def test_another_workflow_or_repo_is_another_ticket():
 
 
 def test_the_chief_nightly_key_takes_over_its_old_ticket():
-    assert mod._SUCCEEDS == {mod.fingerprint(NIGHT_1222): "ASK-7108"}
+    assert mod._SUCCEEDS == {mod.fingerprint(NIGHT_1222): "ASK-7108",
+                             mod.fingerprint(CHIEF_MOVER): "ASK-8247"}
+
+
+CHIEF_MOVER = "[kipi-system] launchd watchdog: com.kipi.cap-ladder.no-mover.chief (1 change(s): o/chief#1)"
+
+
+def test_a_stuck_change_lands_on_the_old_combined_ticket(fake):
+    code, line = mod.file_alert(CHIEF_MOVER, now=1000.0)
+    assert code == mod.EXIT_OK and fake.created == 0 and fake.asked[0] == "ASK-8247", line
+
+
+def test_a_retry_files_in_the_project_of_its_own_alert(fake, monkeypatch):
+    """The retry runs in a later process, which states its own project or none."""
+    monkeypatch.setenv("KIPI_ALERT_FALLBACK_PROJECT", "kipi-system")
+    stuck = "[x] launchd watchdog: com.kipi.cap-ladder.no-mover.{} (1 change(s): o/c#1)"
+    real, fake.graphql = fake.graphql, lambda q, v=None: {} if "issueCreate" in q else real(q, v)
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", "Chief")
+    assert mod.file_alert(stuck.format("one"), now=1000.0)[0] == mod.EXIT_FAILED
+    monkeypatch.delenv("KIPI_ALERT_PROJECT")
+    assert mod.file_alert(stuck.format("two"), now=1001.0)[0] == mod.EXIT_FAILED
+    filed = {}
+
+    def graphql(q, v=None):
+        if "issueCreate" in q:
+            filed[v["input"]["title"].split("no-mover.")[1][:3]] = v["input"]["projectId"]
+        return real(q, v)
+    fake.graphql = graphql
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", "kipi-system")
+    mod.drain_queued_alerts(limit=1, now=2000.0)
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", "Chief")
+    mod.drain_queued_alerts(limit=5, now=2001.0)
+    assert filed == {"one": "p-chief", "two": "p-kipi"} and os.environ["KIPI_ALERT_PROJECT"] == "Chief"
+
+
+def _chief_row(tmp_path, monkeypatch):
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({"instances": [
+        {"name": "home", "linear_project": "kipi-system", "path": str(tmp_path)},
+        {"name": "bot", "linear_project": "chief", "path": str(tmp_path / "bot")}]}))
+    monkeypatch.setenv("KIPI_INSTANCE_REGISTRY", str(registry))
+    monkeypatch.setenv("KIPI_ALERT_FALLBACK_PROJECT", "kipi-system")
+
+
+@pytest.mark.parametrize("old_entry", [False, True])
+def test_a_retry_does_not_take_the_repo_path_of_the_alert_that_runs_it(fake, monkeypatch, tmp_path, old_entry):
+    _chief_row(tmp_path, monkeypatch)
+    real, fake.graphql = fake.graphql, lambda q, v=None: {} if "issueCreate" in q else real(q, v)
+    monkeypatch.setenv("KIPI_ALERT_REPO_PATH", str(tmp_path / "bot"))
+    assert mod.file_alert("[x] launchd watchdog: com.kipi.one (exit 1)", now=1000.0)[0] == mod.EXIT_FAILED
+    if old_entry:                       # queued before the entry kept these two
+        queue = tmp_path / "linear-queue.jsonl"
+        rows = [json.loads(x) for x in queue.read_text().splitlines()]
+        queue.write_text("".join(json.dumps({k: v for k, v in r.items() if k not in ("project", "repo_path")}) + "\n"
+                                 for r in rows))
+    fake.graphql = real
+    monkeypatch.setenv("KIPI_ALERT_REPO_PATH", str(tmp_path))
+    mod.drain_queued_alerts(now=2000.0)
+    assert fake.payload["projectId"] == "p-chief" and os.environ["KIPI_ALERT_REPO_PATH"] == str(tmp_path)
+
+
+def test_the_alert_about_a_stuck_queue_is_not_filed_in_the_project_of_the_running_one(fake, monkeypatch, tmp_path):
+    _chief_row(tmp_path, monkeypatch)
+    monkeypatch.setattr(mod, "RETRY_CAP", 1)
+    real = fake.graphql
+    fake.graphql = lambda q, v=None: {} if "issueCreate" in q and "com.kipi.one" in v["input"]["title"][:60] else real(q, v)
+    mod.file_alert("[x] launchd watchdog: com.kipi.one (exit 1)", now=1000.0)
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", "chief")
+    mod.drain_queued_alerts(now=2000.0)
+    assert "failed 1 retries" in fake.payload["title"] and fake.payload["projectId"] == "p-kipi"
+
+
+def test_no_note_when_the_repo_of_the_alert_resolved(fake, monkeypatch, tmp_path):
+    _chief_row(tmp_path, monkeypatch)
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", "bot")
+    mod.file_alert("[bot] launchd watchdog: com.kipi.one (exit 1)", now=1000.0)
+    assert fake.payload["projectId"] == "p-chief" and "did not resolve" not in fake.payload["description"]
+
+
+@pytest.mark.parametrize("project, wants, note", [("Chief", "p-chief", False), ("Gone", "p-kipi", True)])
+def test_a_stated_project_that_is_not_on_the_board_is_named(fake, monkeypatch, project, wants, note):
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", project)
+    monkeypatch.setenv("KIPI_ALERT_FALLBACK_PROJECT", "kipi-system")
+    message = f"[x] launchd watchdog: com.kipi.cap-ladder.no-mover.{project.lower()} (1 change(s): o/c#1)"
+    code, line = mod.file_alert(message, now=1000.0)
+    assert code == mod.EXIT_OK and fake.created == 1, line
+    assert fake.payload["projectId"] == wants
+    assert ("The Linear project 'Gone' did not resolve" in fake.payload["description"]) is note
 
 
 def test_a_red_main_is_exempt_from_the_queue_line():
