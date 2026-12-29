@@ -60,7 +60,7 @@ No. Searched `disk_janitor.py` and `disk_dips.py` on origin/main for "no rule", 
 ## Fixes shipped
 
 - Surface fix: `systmp-ticket-scratch` lists `{SYSTMP}` and `{TMP}/T`, with the same age, gate and proof.
-- Structural fix: not in this change; captured as a spillover of ASK-3829 and named below.
+- Structural fix: not in this change. The order allowed this one rule only, and the spillover list refused the entry because it names a file of this PR. The action items below hold it, and the lead of ASK-3829 decides who builds it.
 
 ## Action items
 
