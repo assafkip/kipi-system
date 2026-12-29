@@ -237,7 +237,8 @@ def dor_files(description: str) -> tuple[list[str] | None, str]:
     section = ps._dor_section(description)
     if section is None:
         return None, "no Definition of Ready"
-    value = ps._dor_fields(section).get("files", "")
+    fields = ps._dor_fields(section)
+    value = fields.get("files", "")
     if not value:
         return None, "DoR has no Files line"
     if ps._UNKNOWN_RE.search(value):
@@ -268,7 +269,8 @@ def dor_files(description: str) -> tuple[list[str] | None, str]:
             paths.append(tok)
     if not paths:
         return None, "DoR Files line names no path"
-    return paths, ""
+    tests = ps._checked_tests(ps._dor_checks(ps._check_value(fields) or ""))
+    return paths + [t for t in tests if t not in paths], ""
 
 
 _REPO_GLOB_RE = re.compile(r"[A-Za-z0-9_.*?\[\]\-/]+")
