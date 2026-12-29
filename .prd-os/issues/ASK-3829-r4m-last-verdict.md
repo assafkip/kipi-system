@@ -7,6 +7,7 @@ parent_prd: linear:ASK-3829
 allowed_files:
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/terminal-states.json
+  - q-system/.q-system/scripts/test/test-worker-wip-liveness.sh
   - q-system/.q-system/tests/fixtures/road_world.py
   - q-system/.q-system/tests/test_worker_last_verdict.py
 disallowed_files: []
