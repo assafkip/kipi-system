@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-r4m-last-verdict
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -46,4 +46,36 @@ Live check: proof.sh on main with the ticket graded: two readers, the second one
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T16:21:37Z
+Reason: The liveness test makes its broken copy from the line this order rewrote; its anchor follows
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/tests/fixtures/road_world.py', 'q-system/.q-system/tests/test_worker_last_verdict.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_last_verdict.py']
+- disallowed_files: []
+- run_step: proof.sh on main with the ticket graded: two readers, the second one refuses once
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/scripts/test/test-worker-wip-liveness.sh', 'q-system/.q-system/tests/fixtures/road_world.py', 'q-system/.q-system/tests/test_worker_last_verdict.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_last_verdict.py']
+- disallowed_files: []
+- run_step: proof.sh on main with the ticket graded: two readers, the second one refuses once
+
+### 2026-12-29T16:22:21Z
+Reason: The new test runs longer than the 60 seconds GitHub gives a test that names no limit of its own
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/scripts/test/test-worker-wip-liveness.sh', 'q-system/.q-system/tests/fixtures/road_world.py', 'q-system/.q-system/tests/test_worker_last_verdict.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_last_verdict.py']
+- disallowed_files: []
+- run_step: proof.sh on main with the ticket graded: two readers, the second one refuses once
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/scripts/test/test-worker-wip-liveness.sh', 'q-system/.q-system/tests/fixtures/road_world.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_last_verdict.py.json', 'q-system/.q-system/tests/test_worker_last_verdict.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_last_verdict.py']
+- disallowed_files: []
+- run_step: proof.sh on main with the ticket graded: two readers, the second one refuses once
