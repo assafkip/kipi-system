@@ -3263,12 +3263,10 @@ print("\x1f".join([" ".join(x.split())[:300] for x in (r,w,n,no)]+["1" if "verif
 
 road_box() {  # the folder that keeps this order's state outside the tree
   ROAD_BOX="$STATE_DIR/road/${TARGET_SLUG//\//-}/$ROAD_ORDER"; mkdir -p "$ROAD_BOX" >>"$LOG" 2>&1; }
-
 road_of_pr() {  # road_of_pr <pr>: the order an earlier round opened for this PR; 1 when none is known
   local f="$STATE_DIR/road/${TARGET_SLUG//\//-}/pr-$1" order
   [ -f "$f" ] || return 1; order="$(cat "$f" 2>/dev/null)"; [[ "$order" =~ ^[A-Za-z0-9-]+$ ]] || return 1
   ROAD_ORDER="$order"; road_box || true; }
-
 road_order_out() {  # the tree as it was before the order came in
   local rel=".prd-os/issues/$ROAD_ORDER.md"
   if git -C "$TREE" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1; then
@@ -3444,7 +3442,6 @@ road_land() {  # road_land <pr> <dir>: the one door that arms a PR after its app
   if [ "$ROAD" = report ]; then say "$ISSUE: PR #$pr could not be sealed (${ROAD_HOLD:-machine}); report mode arms anyway"
     arm_automerge "$pr" "$dir"; return; fi
   AUTOMERGE="held"; return 1; }
-
 # THE VERIFIED NO-OP EXIT (ASK-7448). Returns 0 only when the issue is now Done
 # with the evidence on it; 1 sends the caller down the ordinary no-PR bump.
 # THE DIFF WINS: commits past the default branch or uncommitted edits mean the
@@ -5570,7 +5567,8 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     write_run_records
     break
   fi
-  [ "${ROAD_HOLD:-}" != refused ] || sed -n 1p "$ROAD_BOX/refused" > "$ROAD_BOX/rebuilt" 2>/dev/null   # the runner did build
+  # Only a build that ended well is marked: a failed one was charged above.
+  [ "${ROAD_HOLD:-}:$PRIMARY_RC" != refused:0 ] || sed -n 1p "$ROAD_BOX/refused" > "$ROAD_BOX/rebuilt" 2>/dev/null
 
   # 4b. A REFUSAL IS A DECISION, NOT A FAILURE (ASK-275).
   #

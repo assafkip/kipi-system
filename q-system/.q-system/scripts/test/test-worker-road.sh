@@ -76,7 +76,7 @@ cat > "$STUB/opencode" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$@" > "$WORK/prompt"
 while [ \$# -gt 1 ]; do [ "\$1" = "--dir" ] && dir="\$2"; shift; done
-[ -f "$WORK/no-edit" ] || echo built > "\$dir/tool.txt"
+[ -f "$WORK/no-edit" ] || echo built > "\$dir/tool.txt"; [ ! -f "$WORK/crash" ] || { echo "some tool error"; exit 1; }
 SH
 cat > "$WORK/road.py" <<PY
 import json, os, sys
@@ -235,8 +235,8 @@ check "a carried approval that conflicts gets its round, not an arm" '! merge_as
 work KIPI_ROAD=on "$STUBBED" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
 check "a carried approval is sealed and armed with no build" 'merge_asked && [ ! -f "$WORK/prompt" ]'
 run seal-refused o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_SEAL=3 STUB_SEAL_WHY="no answer to finding-7" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
-rm "$WORK/prompt"; work KIPI_ROAD=on "$STUBBED" STUB_SEAL=3 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
-check "a refused seal goes back to the builder with the reason, charged once per head" 'grep -q "refused to close its order: no answer to finding-7" "$WORK/prompt" && ! merge_asked'
+touch "$WORK/crash"; work KIPI_ROAD=on "$STUBBED" STUB_SEAL=3 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0; crashed="$(attempts)"; rm "$WORK/crash" "$WORK/prompt"; work KIPI_ROAD=on "$STUBBED" STUB_SEAL=3 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+check "a refused seal goes back to the builder with the reason, and a crashed build is charged once" 'grep -q "refused to close its order: no answer to finding-7" "$WORK/prompt" && ! merge_asked && [ "$crashed" = 2 ]'
 for i in 1 2 3 4; do work KIPI_ROAD=on "$STUBBED" STUB_SEAL=3 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0; done; rm -f -- "$WORK/prompt"
 work KIPI_ROAD=on "$STUBBED" STUB_SEAL=3 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
 check "builds that leave the refused head as it was reach the attempt cap" '[ ! -f "$WORK/prompt" ] && [ "$(attempts)" = 3 ]'
