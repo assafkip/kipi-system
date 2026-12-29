@@ -5,18 +5,19 @@ status: in-progress
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
+  - q-system/.q-system/tests/fixtures/road_world.py
   - q-system/.q-system/tests/test_carried_head.py
   - q-system/.q-system/scripts/converge.sh
   - q-system/.q-system/scripts/test/test-worker-step0.sh
   - q-system/.q-system/scripts/test/test-repo-preflight.sh
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/terminal-states.json
-  - q-system/.q-system/tests/test_approval_carry_writer.py
+  - q-system/.q-system/tests/test_road_three_runs.py
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_closes_order.py.json
   - q-system/.q-system/tests/test_worker_closes_order.py
 disallowed_files: []
 required_checks:
-  - python3 -m pytest -q q-system/.q-system/tests/test_worker_closes_order.py q-system/.q-system/tests/test_approval_carry_writer.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_worker_closes_order.py q-system/.q-system/tests/test_road_three_runs.py
 required_reviews: []
 work_order: stated
 new_files:
@@ -34,14 +35,14 @@ Parent PRD: `https://linear.app/ask-consulting/issue/ASK-3829`
 
 ## Acceptance
 
-With the road mode on, the fleet worker closes the PRD OS order of an approved PR in a tree of its own, pushes it, lets the reviewer carry the approval and only then arms auto merge. A machine fault costs nothing, a refused seal goes to a build round. report and off push nothing and arm as before.
+With the road mode on, the fleet worker closes the PRD OS order of an approved PR in a tree of its own, pushes it, lets the reviewer carry the approval and only then arms auto merge. A machine fault costs nothing, a refused seal goes to a build round. report and off push nothing and arm as before. A later run of an approved PR finds its receipt on origin and pages nothing (sp-4d300ed6). test-worker-step0.sh starts no real bot.
 
 The PR stays under 300 changed lines, tests counted. When a review names a fault, look for the same fault
 everywhere and answer each place.
 
 ## Work order
 
-Outcome: With the road mode on, the fleet worker closes the PRD OS order of an approved PR in a tree of its own, pushes it, lets the reviewer carry the approval and only then arms auto merge. A machine fault costs nothing, a refused seal goes to a build round. report and off push nothing and arm as before.
+Outcome: With the road mode on, the fleet worker closes the PRD OS order of an approved PR in a tree of its own, pushes it, lets the reviewer carry the approval and only then arms auto merge. A machine fault costs nothing, a refused seal goes to a build round. report and off push nothing and arm as before. A later run of an approved PR finds its receipt on origin and pages nothing (sp-4d300ed6). test-worker-step0.sh starts no real bot.
 Readers: converge.sh and every gate through approved_head_from_record
 Writers: prd_road.py seal in the worker's throwaway tree; the reviewer writes the carry
 Callers: converge.sh, started by kipi-dispatch.sh
