@@ -710,6 +710,7 @@ commit_runner_edits() {
   if [ -z "$merge_head" ]; then
     [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 1
   else
+    [ "${RUN_TIMED_OUT:-0}" != "1" ] || return 2   # cut off by the clock: the merge stays open for the next round, no marks is not yet solved
     marks="$(conflict_marks "$tree" HEAD MERGE_HEAD)"
     if [ -n "$marks" ]; then
       COMMIT_REFUSED_WHY="commit refused by conflict-marks"

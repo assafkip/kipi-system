@@ -127,6 +127,7 @@ def move_main(world, delete=False):
     world.git("-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "move main")
     world.git("-C", clone, "push", "-q", "origin", "main")
     world.git("fetch", "-q", "origin")
+    return world.head
 
 
 def disarm(world):
@@ -150,8 +151,7 @@ def assert_merged(world, old):
 
 def test_a_conflict_after_the_close_is_repaired_and_armed(world):
     world.work()
-    old = world.head
-    move_main(world)
+    old = move_main(world)
     disarm(world)
     answers = 'cp "$TREE/tool.txt" "$ONE_PR/conflict-seen"'
     assert (world.work(edit="resolved\n", answers=answers, no_push=""), world.head, world.count("reads")) == (0, old, 1) and "NOT converged" in world.said, world.said
@@ -164,8 +164,7 @@ def test_a_conflict_after_the_close_is_repaired_and_armed(world):
 
 def test_a_conflict_left_in_the_files_is_never_pushed(world):
     world.work()
-    old = world.head
-    move_main(world)
+    old = move_main(world)
     arms = world.count("gh.calls", "pr merge")
     tree = world.state / "worktrees/ask-811"
     for _ in range(2):
@@ -186,8 +185,7 @@ def test_a_conflict_left_in_the_files_is_never_pushed(world):
 def test_a_deleted_file_nobody_decided_on_is_never_pushed(world):
     """Git leaves no mark for it, so doing nothing looked like an answer."""
     world.work()
-    old = world.head
-    move_main(world, delete=True)
+    old = move_main(world, delete=True)
     disarm(world)
     assert (world.work(no_edit=""), world.head) == (0, old), world.said
     assert not merge_open(world) and not (world.state / "worktrees/ask-811/.sana-conflict-open").exists()
@@ -204,8 +202,7 @@ def test_main_that_goes_in_clean_needs_no_build_but_an_order(world):
     world.git("commit", "-qm", "a union file")
     world.git("push", "-q", "origin", "main")
     world.work()
-    old = world.head
-    move_main(world)
+    old = move_main(world)
     disarm(world)
     paged = world.state / "env-alert.claim"   # an outage was paged; a run without a builder does not show its end
     paged.mkdir()
@@ -216,13 +213,16 @@ def test_main_that_goes_in_clean_needs_no_build_but_an_order(world):
 
 def test_a_worker_killed_in_the_conflict_goes_on(world):
     world.work()
-    old = world.head
-    move_main(world)
+    old = move_main(world)
     disarm(world)
     assert world.work(crash="") == 1, world.said
     # A run that did not end is no round: at that cap cap-ladder.py waited for a run and the worker for the cap.
     assert merge_open(world) and "conflict_rounds" not in (world.state / "linear-worker-attempts.json").read_text()
-    assert world.work(crash=None, edit="resumed\n") == 1, world.said
+    # Cut off by the clock, the file has no marks but is half done: that was pushed, approved and armed without an order.
+    world.env["KIPI_WORKER_TIMEOUT"] = "20"
+    assert (world.work(crash=None, answers='echo half > "$TREE/tool.txt"; sleep 90'), world.head, merge_open(world)) == (2, old, True), world.said
+    assert world.env.pop("KIPI_WORKER_TIMEOUT") and (world.state / "worktrees/ask-811/tool.txt").read_text() == "half\n"
+    assert world.work(answers=None, edit="resumed\n") == 2, world.said
     assert not merge_open(world)
     assert_merged(world, old)
     assert world.armed, world.said
