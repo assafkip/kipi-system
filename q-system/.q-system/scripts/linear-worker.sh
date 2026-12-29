@@ -5206,6 +5206,17 @@ justify it. Silence bought by a fix is the most expensive kind.
 Push to the SAME branch $BRANCH. Do not open a second PR."
   fi
 
+    # ONE TEXT FOR EVERY RUNNER (ASK-3829): the prompt below and CODEX_PROMPT both take it. The long
+    # form is whole_first_block in sana-startup.json, which no fleet run reads. PR #1921 built a wait
+    # beside three scripts that owned the step already.
+  WHOLE_FIRST="LOOK AT THE WHOLE BEFORE YOU BUILD (RULE-2026-12-29-WHOLE-FIRST):
+  - Find the script that already owns this step. Search origin/$DEFAULT_BRANCH twice (git -C $TREE grep): with the words of the state, then with other words. Open what you find and extend that owner. New code only when no script can take the step, with the reason.
+  - An owner outside the DoR's Files: refuse and name it, never build a second one beside it.
+  - One step, one owner: name what your change replaces, and remove it.
+  - Test the hardest real case first (refused twice, two writers, a process killed in the middle), easy made-up ones last.
+  - When a review or a test names a fault, look for the same fault everywhere and answer each place.
+  - Second break of the same kind: stop repairing. Refuse with the shared cause and two ways forward, each with its size.
+  - Write both searches, what you found and what you removed in your progress note, or in your last message if you may not post one."
   PROMPT="You are Sana, the kipi Systems Engineer, working Linear issue $ISSUE.${ROAD_REFUSED:-}$REWORK${ROAD_ASKED:-}
 
 You are in a DEDICATED GIT WORKTREE at $TREE, already on branch $BRANCH off origin/$DEFAULT_BRANCH.
@@ -5220,6 +5231,8 @@ uncommitted, nothing is saved.
 So: commit each finished step as you go, keep every commit one you would ship, ${PR_WHEN:-}, and do not start a command or a background task
 that will outlast the time left. Time spent waiting on background work after your turn ends still counts.
 
+$WHOLE_FIRST
+
 1. Read the issue: \`python3 $SYNC progress $ISSUE\` is for REPORTING; to read it use the Linear MCP or
    \`gh\`-style inspection. The issue carries a Definition of Ready: Outcome, Files, Check, Blast radius, Not doing.
 2. Work ONLY what the DoR scopes. The 'Not doing' line is binding.
@@ -5228,7 +5241,6 @@ that will outlast the time left. Time spent waiting on background work after you
    \`- [ ] Part 1: <outcome; its files; its check>\`. The drafter writes them into the DoR under
    **Parts:**, never under 'Not doing'.
    A PR over that gets no review, in any round, old or new: it is cut into parts.
-   When a review or a test names a fault, look for the same fault everywhere and answer each place.
 3. Follow this repo's discipline: reproducer first and observed RED before green, then the real command output.
 4. Commit on branch $BRANCH with the issue id $ISSUE in the message (the commit-msg gate requires it).
 5. Post progress with: bash $SKEL/kipi linear progress $ISSUE \"<what happened>\" --agent sana --evidence \"<command and its real output>\"
@@ -5281,8 +5293,7 @@ that will outlast the time left. Time spent waiting on background work after you
       The worker posts it on the issue and moves the issue to Done; this is not a
       failed attempt. If you also leave a diff, the diff wins and the file is ignored.
       Ending with no diff and NO file is the one wrong ending: the worker cannot tell
-      it from giving up, so it charges an attempt and dispatches the issue again
-      (31 runs in 7 days to 2026-12-21, ASK-7373 and ASK-7668 among them).
+      it from giving up, so it charges an attempt and dispatches the issue again.
 
    Choosing (a) when it is really (b) is the costly mistake: it throws away a good
    spec and hides the real constraint. Ask yourself: would a perfectly written DoR
@@ -5291,14 +5302,12 @@ that will outlast the time left. Time spent waiting on background work after you
    Then post the same reasoning via progress and STOP. Do not improvise a different task.
    NEVER route around a refused permission by another route (writing the file through
    Bash, disabling the gate). A gate that is inconvenient is a gate doing its job.
-   The file is what makes the refusal stick: the worker reads it, labels the issue needs-scope so the
-   picker stops handing it back, and routes it to the DoR drafter for re-scoping. A refusal written
-   ONLY as a comment is invisible to the loop -- the issue returns as the top pick on the next run and
-   burns the budget again (observed on ASK-148 and ASK-149, three dispatches, zero diffs).
+   The file is what makes the refusal stick: a refusal written ONLY as a comment is invisible to the
+   loop, and the issue returns as the top pick on the next run.
    Refusing is a correct outcome and is not counted as a failed attempt. Refuse when the DoR is
    genuinely unexecutable, not when it is merely hard.
 
-Three engineering lessons that used to arrive through the auto-memory index (ASK-6069):
+Three git lessons (ASK-6069):
   - Run git as: git -C $TREE <cmd>. A failed cd falls back to another session's cwd without an error.
   - Before you say a change is shipped, read the branch: git -C $TREE status and git -C $TREE diff --stat origin/$DEFAULT_BRANCH. Staging explicit paths drops edited files silently.
   - A fix on an unmerged branch protects no other worktree. Before you tell anyone to rely on a fix, check git -C $TREE log origin/$DEFAULT_BRANCH -1 -- <path>.
@@ -5819,13 +5828,14 @@ no Claude Code sensitive-path guard over \`.claude/**\`, and a Claude seat has t
 build runner lacks.
 So the question is only: can YOU finish what she could not?
 
+$WHOLE_FIRST
+
 1. Read the issue's Definition of Ready (Outcome, Files, Check, Blast radius, Not
    doing) and read what is already committed on $BRANCH. Sana's work stands --
    you are continuing it, not restarting it.
 2. Work ONLY the part she was blocked on, and only what the DoR scopes. The
    'Not doing' line is binding on you exactly as it was on her.
-   Keep a new PR under 300 changed lines, tests counted, her commits included. Look for the same
-   fault everywhere when you fix one, and answer each place.
+   Keep a new PR under 300 changed lines, tests counted, her commits included.
 3. Reproducer first: observe it RED, then make it green, then paste the real
    command output. A fix with no check that could have caught the bug is a patch.
 4. Leave your edits in the tree. The worker commits them on $BRANCH, with $ISSUE
