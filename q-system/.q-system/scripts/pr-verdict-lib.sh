@@ -1826,6 +1826,25 @@ try: print(json.load(open(sys.argv[1])).get("verdict",""))
 except Exception: pass' "$f" 2>/dev/null || true
 }
 
+# record_carried_head <record> <new head> <old head>: the one writer of the carry fields (ASK-3829).
+# head_sha stays the commit a model read. Two callers move an approval, pr-review-agent.sh and
+# converge.sh, each after GitHub showed it on the new head. An old head the approval does not stand on
+# writes nothing; a second carry keeps the read commit as its start.
+record_carried_head() {
+  python3 - "$@" <<'PY' || echo "  WARN: could not record the carried approval on $2" >&2
+import json, os, sys
+rec, new, old = sys.argv[1:4]
+d = json.load(open(rec))
+read = d.get("head_sha")
+stands = d.get("carried_head") if read and d.get("carried_head_of") == read else read
+if old and old in (read, stands):
+    d.update(carried_head=new, carried_head_of=read)
+    with open(rec + ".carry.tmp", "w") as fh:
+        json.dump(d, fh, indent=2)
+    os.replace(rec + ".carry.tmp", rec)
+PY
+}
+
 # head_sha_from_record <verdict-json>
 # Reads the `head_sha` field: the commit the review actually examined. EMPTY for
 # every record written before ASK-216, for a corrupt record, and for a run where
