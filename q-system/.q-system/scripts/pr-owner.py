@@ -205,7 +205,7 @@ def restack_next(now: int, pr: dict | None = None) -> str:
             f"linear-worker.sh's rebase round, run when com.kipi.dispatch picks its ticket, at most 2 "
             f"rounds, then cap-ladder.py (com.kipi.cap-ladder) takes the cap")
 QUIET_S = 12 * 3600
-# A browser PR has no automation to wait for; 15 minutes is its only push-quiet gate (ASK-3829).
+# A browser PR has no fleet script or session behind it, so 15 minutes after its last push is enough (ASK-3829).
 BROWSER_QUIET_S = 15 * 60
 # 30 days: how long a record outlives its PR's last appearance in an open list.
 # The close comment says this number in words; the contract test reads both.
@@ -1232,7 +1232,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     age = now - (pr["created"] or now)
     sync = is_sync_pr(pr)
     quiet = now - (pr["pushed"] or pr["created"] or now)
-    # Only the take-in passes a browser PR's age gates, and only after 15 quiet minutes (ASK-3829). The merge
+    # The take-in alone passes a browser PR's age gates, after 15 quiet minutes (ASK-3829). The merge
     # state is not asked: with kipi/road required, an approved PR without an order reads BLOCKED for good.
     take_in = (pr.get("no_order") and not pr["draft"] and pr["mergeable"] == "MERGEABLE"
                and (pr["ci"] == "green" or (pr["ci"] == "none" and pr.get("no_ci") is True))
@@ -1645,10 +1645,10 @@ def record_stall_action(pr: dict, action: str):
 
 
 def open_an_order(pr, ticket):
-    """Open, verify and push one order made from the PR's diff. (ok, detail, new head, the change is refused).
+    """Open, verify and push one order made from the PR's diff. (ok, detail, new head, at fault: the change).
 
     Every command is a fixed argv, and the PR's title and body reach none of them: an outsider's text is data
-    (ASK-3829). The work happens in a worktree of its own, which is always removed.
+    (ASK-3829). The work happens in a worktree of its own.
     """
     n, head, branch, base = str(pr["number"]), pr["head"], pr["branch"], pr["base"]
     order = f"{ticket['id']}-pr{n}"
@@ -1706,17 +1706,17 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
     key = f"{slug}#{n}"
     short = head[:8]
     if d["action"] == "take-in":
-        # One comment for a PR that names no open ticket, one per head whose order was refused. A machine
-        # fault is recorded nowhere, so the next run asks again and its alert tells it.
+        # One comment for a PR that names no open ticket, one per head whose order failed its check. A machine
+        # fault gets no record, so the next run asks again and its alert tells it.
         rec, body, new_head = dict((state.get("orders") or {}).get(key) or {}), d.get("comment"), ""
         if not body:
-            ok, what, new_head, refused = open_an_order(pr, d["ticket"])
-            if not ok and not refused:
+            ok, what, new_head, at_fault = open_an_order(pr, d["ticket"])
+            if not ok and not at_fault:
                 return False, what, "take-in", False
-            rec.update(head=new_head or head, order="" if refused else f"{d['ticket']['id']}-pr{n}",
-                       ticket=d["ticket"]["id"], error=what if refused else "")
+            rec.update(head=new_head or head, order="" if at_fault else f"{d['ticket']['id']}-pr{n}",
+                       ticket=d["ticket"]["id"], error=what if at_fault else "")
             body = (f"pr-owner (ASK-3829): this change got no work order, so it cannot merge yet: {what}\n\n"
-                    f"Push a repair and it is asked again.") if refused else ""
+                    f"Push a repair and it is asked again.") if at_fault else ""
         else:
             rec["commented"] = True
         if body:
@@ -1726,7 +1726,7 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
         state.setdefault("orders", {})[key] = {**rec, "at": now}
         save_state(state_path(), state)
         if not new_head:
-            return True, "said once on the PR what is missing", "", True
+            return True, "the PR was told what is missing", "", True
         return _act({**pr, "head": new_head}, {"action": "review", "reason": f"{rec['order']} is pushed"}, state, now)
     if d["action"] == "outside":
         notify = os.environ.get("KIPI_NOTIFY") or str(SCRIPTS / "slack-notify.sh")
