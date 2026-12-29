@@ -9,6 +9,9 @@ allowed_files:
   - q-system/.q-system/scripts/gates-red-filer.py
   - q-system/.q-system/tests/test_gates_red_filer.py
   - q-system/.q-system/tests/test_gates_workflow.py
+  - q-system/.q-system/scripts/fleet-health-daily.py
+  - q-system/.q-system/scripts/test/test-fleet-health-daily.py
+  - q-system/.q-system/hold-label-consumers.json
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_red_filer.py
