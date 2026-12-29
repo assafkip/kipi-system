@@ -45,7 +45,7 @@ case "${1:-} ${2:-}" in
     fi
     ;;
   "pr view") cat "$FAKE_SHA_FILE" 2>/dev/null ;;
-  "api repos/"*"contents/.prd-os/issues"*) echo "${FAKE_ORDER:-}"; exit "${FAKE_ORDER_RC:-0}" ;;
+  "api --paginate") echo ".prd-os/issues/${FAKE_ORDER:-}"; exit "${FAKE_ORDER_RC:-0}" ;;
 esac
 exit 0
 EOF
