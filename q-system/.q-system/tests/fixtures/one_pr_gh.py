@@ -24,7 +24,7 @@ def answer(value):
     if not ask:
         print(json.dumps(value))
         return 0
-    return subprocess.run(["jq", "-r", ask], input=json.dumps(value), text=True).returncode
+    return subprocess.run(["jq", "-rc", ask], input=json.dumps(value), text=True).returncode
 
 
 def git(*args):
@@ -79,7 +79,7 @@ def main():
         row = dict(a.split("=", 1) for f, a in zip(A, A[1:]) if f == "-f")
         STATE["statuses"].setdefault(parts[-1], []).insert(0, {"creator": {"login": "bot"}, **row})
     elif A[0] == "api" and "/issues/comments/" in path:   # the verdict comment that an approving status links
-        return answer({"id": 1, "user": {"login": "bot"}, "body": "## Verdict: APPROVE", "created_at": "2026-12-29T00:00:00Z",
+        return answer({"id": int(parts[-1]), "user": {"login": "bot"}, "body": "## Verdict: APPROVE", "created_at": "2026-12-29T00:00:00Z",
                        "html_url": pr()["url"] + "#issuecomment-1", "issue_url": "https://api.github.com/repos/o/kipi-system/issues/7"})
     elif A[0] == "api" and path.endswith("/pulls/7/files"):
         rows = [r.split("\t") for r in git("diff", "--name-status", "--no-renames", f"main...{pr()['headRefOid']}").splitlines()]
@@ -88,7 +88,7 @@ def main():
         rows = [r.split() for r in git("rev-list", "--parents", "--reverse", f"main..{pr()['headRefOid']}").splitlines()]
         return answer([{"sha": r[0], "parents": [{"sha": x} for x in r[1:]]} for r in rows])
     elif A[0] == "api" and path.endswith("/issues/7/comments"):
-        return answer([])
+        return answer([{"id": int(f.name[8:]), "user": {"login": "bot"}, "body": f.read_text()} for f in sorted(D.glob("comment-*"))])
     elif A[0] == "api" and "/contents/" in path:
         ref, name = opt_ref(), path.split("/contents/")[1]
         if git("cat-file", "-t", f"{ref}:{name}") == "blob":

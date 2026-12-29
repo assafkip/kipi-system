@@ -5,6 +5,7 @@
                    [--from-diff BASE] [--work-order FILE] [--linear-json FILE]
     prd_road.py verify ASK-n [--order ID] [--repo-root DIR] [--state-dir DIR]
     prd_road.py seal ASK-n --pr N --repo OWNER/NAME [--order ID] [--repo-root DIR] [--state-dir DIR]
+    prd_road.py findings ASK-n [--pr N --repo OWNER/NAME] [--order ID] [--repo-root DIR] [--state-dir DIR]
     prd_road.py tiny ASK-n --pr N --repo OWNER/NAME [--order ID] [--repo-root DIR] [--linear-json FILE]
 
 `open` makes the order from the ticket, a stated work order or an existing diff, loads it, approves
@@ -17,6 +18,7 @@ neither sends anything to Linear or GitHub.
 captures any required runtime receipt, closes the order and commits its records; `--state-dir` restores
 the worker's state/order but is not passed to the runner: receipts belong in the commit. Nothing is pushed;
 after a failed commit, the same command finishes it.
+`findings` reads the refusal of the PR's head into the order and names what has no committed answer (exit 3).
 `tiny` is the light road for an approved change of size S with no risk mark. It is called twice:
 before the review it opens, verifies and commits the order and exits 2; after the approval the same
 command seals. Any other new change is exit 3, before an order is written.
@@ -357,6 +359,29 @@ def close_order(tree, order, run, pr, repo) -> dict:
     return json.loads(_step("close", [*run, "close", *(["--runtime-receipt", receipt] if receipt else [])], tree))
 
 
+def findings_order(tree, ticket, *, pr=None, repo=None, order=None, state_dir=None) -> dict:
+    """What the reviews of this change still want answered. With --pr it first reads the refusal of the PR's head."""
+    order = order or ticket
+    ledger = issue_runner._findings_path(issue_runner.Paths(tree), order)
+    kept = Path(state_dir or tree / ".claude/state") / "findings.jsonl"   # git ignores the ledger; seal reads this one too
+    if not ledger.exists() and kept.is_file():
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_bytes(kept.read_bytes())
+    if pr:
+        r = _tool("import-review", [*_runner(tree, state_dir), "import-review", "--pr", str(pr), "--repo", repo or ""], tree)
+        if '"verdict": "refused"' not in r.stdout:
+            raise Machine(f"the refusal of PR {pr} could not be read: {r.stderr[-600:].strip()}")
+    rows = {f["id"]: f for f in _finding_rows(tree, order)}
+    if ledger.exists():
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_bytes(ledger.read_bytes())
+    if due := [{**{k: rows[f["id"]].get(k) for k in ("severity", "affected_path", "body")}, **f}
+               for f in _finding_rows(tree, order, "unready")]:
+        raise Stop("; ".join(f"{f['id']} ({f['severity']}, {f['affected_path']}): {f['why']}" for f in due), findings=due,
+                   tool=str(HERE / "issue_findings.py"))
+    return {"order": order}
+
+
 def seal_order(tree, ticket, *, pr, repo, order=None, state_dir=None) -> dict:
     tree, order = Path(tree), order or ticket
     # git ignores the findings ledger, so its answers would be lost with the worker's tree.
@@ -457,17 +482,18 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="road", required=True)
     path = lambda p: str(Path(p).resolve())
-    for name, func in (("verify", verify_order), ("seal", seal_order), ("tiny", tiny_order), ("open", open_order)):
+    for name, func in (("verify", verify_order), ("seal", seal_order), ("tiny", tiny_order),
+                       ("findings", findings_order), ("open", open_order)):
         p = sub.add_parser(name)
         p.set_defaults(func=func)
         p.add_argument("ticket", metavar="ASK-n")
         p.add_argument("--order", help="the order's id when it is not the ticket's")
         p.add_argument("--repo-root", type=path)
-        if name in ("open", "verify", "seal"):
+        if name in ("open", "verify", "seal", "findings"):
             p.add_argument("--state-dir", type=path)
-        if name in ("seal", "tiny"):
-            p.add_argument("--pr", type=int, required=True)
-            p.add_argument("--repo", required=True, metavar="OWNER/NAME")
+        if name in ("seal", "tiny", "findings"):
+            p.add_argument("--pr", type=int, required=name != "findings")
+            p.add_argument("--repo", required=name != "findings", metavar="OWNER/NAME")
         if name in ("tiny", "open"):
             p.add_argument("--linear-json", type=path, metavar="FILE",
                            help="the ticket, without asking Linear")

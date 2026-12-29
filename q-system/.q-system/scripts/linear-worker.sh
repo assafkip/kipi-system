@@ -3322,6 +3322,29 @@ road_commit_order() {  # commit only the kept order; never sweep the builder's o
   fi
 }
 
+# A REFUSED REVIEW IS ANSWERED BY THE BUILDER (sp-4febc39a). The order does not close while a finding has no
+# answer in the branch, and this road read none, so a PR refused once stayed open. Nothing here writes an answer.
+road_findings_note() {  # after a road_call findings that refused
+  local tool; tool="CLAUDE_PROJECT_DIR='$TREE' python3 '$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["tool"])' "$ROAD_SAID")'"
+  printf '\n\n## ANSWER EACH FINDING IN THE ORDER, AFTER YOUR LAST EDIT\nNo review starts and the order %s does not close while one of these has no answer:\n' "$ROAD_ORDER"
+  python3 -c 'import json,sys
+for f in json.loads(sys.argv[1])["findings"]: print("- {id} ({severity}, {affected_path}): {body} [{why}]".format(**f))' "$ROAD_SAID"
+  printf '%s\n' "You repaired it: $tool set-disposition $ROAD_ORDER <finding id> accepted --search '<pattern of the fault>' --rationale '<what you repaired>'" \
+    "  The search names every other place with that pattern; each one gets its own --place, as the command says." \
+    "  It is taken only when the repair is committed. If you may not commit, leave it open: the worker commits your edits and asks you again." \
+    "It is not a fault: $tool set-disposition $ROAD_ORDER <finding id> rejected --rationale '<the file:line or the output that shows it>'" \
+    "What is still open: $tool unready $ROAD_ORDER. An answer that is only not committed is fine: the worker commits it. Nobody answers for you."
+}
+
+road_answers() {  # commit the builder's answers, then ask what is still open: ROAD_RC 3 names it
+  local rel=".prd-os/reviews/$ROAD_ORDER-answers.json"
+  if [ -f "$TREE/$rel" ] && git -C "$TREE" add -f -- "$rel" >>"$LOG" 2>&1 && ! git -C "$TREE" diff --cached --quiet HEAD -- "$rel" 2>>"$LOG"; then
+    git -C "$TREE" commit -q -m "The answers to the review of $ISSUE ($ISSUE)" -- "$rel" >>"$LOG" 2>&1 \
+      || say "WARN: $ISSUE: the answers of $ROAD_ORDER could not be committed"
+  fi
+  road_call findings
+}
+
 # THE ORDER OF AN APPROVED PR CLOSES BEFORE THE ARM (ASK-3829). PR 1839 lost four review rounds, each on a
 # place with its own idea of the head, so nothing is remembered here: the PR's head says whether the order is
 # closed, and approved_head_from_record where the approval stands. Only the mode `on` writes.
@@ -4895,6 +4918,24 @@ first green commit (step 6 says who opens the PR)"
       continue
     fi
   fi
+  ROAD_REPAIR=""; ROAD_HELD=""; ROAD_ASKED=""
+  if [ "$ROAD" = on ] && [ -n "$EXISTING_PR" ] && [ -z "$CONFLICT_ROUND$DRIFT_ROUND" ]; then
+    ROAD_REPAIR=1
+    # Only a refusal of the live head can be read. After a held repair the ledger kept in $ROAD_BOX has the findings.
+    if [ -z "${ROAD_REFUSED:-}" ] \
+       && [ "$(head_sha_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR")")" = "$(pr_head_sha "$EXISTING_PR")" ]; then
+      road_call findings --pr "$EXISTING_PR" --repo "$TARGET_SLUG"
+    else road_call findings; fi
+    case "$ROAD_RC" in
+      0) ;;
+      3) ROAD_ASKED="$(road_findings_note)" ;;
+      *) say "skip $ISSUE: the review of PR #$EXISTING_PR could not be read into the order, no build and no attempt: $ROAD_ANSWER"
+         python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+         requeue_issue "$ISSUE" park "road findings: ${ROAD_WHY:-no valid answer}"
+         ( cd "$TREE" && python3 "$CLAIM" release "$ISSUE" --agent "$AGENT" --session "$SESSION" ) >/dev/null 2>&1 || true
+         continue ;;
+    esac
+  fi
 
   # 4. SPEND THE CONFLICT ROUND, at the dispatch and nowhere earlier. Every
   # decline above this line left the budget intact (PR #25 review, finding 2),
@@ -5112,7 +5153,7 @@ justify it. Silence bought by a fix is the most expensive kind.
 Push to the SAME branch $BRANCH. Do not open a second PR."
   fi
 
-  PROMPT="You are Sana, the kipi Systems Engineer, working Linear issue $ISSUE.${ROAD_REFUSED:-}$REWORK
+  PROMPT="You are Sana, the kipi Systems Engineer, working Linear issue $ISSUE.${ROAD_REFUSED:-}$REWORK${ROAD_ASKED:-}
 
 You are in a DEDICATED GIT WORKTREE at $TREE, already on branch $BRANCH off origin/$DEFAULT_BRANCH.
 Work here. Never \`cd\` to $TARGET_REPO and never switch this branch -- the founder may be using that checkout.
@@ -5378,6 +5419,19 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   [ -n "$RUN_RECORD_ID" ] || RUN_RECORD_ID="run-$$-$(date +%s)"
   RUN_STARTED=1
   primary_run; PRIMARY_RC=$?
+  # ONE MORE TRY FOR AN ANSWER THAT WAS LEFT OUT, not a loop. Not after a run that stopped for another reason.
+  # `accepted` is taken only for a committed repair, and only the Claude seat commits. Every other builder gets its
+  # first chance to answer here, after the worker's commit, and the one more try after that.
+  if [ -n "$ROAD_REPAIR" ] && [ "$PRIMARY_RC" = 0 ] && [ "${RUN_TIMED_OUT:-0}" != 1 ] && [ -z "$COMMIT_REFUSED_WHY$SEAT_DOWN" ] \
+     && [ -z "$(ls "${RUNNER_DISPATCH_CLEARED[@]/#/$TREE/}" 2>/dev/null)" ] && ! is_environmental "$(cat "$RUN_OUT_FILE" 2>/dev/null)"; then
+    BUILD_PROMPT="$PROMPT"; ANSWER_TRIES="answer the review, one more try"; [ -z "$RUN_TOKENS_SID" ] || ANSWER_TRIES="one more try"
+    while [ -n "$ANSWER_TRIES" ]; do
+      road_answers; [ "$ROAD_RC" = 3 ] && [ "$PRIMARY_RC" = 0 ] || break
+      say "$ISSUE: ${ANSWER_TRIES%%,*}, a finding has no answer: $ROAD_WHY"
+      PROMPT="$BUILD_PROMPT"$'\n\nYOUR EDITS ARE COMMITTED. ONLY ANSWERS ARE MISSING.'"$(road_findings_note)"; primary_run; PRIMARY_RC=$?
+      case "$ANSWER_TRIES" in *", "*) ANSWER_TRIES="${ANSWER_TRIES#*, }" ;; *) ANSWER_TRIES="" ;; esac
+    done
+  fi
   # A refused commit is final only after the one rework pass above. A WIP commit
   # refused by the wall clock below is deliberately not cleaned: its edits are
   # the next attempt's starting point.
@@ -6010,6 +6064,11 @@ $REFUSE_NOTE"
   if [ -n "$ROAD_KEPT" ] && [ "${AHEAD:-0}" -gt 0 ] && [ -z "$RUN_WIP" ] && road_round_built; then
     ROAD_GO=1; road_commit_order || ROAD_COMMIT_FAILED=1
   fi
+  # Asked again here: a later commit of this run can make an answer old.
+  if [ -n "$ROAD_REPAIR" ]; then
+    road_answers
+    case "$ROAD_RC" in 0) ;; 3) ROAD_HELD="$ROAD_WHY"; ROAD_REPAIR=charge ;; *) ROAD_HELD="the answers could not be read: $ROAD_ANSWER" ;; esac
+  fi
 
   # PUSH BEFORE THE REVIEW, ON BOTH PATHS -- not only when this worker opens the
   # PR. The push used to live inside the `[ -z "$PR_NUM" ]` branch below, so it
@@ -6172,6 +6231,8 @@ print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
     REVIEW_REFUSAL=""
     if [ -n "$DISPUTED" ]; then
       say "$ISSUE: no review started this run: at the cap it would be refused, and the dispute waits on cap-ladder.py"; REVIEW_RC=0
+    elif [ -n "$ROAD_HELD" ]; then
+      say "$ISSUE: PR #$PR_NUM is held, no review started: $ROAD_HELD. The next worker run asks for the answer again"; REVIEW_RC=0
     else
       KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$PR_NUM" --issue "$ISSUE" --post --engine claude --repo "$TREE" >>"$LOG" 2>&1
       REVIEW_RC=$?
@@ -6266,6 +6327,8 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
         { git -C "$TREE" fetch -q origin "$BRANCH" && git -C "$TREE" merge -q --ff-only FETCH_HEAD; } >>"$LOG" 2>&1 || true
         arm_automerge "$PR_NUM" "$TREE"
       else AUTOMERGE=held; [ "$ROAD_RC" != 3 ] || bump_attempt "$ISSUE" "road close refused: $ROAD_WHY"; fi
+    elif [ -n "$ROAD_HELD" ] && [ "$ROAD_REPAIR" = charge ] && [ "$PRIMARY_RC" = 0 ] && [ -z "$RUN_WIP$DISPUTED" ]; then
+      bump_attempt "$ISSUE" "review held, a finding has no answer: $ROAD_HELD"
     fi
     # NO PAGE HERE, deliberately, and it is the one place in this pass that buys
     # silence: the NEXT scheduled run gates this same PR at 40, spends a drift
