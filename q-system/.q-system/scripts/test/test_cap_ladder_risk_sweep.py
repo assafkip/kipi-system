@@ -178,6 +178,15 @@ def case_answered_unusable() -> None:
               rec(t, f"{KEY}__pr-1427.verdict.json") == prim and not runs(t), (out, calls(t)))
 
 
+def case_child_is_marked() -> None:
+    """pr-review-agent.sh kick_cap_ladder() reads the mark: such a review starts no ladder."""
+    with tempfile.TemporaryDirectory() as td:
+        log = world(td) / "child.log"
+        rc = load().run_logged(["/bin/sh", "-c", "echo mark=$KIPI_CAP_LADDER_RUN"], log, {"PATH": "/bin"})
+        check("E12: every child of the ladder carries its mark",
+              rc == 0 and log.read_text().strip() == "mark=1", log.read_text())
+
+
 def case_1861() -> None:
     """2026-12-28: a start by hand was refused at the cap and took the approval back while the
     script's own second reader was still reading. That one approved at the same head."""
@@ -297,6 +306,7 @@ def main() -> int:
     case_green_and_other_head()
     case_1861()
     case_main_wired()
+    case_child_is_marked()
     print(f"{len(FAILS)} failed")
     return 1 if FAILS else 0
 
