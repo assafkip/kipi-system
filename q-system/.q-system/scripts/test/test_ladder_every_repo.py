@@ -101,6 +101,36 @@ def test_what_no_rung_can_do_is_named(cl, tmp_path):
     assert cl.issue_of_pr("kipi-sync/main", "carry ASK-1") == ""
 
 
+@pytest.mark.parametrize("branch", ["sana/ask-1", "sana/ask-1-own-files"])
+def test_no_worker_means_one_cause_and_never_a_close(tmp_path, branch):
+    """The real script over 9 days, on the fake GitHub, Linear and Fable of test_cap_ladder.py."""
+    world = load("ladder_world", "test/test_cap_ladder.py")
+    lane = load("ladder_lane", "test/test_cap_ladder_suffix_lane.py")
+    env = lane.suffix_world(world, str(tmp_path), [(10, branch)])
+    env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "", "path": "", "reviewed_only": True}])
+    (tmp_path / "reviews/o_r__pr-10.verdict.json").write_text(json.dumps(
+        {"usable": True, "usable_round": 3, "verdict": "REQUEST CHANGES"}))
+    out = []
+    for day in range(10, 19):
+        env["CAP_LADDER_NOW"] = f"2026-11-{day}T04:40:00+00:00"
+        out.append(world.ladder(env, "--apply"))
+    assert "rung 1 (rca) taken" in out[0] and "waits for a builder" in out[-1]
+    assert not [x for x in "".join(out).splitlines() if "taken on its" in x and "rung 1 " not in x]
+    assert not [x for x in world.log(env, "gh") if x[:2] == ["pr", "close"]]
+    sync = world.log(env, "sync")
+    assert not [x for x in sync if x[0] == "requeue"]
+    assert [x for x in sync if x[0] == "progress" and "no worker enters o/r" in x[2]]
+    # Held before the dispatch row went off: its event must not requeue the ticket either.
+    (tmp_path / "reviews/o_r__pr-10.verdict.json").unlink()
+    (tmp_path / "attempts.json").write_text("{}")
+    state = Path(env["CAP_LADDER_STATE"])
+    rows = json.loads(state.read_text())
+    rows["ASK-1"].update(held=True, decision={}, snapshot={"desc_hash": "old"})
+    state.write_text(json.dumps(rows))
+    assert "no worker enters o/r" in world.ladder(env, "--apply")
+    assert not [x for x in world.log(env, "sync") if x[0] == "requeue"]
+
+
 def test_a_capped_change_with_no_mover_for_a_day(cl, monkeypatch):
     prs = {"o/plain": [pr(4), pr(5), pr(6), pr(7), pr(8, "sana/ask-10")]}
     for n in (4, 5, 6, 8):
