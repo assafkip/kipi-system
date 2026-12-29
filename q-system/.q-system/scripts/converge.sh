@@ -1447,7 +1447,7 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # and so does a PR without an order: one opened before the road was on gets no close either.
     PR_ORDERS=""; PR_ORDERS_RC=0
     if [ "$(road_mode "$TARGET_SLUG")" = on ]; then
-      PR_ORDERS="$(cd "$TARGET_REPO" && gh api --paginate "repos/$TARGET_SLUG/pulls/$PR/files" --jq '.[].filename' 2>>"$LOG" </dev/null)" || PR_ORDERS_RC=1
+      PR_ORDERS="$(gh api --paginate "repos/$TARGET_SLUG/pulls/$PR/files" --jq '.[].filename' 2>>"$LOG" </dev/null)" || PR_ORDERS_RC=1
     fi
     if [ "$PR_ORDERS_RC" != 0 ]; then
       say "receipt: could not read whether PR #$PR carries an order, so none was written"
