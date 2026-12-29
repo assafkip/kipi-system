@@ -325,6 +325,64 @@ def case_approved_waits_on_ci() -> None:
     T.check("approved waits control: a conflict with CI finished keeps today's close", shut, out)
 
 
+def case_an_open_order_is_no_wait() -> None:
+    """ASK-3829 (B8): approved, green, not armed, its order still open, attempts spent. The worker said
+    cap-ladder.py takes the cap and the ladder said it waits on GitHub, which never closes an order.
+    RED ON MAIN: the two rung checks. Every other state still waits, and none of them is closed."""
+    road = {"__typename": "StatusContext", "context": "kipi/road", "state": "PENDING", "description": "reads status: in-progress"}
+    seat = {"__typename": "StatusContext", "context": "kipi/reviewer-approved", "state": "PENDING", "description": "risk hold: second seat"}
+    open_ = "spec-merge-gate: REFUSED PR #10 at {}: .prd-os/issues/ASK-1.md reads status: in-progress. Close it, then merge."
+
+    def run(rollup, line=open_.format("aaaaaaaa"), rc=2, armed=None, ticket=None, row=None):
+        with tempfile.TemporaryDirectory() as td:
+            env = world(td)
+            gate = Path(td) / "bin/spec-gate"
+            gate.write_text(f"import os, sys\nopen({td!r} + '/gate.log', 'a').write(' '.join(sys.argv[1:]) + '\\n')\nprint({line!r})\nsys.exit({rc})\n")
+            env["CAP_LADDER_SPEC_GATE"] = f"{sys.executable} {gate}"
+            env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "kipi-system", "path": td}])
+            T.world(env, **{"o/r": [dict(pr_row(10, "sana/ask-1", "fix (ASK-1)"), statusCheckRollup=rollup,
+                                         mergeable="MERGEABLE", isDraft=False, autoMergeRequest=armed)]})
+            record(env, 10, 2, "APPROVE", "a" * 40)
+            T.led(env, "record-capout", "ASK-1", "capped")
+            if ticket:
+                T.edit_ticket(env, "ASK-1", state_type=ticket)
+            if row:
+                Path(env["CAP_LADDER_STATE"]).parent.mkdir(parents=True, exist_ok=True)
+                Path(env["CAP_LADDER_STATE"]).write_text(json.dumps({"ASK-1": row}))
+            out = T.ladder(env, "--apply")
+            log = Path(td) / "gate.log"
+            asked = log.read_text().splitlines() if log.exists() else []
+            shut = any(c[:2] == ["pr", "close"] for c in T.log(env, "gh"))
+            rung = _last_rung(env).get("rung") if not row else None
+            rows = json.loads(Path(env["CAP_LADDER_REPORT"]).read_text())["rows"]
+            return out, rung, shut, asked, [r for r in rows if r.get("issue") == "ASK-1"][-1]
+
+    for what, rollup in (("the lock is off", GREEN), ("kipi/road is required and pending", [*GREEN, road])):
+        out, rung, shut, asked, _ = run(rollup)
+        T.check(f"open order: {what}: the capped ticket takes rung 1 and its PR stays open",
+                rung == 1 and not shut and "waits on GitHub" not in out, out)
+        T.check(f"open order: {what}: the gate is asked once, about this PR", len(asked) == 1 and asked[0].startswith("10 --dir "), asked)
+    armed = {"mergeMethod": "SQUASH"}
+    for what, asks, kw in (
+            ("green, order closed, armed", 0, {"rollup": GREEN, "armed": armed}),
+            ("order closed, not armed", 1, {"rollup": GREEN, "line": "", "rc": 0}),
+            ("order closed, kipi/road not answered yet", 1, {"rollup": [*GREEN, road], "line": "", "rc": 0}),
+            ("the gate could not tell", 1, {"rollup": GREEN, "line": "spec-merge-gate: could not read PR #10", "rc": 3}),
+            ("the gate file is missing", 1, {"rollup": GREEN, "line": "can't open file", "rc": 2}),
+            ("the gate read another head", 1, {"rollup": GREEN, "line": open_.format("bbbbbbbb")}),
+            ("open order, checks still run", 0, {"rollup": PENDING}),
+            ("open order, the second reader is out", 0, {"rollup": [*GREEN, seat]}),
+            ("open order, canceled ticket", 0, {"rollup": GREEN, "ticket": "canceled"})):
+        out, rung, shut, asked, _ = run(**kw)
+        T.check(f"open order control: {what}: still a wait, no rung, no close",
+                rung is None and not shut and "no rung is spent" in out and len(asked) == asks, (asked, out))
+    # The rungs are used and the next one can close: an approved PR stays open, and the run is red.
+    out, _, shut, _, last = run(GREEN, row={"rung": 4, "finish_asks": {"o/r:sana/ask-1": 3}, "history": [
+        {"rung": 4, "pr": 10, "head": "a" * 40, "branch": "sana/ask-1", "slug": "o/r", "sigs": [], "at": "2026-11-08T00:00:00+00:00"}]})
+    T.check("open order: with every rung used the approved PR is not closed, and the report is red",
+            not shut and "no rung is spent" in out and last.get("red") is True, (last, out))
+
+
 # The real shape of kipi-system #1356 at head e9e6e3a8 on 2026-12-21 (gh api
 # commits/<sha>/statuses and its statusCheckRollup): CI green, the gate held by the
 # risk hold over an APPROVE record, the second seat's own slot failing.
@@ -1830,7 +1888,7 @@ def main() -> int:
         assert 1 <= part <= parts, sys.argv
     print("test_cap_ladder_review_caps.py")
     cases = (case_title_mapping, case_last_round, case_title_precedence, case_upper_case_lane, case_approved_head,
-                 case_delta_rung, case_owns_title, case_approved_waits_on_ci,
+                 case_delta_rung, case_owns_title, case_approved_waits_on_ci, case_an_open_order_is_no_wait,
                  case_kept_line_is_read, case_seat_rounds, case_unread_head_before_any_rung,
                   case_no_rung_while_ci_runs, case_rung_is_per_branch_and_restarts_after_merge,
                   case_unread_head_never_lands, case_count_only_asks_matching_rows,
