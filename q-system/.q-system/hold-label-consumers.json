@@ -1045,6 +1045,11 @@
       "reason": "How long a record outlives its closed PR.",
       "clears_on": "not a wait"
     },
+    "pr-owner.py:BROWSER_QUIET_S": {
+      "holds": true,
+      "reason": "A browser PR's author may still push, counted from the last push.",
+      "clears_on": "15 minutes with no push"
+    },
     "pr-owner.py:KEEP_S": {
       "holds": false,
       "reason": "How long a record outlives a PR that left the open list; no PR waits on it.",

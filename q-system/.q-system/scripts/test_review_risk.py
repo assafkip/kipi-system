@@ -117,6 +117,11 @@ def main():
             rc, out = run(tmp, [path])
             check(f"road: {path} is HIGH", rc == 11 and "road_judge" in json.dumps(out), f"rc={rc} {out}")
             check(f"road: {path} exists", (root / path).is_file() or not (root / ROAD[0]).is_file())
+        # A change of these can post another required green, or takes away the push guard that refuses one (PR 1895).
+        for path in ("lefthook.yml", "q-system/.q-system/scripts/prepush-workflow-guard.py",
+                     *(f".github/workflows/{x}.yml" for x in ("validate", "reviewer-floor", "reviewer-hosted"))):
+            rc, out = run(tmp, [path])
+            check(f"green: {path} is HIGH", rc == 11 and "road_judge" in json.dumps(out), f"rc={rc} {out}")
         # The modules those load decide the answer too (review of PR 1874): the road's own list is the source.
         data = json.loads((HERE.parent / "road-files.json").read_text())
         listed = [x for x in (*data["files"], *data["runner"]) if not pathlib.Path(x).name.startswith(("test_", "test-"))]

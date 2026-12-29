@@ -211,7 +211,7 @@ jobs:
         # lefthook: test-kipi-update-target-gate-preflight.sh runs a real gate (ASK-7804).
         # The version the updater's machine runs. 2.3 prints another format, and
         # fleet-reach-audit.py then refuses the target without naming the gate.
-        run: pip install pytest git-filter-repo lefthook==2.1.6
+        run: pip install pytest pyyaml git-filter-repo lefthook==2.1.6
 
       - name: Install the kipi-mcp plugin (only where its tests run)
         if: matrix.part.mcp
