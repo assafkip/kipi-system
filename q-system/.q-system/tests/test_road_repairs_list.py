@@ -89,13 +89,15 @@ def owed(owner, tmp_path, monkeypatch):
 
     def gh_json(argv):
         assert argv[1] == "view", argv
-        return {"state": states[int(argv[2])]}
+        return {"state": states[int(argv[2])], "headRefOid": owner.head}
+    owner.head = "3" * 40
     owner.said = "alert-to-linear: filed ASK-3829"
     order("ASK-1", "closed", "Owed for: PR #31.\nThe scar of PR #3 is https://github.com/o/r/pull/3. Not Owed for: PR #3")
     monkeypatch.setattr(owner, "run", run)
     monkeypatch.setattr(owner, "gh_json", gh_json)
     rows = [{"repo": "o/r", "pr": 3, "head": "3" * 40, "state": "OPEN", "url": "u/3", "title": "t; $(touch x)"},
-            {"repo": "o/other", "pr": 8, "head": "8" * 40, "state": "MERGED"}]
+            {"repo": "o/other", "pr": 8, "head": "8" * 40, "state": "MERGED"},
+            {"repo": "o/r", "pr": 4, "head": "4" * 40, "state": "MERGED", "what": "fake green"}]
     owner.out.write_text('{"cut off\n' + "".join(json.dumps(r) + "\n" for r in rows))
     owner.sent, owner.states, owner.order, owner.repo, owner.state = sent, states, order, str(repo), {}
     owner.ask = lambda apply=True: owner.owed_orders("o/r", owner.repo, owner.state, 1, apply)
@@ -131,12 +133,18 @@ def test_a_repair_closed_without_a_merge_owes_nothing_until_it_is_reopened_and_m
 def test_a_closed_order_on_main_that_says_it_is_owed_settles_it(owed):
     text = "## Acceptance\n\nOwed for: PR #3. What it changed."
     owed.order("ASK-2", "in-progress", text)
-    owed.ask(False)
-    assert owed.sent == [] and not owed.state.get("owed")
+    owed.said = ""   # no ticket named, so nothing is settled yet
+    assert owed.ask() == 1 and not owed.state.get("owed")
+    owed.sent.clear()
     owed.order("ASK-2", "closed", text)
     owed.ask()
     owed.ask()
     assert owed.sent == [] and "ASK-2" in str(owed.state["owed"])
+
+
+def test_a_pr_merged_at_a_later_head_without_the_mark_owes_nothing(owed):
+    owed.head = "9" * 40
+    assert [owed.ask(), owed.ask()] == [0, 0] and owed.sent == [] and owed.state["owed"]
 
 
 def test_an_alert_that_named_no_ticket_is_a_failure_and_asked_again(owed):

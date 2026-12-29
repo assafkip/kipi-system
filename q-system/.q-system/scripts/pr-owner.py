@@ -528,12 +528,12 @@ def owed_orders(slug, path, state, now, apply) -> int:
         return 0
     except OSError as exc:
         raise RuntimeError(f"could not read {out}: {exc}") from exc
-    numbers = set()
+    marked = {}
     for line in text.splitlines():
         try:
             row = json.loads(line)
-            if row["repo"] == slug:
-                numbers.add(int(row["pr"]))   # one case per PR, however many heads the file holds
+            if row["repo"] == slug and not row.get("what"):   # a fake green has its own case, tell_fake()
+                marked.setdefault(int(row["pr"]), set()).add(row["head"])
         except (ValueError, TypeError, KeyError):
             continue   # a cut-off line is no row
     failed, fetched = 0, False
@@ -544,15 +544,21 @@ def owed_orders(slug, path, state, now, apply) -> int:
             raise RuntimeError(" ".join((out + " " + err).split()) or f"git exited {rc}")
         return out
 
-    for n in sorted(numbers):
+    for n in sorted(marked):   # one case per PR, however many heads the file holds
         key = f"{slug}#{n}"
         if key in (state.get("owed") or {}): continue   # settled before any call (ASK-3829)
-        view = gh_json(["pr", "view", str(n), "-R", slug, "--json", "state"]) or {}
+        view = gh_json(["pr", "view", str(n), "-R", slug, "--json", "state,headRefOid"]) or {}
         current = view.get("state") if isinstance(view, dict) else "OPEN"
         if current != "MERGED":
             # Not settled: a closed PR can be reopened and merged (PR 1890 round 1).
             outcome = "closed without a merge" if current == "CLOSED" else "still open"
             print(f"OWED {key}: {outcome}" + ("" if apply else " (dry run)"))
+            continue
+        if view.get("headRefOid") not in marked[n]:   # its merged head has no repair mark, so it came with an order
+            if apply:
+                state.setdefault("owed", {})[key] = {"at": now, "head": view.get("headRefOid")}
+                save_state(state_path(), state)
+            print(f"OWED {key}: merged at another head than the repair" + ("" if apply else " (dry run)"))
             continue
         if not fetched:   # origin/main and not this checkout, which may stand anywhere (ASK-3829)
             git("fetch", "-q", "origin", "main")
@@ -572,8 +578,8 @@ def owed_orders(slug, path, state, now, apply) -> int:
         if not apply:
             print(f"OWED {key}: merged without a PRD OS order; would alert owner:sana (dry run)"); continue
         text = (f"pr-owner: {slug} PR #{n} (https://github.com/{slug}/pull/{n}) was merged on the repair road "
-                "without a PRD OS order. owner:sana: open an order in a fresh tree with `prd_road.py open`, "
-                f"whose outcome begins with `Owed for: PR #{n}.`, and close it on main. Dedup key {alert_ref(key + '/owed')}.")
+                "without a PRD OS order. owner:sana: that change still needs its red case. Bring it in a small PR and open its "
+                f"order with `prd_road.py open`; the outcome begins with `Owed for: PR #{n}.` Dedup key {alert_ref(key + '/owed')}.")
         notify = os.environ.get("KIPI_NOTIFY") or str(SCRIPTS / "slack-notify.sh")
         rc, msg, err = run(["bash", notify, text])
         ticket = filed_ticket(msg) if rc == 0 else ""
