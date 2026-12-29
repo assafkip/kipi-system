@@ -1299,7 +1299,7 @@ po.run, _now_env = road_run, os.environ.get("KIPI_PR_OWNER_NOW")
 os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
 fresh()
 PRS[:] = browser()
-rc_o, out_o = run_main("--apply")
+rc_o, _ = run_main("--apply")
 new_head, _ = tip(), g("fetch", "-q", "origin")
 check("one pass: order opened and verified from the change, pushed on top of the author's commit, one review",
       (rc_o, [c[:2] for c in road_calls()], new_head != AUTHORS and g("rev-parse", new_head + "^") == AUTHORS,
@@ -1314,17 +1314,18 @@ ORDERED.add(new_head)
 road_log.unlink(missing_ok=True)
 run_main("--apply")
 check("a second pass writes nothing more", (road_calls(), reviews(), writes(), tip() == new_head), ([], 0, [], True))
-_st = json.loads(po.state_path().read_text())
-del _st["reviews"]   # exit 9: the machine ended the review, and nothing is recorded
-po.state_path().write_text(json.dumps(_st))
+# Exit 9: the machine ended the review, and nothing is recorded.
+po.state_path().write_text(json.dumps({**json.loads(po.state_path().read_text()), "reviews": {}}))
 run_main("--apply")
 check("the review after our push broke off: asked again in the next pass, not after 48 hours", reviews(), 1)
+for kw in (dict(mergeable="CONFLICTING"), dict(isDraft=True), dict(statusCheckRollup=[{**ROLL_OK[0], "conclusion": "FAILURE"}])):
+    PRS[:] = browser(**kw)
+    check(f"... but with {list(kw)[0]} it stays its author's: not closed", "young o/fx#5" in run_main("--apply")[1], True)
 for name, title, word in (("no ticket", "Fix a typo", "ASK-"), ("a closed ticket", "x (ASK-3962)", "ASK-3962")):
     fresh()
     PRS[:] = browser(title=title)
     run_main("--apply")
-    first = comments()
-    run_main("--apply")
+    first, _ = comments(), run_main("--apply")
     check(f"{name}: one comment that says what is missing, once, no order and no review",
           (len(first), word in str(first), comments(), road_calls(), reviews(), tip() == AUTHORS), (1, True, [], [], 0, True))
 fresh("3")
@@ -1339,8 +1340,7 @@ PRS.append(raw(8, "sana/ask-3829", title="x"))
 REVIEWER[8] = ("failure", FLOOR)
 ORDERED.add(SHA[8])
 rc_m, _ = run_main("--apply")
-said = (comments(), reviews())
-run_main("--apply")
+said, _ = (comments(), reviews()), run_main("--apply")
 check("a machine fault: exit 2, no comment, asked again, and the next PR still gets the run's review",
       (rc_m, said, len(road_calls()), tip() == AUTHORS), (2, ([], 1), 4, True))
 fresh("502")
@@ -1372,9 +1372,8 @@ PUSHED[5], REVIEWER[5] = OLD, ("success", "APPROVE")
 PRS[:] = browser(createdAt=OLD, mergeStateStatus="BLOCKED", autoMergeRequest={"enabledAt": FRESH})
 verdict_file({"slug": SLUG, "number": 5, "head": AUTHORS})
 (rd / ".kipi-no-dispatch").write_text("not started")
-_, out_p = run_main("--apply")
 check("a paused project: the line, and no order, review or comment",
-      (out_p.count("ready o/fx#5 "), road_calls(), reviews(), writes()), (1, [], 0, []))
+      (run_main("--apply")[1].count("ready o/fx#5 "), road_calls(), reviews(), writes()), (1, [], 0, []))
 (rd / ".kipi-no-dispatch").unlink()
 run_main("--apply")
 check("the first run after the pause takes it in, an approval without an order too",

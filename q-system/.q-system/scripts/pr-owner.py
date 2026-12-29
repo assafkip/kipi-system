@@ -1267,19 +1267,17 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     # `own` answers where the judge was not asked, and in wait-has-consumer.py (PR 1891 round 1).
     own = (state.get("orders") or {}).get(key) or {}
     ended = own.get("head") == pr["head"]
-    take_in = (pr.get("no_order", own.get("error") if ended else own.get("commented") and not own.get("order")) and not pr["draft"] and pr["mergeable"] == "MERGEABLE"
-               and (pr["ci"] == "green" or (pr["ci"] == "none" and pr.get("no_ci") is True))
-               and pr.get("reviewer", ("unreviewed", ""))[0] in ("unreviewed", "approved"))
+    fit = (not pr["draft"] and pr["mergeable"] == "MERGEABLE"
+           and (pr["ci"] == "green" or (pr["ci"] == "none" and pr.get("no_ci") is True))
+           and pr.get("reviewer", ("unreviewed", ""))[0] in ("unreviewed", "approved"))
+    take_in = fit and pr.get("no_order", own.get("error") if ended else own.get("commented") and not own.get("order"))
     browser = take_in and not session_branch(pr["branch"]) and quiet >= BROWSER_QUIET_S
-    # Our own push is the last one: a review that broke off is asked again now, not after 48 hours.
+    # Our own push is the last one: a review that broke off is asked again now, not after 48 hours. Red stays its author's.
     # A repair on a browser PR with our order needs no more quiet than its first push did.
-    browser = browser or ((ended or (quiet >= BROWSER_QUIET_S and not session_branch(pr["branch"]))) and own.get("order")
-                          and pr.get("reviewer", ("unreviewed", ""))[0] in ("unreviewed", "approved"))
-    # Whoever opened an order closes it: approved at this head, green, and its close is not pushed yet.
-    approved = pr.get("reviewer", ("unreviewed", ""))[0] == "approved"
-    seal = (own.get("order") and approved and own.get("sealed") != pr["head"] and not (ended and own.get("error"))
-            and not pr["draft"] and pr["mergeable"] == "MERGEABLE" and pr["ci"] == "green"
-            and pr.get("provenance") == ci_redrive().SAME_REPO)
+    browser = browser or (fit and own.get("order") and (ended or quiet >= BROWSER_QUIET_S and not session_branch(pr["branch"])))
+    # Whoever opened an order closes it: approved at this head, and its close is not pushed yet.
+    seal = (fit and own.get("order") and pr["reviewer"][0] == "approved" and own.get("sealed") != pr["head"]
+            and not (ended and own.get("error")) and pr.get("provenance") == ci_redrive().SAME_REPO)
     if age < AGE_S and not sync and not browser and not seal:
         return {"action": "young", "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; whatever opened it still owns it"}
     if quiet < QUIET_S and not sync and not browser and not seal:
