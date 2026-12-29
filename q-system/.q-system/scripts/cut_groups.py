@@ -10,6 +10,7 @@ from __future__ import annotations   # launchd jobs run python 3.9
 
 import re
 from collections import Counter
+from os.path import commonprefix
 from pathlib import Path
 
 # A separate part costs an order, a review and a merge. Under this many lines it goes into the
@@ -42,7 +43,9 @@ def _uses(texts):
         if f.endswith((".py", ".sh")):
             text = "\n".join(x for x in text.splitlines() if not x.lstrip().startswith("#"))
         words = mentions(text)
-        for g in texts:
+        # Of two files with one name, the one that stands nearest to f is meant.
+        nearest = {Path(g).name: g for g in sorted(texts, key=lambda g: (len(commonprefix([f, g])), g))}
+        for g in nearest.values():
             n = words[Path(g).name.replace("-", "_")]
             if g.endswith(".py") and stem(g) != "__init__":
                 n += words[stem(g)]
@@ -93,14 +96,16 @@ def group(lines, texts, renames, limit, is_test, is_code):
     # What is not code lands with the code it is about: first the test named after it, whatever the
     # size, for no code lands untested. A further test or a text joins only while there is room, or
     # it lands after the code: it must not make a part too big that could have been cut.
-    own = {f: [g for g in files if is_test[f] and is_code[g] and stem(g) in stem(f)] for f in files}
+    # What a test uses goes before what its name looks like.
+    code = [g for g in files if is_code[g]]
+    own = {f: [g for g in code if is_test[f] and stem(g) in stem(f) and (g in uses[f] or not uses[f])] for f in files}
     has_test = set()
     for f in sorted((f for f in files if not is_code[f]), key=lambda f: (not own[f], not is_test[f])):
         near = (own[f] or [g for g in uses[f] if not (is_test[f] and is_test[g])]
                 or [g for g in files if f in uses[g]])
         if not near:
             continue
-        best = max(near, key=lambda g: (uses[f].get(g, 0), g))
+        best = max(near, key=lambda g: (uses[f].get(g, 0), len(stem(g)), g))
         together = sum(lines.get(g, 0) for g in files if unit[g] in (unit[f], unit[best]))
         if together < limit or (is_test[f] and is_code[best] and best not in has_test):
             join(best, f)
@@ -120,6 +125,9 @@ def group(lines, texts, renames, limit, is_test, is_code):
         if is_test[f]:
             tested.add(family[unit[f]])
     own_part = {u: family[u] in tested and size[family[u]] >= SMALL for u in order}
+    covered = {unit[f] for f in files if is_test[f]}   # a test here, or of what uses this
+    for u in reversed(order):
+        covered |= needs[u] if u in covered else set()
     order.sort(key=lambda u: not own_part[u])   # small things and untested code share the last parts
 
     parts, current, place = [], {}, {}
@@ -131,6 +139,6 @@ def group(lines, texts, renames, limit, is_test, is_code):
         n = place[u] = current[key]
         parts[n][0].extend(members)
         parts[n][1].update({place[v] + 1 for v in needs[u]} - {n + 1})
-        if family[u] not in tested and any(is_code[f] for f in members):
+        if u not in covered and any(is_code[f] for f in members):
             parts[n][1].update(range(1, n + 1))   # no test would say that it came too early
     return [(own, sorted(after)) for own, after in parts]

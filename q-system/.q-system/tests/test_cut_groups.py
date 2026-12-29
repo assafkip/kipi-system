@@ -83,6 +83,22 @@ def test_code_never_lands_without_its_test():
     assert cut({"alpha.py": (200, ""), "test_alpha.py": (150, "import alpha")}) == [({"alpha.py", "test_alpha.py"}, [])]
 
 
+def test_a_test_goes_with_the_code_it_uses_not_with_a_name_that_looks_alike():
+    files = {**tool("gamma"), "run.py": (150, ""), "test_run_gamma.py": (60, "import gamma")}
+    assert {"gamma.py", "test_gamma.py", "test_run_gamma.py"} in [own for own, _ in cut(files)]
+    twins = {f"{d}/{n}": v for d in ("one", "two") for n, v in tool("alpha").items()}
+    twins = {f.replace("/test_", "/tests/test_"): v for f, v in twins.items()}
+    test, code = {f: "tests/" in f for f in twins}, {f: "tests/" not in f for f in twins}
+    got = cut_groups.group({f: 150 for f in twins}, {f: t for f, (_, t) in twins.items()}, [], 301, test, code)
+    assert {frozenset(own) for own, _ in got} == {frozenset({f"{d}/alpha.py", f"{d}/tests/test_alpha.py"})
+                                                  for d in ("one", "two")}
+
+
+def test_untested_code_waits_also_when_it_uses_tested_code():
+    files = {**tool("alpha"), **tool("beta"), "gate.sh": (200, "python3 beta.py")}
+    assert cut(files)[2] == ({"gate.sh"}, [1, 2])
+
+
 def test_the_two_ends_of_a_rename_stay_together():
     files = {**tool("alpha"), "old.sh": (0, ""), "new.sh": (160, ""), "test_new.sh": (40, "bash new.sh")}
     assert {"old.sh", "new.sh", "test_new.sh"} in [own for own, _ in cut(files, [("old.sh", "new.sh")])]
