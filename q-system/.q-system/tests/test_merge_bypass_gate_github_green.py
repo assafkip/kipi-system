@@ -93,7 +93,7 @@ def _with_clock(folder: Path, budget: float | None, answer: float) -> Path:
     settings test. On them every case here also asked how busy the Mac is: the file went red once
     in five runs at load 88, with nothing broken (PR #1688)."""
     folder.mkdir(exist_ok=True)
-    for name in ("spec-merge-gate.py", "hook_fail_closed.py"):
+    for name in ("spec-merge-gate.py", "hook_fail_closed.py", "road-repair.py"):
         shutil.copy(GATE.parent / name, folder / name)
     text = GATE.read_text()
     for name, value in (("_GH_BUDGET_S", budget), ("_GREEN_LOOKUP_BUDGET_S", budget), ("_ANSWER_TIMEOUT_S", answer)):
@@ -437,12 +437,24 @@ def test_an_order_that_github_is_too_slow_to_show_is_refused(tmp_path):
     assert "gh pr merge" not in out, out
 
 
+URL, WHEN = "https://github.com/o/r/actions/runs/5", "2026-12-29T07:32:20Z"
+JUDGED = {"path": ".github/workflows/road.yml", "event": "workflow_run", "head_branch": "main", "head_sha": OLD}
+
+
+def _judged(s, run=JUDGED, said="success"):
+    """GitHub's own record of the run that a green kipi/road names."""
+    at = "api repos/{owner}/{repo}/actions/runs/5"
+    job = {"name": f"road {HEAD}", "status": "completed", "started_at": WHEN, "completed_at": WHEN,
+           "steps": [{"name": "kipi/road is green", "conclusion": said}]}
+    return {at + "/jobs": {"total_count": 1, "jobs": [job]}, at: run, **s}
+
+
 DONE, OPEN = ({"status": a, "conclusion": b, "app": {"id": 15368}} for a, b in (("completed", "success"), ("in_progress", None)))
 BOT, MAC = "github-actions[bot]", "assafkip"
 
 
 @pytest.mark.parametrize("run, history, app, want", [
-    (DONE, [], 15368, None), (OPEN, [], 15368, "deny"), (None, [], 15368, "deny"),
+    (DONE, [], 15368, "deny"), (DONE, [("success", BOT)], 15368, None), (OPEN, [], 15368, "deny"), (None, [], 15368, "deny"),
     (None, [("success", BOT)], 15368, None), (None, [("success", BOT), ("pending", BOT)], 15368, None),
     (None, [("success", BOT), ("success", MAC)], 15368, None),
     (None, [("success", MAC)], 15368, "deny"), (None, [("success", MAC), ("success", BOT)], 15368, "deny"),
@@ -464,9 +476,25 @@ def test_a_pinned_check_counts_only_from_github_actions_and_only_its_newest_word
         said = s[f"api repos/{{owner}}/{{repo}}/commits/{HEAD}/status"]
         said["statuses"].append({"context": "kipi/road", "state": history[0][0] if history else "success"})
         said["total_count"] = 2
-    rows = [{"id": 90 - i, "context": "kipi/road", "state": state, "creator": who and {"login": who}}
+    rows = [{"id": 90 - i, "context": "kipi/road", "state": state, "creator": who and {"login": who},
+             "target_url": URL, "created_at": WHEN}
             for i, (state, who) in enumerate(history or [])]
     listed = {"__fail__": "HTTP 502"} if history is None else rows[::-1] if turned else rows
-    s = {f"api repos/{{owner}}/{{repo}}/commits/{HEAD}/statuses": listed, **s}   # before /status, which it starts with
+    s = _judged({f"api repos/{{owner}}/{{repo}}/commits/{HEAD}/statuses": listed, **s})   # before /status, which it starts with
     decision, out, _ = _run(tmp_path, s, PLAIN)
+    assert decision == want, out
+
+
+@pytest.mark.parametrize("url, record, want", [
+    (URL, {}, None), (None, {}, "deny"), (URL, {"run": {**JUDGED, "path": ".github/workflows/mine.yml"}}, "deny"),
+    (URL, {"said": "skipped"}, "deny"), (URL, {"run": {"__fail__": "HTTP 502"}}, "deny")],
+    ids=["the judge's", "names no run", "another workflow", "that run said waiting", "no answer"])
+def test_a_green_from_a_pushed_workflow_does_not_open_the_plain_merge(tmp_path, url, record, want):
+    """Same app, same creator as the real one: only GitHub's record of the run tells them apart (sp-14f2ae1c)."""
+    s = _green_scenario()
+    s["api repos/{owner}/{repo}/branches/main/protection/required_status_checks"]["checks"].append(
+        {"context": "kipi/road", "app_id": 15368})
+    s = {f"api repos/{{owner}}/{{repo}}/commits/{HEAD}/statuses": [
+        {"id": 9, "context": "kipi/road", "state": "success", "creator": {"login": BOT}, "target_url": url, "created_at": WHEN}], **s}
+    decision, out, _ = _run(tmp_path, _judged(s, **record), PLAIN)
     assert decision == want, out

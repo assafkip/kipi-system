@@ -172,3 +172,25 @@ def test_the_hourly_run_asks_for_a_started_project_only(owed, monkeypatch, tmp_p
     stop.unlink()
     owed._run(["--apply"]), owed._run(["--apply"])
     assert len(alerts()) == 1
+
+
+def test_a_fake_green_goes_to_sana_once_and_again_while_no_ticket_was_named(owner, monkeypatch):
+    calls, tickets = [], iter(["", "ASK-1", "ASK-2"])
+    monkeypatch.setattr(owner, "run", lambda argv, **_: calls.append(argv) or (0, "", ""))
+    monkeypatch.setattr(owner, "filed_ticket", lambda out: next(tickets))
+    fake = {**owner.pr(1), "statusCheckRollup": [{"context": "kipi/road-fake", "state": "SUCCESS"}]}
+    owner.list_repairs("o/r", [fake], False)
+    assert calls == []   # a dry run sends nothing
+    for _ in range(4):
+        owner.list_repairs("o/r", [fake, owner.pr(1, "kipi/road-repair")], True)
+    assert [c[0] for c in calls] == ["gh", "bash"] * 2 and "--disable-auto" in calls[0]
+    assert "o/r PR #1" in calls[1][2] and "Auto merge is off" in calls[1][2]
+    rows = [json.loads(x) for x in owner.out.read_text().splitlines()]
+    assert sorted((r["pr"], r.get("what", "repair")) for r in rows) == [(1, "fake green"), (1, "repair"), (3, "repair")]
+
+
+def test_a_merged_fake_is_told_and_nothing_is_switched_off(owner, monkeypatch):
+    calls = []
+    monkeypatch.setattr(owner, "run", lambda argv, **_: calls.append(argv) or (0, "", ""))
+    assert owner.tell_fake("o/r", owner.pr(1, state="MERGED")) is False   # no ticket was named
+    assert [c[0] for c in calls] == ["bash"] and "MERGED" in calls[0][2]
