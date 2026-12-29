@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-r6b-ladder-alert
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -48,4 +48,21 @@ Live check: the scheduled launchd-health run on main prints NO_MOVER lines and f
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T07:48:30Z
+Reason: Review round 1 of PR 1879, finding 1: three more tests call run() and have to stub the new check, so they belong to the order.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/launchd-health-check.py', 'q-system/.q-system/scripts/test_launchd_health_check.py', 'q-system/.q-system/scripts/test/test_ladder_every_repo.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test/test_ladder_every_repo.py', 'python3 q-system/.q-system/scripts/test_launchd_health_check.py']
+- disallowed_files: []
+- run_step: the scheduled launchd-health run on main prints NO_MOVER lines and files one ticket for Sana
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/launchd-health-check.py', 'q-system/.q-system/scripts/test_launchd_health_check.py', 'q-system/.q-system/scripts/test/test_ladder_every_repo.py', 'q-system/.q-system/scripts/test_ask_7895_rework.py', 'q-system/.q-system/scripts/test_launchd_intent_verify.py', 'q-system/.q-system/tests/test_ticket_admission.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test/test_ladder_every_repo.py', 'python3 q-system/.q-system/scripts/test_launchd_health_check.py']
+- disallowed_files: []
+- run_step: the scheduled launchd-health run on main prints NO_MOVER lines and files one ticket for Sana
