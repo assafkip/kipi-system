@@ -14,6 +14,7 @@ import functools
 import importlib.util
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,16 @@ def check(name, got, want):
     else:
         print(f"  FAIL {name}: got {got!r}, want {want!r}")
         FAILS.append(name)
+
+
+def ending(fails, passed, seconds):
+    """What this file prints last: a count when green and when red. issue_runner.py skips a run without one, so
+    a broken copy that turned this file red read as caught by nobody (PR 1842)."""
+    if not fails:
+        return f"all spec-merge-gate checks passed\n{len(passed)} passed in {seconds:.2f}s"
+    return "\n".join([f"FAIL: {len(fails)} check(s): " + "; ".join(fails),
+                      *(f"FAILED {Path(__file__).name}::" + "_".join(name.split()) for name in fails),
+                      f"{len(fails)} failed, {len(passed)} passed in {seconds:.2f}s"])
 
 
 def pr(branch="gs/gs-runtime-checkout", title="Pinned runtime checkout", body=""):
@@ -542,6 +553,37 @@ try:
     commit({"b.py": "slipped in\n"}, "--amend")
     road("... and a line slipped into that merge waits", "WAITING", "b.py")
 
+    # Lines that all look alike: a line put in at another place gives the same patch but for its @@ line.
+    lib, r = Path(g.__file__).with_name("pr-verdict-lib.sh"), lambda at, new="new\n", end="": "x\n" * at + new + "x\n" * (30 - at) + A + end
+    git("branch", "-f", "before", "main")
+    git("checkout", "-q", "main")
+    commit({"r.py": r(0, "")})
+    for name, theirs, merged, word in (
+            ("main's own lines in the same file", r(0, "", "main\n"), None, "GREEN"),
+            ("... and the PR's line moved to a place that looks the same", r(0, "", "main\n"), r(20, end="main\n"), "WAITING"),
+            ("... and the PR's line changed", r(0, "", "main\n"), r(10, "other\n", "main\n"), "WAITING"),
+            ("... and a line of main's left out", r(0, "", "main\n"), r(10), "WAITING"),
+            ("both sides changed one place, and a hand chose", r(10, "main\n"), r(10), "WAITING"),
+            ("no merge: a later commit moves the line", None, r(20), "WAITING")):
+        git("branch", "-f", "then", "main")
+        allowed = {OWN: order(files=("r.py",))}
+        closed = commit({**closing(start({"r.py": r(10), OWN: allowed[OWN].replace("closed", "in-progress")})), **allowed})
+        if theirs:
+            git("checkout", "-q", "main")
+            commit({"r.py": theirs})
+            git("checkout", "-q", "pr")
+            git("merge", "-q", "--no-edit", "main")
+        if merged:
+            commit({"r.py": merged}, *(["--amend"] if theirs and word != "GREEN" and not git("ls-files", "-u") else []))
+        road(f"main comes in with {name}", word, *(["r.py changed after the review"] if word == "WAITING" else []))
+        same = subprocess.run(["bash", "-c", f'. "{lib}"; approval_carry_paths "$@"', "-", str(hub), "main", closed,
+                               git("rev-parse", "pr")], capture_output=True, text=True).stdout.strip()
+        check("    and pr-verdict-lib.sh, which keeps an approval, says the same", same.split(":")[0],
+              {"GREEN": "carry", "WAITING": "no"}[word])
+        git("checkout", "-qf", "main")
+        git("reset", "-q", "--keep", "then")
+    git("reset", "-q", "--keep", "before")
+
     commit(closing(start({"plugins/p/x.py": "new\n", **plugin(2)})))
     road("a version number rides along with its plugin", "GREEN")
     commit(plugin(3))
@@ -633,10 +675,14 @@ if (SCRIPTS.parents[2] / "instance-registry.json").is_file():
                         "statuses: write", "contents: write") if w in said], said.count("head_sha")), ([True] * 8, [], 1))
     check("... and it cancels no run, because a cancelled job reads as red CI", "cancel-in-progress" in said, False)
 
+print("-- this file's own last lines, read by the runner")
+runner = runpy.run_path(str(SCRIPTS / "../../../plugins/kipi-dsse/scripts/issue_runner.py"))
+for name, fails, want in (("a red run shows its count and its failed case", ["one case"], ((3, 0), {f"{Path(__file__).name}::one_case"})),
+                          ("a green run shows its count and no failed case", [], ((2, 0), set()))):
+    said = ending(fails, ["a", "b"], 1.0)
+    check(name, (runner["_count_ran"](said, ""), runner["_failing_tests"](said, "")), want)
+
 print()
-if FAILS:
-    print(f"FAIL: {len(FAILS)} check(s): " + "; ".join(FAILS))
-    sys.exit(1)
-print("all spec-merge-gate checks passed")
 # CI's re-verify of a closed order reads this shape and refuses a test that prints no count.
-print(f"{len(PASSED)} passed in {time.perf_counter() - BEGAN:.2f}s")
+print(ending(FAILS, PASSED, time.perf_counter() - BEGAN))
+sys.exit(1 if FAILS else 0)

@@ -58,6 +58,7 @@ import re
 import runpy
 import subprocess
 import sys
+import tempfile
 import time
 from typing import NamedTuple
 
@@ -340,14 +341,25 @@ def review_order(hub, path, now, rows, code, head, frontmatter, foreign):
         return f"{sid}: its allowed files or its bypass_check changed after the review"
     return Reviewed(path, row["closed_at"], front, hub.own(sha))
 
-def same_change(path, reviewed, now):
-    """Does a path carry the same change at the head as at its review?"""
+def same_change(hub, path, reviewed, now):
+    """Same entries, or the same patch and modes and exactly git's clean merge at the head."""
     one, two = reviewed.change[0].get(path, (None, None)), now[0].get(path, (None, None))
     # A merge of main moves the lines but not the PR's own patch, so @@ lines are reduced.
     a, b = [None if text is None else "\n".join("@@" if x.startswith("@@") else x for x in text.split("\n"))
             for text in (reviewed.change[1].get(path), now[1].get(path))]
     modes = tuple(x[0] if x else None for x in one) == tuple(x[0] if x else None for x in two)
-    return one == two or (modes and a is not None and a == b)
+    if one == two: return True
+    if not (modes and a is not None and a == b) or one[0] == two[0] or not all(one + two): return False
+    base, ours, theirs, wanted = [hub.text(x) for x in (one[0], one[1], two[0], two[1])]
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("base", base), ("ours", ours), ("theirs", theirs)):
+                with open(os.path.join(d, name), "w") as f: f.write(text)
+            p = subprocess.run(["git", "merge-file", "-p", "--quiet", *[os.path.join(d, x) for x in ("ours", "base", "theirs")]],
+                               capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise CannotTell(f"git merge-file could not run ({exc})")
+    return p.returncode == 0 and p.stdout == wanted
 
 def version_only(path, change):
     """Is an existing plugin manifest's entire patch only its version number?"""
@@ -365,7 +377,7 @@ def own_gate(hub, path, pair, good, decode):
     return any(SPEC_RE.fullmatch(o.order).group(1) == row["issue_id"] and o.scope.get("bypass_check")
                and decode(o.scope["bypass_check"]) == row["command"] for o in good)
 
-def judge_files(code, good, now, match):
+def judge_files(hub, code, good, now, match):
     """Return every scope or post-review reason raised by the PR's changed files."""
     reasons = []
     def allows(order, path):
@@ -378,7 +390,7 @@ def judge_files(code, good, now, match):
                 and any(q != p and q.startswith(m[1]) and any(allows(o, q) for o in good) for q in code)): continue
         allowed = [o for o in good if allows(o, p)]
         if good and not allowed: reasons.append(f"{p} is outside the order's allowed files")
-        if allowed and all(not same_change(p, o, now) for o in allowed): reasons.append(f"{p} changed after the review")
+        if allowed and all(not same_change(hub, p, o, now) for o in allowed): reasons.append(f"{p} changed after the review")
     if good:
         newest = max(good, key=lambda o: str(o.closed_at))
         # Files of the newest order that are gone at the head were taken back out after the review.
@@ -410,7 +422,7 @@ def judge_at_head(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str, str]:
             reasons.append("no order of its own" + (" (closed by another PR: %s)" % ", ".join(other) if other else ""))
         decode = runner["_decode_bypass_check"]
         code = [p for p in code if not own_gate(hub, p, now[0][p], good, decode)]
-        reasons += judge_files(code, good, now, runner["_match"])
+        reasons += judge_files(hub, code, good, now, runner["_match"])
         words = "; ".join(reasons[:6]) + (f"; and {len(reasons) - 6} more" if len(reasons) > 6 else "")
         if not words: words = "records only" if not code else "every code change is inside its reviewed order"
         return (2 if reasons else 0), f"road: {'WAITING' if reasons else 'GREEN'} PR #{n} at {head[:8]}: {words}", head
