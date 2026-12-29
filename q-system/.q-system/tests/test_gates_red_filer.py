@@ -132,6 +132,14 @@ class FakeProber:
         return sha in self.red_at
 
 
+def test_a_mac_test_is_not_called_flaky_by_a_linux_probe(monkeypatch, main_branch):
+    p = F.Prober(main_branch[0])
+    monkeypatch.setattr(p, "run", lambda *a: (0, "  NOT RUN, needs macOS: a.sh (awk)\n"))
+    with pytest.raises(F.ProbeError, match="needs a Mac"):
+        p.red({"step": CAP, "kind": "test-failed", "path": "a.sh", "key": "test-failed: a.sh"}, main_branch[1]["A"])
+    p.close()
+
+
 COMMITS = [f"c{i}" for i in range(1, 9)]          # c1 oldest .. c8 head; base is c0
 FIND = {"step": CAP, "kind": "test-failed", "path": "p", "key": "test-failed: p"}
 
@@ -364,7 +372,8 @@ def nights(tmp_path, main_branch):
                  "completed_at": f"2026-12-29T09:{m:02d}:00Z",
                  "steps": [{"name": s, "conclusion": x} for s, x in steps.items()]}
                 for n, (name, (c, m, steps, _)) in enumerate(jobs.items(), 1)]
-        rows.append({"id": 99, "name": "report-red", "conclusion": None, "steps": []})
+        rows += [{"id": 99, "name": "report-red", "conclusion": None, "steps": []},
+                 {"id": 98, "name": "kipi/road-report", "conclusion": "neutral", "steps": []}]
         (d / "jobs.json").write_text(json.dumps({"jobs": rows}))
         for n, job in enumerate(jobs.values(), 1):
             (d / f"log-{n}.txt").write_text(job[3])
