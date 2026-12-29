@@ -7,9 +7,13 @@ name: road
 # A PR that removes or renames verify gets no answer, and no answer holds once the check is required.
 on:
   workflow_run:
-    workflows: [verify]
+    # verify's end asks the judge. Any workflow's end starts a look: one that a branch brings can post a green
+    # kipi/road as this same app, and an event made with its token starts nothing here (ASK-3829, sp-14f2ae1c).
+    workflows: ["**"]
     types: [completed]
     # No branches filter: it matches the head branch, so ignoring main would skip a fork's PR from its own main.
+  schedule:   # a workflow can post first and then sleep for hours
+    - cron: '7,27,47 * * * *'
   workflow_dispatch:   # the button: replay the judge, or ask every open pull request again
     inputs:
       what:
@@ -19,43 +23,75 @@ on:
         default: replay
 
 # No concurrency group: a run it cancels leaves a CANCELLED check on the PR, which pr-owner.py reads as red.
-
 permissions:
   contents: read
-  pull-requests: read
-  # The runner way in reads verify's step results.
-  actions: read
-  # statuses for kipi/road, checks for kipi/road-report and kipi/road-repair.
-  checks: write
-  statuses: write
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
 
 jobs:
-  road:
-    name: road report ran
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request'
+  replay:
+    if: github.event_name == 'workflow_dispatch' && inputs.what == 'replay'
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 15 || 5 }}
+    timeout-minutes: 15
+    permissions: {contents: read, pull-requests: read, actions: read}
     steps:
       - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          fetch-depth: 1
-          persist-credentials: false
-      - if: github.event_name == 'workflow_dispatch' && inputs.what == 'replay'
-        run: git fetch -q --unshallow origin && python3 q-system/.q-system/scripts/road-replay.py
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - if: github.event_name == 'workflow_dispatch' && inputs.what == 'ask-open'
-        run: python3 q-system/.q-system/scripts/road-repair.py --open
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-      - if: github.event_name == 'workflow_run'
+        with: {ref: "${{ github.event.repository.default_branch }}", fetch-depth: 0, persist-credentials: false}
+      - run: python3 q-system/.q-system/scripts/road-replay.py
+  heads:
+    if: github.event_name == 'workflow_dispatch' && inputs.what == 'ask-open'
+    runs-on: ubuntu-latest
+    permissions: {contents: read, pull-requests: read}
+    outputs:
+      heads: ${{ steps.ask.outputs.heads }}
+    steps:
+      - uses: actions/checkout@v6
+        with: {ref: "${{ github.event.repository.default_branch }}", persist-credentials: false}
+      - id: ask
+        run: heads=$(python3 q-system/.q-system/scripts/road-repair.py --heads) && echo "heads=$heads" >> "$GITHUB_OUTPUT"
+  road:
+    needs: heads
+    if: >-
+      !cancelled() && (needs.heads.outputs.heads || (github.event_name == 'workflow_run'
+      && github.event.workflow_run.name == 'verify' && github.event.workflow_run.event == 'pull_request'))
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        head: ${{ fromJSON(needs.heads.outputs.heads || format('["{0}"]', github.event.workflow_run.head_sha)) }}
+    # One job for one head, and its last step only after a green: fake() in road-repair.py reads both in GitHub's record.
+    name: road ${{ matrix.head }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # actions: verify's step results. checks: kipi/road-report and kipi/road-repair. statuses: kipi/road.
+    permissions: {contents: read, pull-requests: read, actions: read, checks: write, statuses: write}
+    steps:
+      - uses: actions/checkout@v6
+        with: {ref: "${{ github.event.repository.default_branch }}", persist-credentials: false}
+      - id: judge
         # Samples run first; a broken judge uses files, and a good judge's WAITING can use the measured runner way in.
         # GitHub gave no answer: this step is red and the job is not, because a red job reads as a failed test.
         continue-on-error: true
         run: python3 q-system/.q-system/scripts/road-repair.py --run-head "$HEAD_SHA"
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_SHA: ${{ matrix.head }}
+      - name: kipi/road is green
+        if: steps.judge.outputs.green == 'true'
+        run: echo "the judge wrote a green kipi/road for this head"
+  look:
+    # A run that workflow_run or schedule started has main's own file, so it is no suspect, and a look never follows
+    # itself. A fork's token cannot write.
+    if: >-
+      github.event_name == 'schedule' || (github.event_name == 'workflow_run'
+      && github.event.workflow_run.event != 'workflow_run' && github.event.workflow_run.event != 'schedule'
+      && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {contents: read, actions: read, statuses: write, pull-requests: write}
+    steps:
+      - uses: actions/checkout@v6
+        with: {ref: "${{ github.event.repository.default_branch }}", persist-credentials: false}
+      - run: python3 q-system/.q-system/scripts/road-repair.py --look --since "$SINCE"
+        env:
+          SINCE: ${{ github.event.workflow_run.run_started_at }}

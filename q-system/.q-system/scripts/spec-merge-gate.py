@@ -450,8 +450,11 @@ def report(n: str, cwd: str, name: str, only: str = "", last: bool = True) -> tu
         if only and (head != only or Hub(cwd, "HEAD").ask("pr", "view", n, "--json", "headRefOid").find(only) < 0):
             return True, f"{line}\nroad: a push came in, so nothing was written; verify's end on the new head asks again"
         if name == "kipi/road":
+            env = os.environ
+            run = ["-f", "target_url={GITHUB_SERVER_URL}/{GITHUB_REPOSITORY}/actions/runs/{GITHUB_RUN_ID}".format_map(env)
+                   ] if "GITHUB_RUN_ID" in env else []   # fake() in road-repair.py proves a green by this run
             gh(["api", f"repos/{{owner}}/{{repo}}/statuses/{head}", "-f", f"state={'success' if code == 0 else 'pending'}",
-                "-f", "context=kipi/road", "-f", f"description={line[:140]}"], cwd)
+                "-f", "context=kipi/road", "-f", f"description={line[:140]}", *run], cwd)
         else:
             answer = (["-f", "status=completed", "-f", f"conclusion={'success' if code == 0 else 'neutral'}"]
                       if code == 0 or name.endswith("-report") else ["-f", "status=in_progress"])
@@ -459,6 +462,9 @@ def report(n: str, cwd: str, name: str, only: str = "", last: bool = True) -> tu
                 *answer, "-f", f"output[title]={line[:120]}", "-f", f"output[summary]={line}"], cwd)
     except (CannotTell, FileNotFoundError) as exc:
         return False, f"{line}\n::warning::road: the answer could not be written: {exc}"
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:   # road.yml's last step runs only after a green
+            f.write(f"green={'true' if name == 'kipi/road' and code == 0 else 'false'}\n")
     return code != 3, line
 
 
