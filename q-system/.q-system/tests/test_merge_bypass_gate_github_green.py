@@ -498,3 +498,19 @@ def test_a_green_from_a_pushed_workflow_does_not_open_the_plain_merge(tmp_path, 
         {"id": 9, "context": "kipi/road", "state": "success", "creator": {"login": BOT}, "target_url": url, "created_at": WHEN}], **s}
     decision, out, _ = _run(tmp_path, _judged(s, **record), PLAIN)
     assert decision == want, out
+    if want:   # the refusal names the cause, not a protection state that was read well
+        assert "kipi/road" in out and ("no answer" in out) == ("__fail__" in str(record)), out
+
+
+def test_the_run_and_its_jobs_are_asked_at_the_same_time(monkeypatch):
+    """One after the other they spent the lookup's 3 seconds, and a real green was refused (PR #1888 r1)."""
+    spec = importlib.util.spec_from_file_location("gate", GATE)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    asked, github = [], _judged({})
+    def parallel(calls, cwd, deadline):
+        asked.append(len(calls))
+        return [(0, json.dumps(github[" ".join(c).split("?")[0]]), "") for c in calls]
+    monkeypatch.setattr(gate, "_gh_parallel", parallel)
+    assert gate._the_judge_wrote({"target_url": URL, "created_at": WHEN}, HEAD, "main", ".", 0)
+    assert asked == [2]
