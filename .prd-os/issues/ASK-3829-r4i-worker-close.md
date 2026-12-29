@@ -5,6 +5,7 @@ status: in-progress
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
+  - q-system/.q-system/scripts/test/test-repo-preflight.sh
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/terminal-states.json
   - q-system/.q-system/tests/test_road_three_runs.py

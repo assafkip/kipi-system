@@ -3370,7 +3370,7 @@ road_close() {  # road_close <pr>: 0 = arm now. 1 = held: ROAD_RC 3 needs a repa
      && files="$(git -C "$TARGET_REPO" diff --name-only --diff-filter=AM "origin/$DEFAULT_BRANCH...$head" -- ".prd-os/issues/$ISSUE.md" ".prd-os/issues/$ISSUE-*.md" 2>>"$LOG")"; then
     while IFS= read -r rel; do
       [ -n "$rel" ] || continue
-      git -C "$TARGET_REPO" show "$head:$rel" 2>>"$LOG" | grep -q '^status:[[:space:]]*closed' || { ROAD_ORDER="$(basename "$rel" .md)"; break; }
+      git -C "$TARGET_REPO" cat-file blob "$head:$rel" 2>>"$LOG" | grep -q '^status:[[:space:]]*closed' || { ROAD_ORDER="$(basename "$rel" .md)"; break; }
     done <<<"$files"
     [ -n "$ROAD_ORDER" ] || return 0   # it brings no order, or a closed one
     ROAD_BOX="$STATE_DIR/road/${TARGET_SLUG//\//-}/$ROAD_ORDER"; ROAD_WHY="could not check out $head to close $ROAD_ORDER"
@@ -4557,8 +4557,9 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
       elif [ "$ROAD_RC" != 3 ]; then continue; fi
       ROAD_REFUSED="$ROAD_WHY"
     fi
-    # Below gate 10: a second read refused as too big must not close an approved PR.
-    if [ "$GATE" != "30" ] && cut_refused_pr "$ISSUE" "$BRANCH" "$EXISTING_PR"; then continue; fi
+    # Below gate 10, and never at it (a refused order comes by here): a second read refused as too big must
+    # not close an approved PR.
+    if [ "$GATE" != "30" ] && [ "$GATE" != "10" ] && cut_refused_pr "$ISSUE" "$BRANCH" "$EXISTING_PR"; then continue; fi
     if [ "$GATE" = "20" ]; then
       review_unreviewed_pr "$EXISTING_PR" "$ISSUE" || true
       cut_refused_pr "$ISSUE" "$BRANCH" "$EXISTING_PR" || true
