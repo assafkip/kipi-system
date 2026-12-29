@@ -245,14 +245,11 @@ def thrice(call, what):
         time.sleep(PAUSE if left else 0)
 
 LOOK = """query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){defaultBranchRef{name}
-open:pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){...p}
-merged:pullRequests(states:MERGED,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){...p}}}
-fragment p on PullRequestConnection{nodes{number headRefOid baseRefName mergedAt autoMergeRequest{enabledAt}
-commits(last:1){nodes{commit{status{road:context(name:"kipi/road"){state targetUrl createdAt}
-known:context(name:"kipi/road-fake"){state}}}}}}}"""
+pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number headRefOid baseRefName
+autoMergeRequest{enabledAt} commits(last:1){nodes{commit{status{context(name:"kipi/road"){state targetUrl createdAt}}}}}}}}}"""
 
 def look(since):
-    """Take back every green that is not the judge's, and leave a record. since: only what is newer."""
+    """Take back every green on an open pull request that is not the judge's, and leave a record on the commit."""
     def api(path):
         try: return json.loads(gh(["api", PREFIX + path]))
         except RuntimeError as exc:
@@ -262,27 +259,21 @@ def look(since):
                                          "query=" + LOOK]))["data"]["repository"], "the greens could not be read")
     if repo is None: return 75
     main, missed = repo["defaultBranchRef"]["name"], 0
-    yesterday = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 26 * 3600))
-    for pr in repo["open"]["nodes"] + repo["merged"]["nodes"]:
-        n, head, merged = pr["number"], pr["headRefOid"], pr["mergedAt"]
-        status = pr["commits"]["nodes"][0]["commit"]["status"] or {}
-        road = status.get("road")
-        if pr["baseRefName"] != main or not road: continue
-        if max(road["createdAt"], merged or "") < (since or (yesterday if merged else "")): continue
-        # A fake can hide behind a later pending, so a merged one has to be green. Its record says it was seen.
-        if status.get("known") if merged else road["state"] != "SUCCESS": continue
-        answer = ("it was merged and is not green",) if road["state"] != "SUCCESS" else thrice(
-            lambda: (fake(road["targetUrl"], road["createdAt"], head, main, api),), f"PR #{n} could not be asked")
+    for pr in repo["pullRequests"]["nodes"]:
+        n, head, status = pr["number"], pr["headRefOid"], pr["commits"]["nodes"][0]["commit"]["status"]
+        road = status and status["context"]
+        if pr["baseRefName"] != main or not road or road["state"] != "SUCCESS" or road["createdAt"] < since: continue
+        answer = thrice(lambda: [fake(road["targetUrl"], road["createdAt"], head, main, api)], f"PR #{n}")
         missed += answer is None
         why = answer and answer[0]
         if not why: continue   # the judge's own, still running, or no answer: nothing is written
         print(f"road: FAKE GREEN on PR #{n} at {head[:8]}: {why}")
         said = f"road: this green was not the judge's: {why}. Find who posted it, then run road.yml with ask-open"
         to = ["api", f"{PREFIX}statuses/{head}", "-f"]
-        writes = [] if merged else [[*to, "context=kipi/road", "-f", "state=pending", "-f", f"description={said[:140]}"]]
         # The record is a success, because readers take any other word for a failed test.
-        writes.append([*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={why}"])
-        if not merged and pr["autoMergeRequest"]: writes.append(["pr", "merge", str(n), "--disable-auto"])
+        writes = [[*to, "context=kipi/road", "-f", "state=pending", "-f", f"description={said[:140]}"],
+                  [*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={why}"]]
+        if pr["autoMergeRequest"]: writes.append(["pr", "merge", str(n), "--disable-auto"])
         missed += sum(thrice(lambda: gh(args) or "done", f"PR #{n}") is None for args in writes)
     return 75 if missed else 0
 
@@ -301,7 +292,7 @@ def main(argv=None):
     way.add_argument("--look", action="store_true")
     way.add_argument("--measure", metavar="DIR")
     ap.add_argument("--post", metavar="NAME")
-    ap.add_argument("--since", metavar="ISO")
+    ap.add_argument("--since", metavar="ISO", default="")
     a = ap.parse_args(argv)
     if a.samples: return samples()
     if a.measure is not None: return measure(a.measure)
