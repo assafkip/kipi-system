@@ -867,7 +867,7 @@ class SharedTemp(unittest.TestCase):
 
     def test_ticket_folders_in_the_user_temp_folder_go_and_are_saved(self):
         draft, live = self.user_temp("ask-7261-draft.1Tkufy"), self.user_temp("ask-7261-live.3fz7")
-        other = self.user_temp("draft.1Tkufy")
+        other = self.user_temp("draft")
         self.assertTrue(self.gone(draft))
         self.assertFalse(os.path.exists(live))
         self.assertTrue(os.path.exists(other))
@@ -891,6 +891,70 @@ class SharedTemp(unittest.TestCase):
         self.assertTrue(os.path.exists(secret))
         self.assertFalse(os.path.exists(os.path.join(d, "site")))   # its other parts are proven
         self.assertNotIn("app/.env", read_salvage(self.e.home))
+
+    def review_folder(self, name, *root):
+        """The shape of a review folder of 2026-12-25: a clone whose commit no remote
+        holds, a folder a test left shut, and a link to nothing."""
+        d = os.path.join(*(root or (self.e.systmp,)), name)
+        os.makedirs(os.path.join(d, "pt4", "shut"))
+        clone = os.path.join(d, "clone")
+        git_cmd("clone", "-q", self.projects, clone, cwd=self.e.td.name)
+        with open(os.path.join(clone, "fix.txt"), "w") as fh:
+            fh.write("unpushed")
+        git_cmd("add", ".", cwd=clone)
+        git_cmd("-c", "user.name=t", "-c", "user.email=dev@acme-corp.com", "commit", "-qm", "mine", cwd=clone)
+        os.remove(os.path.join(clone, "fix.txt"))        # only the commit has it now
+        with open(os.path.join(d, "pt4", "shut", "note.md"), "w") as fh:
+            fh.write("only copy")
+        os.symlink("/nowhere/at/all", os.path.join(d, "pt4", "broken"))
+        age(d, 30)
+        shut = os.path.join(d, "pt4", "shut")
+        os.chmod(shut, 0)
+        self.addCleanup(lambda: os.path.isdir(shut) and os.chmod(shut, 0o700))
+        return d
+
+    def test_an_old_review_folder_goes_and_its_unpushed_commit_is_saved(self):
+        user = os.path.join(self.e.tmpbase, "T")
+        folders = [self.review_folder("rev977.3x1ru9"), self.review_folder("chiefrev1013"),
+                   self.review_folder("tmp.1Tkufy9QwE", user), self.review_folder("replay-0rx_bfoq", user)]
+        self.assertTrue(self.gone(folders[0]), looked_text(self.e.home))
+        self.assertEqual([d for d in folders if os.path.exists(d)], [])
+        saved = read_salvage(self.e.home)
+        self.assertEqual(saved["pt4/shut/note.md"], b"only copy")
+        self.assertTrue([n for n in saved if n.startswith("clone/.git/objects/")], sorted(saved))
+
+    def test_an_old_review_folder_in_use_or_just_put_there_stays(self):
+        d = self.review_folder("rev977.3x1ru9")
+        self.assertFalse(self.gone(d, live=[os.path.join(d, "clone")]))
+        self.assertFalse(self.gone(d, ahead_h=2))
+        self.assertEqual(read_salvage(self.e.home), {})
+        self.assertTrue(self.gone(d))                   # the control: the same folder, idle
+
+    def test_a_secret_in_an_old_review_folder_stays_and_is_not_archived(self):
+        d = self.review_folder("pr977rev")
+        secret = os.path.join(d, "app", ".env")
+        os.makedirs(os.path.dirname(secret))
+        with open(secret, "w") as fh:
+            fh.write("made up")
+        age(os.path.dirname(secret), 30)
+        self.assertFalse(self.gone(d))
+        self.assertTrue(os.path.exists(secret))
+        self.assertFalse(os.path.exists(os.path.join(d, "clone")))
+        self.assertNotIn("app/.env", read_salvage(self.e.home))
+
+    def test_a_folder_that_is_not_a_run_of_ours_stays(self):
+        user = os.path.join(self.e.tmpbase, "T")
+        for name in ("com.apple.trial.a1b2c3d4", "com.google.Chrome.1Tkufy", "tmux-%d" % os.getuid(),
+                     "kipi-env-%d" % os.getuid(), "chief-pw-sockets-10061", "studentd", "notes_research",
+                     "revenue", "claude-1a2b3c4d"):
+            for root in (self.e.systmp, user):
+                os.makedirs(os.path.join(root, name))
+        plain = os.path.join(user, "tmp.1Tkufy9QwE")     # no git: the rules for tmp.X decide
+        os.makedirs(plain)
+        with open(os.path.join(plain, "draft.pdf"), "w") as fh:
+            fh.write("a document")
+        self.assertTrue(self.gone(self.folder("rev977")))
+        self.assertEqual([len(os.listdir(r)) for r in (self.e.systmp, user)], [9, 10])
 
     def test_an_idle_pytest_run_goes_and_its_parent_stays(self):
         d = self.folder("pytest-of-me", "pytest-41")
@@ -1201,19 +1265,20 @@ class SharedTemp(unittest.TestCase):
         self.assertTrue(self.gone(d))
         self.assertEqual(read_salvage(self.e.home)["pkg/__pycache__/gen.notes.pyc"], notes)
 
-    def test_an_unreadable_folder_inside_stays_with_its_mode(self):
+    def test_a_shut_folder_inside_is_opened_and_saved_before_it_goes(self):
+        """It stayed until 2026-12-29: 45 folders, 621 MB, most of one PR's reviews, stood
+        for a test's folder at mode 000. The proof reads all of it now, as in a scratchpad."""
         d = self.folder("ask7790-locked")
         inner = os.path.join(d, "vault")
         os.makedirs(inner)
         with open(os.path.join(inner, "f"), "w") as fh:
             fh.write("x")
         os.chmod(inner, 0)
-        self.addCleanup(os.chmod, inner, 0o700)
-        r = self.run_now()
-        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        self.assertTrue(os.path.exists(d))
-        self.assertEqual(os.stat(inner).st_mode & 0o777, 0)
-        self.assertIn("skip-unreadable", looked_text(self.e.home))
+        self.addCleanup(lambda: os.path.isdir(inner) and os.chmod(inner, 0o700))
+        self.assertFalse(self.gone(d, live=[os.path.join(d, "f.txt")]))
+        self.assertEqual(os.stat(inner).st_mode & 0o777, 0)     # in use: not even opened
+        self.assertTrue(self.gone(d))
+        self.assertEqual(read_salvage(self.e.home)["vault/f"], b"x")
 
     def test_the_saved_tar_is_private(self):
         d = self.folder("ask7790-mode", name="token.txt", text="secret")

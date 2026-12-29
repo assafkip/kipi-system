@@ -118,6 +118,11 @@ TEST_REPO_SHAPES: an unknown
 name passes when every commit of every repo in it, author and committer, has a test
 address. A file with a secret name keeps the folder, also one of an installed package.
 
+ASK-3829 (2026-12-29): the review folders of one PR stood for four days. Their names hold
+no ticket, and a test in them had left a folder shut. systmp-ticket-scratch now also takes
+the names our reviews, tests and simulations make (OLD_SCRATCH_RE), and opens a shut folder
+before the proof. The name only says which folders are asked about, never that one may go.
+
 ASK-7424 (2026-12-26): --floor-check stops, every 5 minutes, the programs that a run of ours left behind, and logs
 each. What it kept and why is in disk-janitor-last-leftovers.log; "leftovers_apply": false turns the stop off.
 No argument of a command line is logged, because one can hold a key.
@@ -1404,7 +1409,26 @@ def opencode_tmp_gate(ctx, path):
     return None
 
 
-TICKET_SCRATCH_RE = r"(?i)(?<![^\W\d_])ask[-_]?[0-9]{3,5}(?![0-9])"
+TICKET_SCRATCH_RE = r"(?i:(?<![^\W\d_])ask[-_]?[0-9]{3,5}(?![0-9]))"
+# Folders of our own runs, by name: a mktemp or mkdtemp ending, or a review name typed by
+# hand. A dry run of 2026-12-29 found 6,187 of them idle, 1.35 GB. Not a name that ends
+# in the user's id, nor an app's: those are standing places, and an idle one is in use.
+OLD_SCRATCH_RE = TICKET_SCRATCH_RE + (
+    r"|^(?!(?:com\.|claude-|cc-|tmux-|ccd-|chief-pw-sockets))"
+    r"(?!.*[.-]%d$)(?:.*\.[A-Za-z0-9]{4,10}$|.*-[a-z0-9_]{8}$"
+    r"|(?:rev|review|rv|pr|bt)[-_]?[0-9]|rev$|rev-|chiefrev|alice-|sana[0-9]"
+    r"|kipi-|pyc-|mut-|repro)" % os.getuid())
+
+
+def old_scratch_gate(ctx, path):
+    """Keep a new copy, and leave a plain mktemp folder to its own rules."""
+    verdict = new_copy_gate(ctx, path)
+    if verdict is not None:
+        return verdict
+    if (re.match(r"^tmp\.[A-Za-z0-9]{6,}$", os.path.basename(path))
+            and git_place(path) is None):
+        return ("skip-other-rule", "a tmp.X folder without git is for tmp-no-git and tmp-mktemp-shell")
+    return None
 
 
 SAVE_STORE = "the save store"        # in Ctx.failed: a name, never a path
@@ -3752,10 +3776,10 @@ RULES = [
     # {TMP}/T too: ten folders of one ticket, 5 GB, idle since 2026-12-27, stood in the
     # per-user temp folder while the disk fell to 5 GB on 2026-12-29 (ASK-3829).
     Rule("systmp-ticket-scratch", ["{SYSTMP}", "{TMP}/T"], kind="dir",
-         match=TICKET_SCRATCH_RE, min_age_days=OPENCODE_TMP_DAYS,
-         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=new_copy_gate,
-         proven=True,
-         note="ASK-7790: idle ticket-named scratch; proof saves what no remote holds"),
+         match=OLD_SCRATCH_RE, min_age_days=OPENCODE_TMP_DAYS,
+         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=old_scratch_gate,
+         proven=True, unlock=UNLOCK_FOR_PROOF,
+         note="ASK-7790, ASK-3829: idle scratch of tickets, reviews and tests; proof saves the rest"),
     # The builders' second folder, on the ticket rule's terms whatever the name: 188 of its 280
     # entries had no ticket in theirs. Documents of our own lie there too, so all is proven and
     # saved. Folders only: a file has no proof, and 225 of them were 4 MB (ASK-7562, PR 1692).
@@ -4705,7 +4729,8 @@ def take_parts(ctx, rule, path):
 
     released_scratch_gate is asked about every folder above too: a command that names one uses
     this part. session_ended_gate is asked only about the whole, whose path has the session's
-    name. new_copy_gate is asked only about the part: each delete renews the ctime above."""
+    name. new_copy_gate and old_scratch_gate are asked only about the part: each delete renews
+    the ctime above."""
     try:
         children = sorted(os.listdir(path))
     except OSError:
