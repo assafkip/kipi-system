@@ -10,6 +10,7 @@ allowed_files:
   - plugins/kipi-dsse/scripts/issue_runner.py
   - plugins/kipi-dsse/scripts/issue_findings.py
   - plugins/kipi-dsse/.claude-plugin/plugin.json
+  - q-system/.q-system/terminal-states.json
   - q-system/.q-system/tests/fixtures/one_pr_gh.py
   - q-system/.q-system/tests/fixtures/road_world.py
   - q-system/.q-system/tests/test_worker_answers_findings.py
