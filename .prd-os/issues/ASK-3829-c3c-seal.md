@@ -9,11 +9,12 @@ allowed_files:
   - q-system/.q-system/scripts/wait-has-consumer.py
   - q-system/.q-system/scripts/test/test-pr-owner.py
   - q-system/.q-system/hold-label-consumers.json
+  - q-system/.q-system/tests/test_wait_has_consumer.py
 disallowed_files: []
 required_checks:
   - python3 q-system/.q-system/scripts/test/test-pr-owner.py
   - python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py
-  - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_hold_label_consumers.py
+  - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_hold_label_consumers.py q-system/.q-system/tests/test_wait_has_consumer.py
 required_reviews: []
 work_order: stated
 new_files: []

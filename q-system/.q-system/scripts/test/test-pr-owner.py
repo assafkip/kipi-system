@@ -1383,7 +1383,7 @@ check("the first run after the pause takes it in, an approval without an order t
       (len(road_calls()), reviews(), 5 in MERGED), (2, 1, False))
 
 # An order that nobody closes holds the merge as surely as no order. Who opened it closes it.
-def taken_in(mode="0", **rec):
+def taken_in(mode="0"):
     """The PR as the take-in left it: the order on the branch, the state folder, an approval at the head."""
     fresh()
     run_main("--apply")
@@ -1416,6 +1416,14 @@ road_log.unlink()
 run_main("--apply")
 check("the next pass merges it and seals nothing", (road_calls(), 5 in MERGED), ([], True))
 MERGED.discard(5)
+g("fetch", "-q", "origin"), g("checkout", "-q", "--detach", SHA[5]), g("commit", "-q", "--allow-empty", "-m", "main came in")
+g("push", "-q", "origin", "HEAD:refs/heads/patch-1"), g("checkout", "-q", "main")
+SHA[5], PUSHED[5] = tip(), po.iso(NOW - H)
+ORDERED.add(SHA[5])
+PRS[:] = browser(mergeStateStatus="CLEAN")
+run_main("--apply")
+check("main came in after the close: merged, not closed again", (road_calls(), 5 in MERGED), ([], True))
+MERGED.discard(5)
 REVIEWER[5] = ("failure", FLOOR)
 PRS[:] = browser()
 taken_in()
@@ -1432,15 +1440,17 @@ check("a repair came after the order: verified again before the seal", [c[0] for
 REVIEWER[5] = ("failure", FLOOR)
 taken_in("light")
 run_main("--apply")
-first = (full(), tip() == SHA[5])
+_rl, po.run_logged = po.run_logged, lambda argv, log, **k: (SENT.append(argv) or po.REVIEW_ENV_RC, "disk")
+rc_e, _ = run_main("--apply")
+po.run_logged, first = _rl, full()
+first = (first, rc_e, run_main("--apply")[0] or full(), tip() == SHA[5])
 rc_l, _ = run_main("--apply")
-check("an approval without a model: one full read is asked, and a second refusal is a failure, not a loop",
-      (first, full(), rc_l, 5 in MERGED), ((1, True), 0, 2, False))
+check("an approval without a model: a full read, again after exit 9, and a second refusal is a failure, not a loop",
+      (first, full(), rc_l, 5 in MERGED), ((1, 2, 1, True), 0, 2, False))
 REVIEWER[5] = ("failure", FLOOR)
 taken_in("3")
 run_main("--apply")
-first = comments()
-run_main("--apply")
+first, _ = comments(), run_main("--apply")
 check("the seal is refused: one comment, not run again at this head", (len(first), comments(), len(road_calls())), (1, [], 1))
 REVIEWER[5] = ("failure", FLOOR)
 taken_in()
@@ -1448,7 +1458,6 @@ REVIEWER[5] = ("failure", "REQUEST CHANGES")
 run_main("--apply")
 check("a refused review is not sealed", (road_calls(), 5 in MERGED), ([], False))
 
-# The road judge answers when verify ends. GitHub can lose that run, and then the PR waits for an answer nobody makes.
 asks = lambda: [a for a in SENT if a[:3] == ["gh", "workflow", "run"]]
 _deny, po.run = po.run, lambda argv, *a, **k: (SENT.append(list(argv)) or (0, "", "")) if argv[:2] == ["gh", "workflow"] else road_run(argv, *a, **k)
 ended = lambda mins, *names: [*ROLL_OK, {"__typename": "CheckRun", "name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS",
@@ -1462,8 +1471,8 @@ for name, roll, want in (("20 minutes", ended(20), 1), ("10 minutes", ended(10),
     run_main("--apply")
     check(f"verify ended {name} ago: the judge is asked again {want} time(s) for all PRs", asks(),
           [["gh", "workflow", "run", "road.yml", "-R", "o/fx", "-f", "what=ask-open"]] * want)
-PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=ended(20))]
 fresh()
+PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=ended(20))]
 rcs = [run_main("--apply")[0] for _ in range(2)]
 check("still unread at the next pass: asked again, and the run says it failed", (rcs, len(asks())), ([0, 2], 1))
 po.PRD_ROAD, po.fleet_repos, po.run = _saved

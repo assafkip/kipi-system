@@ -786,31 +786,28 @@ def no_workflows(slug: str, base: str) -> bool:
 
 
 def ask_unread_road(slug, raw, state, now, apply):
-    """Re-ask the road judge for stale verify checks with no road answer (ASK-3829)."""
+    """Start the road judge again where verify ended and no answer came. True: this run failed at it (ASK-3829)."""
     unread = []
-    for item in raw or []:
-        if item.get("baseRefName") != "main":
-            continue   # ask-open asks for main's PRs, so a stacked one would read as unread for good
+    for item in raw or []:   # ask-open asks for main's PRs, so a stacked one would read as unread for good
         roll = item.get("statusCheckRollup") or []
         ended = [iso_s(c.get("completedAt")) for c in roll if c.get("name") == "verify" and c.get("status") == "COMPLETED"]
         answered = any({"kipi/road", "kipi/road-report"} & {c.get("name"), c.get("context")} for c in roll)
-        if not answered and any(at is not None and now - at >= ROAD_ANSWER_S for at in ended):
+        if item.get("baseRefName") == "main" and not answered and any(at is not None and now - at >= ROAD_ANSWER_S for at in ended):
             unread.append(item)
     if not unread:
         return False
-    numbers = ", ".join(f"#{item['number']}" for item in unread)
-    print(f"road judge unread at {slug} PR(s) {numbers}: {'ask' if apply else 'would ask'} road.yml what=ask-open")
+    asked = state.setdefault("road_asked", {})
+    again = [f"#{i['number']}" for i in unread if (asked.get(f"{slug}#{i['number']}") or {}).get("head") == i.get("headRefOid")]
+    print(f"road judge gave no answer at {slug} {', '.join('#' + str(i['number']) for i in unread)}: "
+          f"{'ask' if apply else 'would ask'} road.yml what=ask-open")
     if not apply:
         return False
-    repeated = [item for item in unread if ((state.get("road_asked") or {}).get(f"{slug}#{item['number']}") or {}).get("head") == item.get("headRefOid")]
     rc, out, err = run(["gh", "workflow", "run", "road.yml", "-R", slug, "-f", "what=ask-open"])
-    if rc:
-        print(f"road judge ask failed for {slug} PR(s) {numbers}: {' '.join((err or out).split())[:160]}")
-    else:
-        state.setdefault("road_asked", {}).update({f"{slug}#{item['number']}": {"head": item.get("headRefOid"), "at": now} for item in unread})
-    if repeated:
-        print("road judge stayed unread at a head already asked: " + ", ".join(f"{slug}#{item['number']}" for item in repeated))
-    return bool(repeated) or rc != 0
+    if rc == 0:
+        asked.update({f"{slug}#{i['number']}": {"head": i.get("headRefOid"), "at": now} for i in unread})
+    if rc or again:
+        print(f"road judge at {slug} FAILED: " + (" ".join((err or out).split())[:160] if rc else f"asked before at this head: {', '.join(again)}"))
+    return bool(rc or again)
 
 
 # ONE SOURCE, the floor_desc() rule. linear-worker.sh picks a ticket in these state
@@ -1298,8 +1295,8 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     # Our own push is the last one: a review that broke off is asked again now, not after 48 hours. Red stays its author's.
     # A repair on a browser PR with our order needs no more quiet than its first push did.
     browser = browser or (fit and own.get("order") and (ended or quiet >= BROWSER_QUIET_S and not session_branch(pr["branch"])))
-    # Whoever opened an order closes it: approved at this head, and its close is not pushed yet.
-    seal = (fit and own.get("order") and pr["reviewer"][0] == "approved" and own.get("sealed") != pr["head"]
+    # Whoever opened an order closes it. What comes on top of the close, like a merge of main, is the merge gate's to judge.
+    seal = (fit and own.get("order") and pr.get("reviewer", ("unreviewed", ""))[0] == "approved" and not own.get("sealed")
             and not (ended and own.get("error")) and pr.get("provenance") == ci_redrive().SAME_REPO)
     if age < AGE_S and not sync and not browser and not seal:
         return {"action": "young", "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; whatever opened it still owns it"}
@@ -1370,6 +1367,10 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
             return {"action": "hold", "reason": err}
         if in_live_lane(pr, ticket, now):
             return {"action": "wait", "ticket": ticket, "reason": f"{own['order']} is ready to close, but {ticket['id']} is in a live lane"}
+        if own.get("light") == pr["head"] and own.get("full") != pr["head"]:
+            if review_left <= 0:
+                return {"action": "wait", "ticket": ticket, "reason": "its approval came without a model, but this run's one review is spent"}
+            return {"action": "review", "full": True, "reason": "its approval came without a model, so one full read before the close"}
         return {"action": "seal", "reason": f"approved with our open order {own['order']}; seal it, push and review the new head"}
     if take_in:
         if ended:
@@ -1777,9 +1778,13 @@ def road_answer(verb, ticket, order, tree, box, more=()):
 def seal_an_order(pr, state, now):
     """ASK-3829: verify a moved head, seal, push, and review."""
     slug, n, head = pr["slug"], str(pr["number"]), pr["head"]
-    key = f"{slug}#{n}"
-    rec = dict((state.get("orders") or {}).get(key) or {})
+    key, rec = f"{slug}#{n}", state["orders"][f"{slug}#{n}"]
     box = state_path().parent / "orders" / f"{slug.replace('/', '_')}-pr-{n}"
+
+    def keep(**new):
+        state.setdefault("orders", {})[key] = {**rec, **new, "at": now}
+        save_state(state_path(), state)
+
     try:
         with own_tree(pr) as (tree, git):
             for verb in (["seal"] if rec.get("head") == head else ["verify", "seal"]):
@@ -1788,19 +1793,15 @@ def seal_an_order(pr, state, now):
                 if rc == 2 and "no model review ran" in why:
                     if rec.get("full") == head:
                         return False, "seal found no model review after the full read at this head", "seal", False
-                    rec.update(full=head, at=now)
-                    state.setdefault("orders", {})[key] = rec
-                    save_state(state_path(), state)
-                    return _act(pr, {"action": "review", "full": True, "reason": "seal found an approval without a model review"}, state, now)
+                    keep(light=head)
+                    return True, "its approval came without a model; the next run asks one full read", "", True
                 if rc == 3:
                     why = why.replace(str(tree), ".").replace(str(Path.home()), "~")[:400]
                     body = f"pr-owner (ASK-3829): the order check stopped this change: {why}\n\nPush a repair and it is asked again."
                     rc, out, err = gh_write(["pr", "comment", n, "-R", slug, "--body", body])
                     if rc:
                         return False, f"comment failed: {' '.join((err or out).split())[:160]}", "seal", False
-                    rec.update(head=head, error=why, at=now)
-                    state.setdefault("orders", {})[key] = rec
-                    save_state(state_path(), state)
+                    keep(head=head, error=why)
                     return True, "the PR was told why its order is open", "", True
                 if rc:
                     raise RuntimeError(f"prd_road.py {verb} exited {rc}: {why[:200]}")
@@ -1808,9 +1809,7 @@ def seal_an_order(pr, state, now):
             new_head = git(tree, "rev-parse", "HEAD")
     except (OSError, RuntimeError) as exc:
         return False, str(exc), "seal", False
-    rec.update(head=new_head, sealed=new_head, error="", at=now)
-    state.setdefault("orders", {})[key] = rec
-    save_state(state_path(), state)
+    keep(head=new_head, sealed=new_head, error="")
     return _act({**pr, "head": new_head}, {"action": "review", "reason": f"{rec['order']} is sealed"}, state, now)
 
 
@@ -1991,6 +1990,9 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
             detail = f": {tail}" if tail else ""
             return False, (f"the reviewer exited {rc}, its code for a machine condition (no review ran, no status "
                            f"posted); not recorded as asked, so the next run asks again (log {log}){detail}"), "review", False
+        if d.get("full"):   # a stop of the machine, above, read nothing (PR 1894 round 1)
+            state["orders"][key]["full"] = head
+            save_state(state_path(), state)
         if rc == REVIEW_REFUSED_RC:
             # A cap, reopen or size refusal is a decision, not a failed review.
             # The record names the next actor and is read back, so this PR is
