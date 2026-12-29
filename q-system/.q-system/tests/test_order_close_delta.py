@@ -233,6 +233,107 @@ def test_a_note_that_is_gone_is_read_again(at_close):
     assert moved == "D" and "r1.md is not part of a close" in carry(repo, base, noted)
 
 
+# A CLOSE THAT NAMES A LATER COMMIT. PR 1858, 2026-12-28: the order's box was ticked in a commit of its own,
+# so the receipt named that commit, and two approvals were lost with no round left.
+def test_the_real_close_of_pr_1858_keeps_the_approval(tmp_path):
+    real = json.loads((ROOT / "q-system/.q-system/tests/fixtures/order_close_pr1858.json").read_text())
+    git(tmp_path, "init", "-q", "-b", "main")
+
+    def commit(files):
+        for name, text in files.items():
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_bytes(text.encode())
+        git(tmp_path, "add", "-A", "-f")
+        git(tmp_path, "commit", "-qm", "x")
+        return git(tmp_path, "rev-parse", "HEAD")
+
+    base = commit({"README.md": "x\n"})
+    approved = commit({"README.md": "the change\n", real["order"]: real["approved"]})
+    ticked = commit({real["order"]: real["ticked"]})
+    commit({name: text.replace(real["commits"]["ticked"], ticked) for name, text in real["closed"].items()})
+    assert carry(tmp_path, base, approved) == "carry"
+
+
+def _late_close(repo, approved, between=lambda r: None, start=None, named=None):
+    """The box ticked in a commit of its own, with `between` in it, and then the runner's close. The close
+    leaves the same files as ever, so what `between` did shows only on the way to the commit it names."""
+    git(repo, "checkout", "-q", "-f", "-B", "case", start or approved)
+    (repo / ".prd-os/issues").mkdir(parents=True, exist_ok=True)
+    (repo / ORDER).write_text(git(repo, "show", f"{approved}:{ORDER}").replace("- [ ] ", "- [x] ") + "\n")
+    between(repo)
+    git(repo, "add", "-A", "-f", ".")
+    git(repo, "commit", "-qm", "tick the box")
+    ticked = git(repo, "rev-parse", "HEAD")
+    if start or named == "beside":
+        git(repo, "checkout", "-q", "-f", "-B", "case", approved)
+    git(repo, "read-tree", "-u", "--reset", "closed")
+    _amend(repo, _receipt(repo), lambda t: t.replace(approved, ticked if named in (None, "beside") else named))
+    git(repo, "add", "-A", "-f", ".prd-os")
+    git(repo, "commit", "-qm", "close the order")
+
+
+def test_a_box_ticked_before_the_close_keeps_the_approval(at_close):
+    repo, base, approved = at_close
+    _late_close(repo, approved)
+    assert git(repo, "rev-parse", "HEAD~2") == approved
+    assert git(repo, "diff", "--name-only", "HEAD", "closed") == _receipt(repo)
+    assert carry(repo, base, approved) == "carry"
+
+
+def _add_and_take_back(repo):
+    _amend(repo, "README.md", lambda t: t + "one more\n")
+    git(repo, "commit", "-qm", "a code line", "README.md")
+    git(repo, "checkout", "HEAD~1", "--", "README.md")
+
+
+def _order_text(old, new):
+    def change(repo):
+        assert old in (repo / ORDER).read_text()
+        _amend(repo, ORDER, lambda t: t.replace(old, new, 1))
+    return change
+
+
+BETWEEN = {
+    "a code line": lambda r: _amend(r, "README.md", lambda t: t + "one more\n"),
+    "a code line, taken back before the receipt": _add_and_take_back,
+    "another order": lambda r: (r / ".prd-os/issues/probe-2.md").write_text("- [x] done\n"),
+    "a wider scope": _order_text("  - README.md\n", "  - README.md\n  - any.py\n"),
+    "another scope": _order_text("  - README.md\n", "  - any.py\n"),
+    "another check": lambda r: _amend(r, ORDER, lambda t: re.sub(r"(required_checks:\n  - ).*", r"\1true", t)),
+    "other words": _order_text("## Deliverables", "## Deliverable"),
+    "a tick with other words": lambda r: _amend(r, ORDER, lambda t: re.sub(r"(?m)^- \[x\] ", "- [x] not ", t)),
+    "a line end": lambda r: (r / ORDER).write_bytes((r / ORDER).read_bytes().replace(b"\n", b"\r\n", 1)),
+    "the order may run": lambda r: (r / ORDER).chmod(0o755),
+    "a deleted file": lambda r: (r / "README.md").unlink(),
+    "a renamed file": lambda r: (r / "README.md").rename(r / "READ.md"),
+    "the order renamed": lambda r: (r / ORDER).rename(r / ".prd-os/issues/probe-9.md"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(BETWEEN))
+def test_anything_but_a_tick_before_the_receipts_commit_is_read_again(at_close, case):
+    repo, base, approved = at_close
+    _late_close(repo, approved, BETWEEN[case])
+    out = carry(repo, base, approved)
+    assert out.startswith("no: ") and "another commit than the approved one" in out, out
+
+
+PLACES = {
+    "beside the approved commit": lambda base: {"start": base},
+    "before the approved commit": lambda base: {"named": base},
+    "not in the head's history": lambda base: {"named": "beside"},
+    "a name and not a commit": lambda base: {"named": "HEAD~1"},
+}
+
+
+@pytest.mark.parametrize("case", sorted(PLACES))
+def test_a_receipt_for_a_commit_elsewhere_is_read_again(at_close, case):
+    repo, base, approved = at_close
+    _late_close(repo, approved, **PLACES[case](base))
+    out = carry(repo, base, approved)
+    assert out.startswith("no: ") and "another commit than the approved one" in out, out
+
+
 FINDINGS = ".prd-os/findings/issue/probe-1-findings.jsonl"
 
 
