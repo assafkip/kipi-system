@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-tiny-live
 title: lane-mark says that start needs --agent
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -37,4 +37,4 @@ built from the diff, readers/writers/callers/copies not stated.
 ## Deliverables
 
 <!-- Check each box when it ships; close refuses until checked count equals deliverables_count (locked at issue-start). -->
-- [ ] lane-mark says that start needs --agent
+- [x] lane-mark says that start needs --agent
