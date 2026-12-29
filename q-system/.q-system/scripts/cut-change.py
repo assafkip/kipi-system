@@ -165,11 +165,13 @@ def prove(repo, head, _main, out):
     return {"outcome": "not-equal" if wrong else "equal", "why": f"not as in the original: {wrong}" if wrong else ""}
 
 
-def call(*argv, error=RuntimeError, **kw):
+def call(*argv, **kw):
     r = subprocess.run([str(a) for a in argv], capture_output=True, text=True, **kw)
     if r.returncode:
         said = (r.stderr.strip() or r.stdout.strip())[-600:]
-        raise error(f"{' '.join(str(a) for a in argv[:5])[:160]}: exit {r.returncode}: {said}")
+        exc = RuntimeError(f"{' '.join(str(a) for a in argv[:5])[:160]}: exit {r.returncode}: {said}")
+        exc.code = r.returncode
+        raise exc
     return r.stdout.strip()
 
 
@@ -184,9 +186,11 @@ def open_part(clone, main, ticket, name, tree, patch, mark, title, body):
         call("git", "-C", clone, "worktree", "add", "-q", "-b", name, tree, main)
         clash = None
         try:
-            call(*git, "apply", "--index", "--3way", patch, error=Conflict)
-        except Conflict as exc:
-            clash = exc
+            call(*git, "apply", "--index", "--3way", patch)
+        except RuntimeError as exc:
+            if exc.code != 1:   # 1 is "does not apply"; anything else can have stopped half way
+                raise
+            clash = Conflict(str(exc))
         # Marked only now, when git has answered on the whole patch. A tree that a killed run left has no
         # mark, and it may lack files: to commit what is in it would delete them.
         call(*git, "config", note, mark)
@@ -201,7 +205,7 @@ def open_part(clone, main, ticket, name, tree, patch, mark, title, body):
     if call(*git, "status", "--porcelain", "--", ".", ":(exclude).prd-os"):
         raise Conflict("its tree holds lines that are not committed")
     if call(*git, "rev-list", "--count", f"{main}..HEAD") == "0":
-        raise RuntimeError(f"the branch {name} holds nothing. Take away the branch and its tree {tree}")
+        raise Conflict("git could put nothing of it on main, and no repair is in its tree")
     marks = [len(re.findall(r"^\+(?:<{7}|>{7}) ", text, re.M))
              for text in (call(*git, "diff", f"{main}...HEAD"), patch.read_text(errors="replace"))]
     if marks[0] > marks[1]:

@@ -1,6 +1,7 @@
 """cut-change.py apply opens every part once and closes the original last (ASK-3829). `gh` is a file here."""
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -101,17 +102,34 @@ def test_a_conflict_holds_the_original_open_until_the_part_is_repaired(rig):
 def test_a_tree_that_a_killed_run_left_is_never_committed(rig):
     rig.change(TWO)
     rig.cut("plan")
-    hook, tree = rig.clone / ".git/hooks/post-checkout", rig.tmp / "wt/sana-ask-12-cut7-1"
-    hook.symlink_to("/usr/bin/false")   # the run ends right after git made the branch and its tree
+    git, tree = rig.tmp / "bin/git", rig.tmp / "wt/sana-ask-12-cut7-1"
+    git.write_text(f"""#!{sys.executable}
+import os, sys
+if "--index" in sys.argv:   # git dies in the middle of the patch, and a file is missing
+    os.unlink(os.path.join(sys.argv[2], "README.md"))
+    sys.exit(128)
+os.execv({shutil.which("git")!r}, sys.argv)
+""")
+    git.chmod(0o755)
     assert rig.go("--go")[0] == 13
-    hook.unlink()
-    (tree / "README.md").unlink()   # what a killed checkout looks like
+    git.unlink()
     held = rig.go("--go")[1]["held"][0]
     assert "killed" in held["why"] and "commit" not in held["next"] and rig.gh()["old"]["state"] == "OPEN"
     for n in (1, 2):
         rig.git("worktree", "remove", "--force", str(tree)[:-1] + str(n))
         rig.git("branch", "-D", f"sana/ask-12-cut7-{n}")
     assert rig.go("--go")[0] == 0 and len(rig.gh()["new"]) == 2
+
+
+def test_a_part_that_does_not_apply_at_all_names_the_repair_every_time(rig):
+    rig.commit("main", {"gone.py": "x = 1\n"})
+    rig.change({**TWO, "gone.py": "x = 2\n"})
+    rig.git("rm", "-q", "gone.py")
+    rig.commit("main", {})
+    rig.cut("plan")
+    for _ in range(2):
+        held = rig.go("--go")[1]["held"]
+        assert len(held) == 1 and "fleet-run.sh build" in held[0]["next"]
 
 
 @pytest.mark.parametrize("break_it,want", [("no gate", 13), ("patch", 3)])
