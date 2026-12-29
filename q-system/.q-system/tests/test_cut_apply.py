@@ -93,8 +93,9 @@ def test_a_conflict_holds_the_original_open_until_the_part_is_repaired(rig):
     rig.git("-C", str(tree), "commit", "-qam", "without helper.py")
     assert "not committed" in rig.go("--go")[1]["held"][0]["why"]
     rig.git("-C", str(tree), "add", "-A")
-    rig.git("-C", str(tree), "commit", "-qm", "repaired")
+    rig.git("-C", str(tree), "commit", "-qm", "repaired")   # so "line for line" would not be true
     assert rig.go("--go")[0] == 0 and len(rig.gh()["new"]) == 3 and rig.gh()["old"]["state"] == "CLOSED"
+    assert "repair" in rig.gh()["new"][2]["body"] and "was repaired" in rig.gh()["closed"][0]
 
 
 @pytest.mark.parametrize("break_it,want", [("no gate", 13), ("patch", 3)])
@@ -112,9 +113,13 @@ def test_nothing_is_opened_without_the_focus_gate_or_the_proof(rig, break_it, wa
 def test_only_an_open_part_of_this_plan_counts_and_the_gate_is_asked_every_time(rig):
     rig.change(TWO)
     rig.cut("plan")
+    hook = rig.clone / ".git/hooks/post-checkout"
+    hook.symlink_to("/usr/bin/false")   # the run ends right after git made the branch
+    assert rig.go("--go")[0] == 13
+    hook.unlink()
     rig.road.write_text("import sys; sys.exit(75)")
-    code, answer = rig.go("--go")
-    assert (code, rig.gh()["new"]) == (13, []) and "fleet-run" not in answer["held"][0]["next"]
+    answer = rig.go("--go")[1]["held"][0]
+    assert rig.gh()["new"] == [] and "exit 75" in answer["why"] and "fleet-run" not in answer["next"]
     rig.road.write_text(ROAD)
     rig.gate.write_text("import sys; sys.exit(2)")   # the trees stand already
     assert rig.go("--go")[0] == 13 and rig.gh()["new"] == []
@@ -123,8 +128,7 @@ def test_only_an_open_part_of_this_plan_counts_and_the_gate_is_asked_every_time(
     db = rig.gh()
     db["old"]["state"] = "OPEN"
     for change in ({"state": "CLOSED"}, {"body": "Cut: of an older plan"}):
-        new = [{**db["new"][0], **change}, db["new"][1]]
-        rig.db.write_text(json.dumps({**db, "new": new}))
+        rig.db.write_text(json.dumps({**db, "new": [{**db["new"][0], **change}, db["new"][1]]}))
         assert rig.go("--go")[0] == 13 and rig.gh()["old"]["state"] == "OPEN"
     rig.git("checkout", "-q", rig.head)
     rig.change({**TWO, "tool_a.py": lines("a", 90)})
