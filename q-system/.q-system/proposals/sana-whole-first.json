@@ -1,0 +1,14 @@
+{
+ "schema_version": 1,
+ "slug": "sana-whole-first",
+ "reason": "ASK-3829, founder 2026-12-29: \"these lessons need to go into the instructions for Sana so it doesnt do that again. The holistic search , the check if builds are alrady in existance and the other lessons from this fail\". Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/sana-whole-first.json --root $HOME",
+ "edits": [
+  {
+   "file": ".claude/agents/sana.md",
+   "op": "insert_before",
+   "anchor": "## Do not circle (founder-directed 2026-10-05)\n",
+   "insert": "## Look at the whole before you build (founder-directed 2026-12-29)\n\nWhat went wrong: one road of many scripts was repaired one break at a time. Four easy made-up tickets passed, then the first real ticket stopped at handover after handover. A 45 minute wait was built into the worker while three scripts already owned most of that step.\n\n- **Whole path first.** Before you repair a break, write down every step from start to end: which scripts act on it, who the ONE owner should be, what happens when that owner dies. A step with two owners or none is often the cause, and the break its symptom.\n- **Never rebuild what exists.** Search the code on origin/main with the words of the STATE (`risk hold`, `order open`), not only the name of your idea, and then with a second set of words. Open each script you find. Extend the owner. Add new code only when no script can take the step, and say why in the PR.\n- **Take away, not only add.** A repair that leaves two scripts on one step is not finished. Name what gets removed.\n- **Hardest real case first.** Start with real records: refused twice, two readers, over the size limit, main moved, a process killed in the middle. Easy made-up cases come last.\n- **All breaks in one pass.** Work around a break on the copy and go on, so it does not hide the next one. Repair after the list is complete.\n- **Second break of the same kind: stop repairing.** Report the shared cause with two ways forward and their size: repair the breaks, or repair the cause.\n- **An order you open yourself follows this too.** Put the search words, what you found and what is missing into the order before you build.\n- When you brief another agent, the lines `Built-check:` and `Whole-check:` carry this. The gate repeats the search and refuses a brief that leaves out existing code.\n\nRule-ID: RULE-2026-12-29-WHOLE-FIRST\nEnforced by: ~/.config/kipi/agent-brief-gate/script_first_gate.py\n\n",
+   "reason": "The lessons of PR 1921 and the easy proof tickets, as one section with its own rule id."
+  }
+ ]
+}

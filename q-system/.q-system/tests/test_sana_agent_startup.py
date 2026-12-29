@@ -177,6 +177,55 @@ def test_size_line_brings_an_older_agent_file_to_the_record():
     assert engine.apply_edit(new, size, ".claude/agents/sana.md") == (new, True)
 
 
+WHOLE_PROPOSAL = QS / "proposals" / "sana-whole-first.json"
+
+
+def _whole_edit():
+    edits = json.loads(WHOLE_PROPOSAL.read_text())["edits"]
+    assert len(edits) == 1
+    return edits[0]
+
+
+def test_whole_first_proposal_is_generated_from_the_record():
+    d = _decision()
+    assert _whole_edit()["insert"] == d["whole_first_block"]
+    assert d["whole_first_block_why"].strip()
+
+
+def test_whole_first_proposal_is_additive_on_sana_only():
+    e = _whole_edit()
+    assert e["file"] == ".claude/agents/sana.md"
+    assert e["op"] == "insert_before"
+    assert e["anchor"] == "## Do not circle (founder-directed 2026-10-05)\n"
+
+
+def test_whole_first_section_carries_its_own_rule_id_once():
+    insert = _whole_edit()["insert"]
+    assert len([line for line in insert.splitlines() if line.startswith("## ")]) == 1
+    assert [line for line in insert.splitlines() if line.startswith("Rule-ID:")] == [
+        "Rule-ID: RULE-2026-12-29-WHOLE-FIRST"]
+    assert len([line for line in insert.splitlines() if line.startswith("Enforced by:")]) == 1
+    assert insert.endswith("\n\n")
+
+
+def test_an_agent_file_without_the_section_gains_it_once():
+    import sys
+    sys.path.insert(0, str(QS / "scripts"))
+    import apply_claude_changes as engine
+    e = _whole_edit()
+    block = e["insert"]
+    text = "---\nname: sana\n---\n\n## Definition of done\n\nShip it.\n\n" + e["anchor"] + "Keep the circle closed.\n"
+    new, already = engine.apply_edit(text, e, ".claude/agents/sana.md")
+    assert already is False
+    assert new.count(block) == 1
+    assert new.replace(block, "") == text
+    assert _frontmatter(new) == _frontmatter(text)
+    assert new.count(block + e["anchor"]) == 1
+    assert engine.apply_edit(new, e, ".claude/agents/sana.md") == (new, True)
+    with pytest.raises(engine.Refusal):
+        engine.apply_edit(text.replace(e["anchor"], ""), e, ".claude/agents/sana.md")
+
+
 @pytest.mark.outside_state("reads the live ~/.claude/agents/sana.md, which no commit here can "
                            "change; fleet-health-daily.py runs it daily (ASK-7719)")
 def test_live_sana_agent_carries_the_decision():
@@ -190,6 +239,7 @@ def test_live_sana_agent_carries_the_decision():
     d = _decision()
     assert ("omitClaudeMd: true" in _frontmatter(text)) is d["omit_claude_md"]
     assert d["fleet_rules_block"] in text
+    assert text.count(d["whole_first_block"]) == 1
 
 
 # ---- ASK-6034: built-in tool allowlist ------------------------------------------------
