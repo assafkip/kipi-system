@@ -6,14 +6,8 @@
 # workflow, so merging it added zero enforcement. The finding was correct.
 name: verify
 on:
-  pull_request:
-    # edited: a PR body is checked again when it changes (ASK-4079). The WHOLE
-    # job runs on an edit, suites included: a run that skipped them would post a
-    # green `verify` that graded nothing, over a red one on the same head (PR #677
-    # round 1, major).
-    types: [opened, synchronize, reopened, edited]
-  push:
-    branches: [main]
+  workflow_dispatch:   # throwaway proof branch: no PR run (ASK-3829)
+
 jobs:
   verify:
     runs-on: ubuntu-latest

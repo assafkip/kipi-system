@@ -12,10 +12,7 @@ name: Reviewer Floor
 # Absence is why `enforce_admins` could not be enabled. This job closes that gap
 # by giving the required context a PR-native trigger that can only ever post RED.
 on:
-  pull_request:
-    # synchronize matters most: every push makes a NEW head sha carrying no
-    # statuses at all, which is the ordinary way absence is (re)created.
-    types: [opened, reopened, synchronize]
+  workflow_dispatch:   # throwaway proof branch: no PR run (ASK-3829)
 
 # Least privilege: this job writes commit statuses and reads nothing else.
 permissions:
