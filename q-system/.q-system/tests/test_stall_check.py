@@ -1111,3 +1111,7 @@ def test_a_failed_escalation_files_nothing_and_counts_as_a_failure(
         AssertionError("filed after a failed escalation")))
     assert sc.notify(rows) == 1
     assert not (tmp_path / "cs-state" / "escalations.jsonl").exists()
+
+
+def test_takein_proof():
+    assert _load("stall_check_takein", CHECK).takein_proof() == 1

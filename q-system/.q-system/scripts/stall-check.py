@@ -630,6 +630,10 @@ def newest_commit(pr: dict):
 LANE_LIVE_PREFIX = "lane marker: "
 
 
+def takein_proof():
+    return 1
+
+
 def lane_holder():
     """linear-sync.lane_marker as a one-argument callable, or None if it cannot load.
 
