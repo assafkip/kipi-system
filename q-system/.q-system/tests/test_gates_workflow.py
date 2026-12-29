@@ -216,8 +216,9 @@ def test_a_red_run_files_through_the_filer():
     rep = jobs["report-red"]
     keys = _job_keys(rep)
     assert keys.get("needs") == "gates", "the reporter must follow the gates job"
-    assert keys.get("if") == MAIN_ONLY.format("failure()"), \
-        "the reporter runs only when gates failed, and only for main"
+    # 2026-12-29: a night over its limit ends "cancelled", failure() is false for it and
+    # nobody was told (ASK-3829). always() also runs after a cancelled run.
+    assert keys.get("if") == "${{ always() && github.ref == 'refs/heads/main' && needs.gates.result != 'success' }}"
     assert re.search(r"(?m)^\s+issues:\s*write\s*$", rep), "needs issues: write"
     assert re.search(r"(?m)^\s+actions:\s*read\s*$", rep), "the filer reads the gates job's log"
     assert "github.token" in rep, "the built-in token, never a stored secret"
@@ -266,12 +267,17 @@ def test_a_green_run_closes_the_issue():
     assert keys.get("needs") == "gates"
     assert keys.get("if") == MAIN_ONLY.format("success()"), \
         "the closer runs only on a green gates job, and only for main"
-    assert re.search(r"(?m)^\s+issues:\s*write\s*$", grn)
-    assert "github.token" in grn and "gh issue close" in grn and "--label gates-red" in grn
-    # #484 round 2: `for n in $(gh ...)` hides gh's exit from set -e, so a failed
-    # list closed nothing, exited 0, and the detector reopened Linear next morning.
-    assert not re.search(r"\bfor\s+\w+\s+in\s+\$\(", grn), \
-        "list the issues in an assignment, where set -e sees gh fail"
+    assert re.search(r"(?m)^\s+issues:\s*write\s*$", grn) and re.search(r"(?m)^\s+actions:\s*read\s*$", grn)
+    # The filer closes, so a green night near its limit says so instead of only closing (ASK-3829).
+    assert "github.token" in grn and "gates-red-filer.py" in grn
+
+
+def test_both_reporters_know_the_real_limit():
+    """The filer warns at 75 percent of the limit it is told, so that number is the job's own."""
+    jobs = _jobs(_code_lines(_text()))
+    limit = _job_keys(jobs["gates"])["timeout-minutes"]
+    for name in ("report-red", "report-green"):
+        assert re.findall(r"--limit-minutes (\d+)", jobs[name]) == [limit], name
 
 
 def test_two_runs_cannot_race_to_two_issues():
