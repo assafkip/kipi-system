@@ -97,10 +97,11 @@ if red: why = "checks red: " + ", ".join(red)
 elif d.get("mergeable") == "CONFLICTING": why = "merge conflict with base"
 elif d.get("reviewDecision") == "CHANGES_REQUESTED": why = "changes requested"
 elif pend: why = "checks still running: " + ", ".join(pend)
-elif approved and any(cname(c) == "kipi/road" and c.get("status") != "COMPLETED" for c in checks): why = "approved, kipi/road waits for the work order to be closed"
 elif approved: why = "approved, auto-merge not armed?"
 elif not mine: why = "no review or verdict at head " + head[:7] + " (nothing started a reviewer)"
 else: why = "reviewed at head " + head[:7] + " but no verdict (comment only)"
+if why.startswith("approved,") and any(c.get("name") == "kipi/road" and cres(c) != "SUCCESS" for c in checks):
+    why = "approved, kipi/road waits for the work order to be closed"
 print(d.get("state", "")); print((d.get("mergeCommit") or {}).get("oid") or ""); print(fp); print(why)
 '
 }

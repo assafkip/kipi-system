@@ -160,8 +160,7 @@ def waits_on(rec: dict, head: str, mergeable: str, ci: str, draft: bool = False,
     elif ci == "pending":
         names = _running(rollup)
         what = "CI to finish" + (f" ({', '.join(names[:3])})" if names else "")
-    elif any(c.get("name") == "kipi/road" and (c.get("status") or "") != "COMPLETED"
-             for c in rollup or []):
+    elif any(c.get("name") == "kipi/road" and c.get("conclusion") != "SUCCESS" for c in rollup or []):
         what = "its work order (kipi/road goes green when the order is closed)"
     else:
         armed = "" if rollup is None else (", auto-merge armed" if auto_merge else ", auto-merge not armed")

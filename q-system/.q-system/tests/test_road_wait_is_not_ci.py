@@ -63,10 +63,19 @@ def test_approved_waits_and_who_asks_it(case):
         assert waits._running(case[0]) == want == load("cap-ladder").running_ci_checks(case[0])
 
 
-def test_an_approved_pr_names_its_order_as_what_it_waits_for():
-    waits = load("approved_waits")
-    line = waits.waits_on({"verdict": "APPROVE", "head_sha": "a" * 40}, "a" * 40, "MERGEABLE", "green", rollup=[VERIFY, HELD])
+@pytest.mark.parametrize("road", [HELD, STALE], ids=["held", "held for 14 days"])
+def test_an_approved_pr_names_its_order_as_what_it_waits_for(road, monkeypatch, tmp_path):
+    record = {"verdict": "APPROVE", "head_sha": "a" * 40}
+    line = load("approved_waits").waits_on(record, "a" * 40, "MERGEABLE", "green", rollup=[VERIFY, road])
     assert "its work order" in line and "GitHub to merge" not in line
+    owner = load("pr-owner")   # its hourly line says the same
+    monkeypatch.setattr(owner.approved_waits(), "record", lambda *a: record)
+    monkeypatch.setattr(owner, "run", lambda *a, **kw: (1, "", "no call in a test"))
+    raw = {"number": 1, "headRefOid": "a" * 40, "headRefName": "sana/ask-1", "baseRefName": "main",
+           "mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED", "statusCheckRollup": [VERIFY, road]}
+    pr = {**owner.normalize("o/r", "r", str(tmp_path), raw), "provenance": owner.ci_redrive().SAME_REPO,
+          "reviewer": ("cap", ""), "created": 1, "pushed": 1}
+    assert "its work order" in owner.decide(pr, 1800000000, {}, lambda ident: None, 1)["reason"]
 
 
 def test_the_light_lane_of_the_reviewer(case):
@@ -99,5 +108,5 @@ def test_the_progress_watch(case):
                         "reviews": [{"state": "APPROVED"}], "mergeable": "MERGEABLE"})
     why = bash("pr-progress-watch.sh", "summarize", "summarize", given).splitlines()[-1]
     assert ("still running" in why, "red" in why) == (case[1] == "running", case[1] == "red"), why
-    if HELD in case[0] and case[1] == "green":
+    if case[1] == "green" and case[0][1]["name"] == "kipi/road":
         assert "kipi/road" in why   # else it blames auto-merge
