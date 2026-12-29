@@ -23,6 +23,7 @@ def world(tmp_path):
 
 def test_approved_then_pending_then_approved_closes_in_the_same_run(world):
     assert (world.work(second_says="approve\n"), world.armed, world.closed, world.count("seconds")) == (0, True, True, 1), world.said
+    assert "road seal usage" not in world.said   # never asked for while the verdict is open: PR 1915 was, twice
 
 
 def test_a_refusal_of_the_second_reader_goes_into_the_repair(world):

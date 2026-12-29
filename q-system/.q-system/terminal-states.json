@@ -516,6 +516,17 @@
       "reentry": {"path": "kipi-dispatch.sh", "marker": "DISPATCH_ARGV=(./kipi converge --issue", "why": "The ticket is in Backlog, so the next dispatch launch selects it again."}
     },
     {
+      "id": "last-verdict-open",
+      "source": "linear-worker",
+      "class": "infra-retry",
+      "marker": "is held: $LAST_OPEN",
+      "sites": 1,
+      "what": "The first reader approved the PR and the second reader gave no verdict before the deadline of wait_last_verdict, or none is running after its restarts. No build, no close, no attempt charged.",
+      "consumer": "com.kipi.dispatch -- the next worker run waits for the verdict again and then closes or repairs; the pass offers an approved PR whose order is open once an hour (road_due).",
+      "liveness_check": {"kind": "launchd", "label": "com.kipi.dispatch", "run_evidence": "~/.config/kipi/dispatch-lastbeat", "max_age_s": 3600},
+      "reentry": {"path": "kipi-dispatch.sh", "marker": "DISPATCH_ARGV=(./kipi converge --issue", "why": "road_due keeps the PR in the offer, so a later dispatch launch selects its ticket again."}
+    },
+    {
       "id": "next-part-not-started",
       "source": "linear-worker",
       "class": "infra-retry",
