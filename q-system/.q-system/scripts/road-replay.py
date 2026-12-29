@@ -39,6 +39,13 @@ class Repo:
             raise RuntimeError(f"git {' '.join(args[:3])}: {p.stderr.strip()[:200]}")
         return absent if p.returncode else p.stdout
 
+    def merged_blob(self, c: str, base: str, path: str) -> str:
+        p = subprocess.run(["git", "-C", self.root, "merge-tree", "--write-tree", c, base],
+                           capture_output=True, text=True)
+        if p.returncode not in (0, 1):
+            raise RuntimeError(f"git merge-tree: {p.stderr.strip()[:200]}")
+        return self.git("rev-parse", f"{p.stdout.splitlines()[0]}:{path}", absent="")
+
     def front(self, ref: str, path: str) -> dict:
         """The order's frontmatter: lists as lists, everything else as text. {} when it is not there."""
         found, key = {}, ""
@@ -127,7 +134,8 @@ def expect(repo: Repo, head: str) -> tuple[bool, list[str]]:
                 continue
         if not inside[path]:
             why.append(f"outside: {path}")
-        elif all(repo.patch(c, path) != repo.patch(head, path) for c in inside[path]):
+        elif all(repo.patch(c, path) != repo.patch(head, path) or repo.git("rev-parse", f"{head}:{path}", absent="")
+                 != repo.merged_blob(c, fork, path) for c in inside[path]):
             why.append(f"after the review: {path}")
     newest = max(good, key=lambda x: x[0])[1]
     then = repo.git("diff", "--no-renames", "--name-only", f"{repo.main}...{newest}").splitlines()

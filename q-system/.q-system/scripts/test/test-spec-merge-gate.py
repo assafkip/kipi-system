@@ -536,6 +536,37 @@ try:
     commit({"b.py": "slipped in\n"}, "--amend")
     road("... and a line slipped into that merge waits", "WAITING", "b.py")
 
+    # Lines that all look alike: a line put in at another place gives the same patch but for its @@ line.
+    lib, r = Path(g.__file__).with_name("pr-verdict-lib.sh"), lambda at, new="new\n", end="": "x\n" * at + new + "x\n" * (30 - at) + A + end
+    git("branch", "-f", "before", "main")
+    git("checkout", "-q", "main")
+    commit({"r.py": r(0, "")})
+    for name, theirs, merged, word in (
+            ("main's own lines in the same file", r(0, "", "main\n"), None, "GREEN"),
+            ("... and the PR's line moved to a place that looks the same", r(0, "", "main\n"), r(20, end="main\n"), "WAITING"),
+            ("... and the PR's line changed", r(0, "", "main\n"), r(10, "other\n", "main\n"), "WAITING"),
+            ("... and a line of main's left out", r(0, "", "main\n"), r(10), "WAITING"),
+            ("both sides changed one place, and a hand chose", r(10, "main\n"), r(10), "WAITING"),
+            ("no merge: a later commit moves the line", None, r(20), "WAITING")):
+        git("branch", "-f", "then", "main")
+        allowed = {OWN: order(files=("r.py",))}
+        closed = commit({**closing(start({"r.py": r(10), OWN: allowed[OWN].replace("closed", "in-progress")})), **allowed})
+        if theirs:
+            git("checkout", "-q", "main")
+            commit({"r.py": theirs})
+            git("checkout", "-q", "pr")
+            git("merge", "-q", "--no-edit", "main")
+        if merged:
+            commit({"r.py": merged}, *(["--amend"] if theirs and word != "GREEN" and not git("ls-files", "-u") else []))
+        road(f"main comes in with {name}", word, *(["r.py changed after the review"] if word == "WAITING" else []))
+        same = subprocess.run(["bash", "-c", f'. "{lib}"; approval_carry_paths "$@"', "-", str(hub), "main", closed,
+                               git("rev-parse", "pr")], capture_output=True, text=True).stdout.strip()
+        check("    and pr-verdict-lib.sh, which keeps an approval, says the same", same.split(":")[0],
+              {"GREEN": "carry", "WAITING": "no"}[word])
+        git("checkout", "-qf", "main")
+        git("reset", "-q", "--keep", "then")
+    git("reset", "-q", "--keep", "before")
+
     commit(closing(start({"plugins/p/x.py": "new\n", **plugin(2)})))
     road("a version number rides along with its plugin", "GREEN")
     commit(plugin(3))
