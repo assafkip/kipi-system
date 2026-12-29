@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 q-system/.q-system/scripts/decision-origin-tag-lint.py q-system/canonical/decisions.md'",
+  "output": "decision-tag-lint: clean (q-system/canonical/decisions.md)\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-29T02:30:01+00:00"
+}
