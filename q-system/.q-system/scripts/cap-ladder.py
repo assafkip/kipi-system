@@ -3721,6 +3721,18 @@ def _usable_other_model(prim_rec: dict, head: str, slug: str, n) -> bool:
     return False
 
 
+def _both_approved(prim_rec: dict, head: str, slug: str, n) -> bool:
+    """A no-verdict demotion stands between two real approvals of this head by two models.
+
+    PR 1861, 2026-12-28: a start by hand was refused at the cap and took the approval back
+    while the script's own second reader was still reading; it approved, and nothing restored.
+    """
+    other = _record_at(REVIEWS / "codex" / f"{slug.replace('/', '_')}__pr-{n}.verdict.json", head)
+    return (_no_verdict_demotion(prim_rec) and prim_rec.get("primary_verdict") in APPROVALS
+            and other.get("verdict") in APPROVALS
+            and _different_model(prim_rec.get("reviewed_by"), other.get("reviewed_by")))
+
+
 def risk_sweep(listed: list, tgts: list, apply: bool, state: dict | None = None,
                report: list | None = None) -> list:
     """Every open fleet PR whose gate is held at its head while its second seat is dead or refused.
@@ -3771,16 +3783,18 @@ def risk_sweep(listed: list, tgts: list, apply: bool, state: dict | None = None,
             out.append(f"{issue}: PR #{n} held at {head[:10]}: second seat pid {st.get('pid')} still running; "
                        "its verdict decides, this sweep looks again next run")
             continue
-        if demoted and starts >= SEAT_MAX_STARTS:
+        both = _both_approved(d, head, slug, n)
+        if demoted and not both and starts >= SEAT_MAX_STARTS:
             continue          # the seat spent both starts here: the ladder's rungs own this cap
-        if demoted and _seat_answered(REVIEWS / "codex" / f"{key}__pr-{n}.verdict.json", head):
+        if demoted and not both and _seat_answered(REVIEWS / "codex" / f"{key}__pr-{n}.verdict.json", head):
             continue          # the seat answered here: no restore (the kick's own rule, see _seat_answered)
         path = next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
         what = ("restore the held approval and re-run the gate" if demoted else "re-run the gate")
         if not apply:
             out.append(f"[dry] {issue}: PR #{n} held at {head[:10]}, seat start {starts} of "
-                       f"{SEAT_MAX_STARTS} and not running: would start the {seat} seat and {what} "
-                       "(--gate-only, no model call)")
+                       f"{SEAT_MAX_STARTS} and not running: would "
+                       + (f"{what}, two models approved this head " if both else f"start the {seat} seat and {what} ")
+                       + "(--gate-only, no model call)")
             continue
         if not path:
             out.append(f"{issue}: PR #{n} held at {head[:10]}: no checkout path for {slug}; not re-run")

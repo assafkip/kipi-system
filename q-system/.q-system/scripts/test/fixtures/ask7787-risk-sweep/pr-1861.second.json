@@ -1,0 +1,20 @@
+{
+  "pr": 1861,
+  "issue": "ASK-3829",
+  "verdict": "APPROVE",
+  "stated": "APPROVE",
+  "derived": "APPROVE",
+  "source": "findings",
+  "engine": "codex",
+  "reviewed_by": "claude-opus-5-6",
+  "degraded": false,
+  "invoker": "manual",
+  "usable": true,
+  "round": 4,
+  "review": "~/.config/kipi/pr-reviews/codex/assafkip_kipi-system__pr-1861-20261228-205141.md",
+  "head_sha": "a70b9c77250a40e1552b1c59c9e739e26caa3b28",
+  "ts": "2026-12-29T04:52:47Z",
+  "review_base": "0fb2c7f22fa78222b6422415e57145714d9fd941",
+  "usable_round": 4,
+  "tools": true
+}

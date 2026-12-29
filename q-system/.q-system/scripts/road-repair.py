@@ -7,7 +7,7 @@
 
 A judge that passes road-files.json's samples answers normally. A broken one lets only a PR touching
 listed road files go green, after a neutral kipi/road-repair marker; every other PR waits. WAITING is
-completed + neutral for kipi/road-report, but unfinished for required kipi/road. Without --post, main's
+completed + neutral for kipi/road-report, but a pending commit status for required kipi/road. Without --post, main's
 required checks choose the name. --open asks distinct open-PR heads into the default branch, four at once.
 Exit 75: GitHub gave no answer three times, the judge ran out of time, or an --open head/listing failed.
 Not seen: a judge that is right on the samples and wrong on a real PR, or a fault in itself or road.yml;
@@ -41,10 +41,14 @@ def asked_name():
         return "kipi/road"
 def post(n, sha, name, conclusion, title):
     title = title[:120]
-    answer = (["-f", "status=completed", "-f", f"conclusion={conclusion or 'neutral'}"]
-              if conclusion or name.endswith("-report") else ["-f", "status=in_progress"])
-    gh(["api", PREFIX + "check-runs", "-f", f"name={name}", "-f", f"head_sha={sha}", *answer,
-        "-f", f"output[title]={title}", "-f", f"output[summary]={title}"])
+    if name == "kipi/road":   # why a status: see report() in spec-merge-gate.py
+        gh(["api", PREFIX + "statuses/" + sha, "-f", f"state={'success' if conclusion == 'success' else 'pending'}",
+            "-f", "context=kipi/road", "-f", f"description={title}"])
+    else:
+        answer = (["-f", "status=completed", "-f", f"conclusion={conclusion or 'neutral'}"]
+                  if conclusion or name.endswith("-report") else ["-f", "status=in_progress"])
+        gh(["api", PREFIX + "check-runs", "-f", f"name={name}", "-f", f"head_sha={sha}", *answer,
+            "-f", f"output[title]={title}", "-f", f"output[summary]={title}"])
     print(title)
 
 def open_prs():
