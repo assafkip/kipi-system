@@ -2234,6 +2234,8 @@ REVIEW_SEAT="${KIPI_REVIEW_SEAT:-}"; unset KIPI_REVIEW_SEAT
 # This script still reads it below; a program the reader starts must not. A test run by the
 # second seat took itself for a second read and blocked PR #1508 on a red GitHub never had.
 export -n KIPI_RISK_SEAT_SHA 2>/dev/null || true
+# The same for the ladder's mark (PR 1868); risk_kick_second_seat hands it to the second seat.
+export -n KIPI_CAP_LADDER_RUN 2>/dev/null || true
 cp "$PR_CONTEXT_DIR/pr.files" "$PR_CONTEXT_DIR/pr.fork"
 REVIEW_CHAIN="$(review_chain --files-from "$PR_CONTEXT_DIR/pr.fork" --diff-from "$PR_CONTEXT_DIR/pr.diff")"
 # --name-only prints the new name of a rename only, and a delta round's pr.diff holds just the

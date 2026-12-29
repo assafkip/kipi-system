@@ -7,12 +7,15 @@ parent_prd: linear:ASK-3829
 allowed_files:
   - q-system/.q-system/scripts/cap-ladder.py
   - q-system/.q-system/scripts/pr-review-agent.sh
+  - q-system/.q-system/scripts/review-risk-lib.sh
+  - q-system/.q-system/scripts/test/test-risk-seat-at-cap.sh
   - q-system/.q-system/scripts/test/test_cap_ladder_risk_sweep.py
   - q-system/.q-system/scripts/test/test-review-round-cap.sh
 disallowed_files: []
 required_checks:
   - python3 q-system/.q-system/scripts/test/test_cap_ladder_risk_sweep.py
   - bash q-system/.q-system/scripts/test/test-review-round-cap.sh
+  - bash q-system/.q-system/scripts/test/test-risk-seat-at-cap.sh
 required_reviews: []
 work_order: stated
 run_step: "the log of start_after_run.py shows no request for com.kipi.cap-ladder from a review of its own run"
