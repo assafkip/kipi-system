@@ -1,0 +1,6 @@
+{
+  "command": "python3 q-system/.q-system/scripts/cap-ladder.py --issue ASK-3829 2>&1 | grep 'PR #1861 held at'",
+  "output": "2026-12-29T05:14:50Z cap-ladder: [dry] ASK-3829: PR #1861 held at a70b9c7725, seat start 1 of 2 and not running: would restore the held approval and re-run the gate, two models approved this head (--gate-only, no model call)\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-29T05:13:57+00:00"
+}
