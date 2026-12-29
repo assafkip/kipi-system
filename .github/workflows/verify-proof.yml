@@ -1,0 +1,11 @@
+name: verify-proof
+on:
+  push:
+    branches: [sana/ask-3829-c4l-live]
+permissions: {}
+jobs:
+  fake:
+    name: verify
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "a job that is only called so"
