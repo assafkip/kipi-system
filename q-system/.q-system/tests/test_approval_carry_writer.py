@@ -78,21 +78,41 @@ def test_a_carry_that_did_not_reach_github_is_not_kept(approved, how):
     assert record.read_text() == before
 
 
+def converge(repo, record):
+    work = repo.parent
+    env = {**os.environ, "HOME": str(work / "home"), "ONE_PR": str(work), "KIPI_STATE_DIR": str(record.parents[1]),
+           "KIPI_TARGET_REPO": str(repo), "KIPI_CONVERGE_WORKER": "/usr/bin/true", "KIPI_NOTIFY": "/usr/bin/true",
+           "PATH": f"{work}/bin:{os.environ['PATH']}"}
+    done = sh("bash", SCRIPTS / "converge.sh", "--issue", "ASK-811", cwd=repo, env=env)
+    return done.returncode, "never reviewed" in done.stdout, done.stdout
+
+
 def test_converge_ends_at_a_carried_head_and_not_at_the_next_push(approved):
     """PR 1839, round 4: converge.sh paged "unreviewed code" for a PR that was closed and approved."""
     repo, record, _, _, review = approved
     review("--post")
-
-    def converge():
-        work = repo.parent
-        env = {**os.environ, "HOME": str(work / "home"), "ONE_PR": str(work), "KIPI_STATE_DIR": str(record.parents[1]),
-               "KIPI_TARGET_REPO": str(repo), "KIPI_CONVERGE_WORKER": "/usr/bin/true", "KIPI_NOTIFY": "/usr/bin/true",
-               "PATH": f"{work}/bin:{os.environ['PATH']}"}
-        return sh("bash", SCRIPTS / "converge.sh", "--issue", "ASK-811", cwd=repo, env=env)
-
-    done = converge()
-    assert (done.returncode, "never reviewed" in done.stdout) == (1, False), done.stdout
+    assert converge(repo, record)[:2] == (1, False)
     git(repo, "commit", "-q", "--allow-empty", "-m", "one more")
     git(repo, "push", "-q", "origin", "sana/ask-811")
-    done = converge()
-    assert (done.returncode, "never reviewed" in done.stdout) == (5, True), done.stdout
+    assert converge(repo, record)[:2] == (5, True)
+
+
+def test_converge_records_the_carry_over_its_own_receipt(approved):
+    """converge.sh is the second writer: its receipt moves the head too, and its next run read that as new code."""
+    repo, record, read, _, _ = approved
+    git(repo, "checkout", "-q", "main")
+    tree = repo.parent / "tree"
+    git(repo, "worktree", "add", "-q", tree, "sana/ask-811")
+    git(tree, "commit", "-q", "--allow-empty", "-m", "read"); at = git(tree, "rev-parse", "HEAD")
+    git(tree, "push", "-q", "origin", "sana/ask-811")
+    record.write_text(record.read_text().replace(read, at))
+    state = json.loads((repo.parent / "gh.json").read_text())
+    state["statuses"][at] = state["statuses"][read]
+    (repo.parent / "gh.json").write_text(json.dumps(state))
+    first = converge(repo, record)
+    head = git(repo, "ls-remote", "origin", "refs/heads/sana/ask-811").split()[0]
+    after = json.loads(record.read_text())
+    assert head != at, first[2]
+    assert (after["head_sha"], after.get("carried_head"), after.get("carried_from")) == (at, head, at), first[2]
+    assert converge(repo, record)[:2] == (1, False)
+    assert git(repo, "ls-remote", "origin", "refs/heads/sana/ask-811").split()[0] == head, "a second receipt moved it again"

@@ -5,6 +5,8 @@ status: in-progress
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
+  - q-system/.q-system/scripts/converge.sh
+  - q-system/.q-system/scripts/pr-verdict-lib.sh
   - q-system/.q-system/scripts/pr-review-agent.sh
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_approval_carry_writer.py.json
   - q-system/.q-system/tests/fixtures/one_pr_gh.py

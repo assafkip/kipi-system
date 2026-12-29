@@ -907,16 +907,7 @@ post_reviewer_status() {
     echo "  commit status posted: $context=$state on $sha"
     # Only now: a carry that GitHub did not take is no approval of this head (ASK-3829).
     if [ "$state" = success ] && [ -n "${CARRY_FROM:-}" ]; then
-      python3 - "$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "$sha" "$CARRY_FROM" <<'PY' || echo "  WARN: could not record the carried approval on $sha" >&2
-import json, os, sys
-rec, new, old = sys.argv[1:4]
-d = json.load(open(rec))
-if isinstance(d, dict) and d.get("head_sha") == old:
-    d.update(carried_head=new, carried_from=old)
-    with open(rec + ".carry.tmp", "w") as fh:
-        json.dump(d, fh, indent=2)
-    os.replace(rec + ".carry.tmp", rec)
-PY
+      record_carried_head "$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "$sha" "$CARRY_FROM"
     fi
     # ASK-7787: the advisory seat's approval may be the second signal a hold waits on.
     if [ "$state" = success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_promote >/dev/null; then

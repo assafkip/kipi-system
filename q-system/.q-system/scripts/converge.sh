@@ -851,6 +851,7 @@ approval_confirm() {
   if [ "$state" = "success" ]; then
     CARRY_MISS=""
     say "carry: CONFIRMED -- origin's head $(printf '%.12s' "$head") carries a live reviewer approval"
+    record_carried_head "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")" "$head" "$reviewed" 2>>"$LOG"
     return 0
   fi
   # "COULD NOT ASK" IS NOT "THE ANSWER WAS NO" (ASK-1905 nit 2). head_state exits
@@ -940,7 +941,7 @@ receipt_not_repo_content() {
 # It DOES change what the report says, which is a different thing: the exit code
 # is a contract other code reads, the page is what a human reads.
 receipt_ensure() {
-  local sha="$1" record="$2" reviewed="$3" pr="$4" tree lock
+  local sha="$1" record="$2" reviewed="$3" pr="$4" tree lock under
   RECEIPT_MISS=""; RECEIPT_FIX=""
   if [ -z "$sha" ]; then
     say "receipt: no head sha to pin one to, so no receipt was written"
@@ -991,6 +992,13 @@ receipt_ensure() {
   # Everything from the ledger read through the push is ONE transaction under one
   # lock, and origin -- not the tree it just wrote -- decides whether it worked.
   lock="$STATE_DIR/receipt-$(echo "$BRANCH" | tr '/' '-').lock"
+  # AN APPROVAL CARRIED OVER A RECEIPT IS NO NEW HEAD TO RECEIPT (ASK-3829). The gate passes at 10 on such a
+  # head now, so without this every run would pin a receipt at the last one and move the head again.
+  under="$sha"
+  while [ "$(bash "$SCRIPT_DIR/receipt-carry-approval.sh" --delta-kind "$tree" "$under^" "$under" 2>>"$LOG")" = "receipt-only" ]; do
+    under="$(git -C "$tree" rev-parse "$under^")"
+  done
+  ! grep -qF "\"commit_sha\": \"$under\"" "$tree/.prd-os/receipts.jsonl" 2>/dev/null || sha="$under"
   if receipt_lock_take "$lock"; then
     receipt_transaction "$sha" "$record" "$tree"
     receipt_lock_drop "$lock"
