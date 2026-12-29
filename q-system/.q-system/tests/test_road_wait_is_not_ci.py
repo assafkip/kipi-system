@@ -34,8 +34,9 @@ def run(name, status="COMPLETED", conclusion="SUCCESS"):
 
 VERIFY, TESTING = run("verify"), run("verify", "IN_PROGRESS", "")
 HELD, STALE, OTHER = run("kipi/road", "IN_PROGRESS", ""), run("kipi/road", conclusion="STALE"), run("kipi/roadworks", "QUEUED", "")
+WAITS = {"__typename": "StatusContext", "context": "kipi/road", "state": "PENDING"}   # the form main can require
 # The checks of a head, and the one word that is right for them.
-CASES = {"held": ([VERIFY, HELD], "green"), "held for 14 days": ([VERIFY, STALE], "green"),
+CASES = {"held": ([VERIFY, HELD], "green"), "held, as a status": ([VERIFY, WAITS], "green"), "held for 14 days": ([VERIFY, STALE], "green"),
          "the report name": ([VERIFY, run("kipi/road-report", "IN_PROGRESS", "")], "green"),
          "tests run": ([TESTING, HELD], "running"), "a test failed": ([run("verify", conclusion="FAILURE"), HELD], "red"),
          "nothing but the road": ([HELD], "none"), "another name": ([VERIFY, OTHER], "running")}
@@ -43,7 +44,7 @@ CASES = {"held": ([VERIFY, HELD], "green"), "held for 14 days": ([VERIFY, STALE]
 
 def buckets(rollup):
     words = {"SUCCESS": "pass", "FAILURE": "fail", "STALE": "fail"}
-    return [{"name": c["name"], "bucket": words.get(c["conclusion"], "pending")} for c in rollup]
+    return [{"name": c.get("name") or c["context"], "bucket": words.get(c.get("conclusion"), "pending")} for c in rollup]
 
 
 @pytest.fixture(params=CASES, ids=list(CASES))
@@ -63,11 +64,13 @@ def test_approved_waits_and_who_asks_it(case):
         assert waits._running(case[0]) == want == load("cap-ladder").running_ci_checks(case[0])
 
 
-@pytest.mark.parametrize("road", [HELD, STALE], ids=["held", "held for 14 days"])
+@pytest.mark.parametrize("road", [HELD, STALE, WAITS], ids=["held", "held for 14 days", "held, as a status"])
 def test_an_approved_pr_names_its_order_as_what_it_waits_for(road, monkeypatch, tmp_path):
     record = {"verdict": "APPROVE", "head_sha": "a" * 40}
     line = load("approved_waits").waits_on(record, "a" * 40, "MERGEABLE", "green", rollup=[VERIFY, road])
     assert "its work order" in line and "GitHub to merge" not in line
+    done = load("approved_waits").waits_on(record, "a" * 40, "MERGEABLE", "green", rollup=[VERIFY, {**WAITS, "state": "SUCCESS"}])
+    assert "GitHub to merge" in done
     owner = load("pr-owner")   # its hourly line says the same
     monkeypatch.setattr(owner.approved_waits(), "record", lambda *a: record)
     monkeypatch.setattr(owner, "run", lambda *a, **kw: (1, "", "no call in a test"))
@@ -108,5 +111,5 @@ def test_the_progress_watch(case):
                         "reviews": [{"state": "APPROVED"}], "mergeable": "MERGEABLE"})
     why = bash("pr-progress-watch.sh", "summarize", "summarize", given).splitlines()[-1]
     assert ("still running" in why, "red" in why) == (case[1] == "running", case[1] == "red"), why
-    if case[1] == "green" and case[0][1]["name"] == "kipi/road":
+    if case[1] == "green" and "kipi/road" in case[0][1].values():
         assert "kipi/road" in why   # else it blames auto-merge
