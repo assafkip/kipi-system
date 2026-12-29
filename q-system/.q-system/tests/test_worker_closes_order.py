@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
 import road_world  # noqa: E402
+sys.path.insert(0, str(road_world.SCRIPTS)); import cap_states  # noqa: E402,E702
 
 ANSWER = r"""tool="$(grep -o "python3 '[^']*issue_findings.py'" "$PROMPT" | head -1 | cut -d"'" -f2)"
 order="$(sed -n 's/.*set-disposition \([^ ]*\) <finding id>.*/\1/p' "$PROMPT" | head -1)"
@@ -154,11 +155,10 @@ def test_a_conflict_after_the_close_is_repaired_and_armed(world):
     move_main(world)
     disarm(world)
     answers = 'cp "$TREE/tool.txt" "$ONE_PR/conflict-seen"'
-    assert world.work(edit="resolved\n", answers=answers) == 0, world.said
-    prompt = (world.top / "prompt-2").read_text()
-    assert "git rebase" not in prompt and "force-with-lease" not in prompt
-    seen = (world.top / "conflict-seen").read_text()
-    assert all(mark in seen for mark in ("<<<<<<<", "=======", ">>>>>>>"))
+    assert (world.work(edit="resolved\n", answers=answers, no_push=""), world.head) == (0, old) and "NOT converged" in world.said, world.said
+    assert world.work(no_push=None) == 0, world.said
+    assert not any(word in (world.top / "prompt-2").read_text() for word in ("git rebase", "force-with-lease"))
+    assert all(mark in (world.top / "conflict-seen").read_text() for mark in ("<<<<<<<", "=======", ">>>>>>>"))
     assert_merged(world, old)
     assert (world.armed, world.closed, world.count("builds")) == (True, True, 2), world.said
 
@@ -172,8 +172,9 @@ def test_a_conflict_left_in_the_files_is_never_pushed(world):
     for _ in range(2):
         assert world.work(no_edit="") == 0, world.said
         assert world.head == old and world.count("gh.calls", "pr merge") == arms
-        assert not merge_open(world) and world.git("-C", tree, "status", "--porcelain") == ""
-        assert "NOT converged" in world.said and " converged:" not in world.said.replace("NOT converged:", "") and "ok ASK-811" not in world.said
+        assert not merge_open(world) and world.git("-C", tree, "status", "--porcelain") == "" and "ok ASK-811" not in world.said
+        assert "NOT converged" in world.said and " converged:" not in world.said.replace("NOT converged:", "")
+        assert cap_states.run_ended("o/kipi-system", 7, old, None, next(world.top.rglob("runs.jsonl")))   # else cap-ladder.py waits for ever
     assert (world.count("builds"), world.count("reads")) == (5, 1)   # one rework pass a round, and no second read of the same head
     refs = world.git("for-each-ref", "--format=%(refname)", "refs/kipi/refused/ASK-811").splitlines()
     assert refs and "<<<<<<<" in world.git("show", f"{refs[-1]}:tool.txt")

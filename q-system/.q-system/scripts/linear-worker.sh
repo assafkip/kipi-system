@@ -6530,8 +6530,8 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # `continue`-ing: a claim held by a run that already finished wedges this
     # issue for every later run, which is worse than the wrong log line this
     # replaces.
-    if [ -n "$CONFLICT_ROUND" ] && [ -n "$ROAD_HELD" ]; then
-      say "$ISSUE NOT converged: PR #$PR_NUM is approved and still conflicts: $ROAD_HELD"
+    if [ -n "$CONFLICT_ROUND" ] && [ "$FINAL_CURRENT_SHA" = "$ROAD_HEAD" ]; then
+      say "$ISSUE NOT converged: PR #$PR_NUM is approved, its head did not move and it still conflicts: ${ROAD_HELD:-the push did not arrive, the next run pushes it again}"
     elif [ "$FINAL_GATE" = "40" ]; then
       say "$ISSUE NOT converged: PR #$PR_NUM still reads '$FINAL_VERDICT' recorded at $FINAL_REVIEWED_SHA while the head is $FINAL_CURRENT_SHA -- this round's review wrote no record, so the code at the head is still unreviewed. Re-review next run ($(drift_rounds_for "$ISSUE")/$MAX_DRIFT_ROUNDS drift round(s) spent)."
     else
@@ -6676,7 +6676,6 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
   # Sana's rc is 0 on a refusal. With every second runner down nobody finished the work, and
   # `ran` would let cap-ladder.py close out a finish that never happened (ASK-3817).
   [ -z "${SEAT_DOWN:-}" ] || RECORD_ENV_FAIL="${RECORD_ENV_FAIL:-every second runner is down}"
-  [ -z "$CONFLICT_ROUND" ] || [ -z "$ROAD_HELD" ] || RECORD_ENV_FAIL="${RECORD_ENV_FAIL:-the conflict is not settled}"
   write_run_records
 
   # 6. RELEASE at PR-open, not at close, so a reviewer can pick the tree up.
