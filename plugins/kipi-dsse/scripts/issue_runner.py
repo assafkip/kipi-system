@@ -3902,6 +3902,7 @@ def _normalize_path(target: str, repo_root: Path | None) -> str:
 
 
 def _match(pattern: str, path: str) -> bool:
+    path = path[2:] if path.startswith('./') else path
     if "**" in pattern:
         regex = "^" + re.escape(pattern).replace(r"\*\*", ".*").replace(r"\*", "[^/]*") + "$"
         return re.match(regex, path) is not None

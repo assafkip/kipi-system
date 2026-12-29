@@ -112,3 +112,11 @@ def test_worktree_tree_includes_a_new_picture_on_a_hidden_sparse_path(tmp_path):
                             cwd=repo, capture_output=True, text=True)
     assert listed.returncode == 0, listed.stderr
     assert "pics/new.png" in listed.stdout.splitlines()
+
+
+def test_throwaway_a_path_with_a_leading_dot_is_the_same_file():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import issue_runner
+    assert issue_runner._match("a/**", "./a/b.py")
