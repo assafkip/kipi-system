@@ -35,91 +35,167 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  gates:
+  plan:
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
-    timeout-minutes: 90
+    timeout-minutes: 30
+    outputs:
+      parts: ${{ steps.gate.outputs.parts }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Times of the last runs on main
+        run: python3 q-system/.q-system/scripts/gate_parts.py times --repo "$REPO" --records 30 --out "$RUNNER_TEMP/seconds.json"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+      # The FULL declared suite, never the diff-scoped subset a PR earns.
+      - name: Capability gate, full suite
+        id: gate
+        run: python3 q-system/.q-system/scripts/capability-gate.py --repo-root . --plan-out "$RUNNER_TEMP/plan.json"
+        env:
+          CI: true
+          KIPI_TEST_SECONDS: ${{ runner.temp }}/seconds.json
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with: { name: gate-plan, path: '${{ runner.temp }}/plan.json', if-no-files-found: error, overwrite: true }
+
+  tests:
+    name: tests ${{ matrix.part.n }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.parts }}
+    runs-on: ${{ matrix.part.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v6
         with:
           # Same reason as validate.yml: the updater-sequence test probes real
           # commit ancestry, and a shallow clone reads every commit unreachable.
           fetch-depth: 0
 
-      - name: Configure git identity for the updater tests
+      - &identity
+        name: Configure git identity for the updater tests
         run: |
           git config --global user.name "kipi-ci"
           git config --global user.email "ci@kipi.invalid"
 
-      - name: Set up Python
+      - &python
+        name: Set up Python
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
-      - name: Install test dependencies
+      - &packages
+        name: Install test dependencies
         # git-filter-repo: test-history-rewrite-plan.sh drives it (ASK-6264).
         # lefthook: test-kipi-update-target-gate-preflight.sh runs a real gate (ASK-7804).
         # report-red below installs the same list, or its probes go red for a missing
         # package and blame a commit that broke nothing.
         run: pip install pytest git-filter-repo lefthook==2.1.6
 
-      - name: Install the kipi-mcp plugin for its own tests
+      - &mcp
+        name: Install the kipi-mcp plugin for its own tests
         run: pip install -e "plugins/kipi-core/kipi-mcp[dev]" uv
 
       # Without a browser every design-chain test skips and the gate reads green
       # over tests that never ran (dc-25). DC_REQUIRE_REAL_PRODUCERS below makes
-      # a skip a failure.
-      - name: Install a browser for the design-chain producers
+      # a skip a failure. No --with-deps: the apt mirror cost minutes (ASK-8014).
+      - &browser
+        name: Install a browser for the design-chain producers
         id: setup
-        run: pip install playwright pillow && python -m playwright install --with-deps chromium
+        run: pip install playwright pillow && python -m playwright install chromium
 
+      - uses: actions/download-artifact@v8
+        with: { name: gate-plan, path: '${{ runner.temp }}/plan' }
+      - name: Run this machine's part of the picked tests
+        run: python3 q-system/.q-system/scripts/gate_parts.py run --plan "$RUNNER_TEMP/plan/plan.json" --part "$PART" --out "$RUNNER_TEMP/result"
+        env:
+          CI: true
+          PART: ${{ matrix.part.n }}
+          DC_REQUIRE_REAL_PRODUCERS: "1"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: gate-part-${{ matrix.part.n }}
+          path: ${{ runner.temp }}/result/
+          overwrite: true
+
+  trees:
+    name: trees ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    steps:
+      - *checkout
+      - *identity
+      - *python
+      - *packages
+      - *mcp
+      - *browser
+      # THE WHOLE pytest TREE, DECLARED OR NOT (ASK-6811). Both runs stay: the gate
+      # uses declarations' commands and environment; these parts run both trees directly.
+      - name: q-system tests, full directory
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python3 q-system/.q-system/scripts/gate_parts.py tree q-system/.q-system/tests/ --part ${{ matrix.part }} --of 6
+        env:
+          CI: true
+      - name: prd-os tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python3 q-system/.q-system/scripts/gate_parts.py tree plugins/prd-os/tests/ --part ${{ matrix.part }} --of 6
+
+  # always() lets the join name a missing plan or part instead of being skipped.
+  gates:
+    needs: [plan, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *identity
+      - uses: actions/download-artifact@v8
+        with: { pattern: gate-*, path: '${{ runner.temp }}/results', merge-multiple: true }
+      - name: Set up Python
+        id: setup
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       # EVERY CHECK RUNS EVERY NIGHT (ASK-7886). A failed step used to skip the steps
       # after it, so one red hid the next: prd-os tests never ran in the 7 scheduled
       # nights to 2026-12-23. Each check runs unless setup failed or the run was
       # cancelled. No step carries continue-on-error, so one red still fails the job.
+      - name: Capability gate, full suite
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python3 q-system/.q-system/scripts/gate_parts.py join --plan "$RUNNER_TEMP/results/plan.json" --results "$RUNNER_TEMP/results"
       - name: Coverage declarations are real
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python3 q-system/.q-system/scripts/covers-lint.py --repo-root .
-
-      - name: Times of the last runs on main
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: python3 q-system/.q-system/scripts/gate_parts.py times --repo "$REPO" --records 30 --out "$RUNNER_TEMP/seconds.json"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-
-      # The FULL declared suite, never the diff-scoped subset a PR earns.
-      - name: Capability gate, full suite
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: python3 q-system/.q-system/scripts/capability-gate.py --repo-root .
-        env:
-          CI: true
-          KIPI_TEST_SECONDS: ${{ runner.temp }}/seconds.json
-          DC_REQUIRE_REAL_PRODUCERS: "1"
-
-      # THE WHOLE pytest TREE, DECLARED OR NOT (ASK-6811). The step above runs
-      # only the declared tests, and q-system/.q-system/tests/ is scope-exempt
-      # from that discovery, so 61 of its 132 top-level files, plus all of
-      # tests/separation/, ran only when a PR's diff pulled them in. test_morning_brief_mail.py and test_model_call_sites.py
-      # sat red on main for days (fixed by #1086) under a green nightly.
-      - name: q-system tests, full directory
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pytest q-system/.q-system/tests/ -q
-        env:
-          CI: true
-
       - name: Skeleton separation, phase 1
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python3 validate-separation.py 1 --verbose
         env:
           CI: true
           CAPABILITY_GATE_SKIP: "1"
-
-      - name: prd-os tests
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pytest plugins/prd-os/tests/ -q
 
   # always(), because failure() was false when GitHub cancelled the 2026-12-29 night
   # at its limit, and nobody was told (ASK-3829).
@@ -138,8 +214,8 @@ jobs:
   # close a real one. The probes need what the gates job needed, hence the
   # same checkout depth, identity, Python and browser.
   report-red:
-    needs: gates
-    if: ${{ always() && github.ref == 'refs/heads/main' && needs.gates.result != 'success' }}
+    needs: [plan, tests, trees, gates]
+    if: ${{ always() && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -165,7 +241,7 @@ jobs:
         # git-filter-repo: test-history-rewrite-plan.sh drives it (ASK-6264).
         # kipi-mcp goes again, its dependencies stay: an installed copy wins over the
         # probed commit's own source, so a break in it would be blamed on no commit.
-        run: pip install pytest git-filter-repo lefthook==2.1.6 -e "plugins/kipi-core/kipi-mcp[dev]" uv playwright pillow && pip uninstall -y kipi-mcp && python -m playwright install --with-deps chromium
+        run: pip install pytest git-filter-repo lefthook==2.1.6 -e "plugins/kipi-core/kipi-mcp[dev]" uv playwright pillow && pip uninstall -y kipi-mcp && python -m playwright install chromium
 
       - name: File one issue per red check, against the commit that broke it
         env:
@@ -181,14 +257,14 @@ jobs:
             --description "A nightly gates.yml run failed" --force
           python3 q-system/.q-system/scripts/gates-red-filer.py --repo-root . \
             --repo "$GH_REPO" --run-id "$RUN_ID" --run-url "$RUN_URL" \
-            --limit-minutes 90
+            --limit-minutes 30
 
   # THE CLOSER (#484 review). Without it the open issue outlives the fix, and the
   # gates-red detector refiles its Linear issue every morning over a green
   # nightly: the cry-wolf shape that costs the real alert later. The filer closes,
   # so a green night near its limit says so (ASK-3829).
   report-green:
-    needs: gates
+    needs: [plan, tests, trees, gates]
     if: success() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -208,4 +284,4 @@ jobs:
         run: |
           python3 q-system/.q-system/scripts/gates-red-filer.py --repo-root . \
             --repo "$GH_REPO" --run-id "$RUN_ID" --run-url "$RUN_URL" \
-            --limit-minutes 90
+            --limit-minutes 30

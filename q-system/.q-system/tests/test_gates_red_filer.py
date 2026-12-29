@@ -413,6 +413,8 @@ def test_a_night_whose_set_up_failed_does_not_end_the_streak(nights):
     nights("1", trees_1=("cancelled", 30, {}, ""))
     issues = nights("2", trees_1=("failure", 1, {"Install": "failure", QTESTS: "skipped"}, ""))
     assert issues[1803]["state"] == "open"
+    issues = nights("3", trees_1=("failure", 9, {"prd-os tests": "failure", "Post Set up Python": "skipped"}, ""))
+    assert issues[1803]["state"] == "closed", "red, but whole"
 
 
 def test_a_job_near_its_limit_is_said_on_a_green_night(nights):

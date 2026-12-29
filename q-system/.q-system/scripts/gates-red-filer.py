@@ -475,7 +475,8 @@ def read_night(gh, run_id, limit_minutes) -> tuple[list[dict], set[str], bool]:
 
     steps = {}
     for job in graded:
-        for step in job.get("steps") or []:
+        # GitHub skips the "Post ..." clean-up of a failed job; that is no check.
+        for step in [s for s in job.get("steps") or [] if not s["name"].startswith("Post ")]:
             steps.setdefault(step["name"], []).append(step.get("conclusion"))
     ran = {name for name, conclusions in steps.items()
            if all(c in ("success", "failure") for c in conclusions)}
