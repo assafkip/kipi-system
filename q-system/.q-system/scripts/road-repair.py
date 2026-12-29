@@ -51,7 +51,7 @@ def post(n, sha, name, conclusion, title):
         run = ["-f", "target_url={GITHUB_SERVER_URL}/{GITHUB_REPOSITORY}/actions/runs/{GITHUB_RUN_ID}".format_map(env)
                ] if "GITHUB_RUN_ID" in env else []
         gh(["api", PREFIX + "statuses/" + sha, "-f", f"state={'success' if conclusion == 'success' else 'pending'}",
-            "-f", "context=kipi/road", "-f", f"description={title}", *run])
+            "-f", "context=kipi/road", *run, "-f", f"description={title}"])
     else:
         answer = (["-f", "status=completed", "-f", f"conclusion={conclusion or 'neutral'}"]
                   if conclusion or name.endswith("-report") else ["-f", "status=in_progress"])
@@ -246,10 +246,12 @@ def thrice(call, what):
 
 LOOK = """query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){defaultBranchRef{name}
 pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number headRefOid baseRefName
-autoMergeRequest{enabledAt} commits(last:1){nodes{commit{status{context(name:"kipi/road"){state targetUrl createdAt}}}}}}}}}"""
+commits(last:1){nodes{commit{status{context(name:"kipi/road"){state targetUrl createdAt}}
+statusCheckRollup{contexts(first:100){totalCount nodes{... on CheckRun{name}}}}}}}}}}}"""
 
 def look(since):
-    """Take back every green on an open pull request that is not the judge's, and leave a record on the commit."""
+    """Take back every green on an open pull request that is not the judge's, and leave a record on the commit.
+    Too late when auto merge is on: GitHub merged 3 seconds after a fake (2026-12-29). This finds, it does not prevent."""
     def api(path):
         try: return json.loads(gh(["api", PREFIX + path]))
         except RuntimeError as exc:
@@ -258,10 +260,14 @@ def look(since):
     repo = thrice(lambda: json.loads(gh(["api", "graphql", "-F", "owner={owner}", "-F", "repo={repo}", "-f",
                                          "query=" + LOOK]))["data"]["repository"], "the greens could not be read")
     if repo is None: return 75
-    main, missed = "sana/ask-3829-c4-probe", 0
+    main, missed = repo["defaultBranchRef"]["name"], 0
     for pr in repo["pullRequests"]["nodes"]:
-        n, head, status = pr["number"], pr["headRefOid"], pr["commits"]["nodes"][0]["commit"]["status"]
-        road = status and status["context"]
+        n, head, commit = pr["number"], pr["headRefOid"], pr["commits"]["nodes"][0]["commit"]
+        road = (commit["status"] or {}).get("context")
+        # The judge makes no check run of this name. Any job called so does, and GitHub counts it. Over 100 can hide it.
+        checks = (commit["statusCheckRollup"] or {}).get("contexts") or {"totalCount": 0, "nodes": []}
+        if not road and (checks["totalCount"] > 100 or {"name": "kipi/road"} in checks["nodes"]):
+            road = {"state": "SUCCESS", "targetUrl": "", "createdAt": since}
         if pr["baseRefName"] != main or not road or road["state"] != "SUCCESS" or road["createdAt"] < since: continue
         answer = thrice(lambda: [fake(road["targetUrl"], road["createdAt"], head, main, api)], f"PR #{n}")
         missed += answer is None
@@ -273,7 +279,6 @@ def look(since):
         # The record is a success, because readers take any other word for a failed test.
         writes = [[*to, "context=kipi/road", "-f", "state=pending", "-f", f"description={said[:140]}"],
                   [*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={why}"]]
-        if pr["autoMergeRequest"]: writes.append(["pr", "merge", str(n), "--disable-auto"])
         missed += sum(thrice(lambda: gh(args) or "done", f"PR #{n}") is None for args in writes)
     return 75 if missed else 0
 

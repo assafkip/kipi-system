@@ -140,6 +140,7 @@ RUNNER_FLAG = "ladder_runner_codex"   # read by linear-worker.sh ladder_runner_f
 # around step 3, so a review that never reaches the reviewer takes no slot.
 JOB = "cap-ladder.py (com.kipi.cap-ladder, every 2h)"
 LANE_PREFIX = "sana/"
+SYNC_PREFIX = "kipi-sync/"
 
 
 def env_path(name: str, default: Path) -> Path:
@@ -155,6 +156,7 @@ FINISH_RUNS = env_path("CAP_LADDER_FINISH_RUNS", STATE.parent / "finish-runs.jso
 RUNS = env_path("CAP_LADDER_RUNS", FINISH_RUNS.parent / "runs.jsonl")
 ATTEMPTS = env_path("CAP_LADDER_ATTEMPTS", HOME / ".config/kipi/linear-worker-attempts.json")
 REVIEWS = env_path("CAP_LADDER_REVIEWS", HOME / ".config/kipi/pr-reviews")
+REGISTRY = env_path("CAP_LADDER_REGISTRY", HERE.parent.parent.parent / "instance-registry.json")
 # review-risk-lib.sh risk_kick_second_seat's one-start-per-sha stamps (ASK-7787).
 SEAT_STAMPS = env_path("CAP_LADDER_SEAT_STAMPS", HOME / ".local/state/kipi/risk-second-seat")
 WORKER_LOG = env_path("CAP_LADDER_WORKER_LOG",
@@ -404,28 +406,40 @@ def slug_of(remote: str) -> str:
     return m.group(1) if m else ""
 
 
-def targets() -> list:
-    """[{slug, project}] for the repos the dispatcher enters.
+def _reviewed_slugs():
+    """Review records prove coverage is needed even without a dispatch row."""
+    reviewed = set()
+    for directory in (REVIEWS, REVIEWS / "codex"):
+        for path in directory.glob("*__pr-*.*"):
+            match = re.match(r"^([^_]+)_(.+)__pr-\d+\..*", path.name)
+            if match and path.is_file():
+                reviewed.add(f"{match.group(1)}/{match.group(2)}")
+    return reviewed
 
-    The same opt-in set as kipi-dispatch.sh fleet_candidates: the home row, plus
-    registry and overlay rows with dispatch.enabled true. A row switched off
-    (chief, 2026-11-08) is left out, so the ladder never enters a repo the
-    dispatcher would not.
+
+def targets(left_out: list | None = None) -> list:
+    """List dispatch rows first, then every repository with a review record.
+
+    Include a reviewed repository when its dispatch row is off or missing. Until
+    2026-12-28 only dispatch rows were listed, so a change refused at the review
+    cap in any other repository had no mover. The founder said "in every repo".
+    The archived engagement stays out through pr-owner.py's archive guard, and a
+    guard that cannot answer is not an allow.
     """
     raw = os.environ.get("CAP_LADDER_TARGETS")
     if raw:
         return json.loads(raw)
     out, seen = [], set()
-    reg_path = HERE.parent.parent.parent / "instance-registry.json"
     rows = []
     try:
-        reg = json.loads(reg_path.read_text())
+        reg = json.loads(REGISTRY.read_text())
         sk = reg.get("skeleton") or {}
         out.append({"slug": slug_of(sk.get("remote", "")), "project": linear_registry.linear_project(sk),
                     "path": str(HERE.parent.parent.parent)})
         rows += reg.get("instances") or []
     except (OSError, ValueError):
         pass
+    home = out[:1]
     try:
         rows += json.loads((HOME / ".config/kipi/dispatch-targets.json").read_text()).get("instances") or []
     except (OSError, ValueError):
@@ -440,13 +454,42 @@ def targets() -> list:
         if t["slug"] and t["slug"] not in seen:
             seen.add(t["slug"])
             final.append(t)
-    return final
+
+    reviewed = _reviewed_slugs()
+    by_slug = {}
+    for row in rows:
+        slug = slug_of((row.get("dispatch") or {}).get("expected_remote", ""))
+        if not slug and row.get("path") and reviewed - seen - set(by_slug):
+            rc, remote = run(["git", "-C", row["path"], "remote", "get-url", "origin"])
+            slug = slug_of(remote) if rc == 0 else ""
+        by_slug[slug] = row
+    for slug in sorted(reviewed - seen):
+        row = by_slug.get(slug) or {}
+        path = row.get("path", "") if Path(row.get("path") or "/nonexistent").is_dir() else ""
+        final.append({"slug": slug, "project": linear_registry.linear_project(row) if row else "",
+                      "path": path, "reviewed_only": True})
+
+    guarded = []
+    for target in final:
+        try:
+            denied = target not in home and _pr_owner().archived(target.get("path", ""), target["slug"])
+            reason = "RULE-2026-10-23-B"
+        except RuntimeError as exc:
+            denied, reason = True, str(exc)
+        if not denied:
+            guarded.append(target)
+        elif left_out is not None:
+            left_out.append(f"{target['slug']}: archive guard left it out: {reason}")
+    return guarded
 
 
 def open_prs(slug: str) -> list:
     rc, out = run(GH + ["pr", "list", "-R", slug, "--state", "open", "--limit", "200", "--json",
                         "number,headRefName,headRefOid,title,baseRefName,url,mergeable,isDraft,statusCheckRollup,autoMergeRequest,body"])
     if rc != 0:
+        if "Could not resolve to a Repository" in out:
+            say(f"{slug} has review records, but GitHub knows no such repository: deleted or renamed, nothing to climb")
+            return []
         say(f"WARN gh could not list open PRs in {slug}; its caps wait for the next run")
         return []
     try:
@@ -468,6 +511,9 @@ def issue_of_pr(branch: str, title: str = "") -> str:
     with ASK-5782 in its title; the reviewer capped it and nothing took the cap,
     because only the branch was read. A lane branch still maps from the branch.
     """
+    # A skeleton copy is no ticket's work, even when its title names one.
+    if (branch or "").startswith(SYNC_PREFIX):
+        return ""
     issue = issue_of_branch(branch)
     if issue:
         return issue
@@ -475,6 +521,36 @@ def issue_of_pr(branch: str, title: str = "") -> str:
     # ASK-123" names two tickets, and guessing one closes the wrong PR.
     ids = {n for n in re.findall(r"\bASK-(\d+)\b", title or "", re.I)}
     return f"ASK-{ids.pop()}" if len(ids) == 1 else ""
+
+
+def coverage_lines(tgts, listed) -> list:
+    """Explain coverage gaps because reviewed-only repositories have no dispatcher."""
+    extra = [target for target in tgts if target.get("reviewed_only")]
+    slugs = ", ".join(target["slug"] for target in extra)
+    lines = [f"{len(tgts)} repositories covered; reviewed, no dispatch row: {slugs}"] if extra else []
+    with_prs = {slug for slug, _pr in listed}
+    for target in (row for row in extra if row["slug"] in with_prs):
+        slug = target["slug"]
+        if not target.get("path"):
+            lines.append(
+                f"{slug}: no local path; no review can start there until instance-registry.json "
+                "or ~/.config/kipi/dispatch-targets.json gives it one")
+        if not target.get("project"):
+            lines.append(f"{slug}: no Linear project; a cap on a ticket with no open PR cannot be mapped to it")
+    for slug, pr in listed:
+        branch = pr.get("headRefName") or ""
+        number = pr["number"]
+        if (issue_of_pr(branch, pr.get("title", ""))
+                or not review_sigs(slug, number, REVIEWS, pr.get("headRefOid"), branch=branch)):
+            continue
+        if branch.startswith(SYNC_PREFIX):
+            line = (
+                f"{slug}#{number}: a skeleton copy has no root cause and no rung; pr-owner.py "
+                "(com.kipi.pr-owner) moves it and the next kipi-update.sh run rebuilds it")
+            lines.append(line)
+        else:
+            lines.append(f"{slug}#{number}: this branch names no ticket, so no rung can run on it")
+    return lines
 
 
 def is_lane_branch(branch: str, issue: str) -> bool:
@@ -1752,7 +1828,7 @@ def _reopen_for_finish(issue: str, pr: dict, slug: str, row: dict, state: dict,
         write_state(state)
     if not mark.get("commented"):
         note = (f"**Reopened by {JOB}**: PR #{n} on {branch} at {head} is still open "
-                f"and its work is not on main. {reason} Rung 4 (finish) takes it from here.")
+                f"and its work is not on main. {reason} The ladder takes it from here.")
         rc, out = run(SYNC + ["progress", issue, note, "--agent", "sana"])
         if rc != 0:
             return False, f"the reopen comment could not be posted ({out[-120:]})"
@@ -2043,7 +2119,7 @@ def check_blocker(arg: str, tgts: list) -> tuple[str, str]:
         return "ticket", ""
     m = re.fullmatch(r"https://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)", arg)
     if m:
-        if m.group(1) not in {t["slug"] for t in tgts}:
+        if m.group(1) not in {t["slug"] for t in tgts if not t.get("reviewed_only")}:
             return "pr", f"{m.group(1)} is not a fleet repo, so pr-owner.py (ASK-3962) does not own it"
         rc, st = run(GH + ["pr", "view", m.group(2), "-R", m.group(1), "--json", "state", "--jq", ".state"])
         return "pr", "" if rc == 0 and st.strip() == "OPEN" else f"PR {arg} is not open"
@@ -4500,6 +4576,18 @@ def unread_head_review(issue: str, pr: dict, slug: str, row: dict, state: dict, 
     return f"{issue}: PR #{n}: its unread head {head[:10]} was reviewed once and approved{armed}; no step taken"
 
 
+def _reviewed_only(slug: str, tgts: list) -> bool:
+    return any(t.get("reviewed_only") for t in tgts if t.get("slug") == slug)
+
+
+def cause_given(row: dict, pr: dict | None) -> bool:
+    """True when a rung already ran at this head, or for this ticket when no PR is open."""
+    head = (pr or {}).get("headRefOid") or ""
+    return any(isinstance(e, dict) and (head in (e.get("head"), e.get("round_head")) if head
+                                        else not e.get("pr") and not e.get("head"))
+               for e in row.get("history") or [])
+
+
 def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: dict,
           apply: bool, tgts: list, report: list, force_rung: int = 0) -> str:
     row = state.get(issue)
@@ -4532,6 +4620,17 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         # Its one delta review is spent, or its tries are used: a cap like any
         # other. After the tries, the unread head takes the normal path.
         sigs = [f"reviewcap:{slug}#{pr['number']}"]
+    # NO WORKER, NO LATER RUNG (PR #1858 round 1). Rungs 2 to 4 hand their change to
+    # linear-worker.sh, and the dispatcher enters only repositories with a dispatch row. The
+    # ladder asked three times for a finish nobody could run, read the silence as "finish is
+    # over" and closed the PR unworked. So there each head gets its cause, rung 1, once.
+    unserved = _reviewed_only(slug, tgts)
+    if unserved and cause_given(row, pr):
+        wait = (f"{'PR #' + str(pr['number']) if pr else 'it'} waits for a builder: no worker enters {slug}, "
+                "it has no dispatch row; its cause is on the ticket and nothing is closed")
+        enter(report, row, "waits_for_rework", issue, pr, slug, wait, wait=True, own_used=0,
+              actor="the builder start of cap-ladder.py (ASK-3829)")
+        return f"{issue}: {wait}, {NO_RUNG}"
     if _no_mover_after_rung(issue, pr, row, sigs):
         force_rung = 4
     if force_rung and finish_over(row, pr, slug) and not finish_taken(row, pr, slug):
@@ -4568,7 +4667,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             return shown
     # The close gate runs before ANY write for decide, including a pending close
     # retry. Scheduled runs report the refusal as a wait, not a spent rung.
-    r = int(force_rung) if force_rung else next_rung(row, pr, merged_at, slug)
+    r = 1 if unserved else int(force_rung) if force_rung else next_rung(row, pr, merged_at, slug)
     if r >= CLOSE_RUNG:
         refusal = close_gate(issue, pr, slug, row, r, "", False)
         if refusal:
@@ -4888,8 +4987,10 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # attempt, so it could never cap again (PR #982 round 2, finding B).
     # Rung 4 is the one exception: it works the PR's own branch, so the worker
     # finds that suffix lane and the requeue belongs to it.
-    suffix = (r != 4 and bool(pr) and bool(new_pr or kept_pr)
-              and not title_mapped(pr) and branch.lower() != lane)
+    # Nor is a PR in a repository no worker enters: the requeued ticket would reach a
+    # worker of another repository, which starts a new branch there.
+    suffix = unserved or (r != 4 and bool(pr) and bool(new_pr or kept_pr)
+                          and not title_mapped(pr) and branch.lower() != lane)
     reviewed = (review_successor(issue, slug, new_pr, tgts, report, r) if new_pr else
                 f"none at {head[:10]}, the head already reviewed; the next commit gets the ladder round"
                 ) if suffix else ""
@@ -4914,13 +5015,14 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             + (f"Not requeued now: linear-worker.sh works {lane} only, so a requeue would start a fresh "
                f"attempt beside this PR. Review of the new PR: {reviewed}. If that review asks for changes, "
                f"pr-owner.py takes the PR after 48h and may close it and requeue {issue} on {lane}. "
-               if suffix else "")
+               if suffix and not unserved else "")
+            + (f"Not requeued: no worker enters {slug}, so it waits for a builder. " if unserved else "")
             + ("The next attempt runs on the other runner (Codex). " if act == 2 else "")
             + ("The Definition of Ready is rewritten by linear-dor-drafter.py in this run. " if act == 3 else "")
             + (f"Opus with tools finishes this PR on its own branch, lands it or cuts it to the part "
                f"that is ready; if it caps again the ladder takes decide, which can close it. "
                if r == 4 else "")
-            + next_step_line(r))
+            + ("" if unserved else next_step_line(r)))
     run(SYNC + ["progress", issue, note, "--agent", "sana"])
     # The state is written LAST: a run that dies above leaves the rung unspent.
     mark_handled(state, issue, row, sigs, rung=r, handled_head=head)
@@ -5127,7 +5229,8 @@ def main(argv=None) -> int:
                 return 0
             return refold(args.refold, True)
 
-    tgts = targets()
+    left = []
+    tgts = targets(left)
     project_slug = {t["project"]: t["slug"] for t in tgts if t.get("project")}
     prs_by_issue, slug_by_pr = {}, {}
     listed = [(tg["slug"], pr) for tg in tgts for pr in open_prs(tg["slug"])]
@@ -5152,6 +5255,9 @@ def main(argv=None) -> int:
                 branch=pr.get("headRefName", ""), issue=issue):
             say(f"{slug}#{pr['number']}: ready, waits for the project start: {file}")
     listed = started
+    if not args.issue:
+        for line in left + coverage_lines(tgts, listed):
+            say(line)
     # BRANCH FIRST, TITLE SECOND (PR #913 round 1, finding 3): a newer PR whose
     # title mentions ASK-1 must never shadow ASK-1's own sana/ask-1 PR.
     # WHICH LANE PR IS THE ISSUE'S (PR #982 rounds 1-2). Rungs act on sana/<id>-<suffix>
@@ -5692,6 +5798,9 @@ def main(argv=None) -> int:
             bt = ticket(d.get("target", "")) if d.get("target_kind") == "ticket" else None
             red = bt is not None and not owned_open(bt)
             ev = event_for(issue, row, t, slug, live_fleet)
+            if ev and _reviewed_only(slug, tgts):
+                say(f"{issue}: {ev}, but no worker enters {slug}; it stays held until that has a dispatch row")
+                continue
             if ev:
                 # release() opens a PR and requeues: a live lane waits it out (ASK-4395).
                 held_by = lane_hold(issue)

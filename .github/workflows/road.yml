@@ -26,9 +26,7 @@ on:
 
 permissions:
   contents: read
-env:
-  GH_TOKEN: ${{ github.token }}
-  GH_REPO: ${{ github.repository }}
+env: {GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}"}
 
 jobs:
   button:
@@ -36,11 +34,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions: {contents: read, pull-requests: read, actions: read}
-    outputs:
-      heads: ${{ steps.ask.outputs.heads }}
+    outputs: {heads: "${{ steps.ask.outputs.heads }}"}
     steps:
       - uses: actions/checkout@v6
-        with: {ref: "sana/ask-3829-c4-probe", persist-credentials: false}
+        with: {ref: "${{ github.event.repository.default_branch }}", persist-credentials: false}
       - if: github.event_name == 'workflow_dispatch' && inputs.what == 'replay'
         run: git fetch -q --unshallow origin && python3 q-system/.q-system/scripts/road-replay.py
       - if: github.event_name == 'workflow_dispatch' && inputs.what == 'ask-open'
@@ -61,10 +58,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # actions: verify's step results. checks: kipi/road-report and kipi/road-repair. statuses: kipi/road.
-    permissions: {contents: read, pull-requests: read, actions: read, checks: write, statuses: write}
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      checks: write
+      statuses: write
     steps:
       - uses: actions/checkout@v6
-        with: {ref: "sana/ask-3829-c4-probe", persist-credentials: false}
+        with: {ref: "${{ github.event.repository.default_branch }}", persist-credentials: false}
       - id: judge
         # Samples run first; a broken judge uses files, and a good judge's WAITING can use the measured runner way in.
         # GitHub gave no answer: this step is red and the job is not, because a red job reads as a failed test.
@@ -78,15 +80,14 @@ jobs:
   look:
     # A run started by workflow_run or schedule has main's own file, so it is no suspect. A fork's token cannot write.
     if: >-
-      inputs.what == 'look' || github.event_name == 'schedule' || (github.event_name == 'workflow_run'
+      github.event_name == 'schedule' || (github.event_name == 'workflow_run'
       && github.event.workflow_run.event != 'workflow_run' && github.event.workflow_run.event != 'schedule'
       && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {contents: read, actions: read, statuses: write, pull-requests: write}
+    permissions: {contents: read, actions: read, statuses: write, pull-requests: read}
     steps:
       - uses: actions/checkout@v6
-        with: {ref: "sana/ask-3829-c4-probe", persist-credentials: false}
+        with: {ref: "${{ github.event.repository.default_branch }}", persist-credentials: false}
       - run: python3 q-system/.q-system/scripts/road-repair.py --look --since "$SINCE"
-        env:
-          SINCE: ${{ github.event.workflow_run.run_started_at }}
+        env: {SINCE: "${{ github.event.workflow_run.run_started_at }}"}
