@@ -70,7 +70,10 @@ def search(root, pattern, *where, spec=":(top)"):
 
 def hits(root, pattern, ledger):
     """Bind each answer to committed content, not merely to bytes on the disk.
-    A guard added on the disk and never committed made the gate say yes for a commit without the guard."""
+    A guard added on the disk and never committed made the gate say yes for a commit without the guard.
+    PR 1858, 2026-12-28: seal ticks a box in the order before the close; the order's own text matched
+    the search, so the close was refused as "changed on the disk", the tick was committed, and the
+    receipt then named a commit that no reviewer had approved."""
     top = os.fsdecode(_git(root, "rev-parse", "--show-toplevel")).removesuffix("\n")
     committed = {}
     listing = _git(top, "ls-tree", "-r", "-z", "HEAD")
@@ -83,7 +86,13 @@ def hits(root, pattern, ledger):
         committed[path] = os.fsdecode(blob)
     rows = search(top, pattern) + search(top, pattern, "HEAD")
     omitted = os.path.relpath(os.path.realpath(ledger), os.path.realpath(top))
-    rows = [row for row in rows if row[0] != omitted]
+    order = os.path.basename(ledger).removesuffix("-findings.jsonl")
+    ident = re.escape(order)
+    own = re.compile(
+        rf"\.prd-os/(?:issues/{ident}\.md|reviews/{ident}-"
+        rf"(?:(?:standard|adversarial)-r\d+\.md|runtime-receipt\.json))"
+    )
+    rows = [row for row in rows if row[0] != omitted and not own.fullmatch(row[0])]
     on_disk = sorted(
         {path for path, _, _ in rows if os.path.lexists(os.path.join(top, path))}
     )
