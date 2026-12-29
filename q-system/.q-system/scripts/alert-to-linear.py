@@ -504,8 +504,8 @@ _DOR_HEADING = re.compile(r"(?mi)^#{1,6}[ \t]+definition of ready\b")
 # rather than re-pointing this. Read only while the key has no ticket of its own.
 _SUCCEEDS = {
     "a595d4c71444fc79": "ASK-7108",
-    # The watchdog's no-mover ticket of chief continues the combined ticket
-    # filed before there was one per project (ASK-3829-c4p-mover).
+    # The watchdog's no-mover ticket of chief continues the old combined ticket,
+    # which lies in the project Chief since 2026-12-29 (ASK-3829-c4p-mover).
     "65e8ed9469eccff7": "ASK-8247",
 }
 

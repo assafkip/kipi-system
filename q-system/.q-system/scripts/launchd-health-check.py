@@ -1023,7 +1023,7 @@ def mover_tickets(rows):
         # The tail is part of the job label because alert-to-linear.py fingerprint()
         # keeps only that label; without it the second project would be counted as
         # a repeat on the first one's ticket (ASK-8247 held two changes of chief in
-        # the paused project kipi-system).
+        # the paused project kipi-system, until it was moved to Chief).
         if project:
             tail = re.sub(r"[^a-z0-9._-]+", "-", project.lower()).strip("-")
             where = f"the project {project}"

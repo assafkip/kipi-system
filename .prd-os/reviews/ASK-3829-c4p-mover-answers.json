@@ -75,6 +75,16 @@
       "resolved_at": "2026-12-29T15:00:28Z",
       "review": "d267c9c2dbf86aed80cb92d77ea9612ac9c49378",
       "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/alert-to-linear.py",
+      "disposition": "rejected",
+      "finding": "c3f367198f04c32b13ac765fcc22af7ea04385934b3f846b79cb0fc84515f689",
+      "id": "finding-3",
+      "rationale": "The ticket is not in kipi-system: it was moved to the project Chief on 2026-12-29 before this PR was opened, read back from Linear, and the first reader saw the same. So a later case of chief lands in Chief. Dropping the entry would file a case twice: the watchdog forgets its rows while a project is paused, and files them again when it starts. The two comments that still spoke of the old place are corrected.",
+      "resolved_at": "2026-12-29T15:08:37Z",
+      "review": "45492327da9fdf4f30deea883ca86be35ece978c",
+      "severity": "major"
     }
   ],
   "order": "ASK-3829-c4p-mover"
