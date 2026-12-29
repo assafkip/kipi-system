@@ -78,11 +78,10 @@ jobs:
         if: steps.judge.outputs.green == 'true'
         run: echo "the judge wrote a green kipi/road for this head"
   look:
-    # A run started by workflow_run or schedule has main's own file, so it is no suspect. A fork's token cannot write.
+    # A run started by workflow_run or schedule has main's own file, so it is no suspect.
     if: >-
       github.event_name == 'schedule' || (github.event_name == 'workflow_run'
-      && github.event.workflow_run.event != 'workflow_run' && github.event.workflow_run.event != 'schedule'
-      && github.event.workflow_run.head_repository.full_name == github.repository)
+      && github.event.workflow_run.event != 'workflow_run' && github.event.workflow_run.event != 'schedule')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {contents: read, actions: read, statuses: write, pull-requests: read}

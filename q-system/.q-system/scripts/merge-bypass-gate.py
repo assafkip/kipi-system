@@ -731,6 +731,36 @@ def _parse_json(res):
         return None
 
 
+def _the_judge_wrote(status: dict, head: str, base: str, cwd: str, deadline: float) -> bool:
+    """A branch's own workflow posts as the same app and the same creator (sp-14f2ae1c), so road-repair.py's fake()
+    asks GitHub for the run the status names. No answer in time is no: the caller refuses.
+    The run and its jobs are asked together: one by one they spent the budget of a real green (PR #1888 r1)."""
+    url, why = str(status.get("target_url") or ""), "GitHub gave no answer about its run in time"
+    run = "actions/runs/" + url.rsplit("/", 1)[-1]
+    paths = [run, run + "/jobs?per_page=100"] if run[13:].isdigit() else []
+
+    def ask(path):
+        said = ready[path] if path in ready else _gh_json(["api", "repos/{owner}/{repo}/" + path], cwd, deadline)
+        if said is None:
+            raise RuntimeError(why)
+        return said
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "road_repair", Path(__file__).resolve().parent / "road-repair.py")
+        repair = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(repair)
+        ready = dict(zip(paths, map(_parse_json, _gh_parallel(
+            [["api", "repos/{owner}/{repo}/" + p] for p in paths], cwd, deadline))))
+        said = repair.fake(url, status.get("created_at"), head, base, ask)
+        if said == "":
+            return True
+        why = said or "its run still goes on"
+    except (Exception, SystemExit):  # noqa: BLE001
+        pass
+    _lookup_cache[("road", cwd)] = why
+    return False
+
+
 def _github_reports_required_green(rest: list[str], cwd: str,
                                    pin: str | None = None) -> bool:
     """True ONLY when GitHub says every required check is success on the PR head.
@@ -849,6 +879,8 @@ def _github_reports_required_green(rest: list[str], cwd: str,
             has_status = ctx in status_seen or bool(named)
             if not (has_run or has_status) or (has_run and not run_ok(ctx, app_id)):
                 return False
+            if ctx == "kipi/road" and not has_status:
+                return False  # the judge writes a status; a job that is only called so makes a green run (PR #1885)
             if has_status:
                 if not named or app_id != 15368:
                     return False
@@ -856,6 +888,8 @@ def _github_reports_required_green(rest: list[str], cwd: str,
                 creator = newest.get("creator")
                 if (newest.get("state") != "success" or not isinstance(creator, dict)
                         or creator.get("login") != "github-actions[bot]"):
+                    return False
+                if ctx == "kipi/road" and not _the_judge_wrote(newest, head, base, cwd, deadline):
                     return False
             continue
         # Unpinned: EVERY piece of evidence must agree, never any one of them.
@@ -936,6 +970,8 @@ def _receipt_missing(rest: list[str], cwd: str) -> str | None:
                "required checks" if protected
                else "the protection state could not be read, so this assumes it "
                     "is protected")
+        if ("road", cwd) in _lookup_cache:
+            why = "the green kipi/road was not accepted: %s" % _lookup_cache[("road", cwd)]
         return ("a merge without --auto is refused here: %s. A green receipt is "
                 "a LOCAL file written by the same actor this gate constrains, "
                 "so it may not outrank a required check.\n"

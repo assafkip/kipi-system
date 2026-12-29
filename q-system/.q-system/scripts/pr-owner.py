@@ -216,6 +216,7 @@ REVIEW_ENV_RC = 9
 REVIEW_REFUSED_RC = 14
 
 REVIEWER_CONTEXT = "kipi/reviewer-approved"
+ROAD_FAKE = "kipi/road-fake"   # road-repair.py --look leaves it where a green kipi/road was not the judge's
 ROAD_REPAIR = "kipi/road-repair"   # road-repair.py writes it before a PR goes green without an order
 LEDGER = "lesson-candidates/.processed.json"
 OWN_PREFIX = "sana/"
@@ -453,6 +454,21 @@ def gh_json(argv):
     return json.loads(out or "null")
 
 
+def tell_fake(slug, pr):
+    """Switch auto merge off and send the case to Sana. False when no ticket was named, so the next hour asks again.
+    road.yml's own token may not switch it off, and with it on a second fake merges in seconds (PR #1881)."""
+    n, state, off = pr["number"], pr.get("state", "OPEN"), ""
+    if state == "OPEN":
+        rc, _, _ = run(["gh", "pr", "merge", str(n), "-R", slug, "--disable-auto"])
+        off = f" Auto merge is {'off' if rc == 0 else 'not switched off, look at it'}."
+    notify = os.environ.get("KIPI_NOTIFY") or str(SCRIPTS / "slack-notify.sh")
+    rc, out, _ = run(["bash", notify, (
+        f"pr-owner: {slug} PR #{n} ({pr.get('url')}, {state}) had a green kipi/road that main's judge did not write.{off} "
+        f"Decide: find the job that made it, then run road.yml with ask-open, or close or revert the PR, and record why "
+        f"on this ticket. Dedup key {alert_ref(f'{slug}#{n}@' + pr['headRefOid'])}.")])
+    return rc == 0 and bool(filed_ticket(out))
+
+
 def list_repairs(slug, open_prs, apply):
     """Print and, with apply, append new road-repair sightings for open and merged PRs.
     Merged ones too: a repair can be merged between two hourly runs."""
@@ -469,24 +485,24 @@ def list_repairs(slug, open_prs, apply):
     for line in text.splitlines():
         try:
             row = json.loads(line)
-            seen.add((row["repo"], row["pr"], row["head"]))
+            seen.add((row["repo"], row["pr"], row["head"], row.get("what")))
         except (ValueError, TypeError, KeyError):
             continue   # a line cut off by a full disk must not stop every later run
 
     fresh = []
     for pr in list(open_prs) + list(merged):
         checks = pr.get("statusCheckRollup") or []
-        if not any(isinstance(c, dict) and c.get("name") == ROAD_REPAIR for c in checks):
-            continue
+        names = {c.get("name") or c.get("context") for c in checks if isinstance(c, dict)}
         row = {"at": iso(now_s()), "repo": slug, "pr": pr["number"], "head": pr["headRefOid"],
                "state": pr.get("state", "OPEN"), "title": pr.get("title") or "",
                "url": pr.get("url") or ""}
-        key = (row["repo"], row["pr"], row["head"])
-        if key in seen:
-            continue
-        seen.add(key)
-        fresh.append(row)
-        print(f"REPAIR {slug}#{row['pr']}: {row['title']}" + ("" if apply else " (dry run)"))
+        for mark, what in ((ROAD_REPAIR, None), (ROAD_FAKE, "fake green")):
+            key = (row["repo"], row["pr"], row["head"], what)
+            if mark not in names or key in seen or (what and apply and not tell_fake(slug, pr)):
+                continue
+            seen.add(key)
+            fresh.append({**row, "what": what} if what else row)
+            print(f"{(what or 'repair').upper()} {slug}#{row['pr']}: {row['title']}" + ("" if apply else " (dry run)"))
 
     if not apply or not fresh:
         return
