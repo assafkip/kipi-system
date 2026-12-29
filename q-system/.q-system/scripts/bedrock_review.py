@@ -423,6 +423,8 @@ def main(argv=None) -> int:
             print(f"the review cannot be read: {exc}")
             return 2
         return 0
+    # A stop during a call must reach _turn, which writes that call as unknown. A tree sets its own below.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         if a.verb == "probe":
             # 512, not 8: Kimi and Ergo answer with a reasoning block first, and a budget
