@@ -264,8 +264,7 @@ def look(since):
     for pr in repo["pullRequests"]["nodes"]:
         n, head, commit = pr["number"], pr["headRefOid"], pr["commits"]["nodes"][0]["commit"]
         road = (commit["status"] or {}).get("context")
-        # The judge writes no check run of this name. A job that is called so makes one without any right, and GitHub
-        # counts it (2026-12-29). A list over 100 can hide it.
+        # The judge makes no check run of this name. Any job called so does, and GitHub counts it. Over 100 can hide it.
         checks = (commit["statusCheckRollup"] or {}).get("contexts") or {"totalCount": 0, "nodes": []}
         if not road and (checks["totalCount"] > 100 or {"name": "kipi/road"} in checks["nodes"]):
             road = {"state": "SUCCESS", "targetUrl": "", "createdAt": since}
