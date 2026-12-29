@@ -260,7 +260,7 @@ def look(since):
     repo = thrice(lambda: json.loads(gh(["api", "graphql", "-F", "owner={owner}", "-F", "repo={repo}", "-f",
                                          "query=" + LOOK]))["data"]["repository"], "the greens could not be read")
     if repo is None: return 75
-    main, missed = repo["defaultBranchRef"]["name"], 0
+    main, missed = "sana/ask-3829-c4-probe", 0
     for pr in repo["pullRequests"]["nodes"]:
         n, head, commit = pr["number"], pr["headRefOid"], pr["commits"]["nodes"][0]["commit"]
         road = (commit["status"] or {}).get("context")

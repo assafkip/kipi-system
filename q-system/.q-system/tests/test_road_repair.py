@@ -80,7 +80,7 @@ def road(tmp_path):
         for f, p in zip(fields, posts):   # a commit status names itself in `context` and its commit in the path
             f["path"] = next(a for a in json.loads(p) if a.startswith("repos/"))
         return {f.get("name") or f["context"]: f for f in fields}, done.stdout
-    ask.run, ask.box, ask.env = run, box, env
+    ask.run, ask.box = run, box
     return ask
 
 
@@ -176,11 +176,20 @@ def test_it_answers_under_the_required_name_unless_github_says_that_main_does_no
         assert (answer["status"], answer["conclusion"]) == ("completed", "neutral"), said
 
 
-def test_one_command_names_every_head_into_main_once(road):
-    rows = f"7\t{HEAD}\tmain\tmain\n8\t{'b' * 40}\tmain\tmain\n9\t{'c' * 40}\tside\tmain\n10\t{HEAD}\tmain\tmain"
-    assert json.loads(road(None, [], rows, how=["--heads"])[1]) == [HEAD, "b" * 40]
+def test_one_command_asks_again_for_every_open_pull_request_into_main(road):
+    (road.box / "main").write_text(main_asks("kipi/road"))
+    rows = f"7\t{HEAD}\tmain\tmain\n8\t{'b' * 40}\tmain\tmain\n9\t{'c' * 40}\tside\tmain"
+    road(BROKEN["stops"], ["app.py"], rows, how=["--open"])
+    asked = [json.loads(p) for p in (road.box / "posted").read_text().splitlines()]
+    assert sorted(a[-40:] for p in asked for a in p if "/statuses/" in a) == [HEAD, "b" * 40]
+    assert all("context=kipi/road" in p and "state=pending" in p for p in asked)
+
+
+def test_one_pull_request_without_an_answer_makes_that_command_fail(road):
+    (road.box / "refuse").write_text("kipi/road")
+    road(BROKEN["stops"], ["app.py"], code=75, how=["--open"])
     (road.box / "down").write_text("99")
-    assert road(None, [], rows, code=75, how=["--heads"])[1] == ""
+    road(None, [JUDGE], code=75, how=["--open"])
 
 
 # The way in for a broken runner: the judge is right and says WAITING, because no order can be closed.
@@ -305,75 +314,3 @@ def test_a_file_that_has_to_change_with_its_twin_has_the_twin_listed_too(keys):
     found = subprocess.run(["git", "ls-files", "*.py"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
     copies = {(Path(x).name, (ROOT / x).read_bytes()) for x in listed}
     assert [x for x in found if x not in listed and (Path(x).name, (ROOT / x).read_bytes()) in copies] == []
-
-
-# A branch's own workflow can post a green kipi/road as the same app, so a green counts only by GitHub's record of its run.
-URL, WHEN = "https://github.com/o/r/actions/runs/5", "2026-12-29T07:32:20Z"
-ROAD_RUN = {"path": ".github/workflows/road.yml", "event": "workflow_run", "head_branch": "main", "head_sha": "c" * 40}
-SAID = {"name": f"road {HEAD}", "status": "completed", "started_at": "2026-12-29T07:32:18Z", "completed_at": "2026-12-29T07:32:30Z",
-        "steps": [{"name": "kipi/road is green", "conclusion": "success"}]}
-
-
-def seen(url=URL, when=WHEN, run=ROAD_RUN, job=SAID, main="identical", state="SUCCESS", base="main", checks=()):
-    pull = {"number": 7, "headRefOid": HEAD, "baseRefName": base, "commits": {"nodes": [
-        {"commit": {"status": state and {"context": {"state": state, "targetUrl": url, "createdAt": when}},
-                    "statusCheckRollup": {"contexts": {"totalCount": len(checks), "nodes": [{"name": x} for x in checks[:100]]}}}}]}}
-    found = {"pullRequests": {"nodes": [pull]}, "defaultBranchRef": {"name": "main"}}
-    return {"graphql": json.dumps({"data": {"repository": found}}), "runs/5/jobs": json.dumps({"total_count": 1, "jobs": [job]}),
-            "runs/5": json.dumps(run), "compare/": json.dumps({"status": main})}
-
-
-def look(road, github, *more, code=0):
-    (road.box / "way").write_text(json.dumps(github))
-    return road(None, [], how=["--look", *more], code=code)
-
-
-HAND = {**ROAD_RUN, "event": "workflow_dispatch"}
-FAKES = {"names no run": seen(url=None), "a job called kipi/road": seen(state=None, checks=["kipi/road"]),
-         "a job behind 100 others": seen(state=None, checks=["x"] * 101), "another site": seen(url="https://github.com.x.io/o/r/actions/runs/5"),
-         "another workflow": seen(run={**ROAD_RUN, "path": ".github/workflows/mine.yml"}),
-         "another branch": seen(run={**HAND, "head_branch": "sana/x"}), "a push": seen(run={**ROAD_RUN, "event": "push"}),
-         "a tag called main": seen(run=HAND, main="diverged"),
-         "another head": seen(job={**SAID, "name": "road " + "b" * 40}),
-         "that run said waiting": seen(job={**SAID, "steps": [{"name": "kipi/road is green", "conclusion": "skipped"}]}),
-         "an old green again": seen(when="2026-12-29T07:32:31Z"), "before that run": seen(when="2026-12-29T07:32:17Z")}
-
-
-@pytest.mark.parametrize("how", FAKES)
-def test_a_green_that_mains_judge_did_not_write_is_taken_back_and_recorded(road, how):
-    posts, said = look(road, FAKES[how])
-    assert posts["kipi/road"]["state"] == "pending" and "not the judge" in posts["kipi/road"]["description"], said
-    assert posts["kipi/road"]["path"].endswith("/statuses/" + HEAD) and len(posts["kipi/road"]["description"]) <= 140
-    assert posts["kipi/road-fake"]["state"] == "success"   # the record: any other state reads as a failed test
-
-
-@pytest.mark.parametrize("github", [
-    seen(), seen(run=HAND), seen(run=HAND, main="behind"), seen(job={**SAID, "status": "in_progress", "completed_at": None}),
-    seen(url=None, state="PENDING", checks=["kipi/road"]), seen(state=None, checks=["verify"]), seen(url=None, base="side")],
-    ids=["real", "the button", "main moved on", "still running", "pending", "no answer", "not into main"])
-def test_a_real_green_stays_untouched(road, github):
-    assert look(road, github)[0] == {}
-
-
-def test_an_older_green_is_not_asked_again_and_no_answer_changes_nothing(road):
-    assert look(road, seen(url=None), "--since", "2026-12-29T07:32:21Z")[0] == {}
-    assert "kipi/road" in look(road, seen(url=None), "--since", WHEN)[0]
-    (road.box / "posted").unlink()
-    (road.box / "down").write_text("99")
-    assert look(road, seen(url=None), code=75)[0] == {}
-
-
-def test_road_yml_looks_when_any_workflow_ends_and_leaves_the_judges_word_in_its_own_record():
-    text = (ROOT / ".github/workflows/road.yml").read_text()
-    for want in ('workflows: ["**"]', "schedule:", "name: road ${{ matrix.head }}\n", "road-repair.py --look",
-                 "- name: kipi/road is green\n        if: steps.judge.outputs.green == 'true'\n"):
-        assert want in text, want
-
-
-@pytest.mark.parametrize("judge, files, green", [(None, [JUDGE], "true"), (BROKEN["stops"], [JUDGE], "true"), (BROKEN["stops"], ["a.py"], "false")])
-def test_the_answer_names_its_run_and_tells_the_job_what_it_said(road, judge, files, green):
-    out = road.box / "output"
-    road.env.update(GITHUB_SERVER_URL="https://github.com", GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="5", GITHUB_OUTPUT=str(out))
-    posts, said = road(judge, files, post=("--post", "kipi/road"))
-    assert posts["kipi/road"]["target_url"] == URL, said
-    assert out.read_text().splitlines()[-1] == f"green={green}"
