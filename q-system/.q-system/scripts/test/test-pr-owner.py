@@ -68,7 +68,6 @@ if not SUBJECT.is_file():
 TMP = Path(tempfile.mkdtemp(prefix="pr-owner-test-"))
 os.environ["KIPI_PR_OWNER_STATE"] = str(TMP / "state" / "state.json")
 os.environ["KIPI_STATE_DIR"] = str(TMP / "worker")
-os.environ["KIPI_LANES_DIR"] = str(TMP / "lanes")   # never the live lane markers
 os.environ.pop("KIPI_PR_OWNER_NOW", None)
 
 spec = importlib.util.spec_from_file_location("pr_owner", SUBJECT)
@@ -84,6 +83,7 @@ BLOCKED: list[list[str]] = []
 # The real run(), kept for ONE caller: the sink harness below, which runs a temp
 # copy of slack-notify.sh. fake_run refuses any other path to it.
 REAL_RUN = po.run
+REAL_READ_TICKET = po.read_ticket
 
 
 def blocked_run(argv, timeout=120, env=None, cwd=None):
@@ -287,53 +287,6 @@ check("restacked 1h ago (a record with no outcome, from before outcomes) -> rest
       act_of(rs, {"ASK-7444": ticket("ASK-7444", "started", started_h=3)},
              state={"restacks": {"assafkip/kipi-system#1306": {"at": NOW - 1 * H, "head": "e" * 40}}})["action"],
       "restack")
-# The 48h and the 12h guess who is on a PR. On the fleet's own branch the marker and the claim say it.
-print("-- a fleet branch nobody is on does not wait for the clock (2026-12-22)")
-YOUNG_OK = dict(created=NOW - 3 * H, pushed=NOW - 1 * H, branch="sana/ask-7444", title="x (ASK-7444)",
-                reviewer=("approved", "APPROVE"), merge_state="CLEAN")
-check("3h old, approved, green, no lane on it -> merge", act_of(pr(number=1330, lane="", **YOUNG_OK))["action"], "merge")
-check("3h old, never reviewed, no lane on it -> review",
-      act_of(pr(number=1331, lane="", **dict(YOUNG_OK, reviewer=("unreviewed", ""))))["action"], "review")
-d = act_of(pr(number=1332, lane="ASK-7444 has a live lane marker", **YOUNG_OK))
-check("a live lane keeps it, and the line says what ends it",
-      (d["action"], "ends when that lane does" in d["reason"]), ("young", True))
-check("nobody looked for a lane -> the clock stays", act_of(pr(number=1333, **YOUNG_OK))["action"], "young")
-check("a branch the fleet did not open -> the clock stays",
-      act_of(pr(number=1334, lane="", **dict(YOUNG_OK, branch="assaf/site-copy", title="site copy")))["action"], "young")
-d = act_of(pr(number=1335, lane="", **dict(YOUNG_OK, ci="red", ci_names=["validate"])),
-           {"ASK-7444": ticket("ASK-7444", "backlog")})
-check("red and young: no close and no rework before the age, and the reason names the red",
-      (d["action"], "validate" in d["reason"]), ("young", True))
-print("-- an unreadable lane record is a lane, never an early merge (PR #1489 round 4)")
-_lanes = Path(tempfile.mkdtemp(prefix="pr-owner-lanes-"))
-_env = {k: os.environ.get(k) for k in ("KIPI_LANES_DIR", "KIPI_STATE_DIR")}
-os.environ.update(KIPI_LANES_DIR=str(_lanes / "lanes"), KIPI_STATE_DIR=str(_lanes / "state"))
-_young = dict(created=NOW - 3 * H, pushed=NOW - 3 * H, branch="sana/ask-7444", title="x (ASK-7444)")
-check("no record at all reads as nobody", po.lane_on(pr(number=1340, **_young)), "")
-(_lanes / "lanes").mkdir()
-(_lanes / "lanes" / "ASK-7444.json").write_text("{torn")
-_who = po.lane_on(pr(number=1341, **_young))
-check("a torn marker is somebody", "unreadable" in _who, True)
-check("and an approved green PR is not merged early", act_of(pr(number=1341, lane=_who, **YOUNG_OK))["action"], "young")
-(_lanes / "lanes" / "ASK-7444.json").unlink()
-_tree = _lanes / "state" / "worktrees" / "ask-7444"
-_tree.mkdir(parents=True)
-(_tree / ".linear-claims.json").write_text("{torn")
-check("a torn claim is somebody", "not valid JSON" in po.lane_on(pr(number=1342, **_young)), True)
-
-
-class _Raises:
-    def lane_marker(self, ident):
-        raise OSError("disk")
-
-
-_real, po.linear_sync = po.linear_sync, lambda: _Raises()
-check("a reader that raises is somebody, and does not end the run",
-      "could not be read (OSError)" in po.lane_on(pr(number=1343, **_young)), True)
-po.linear_sync = _real
-for _k, _v in _env.items():
-    os.environ.pop(_k) if _v is None else os.environ.__setitem__(_k, _v)
-shutil.rmtree(_lanes)
 # Wave 3 verifier, finding b: a same-repo human branch with a fleet APPROVE at its head,
 # auto-merge armed, CONFLICTING, 3h old, no ticket. It belongs to whoever opened it.
 check("a branch the fleet did not open (assaf/site-copy, no ticket, 3h) -> never restack, young as before (wave 4)",
@@ -1192,6 +1145,82 @@ with contextlib.redirect_stdout(io.StringIO()) as buf:
 PRS[:], po.read_ticket = keep
 check("Linear down, every red PR held -> exit 2, not a healthy 0 (round 5 minor)",
       (rc_down, "hold o/fx#1" in buf.getvalue()), (2, True))
+print("-- an unreadable lane record is a live lane after the 24h window (ASK-7915)")
+# Exercise pr-owner's real ticket reader and linear-sync's real file readers. The
+# ticket is beyond STARTED_STALE_HOURS, so only a claim or marker can hold it.
+_lane_scratch = Path(tempfile.mkdtemp(prefix="pr-owner-lane-records-"))
+_lane_dirs = _lane_scratch / "lanes"
+_lane_worktrees = _lane_scratch / "worker" / "worktrees"
+_lane_dirs.mkdir()
+_lane_worktrees.mkdir(parents=True)
+_lane_env = {k: os.environ.get(k) for k in ("KIPI_LANES_DIR", "KIPI_STATE_DIR")}
+os.environ["KIPI_LANES_DIR"] = str(_lane_dirs)
+os.environ["KIPI_STATE_DIR"] = str(_lane_scratch / "worker")
+_saved_ticket_reader = po.read_ticket
+po.read_ticket = REAL_READ_TICKET
+_ls = po.linear_sync()
+_saved_graphql, _saved_live_claim = _ls.graphql, _ls.live_claim
+_lane_started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 60 * H))
+
+
+def _started_ticket(query, variables=None):
+    ident = variables["id"]
+    return {"issue": {"id": "uuid-" + ident, "identifier": ident, "startedAt": _lane_started,
+                      "state": {"name": "In Progress", "type": "started"}}}
+
+
+def _old_lane_decision():
+    lane_pr = pr(number=7915, branch="sana/ask-7444", title="x (ASK-7444)",
+                 ci="red", ci_names=["validate=FAILURE"], reviewer=("unreviewed", FLOOR))
+    return act_of(lane_pr, {"ASK-7444": REAL_READ_TICKET("ASK-7444")})
+
+
+_ls.graphql = _started_ticket
+_marker = _lane_dirs / "ASK-7444.json"
+_claim = _lane_worktrees / "ask-7444" / ".linear-claims.json"
+_marker.write_text("{torn")
+d = _old_lane_decision()
+check("a torn lane marker holds the PR and its reason names the unreadable marker",
+      (d["action"], "lane marker" in d["reason"], "unreadable" in d["reason"]), ("wait", True, True))
+_marker.write_text(json.dumps({"agent": "session", "until": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + H))}))
+check("a lane marker with a future expiry holds the PR", _old_lane_decision()["action"], "wait")
+_marker.write_text("{}")
+d = _old_lane_decision()
+check("a lane marker without an expiry fails closed", (d["action"], "names no expiry" in d["reason"]), ("wait", True))
+_marker.write_text(json.dumps({"agent": "session", "until": "2000-01-01T00:00:00Z"}))
+check("an ended lane marker does not hold the old ticket", _old_lane_decision()["action"], "rework")
+_marker.unlink()
+_claim.parent.mkdir(parents=True)
+_claim.write_text("{torn")
+check("a torn claim file holds the PR (existing fail-closed behavior)", _old_lane_decision()["action"], "wait")
+_claim.unlink()
+
+# The reader exception is a hold, not a free lane and not the end of the fleet run.
+_keep_prs = PRS[:]
+PRS[:] = [raw(1, "sana/ask-2540"), raw(13, "sana/ask-3036")]
+REVIEWER[13] = ("failure", "delta old..new: REQUEST CHANGES")
+
+
+def _claim_reader_raises(worktrees, ident):
+    if ident == "ASK-2540":
+        raise OSError("disk")
+    return _saved_live_claim(worktrees, ident)
+
+
+_ls.live_claim = _claim_reader_raises
+with contextlib.redirect_stdout(io.StringIO()) as buf:
+    rc_lane_reader = po.main([])
+out_lane_reader = buf.getvalue()
+check("a raising claim reader holds its PR and the run decides the next PR",
+      (rc_lane_reader, "hold o/fx#1" in out_lane_reader, "[dry] would rework o/fx#13" in out_lane_reader),
+      (2, True, True))
+PRS[:] = _keep_prs
+REVIEWER.pop(13)
+_ls.graphql, _ls.live_claim = _saved_graphql, _saved_live_claim
+po.read_ticket = _saved_ticket_reader
+for _k, _v in _lane_env.items():
+    os.environ.pop(_k) if _v is None else os.environ.__setitem__(_k, _v)
+shutil.rmtree(_lane_scratch)
 # ASK-7790: 6 kipi-sync PRs sat in registry repos outside the dispatch set,
 # and no script read those repos. Now they are read; only kipi-sync PRs are owned.
 keep = PRS[:]

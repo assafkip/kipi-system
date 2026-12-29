@@ -1055,7 +1055,8 @@ def read_ticket(ident: str):
     st = node.get("state") or {}
     claim = ""
     if st.get("type") == "started":
-        claim = ls.live_claim(str(worker_state_dir() / "worktrees"), node.get("identifier") or ident)
+        ticket_id = node.get("identifier") or ident
+        claim = ls.live_claim(str(worker_state_dir() / "worktrees"), ticket_id) or ls.lane_marker(ticket_id)
     return {"id": node.get("identifier") or ident, "state_type": st.get("type") or "",
             "state_name": st.get("name") or "", "started": iso_s((node.get("startedAt") or "")[:19] + "Z"),
             "claim": claim, "lane_hours": ls.STARTED_STALE_HOURS}
