@@ -16,31 +16,31 @@
           {
             "answer": "fixed: takes both variables away for the time of the retry",
             "path": "q-system/.q-system/scripts/alert-to-linear.py:1509",
-            "sha": "ba30fde2e2763c5dfe0d7041f9774ee67a286d8e",
+            "sha": "c1f9d300093bd4af5dbc13d76e20c5e7b8728a22",
             "text": "mine = {v: os.environ.pop(v, None) for v in _CALLER_FACTS.values()}"
           },
           {
             "answer": "fixed: puts both back as they were",
             "path": "q-system/.q-system/scripts/alert-to-linear.py:1515",
-            "sha": "ba30fde2e2763c5dfe0d7041f9774ee67a286d8e",
+            "sha": "c1f9d300093bd4af5dbc13d76e20c5e7b8728a22",
             "text": "os.environ.pop(var, None)"
           },
           {
             "answer": "fixed: the retry runs with what its own entry stated",
             "path": "q-system/.q-system/scripts/alert-to-linear.py:1918",
-            "sha": "ba30fde2e2763c5dfe0d7041f9774ee67a286d8e",
+            "sha": "c1f9d300093bd4af5dbc13d76e20c5e7b8728a22",
             "text": "code, line = file_alert(item[\"message\"], now=now)"
           },
           {
             "answer": "fixed: the alert about the queue itself runs with neither, a case goes red without it",
             "path": "q-system/.q-system/scripts/alert-to-linear.py:1944",
-            "sha": "ba30fde2e2763c5dfe0d7041f9774ee67a286d8e",
+            "sha": "c1f9d300093bd4af5dbc13d76e20c5e7b8728a22",
             "text": "s_code, s_line = file_alert(stuck, now=now)"
           },
           {
             "answer": "fixed: the watchdog states the project of its own message and takes it back; the path of its checkout is only the later fallback",
             "path": "q-system/.q-system/scripts/launchd-health-check.py:699",
-            "sha": "dc95901a0c0a54ee3f6abe2ad555aa907d3a3183",
+            "sha": "388538e066fc053e7e98adf6ffca2d4c4570adf1",
             "text": "os.environ.pop(\"KIPI_ALERT_PROJECT\", None)"
           }
         ],
@@ -66,7 +66,7 @@
           {
             "answer": "fixed: the one place that writes the note, now behind that comparison",
             "path": "q-system/.q-system/scripts/alert-to-linear.py:2679",
-            "sha": "ba30fde2e2763c5dfe0d7041f9774ee67a286d8e",
+            "sha": "c1f9d300093bd4af5dbc13d76e20c5e7b8728a22",
             "text": "f\"The Linear project {stated!r} did not resolve, so this is filed where alerts \""
           }
         ],
