@@ -278,7 +278,7 @@ def test_without_a_base_every_declared_test_is_planned_and_a_structure_finding_h
     assert len(json.loads(plan.read_text())["selected"]) == 2
 
 
-def test_the_tree_parts_hold_every_test_file_once(repo, tmp_path):
+def test_the_tree_parts_hold_every_test_file_once(repo, tmp_path, monkeypatch):
     r, git, env = repo
     names = ["test_a.py", "sub/test_b.py", "c_test.py", "sub/fixtures/test_d.py", "test_e.py"]
     for n in names:
@@ -287,6 +287,9 @@ def test_the_tree_parts_hold_every_test_file_once(repo, tmp_path):
     (r / "tree/helper.py").write_text("raise SystemExit('collected')\n")
     parts = gate_parts.tree_parts(r, "tree/", 3)
     assert sorted(sum(parts, [])) == sorted(f"tree/{n}" for n in names)
+    (tmp_path / "times.json").write_text(json.dumps({"seconds": {"tree/test_e.py": 0, "tree/c_test.py": 99}}))
+    monkeypatch.setenv("KIPI_TEST_SECONDS", str(tmp_path / "times.json"))
+    assert gate_parts.tree_parts(r, "tree/", 3) == parts, "one machine's times may not move a file"
     seen = [_run(r, env, "gate_parts.py", "tree", "tree/", "--part", k, "--of", 3) for k in (1, 2, 3)]
     assert sorted(rc for rc, _ in seen) == [0, 0, 1], seen
     assert sum("FAILED tree/test_e.py" in out for _, out in seen) == 1, seen

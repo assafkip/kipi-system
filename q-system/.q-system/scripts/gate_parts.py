@@ -157,7 +157,7 @@ def tree_parts(root: Path, tree: str, of: int) -> list[list[str]]:
     travels: each machine works out the same answer from the same commit."""
     paths = {p.relative_to(root).as_posix() for pattern in ("test_*.py", "*_test.py")
              for p in (root / tree).rglob(pattern)}
-    seconds = read_seconds(root)
+    seconds = _seconds_file(root / SECONDS_FILE)   # never KIPI_TEST_SECONDS: it differs per machine
     # In name order inside a part, as pytest walks a directory.
     return [sorted(part) for part in spread({p: seconds.get(p, UNKNOWN_S) for p in paths}, of)]
 
