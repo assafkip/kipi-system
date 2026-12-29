@@ -32,6 +32,8 @@ The last line of stdout is one JSON object with the same answer. Two exits 2 say
 `next_order` when the order is closed (open it with --order), `next` when a light approval, which no
 model wrote, needs a real read: the command, to run in a kipi-system checkout.
 """
+from __future__ import annotations   # launchd jobs run python 3.9 (py39_load_gate.py)
+
 import argparse
 import contextlib
 import json

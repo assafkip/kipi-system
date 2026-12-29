@@ -601,12 +601,15 @@ rm -rf "$T"
 T="$(build_fixture ok)"; echo "was refused at 1234" > "$T/road.seal"; run_job "$T"; BR="$(auto_branch "$T")"
 ! grep -q '^pr merge' "$T/gh.calls" && [ "$(order_status "$T" "$BR")" = in-progress ] \
   && ok "seal-refused: the PR waits, not armed" || bad "seal-refused: events: $(events "$T")"
-grep -q 'was refused at 1234' "$T/notify.txt" && ok "seal-refused: the alert says why" \
-  || bad "seal-refused: alert: $(cat "$T/notify.txt")"
+[ "$JOB_RC" -ne 0 ] && grep -q 'was refused at 1234' "$T/notify.txt" && ok "seal-refused: exit $JOB_RC, and the alert says why" \
+  || bad "seal-refused: exit $JOB_RC, alert: $(cat "$T/notify.txt")"
 rm -f "$T/road.seal"; : > "$T/gh.calls"; echo "OPEN $BR" > "$T/states.txt"; run_job "$T"
 [ "$(events "$T")" = "review seal review arm " ] && [ "$(order_status "$T" "$BR")" = closed ] \
   && [ "$(auto_count "$T")" = 1 ] && ok "seal-later: the next run closes the order and arms the same PR" \
   || bad "seal-later: events: $(events "$T"), order $(order_status "$T" "$BR"), branches $(auto_count "$T")"
+grep -q 'pull/77. Its order is closed and auto-merge is armed' "$T/notify.txt" \
+  && ! grep -q "this run's lessons\|delete the branch" "$T/notify.txt" \
+  && ok "seal-later: the alert tells nobody to act on that PR" || bad "seal-later: alert: $(cat "$T/notify.txt")"
 rm -rf "$T"
 
 # 17c. An order that does not open or verify: nothing leaves the machine, so tomorrow distills again.

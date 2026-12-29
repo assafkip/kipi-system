@@ -232,7 +232,7 @@ land_lessons() {  # review, close the order, push it, carry the approval, arm. E
     KIPI_REVIEW_LIGHT=0 review_pr
     if ! road seal --pr "${PR_URL##*/}" --repo "$slug" \
        && ! { [[ "$ROAD_WHY" == *verify* ]] && road verify && road seal --pr "${PR_URL##*/}" --repo "$slug"; }; then
-      ROAD_WAIT="$PR_URL waits, its order is not closed: $ROAD_WHY"; echo "$(TS) $ROAD_WAIT" >> "$LOG"; return 1
+      UNSEALED="$PR_URL waits, its order is not closed: $ROAD_WHY"; echo "$(TS) $UNSEALED" >> "$LOG"; return 1
     fi
   fi
   if ! python3 "$guard" --repo "$LREPO" --base origin/main >> "$LOG" 2>&1; then
@@ -335,9 +335,12 @@ lessons_half() {
         BR="$OPEN_BR"
         if ! PR_URL="$(cd "$LREPO" && gh pr view "$OPEN_BR" --json url --jq .url 2>>"$LOG")"; then
           lessons_fail "could not read the open lessons PR for $ORDER"; return 1
-        elif land_lessons; then HOLD="$HOLD Its order closed in this run and auto-merge is armed."
+        fi
+        # No "delete the branch" for a PR this job finishes itself.
+        [ "$PENDING_BR" != " $OPEN_BR" ] || HOLD="an earlier run's lessons PR is not merged yet, so nothing was distilled: $PR_URL."
+        if land_lessons; then HOLD="$HOLD Its order is closed and auto-merge is armed."
         else
-          [ -n "${ROAD_WAIT:-}" ] || KEEP_WT=1
+          [ -n "${UNSEALED:-}" ] || KEEP_WT=1
           [ -z "${PUBLISH:-}" ] || echo "$(TS) lessons publish $PUBLISH; lessons are in $LREPO" >> "$LOG"
         fi
       fi
@@ -489,7 +492,7 @@ lessons_half() {
     elif ! PR_URL="$(cd "$LREPO" && gh pr create --base main --head "$BR" \
            --title "$COMMIT_MSG" --body "$PR_BODY" 2>>"$LOG")"; then
       PUBLISH="FAILED (branch $BR pushed, PR not opened)"
-    elif land_lessons || [ -n "${ROAD_WAIT:-}" ]; then
+    elif land_lessons || [ -n "${UNSEALED:-}" ]; then
       KEEP_WT=0   # a waiting PR is on origin and its state is outside the worktree
     fi
     [ -n "${PUBLISH:-}" ] && echo "$(TS) lessons publish $PUBLISH; lessons are in $LREPO" >> "$LOG"
@@ -738,8 +741,8 @@ case "$PROP" in "propagate FAILED"*)
 esac
 [ "${PERSIST:-}" = "FAILED" ] && MSG="$MSG · lessons commit FAILED (hook refusal or git error), not persisted, see log"
 [ "$PUBLISH_MODE" = pr ] && [ "${PERSIST:-}" = "FAILED" ] && MSG="$MSG · lessons left in $LREPO"
-[ -n "${PR_URL:-}" ] && [ -z "${PUBLISH:-}" ] && MSG="$MSG · this run's lessons are in $PR_URL, not in that update; they go out with the first daily run after it merges"
-[ -n "${ROAD_WAIT:-}" ] && MSG="$MSG · $ROAD_WAIT; the next daily run goes on with it"
+[ "${COMMITTED:-0}" = 1 ] && [ -n "${PR_URL:-}" ] && [ -z "${PUBLISH:-}" ] && MSG="$MSG · this run's lessons are in $PR_URL, not in that update; they go out with the first daily run after it merges"
+[ -n "${UNSEALED:-}" ] && MSG="$MSG · $UNSEALED; the next daily run goes on with it"
 [ -n "${PUBLISH:-}" ] && MSG="$MSG · lessons publish $PUBLISH, lessons are in $LREPO"
 # The reason the alert never gave for six weeks (ASK-2736): name the branch.
 case "$PROP" in "propagate FAILED"*)
@@ -771,6 +774,7 @@ if [ -n "$PARTIAL_WHY" ]; then echo "$(TS) propagation partial -> exit 1" >> "$L
 if [ -n "$ARM_FAIL" ]; then echo "$(TS) arming jobs failed -> exit 1" >> "$LOG"; exit 1; fi
 if [ "${PERSIST:-}" = "FAILED" ]; then echo "$(TS) lessons commit failed -> exit 1" >> "$LOG"; exit 1; fi
 if [ -n "${PUBLISH:-}" ]; then echo "$(TS) lessons publish failed -> exit 1" >> "$LOG"; exit 1; fi
+if [ -n "${UNSEALED:-}" ]; then echo "$(TS) the lessons PR waits unarmed, its order is not closed -> exit 1" >> "$LOG"; exit 1; fi
 if [ -n "${HOLD:-}" ]; then echo "$(TS) distilling held by an unmerged lessons branch -> exit 1" >> "$LOG"; exit 1; fi
 if [ -n "$LESSONS_FAIL" ]; then echo "$(TS) lessons half failed -> exit 1" >> "$LOG"; exit 1; fi
 exit 0
