@@ -5109,7 +5109,7 @@ justify it. Silence bought by a fix is the most expensive kind.
 
 Push to the SAME branch $BRANCH. Do not open a second PR."
   fi
-  [ -z "$ROAD_REFUSED" ] || REWORK="$REWORK
+  [ -z "${ROAD_REFUSED:-}" ] || REWORK="$REWORK
 
 ## THE PRD OS ORDER REFUSED TO CLOSE
 Repair the code so its order can close. Refusal: $ROAD_REFUSED"
