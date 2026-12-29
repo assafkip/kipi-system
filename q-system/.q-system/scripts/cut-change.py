@@ -182,16 +182,26 @@ def open_part(clone, main, ticket, name, tree, patch, mark, title, body):
     git, note = ("git", "-C", tree), f"branch.{name}.kipi-cut"
     if not call("git", "-C", clone, "branch", "--list", name):
         call("git", "-C", clone, "worktree", "add", "-q", "-b", name, tree, main)
-        call("git", "-C", clone, "config", note, mark)
+        clash = None
+        try:
+            call(*git, "apply", "--index", "--3way", patch, error=Conflict)
+        except Conflict as exc:
+            clash = exc
+        # Marked only now, when git has answered on the whole patch. A tree that a killed run left has no
+        # mark, and it may lack files: to commit what is in it would delete them.
+        call(*git, "config", note, mark)
+        if clash:
+            raise clash
+        call(*git, "commit", "-q", "-m", title)
+    elif call("git", "-C", clone, "config", "--default", "", "--get", note) != mark:
+        raise RuntimeError(f"the branch {name} is of an older plan, or a run was killed while it made it. "
+                           f"Look at it and take away the branch and its tree {tree}")
     elif not tree.exists():
         call("git", "-C", clone, "worktree", "add", "-q", tree, name)
-    if call(*git, "config", "--default", "", "--get", note) != mark:
-        raise RuntimeError(f"the branch {name} holds a part of an older plan")
     if call(*git, "status", "--porcelain", "--", ".", ":(exclude).prd-os"):
-        raise Conflict("its tree holds a repair that is not committed")
+        raise Conflict("its tree holds lines that are not committed")
     if call(*git, "rev-list", "--count", f"{main}..HEAD") == "0":
-        call(*git, "apply", "--index", "--3way", patch, error=Conflict)
-        call(*git, "commit", "-q", "-m", title)
+        raise RuntimeError(f"the branch {name} holds nothing. Take away the branch and its tree {tree}")
     marks = [len(re.findall(r"^\+(?:<{7}|>{7}) ", text, re.M))
              for text in (call(*git, "diff", f"{main}...HEAD"), patch.read_text(errors="replace"))]
     if marks[0] > marks[1]:
@@ -240,7 +250,7 @@ def apply(repo, head, main, out, slug, number, go, trees):
         plain = re.sub(r" *\(ASK-[^)]*\)", "", old["title"])
         title = f"{plain}, part {n} of {len(parts)} ({ticket})"
         body = (f"Part {n} of {len(parts)} of #{number}, which is over the size limit. "
-                "The lines are the original's.\n\n"
+                "Its lines are the original's, but for a repair where main was in the way.\n\n"
                 f"Lands after: {', '.join(f'part {a}' for a in part['after']) or 'nothing'}.\n{review}\nCut: {mark}\n\n"
                 "\N{ROBOT FACE} Generated with [Claude Code](https://claude.com/claude-code)")
         if mine:
@@ -267,7 +277,8 @@ def apply(repo, head, main, out, slug, number, go, trees):
     if go and not held and old["state"] == "OPEN":
         listed = "\n".join(f"- part {n}: {url}" for n, url in done)
         call("gh", "pr", "close", number, "--repo", slug, "--comment",
-             f"Over the size limit, so it goes on in parts. Together they are this change, line for line.\n{listed}")
+             "Over the size limit, so it goes on in parts. The cut lost no line of this change. If a part did not "
+             f"work on main, it was repaired in its own pull request.\n{listed}")
     return {"outcome": "held" if held else "applied" if go else "dry", "open": done, "held": held}
 
 

@@ -95,6 +95,23 @@ def test_a_conflict_holds_the_original_open_until_the_part_is_repaired(rig):
     rig.git("-C", str(tree), "add", "-A")
     rig.git("-C", str(tree), "commit", "-qm", "repaired")
     assert rig.go("--go")[0] == 0 and len(rig.gh()["new"]) == 3 and rig.gh()["old"]["state"] == "CLOSED"
+    assert "but for a repair" in rig.gh()["new"][2]["body"] and "it was repaired in" in rig.gh()["closed"][0]
+
+
+def test_a_tree_that_a_killed_run_left_is_never_committed(rig):
+    rig.change(TWO)
+    rig.cut("plan")
+    hook, tree = rig.clone / ".git/hooks/post-checkout", rig.tmp / "wt/sana-ask-12-cut7-1"
+    hook.symlink_to("/usr/bin/false")   # the run ends right after git made the branch and its tree
+    assert rig.go("--go")[0] == 13
+    hook.unlink()
+    (tree / "README.md").unlink()   # what a killed checkout looks like
+    held = rig.go("--go")[1]["held"][0]
+    assert "killed" in held["why"] and "commit" not in held["next"] and rig.gh()["old"]["state"] == "OPEN"
+    for n in (1, 2):
+        rig.git("worktree", "remove", "--force", str(tree)[:-1] + str(n))
+        rig.git("branch", "-D", f"sana/ask-12-cut7-{n}")
+    assert rig.go("--go")[0] == 0 and len(rig.gh()["new"]) == 2
 
 
 @pytest.mark.parametrize("break_it,want", [("no gate", 13), ("patch", 3)])
