@@ -129,7 +129,7 @@ def test_a_part_that_does_not_apply_at_all_names_the_repair_every_time(rig):
     rig.cut("plan")
     for _ in range(2):
         held = rig.go("--go")[1]["held"]
-        assert len(held) == 1 and "fleet-run.sh build" in held[0]["next"]
+        assert len(held) == 1 and "fleet-run.sh build" in held[0]["next"] and "add -A --sparse" in held[0]["next"]
 
 
 @pytest.mark.parametrize("break_it,want", [("no gate", 13), ("patch", 3)])
