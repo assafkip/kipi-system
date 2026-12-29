@@ -2377,7 +2377,7 @@ light_ci_state() {
   fi
   state="$(printf '%s' "$rows" | python3 -c '
 import json, sys
-own = {"kipi/reviewer-approved", "kipi/codex-approved", "reviewer-floor", "reviewer-hosted"}
+own = {"kipi/reviewer-approved", "kipi/codex-approved", "reviewer-floor", "reviewer-hosted", "kipi/road", "kipi/road-report", "kipi/road-repair"}
 try:
     rows = [r for r in json.load(sys.stdin) if r.get("name") not in own]
 except Exception:
