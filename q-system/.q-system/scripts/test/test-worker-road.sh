@@ -61,7 +61,7 @@ case "\$*" in
   "pr merge --auto"*) touch "$WORK/armed"; echo merge >> "$WORK/events" ;;
   "pr view"*"number,headRefOid"*) printf '{"number":55,"headRefOid":"%s","headRefName":"sana/ask-811","title":"built","body":"","baseRefName":"main"}' "\$(head)" ;;
   "pr view"*"headRefOid"*) head ;;
-  "pr view"*"mergeStateStatus"*) echo CLEAN ;;
+  "pr view"*"mergeStateStatus"*) echo "\${STUB_MERGE:-CLEAN}" ;;
   "pr view"*"autoMergeRequest"*) [ -f "$WORK/armed" ] && echo true || echo false ;;
   "pr view"*"baseRefName"*) echo main ;;
   "pr view"*"isDraft"*) echo false ;;
@@ -223,13 +223,15 @@ for code in 3 75 2; do
   check "seal $code: not armed, refusal accounting" '! merge_asked && [ "$(attempts)" = "$want" ] && log "not sealed ("'
 done
 run seal-behind o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_SEAL=75 KIPI_PR_REVIEWER="$WORK/reviewer.sh"
-C="$WORK/seal-behind/other"; git clone -q -b sana/ask-811 "$O" "$C"; git -C "$C" -c user.name=o -c user.email=o@o commit -q --allow-empty -m "moved"; git -C "$C" push -q
+C="$WORK/seal-behind/other"; git clone -q -b sana/ask-811 "$O" "$C"; git -C "$C" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "moved"; git -C "$C" push -q
 sha="$(git -C "$C" rev-parse HEAD)"; sed "s/\"head_sha\":\"[0-9a-f]*\"/\"head_sha\":\"$sha\"/" "$S"/pr-reviews/*.verdict.json > "$WORK/v"; cat "$WORK/v" > "$(ls "$S"/pr-reviews/*.verdict.json)"
 work KIPI_ROAD=on "$STUBBED" STUB_SEAL=75 KIPI_PR_REVIEWER="$WORK/reviewer.sh"
 check "the tree follows an approved PR that moved, and the seal is asked again" '[ "$(git -C "$S/worktrees/ask-811" rev-parse HEAD)" = "$sha" ] && [ "$(grep -c "^seal" "$WORK/road.calls")" = 2 ]'
 work KIPI_ROAD=on "$STUBBED" STUB_SEAL=75 KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_NOTIFY="$STUB/drafter"
 check "the third hold in a row is said out loud" 'grep -q "did not close in 3 runs" "$WORK/drafter.calls"'
-touch "$WORK/green.$sha"; sed 's/"head_sha":"[0-9a-f]*"/"head_sha":"0000000"/' "$WORK/v" > "$(ls "$S"/pr-reviews/*.verdict.json)"; rm -f -- "$WORK/prompt"
+carried() { sed 's/"head_sha":"[0-9a-f]*"/"head_sha":"0000000"/' "$WORK/v" > "$(ls "$S"/pr-reviews/*.verdict.json)"; rm -f -- "$WORK/prompt"; }; touch "$WORK/green.$sha"; carried
+work KIPI_ROAD=on "$STUBBED" STUB_SEAL=75 STUB_MERGE=DIRTY KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
+check "a carried approval that conflicts gets its round, not an arm" '! merge_asked && [ -f "$WORK/prompt" ]'; carried
 work KIPI_ROAD=on "$STUBBED" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0
 check "a carried approval is sealed and armed with no build" 'merge_asked && [ ! -f "$WORK/prompt" ]'
 run seal-refused o/kipi-system "$GOOD" KIPI_ROAD=on "$STUBBED" STUB_SEAL=3 STUB_SEAL_WHY="no answer to finding-7" KIPI_PR_REVIEWER="$WORK/reviewer.sh" KIPI_ROAD_FLOOR_SECONDS=0

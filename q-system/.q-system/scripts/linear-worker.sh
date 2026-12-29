@@ -3347,11 +3347,11 @@ road_hold() {  # road_hold <pr> <refused|machine|wait> <why>: says who goes on; 
   fi
   [ "$ROAD_HOLD" != refused ] || who="the next worker run sends it back to the builder"
   say "$ISSUE: PR #$pr is not sealed ($ROAD_HOLD): $3; $who"
-  # Like a refused arm, a hold leaves the exit code alone and speaks up: once, at its third run in a row.
+  # Like a refused arm, a hold leaves the exit code alone and speaks up once, at its third run.
   [ "$ROAD" = on ] || return 1
-  echo "$ROAD_HOLD" >> "$ROAD_BOX/holds"
+  ! grep -qsx "$$" "$ROAD_BOX/holds" || return 1; echo "$$" >> "$ROAD_BOX/holds"   # one line per run
   [ "$(grep -c . "$ROAD_BOX/holds" 2>/dev/null)" != 3 ] \
-    || bash "$NOTIFY" "worker $ISSUE: PR #$pr is approved and its order did not close in 3 runs ($ROAD_HOLD): $3. The PR stays unmerged until prd_road.py seal passes; linear-worker.log has the road seal lines" 2>/dev/null || true
+    || bash "$NOTIFY" "worker $ISSUE: PR #$pr is approved and its order did not close in 3 runs ($ROAD_HOLD): $3. The PR stays unmerged until the seal passes; linear-worker.log has the road seal lines" 2>/dev/null || true
   return 1
 }
 road_review() {  # road_review <pr> [VAR=value]: the reviewer in its own review tree, as at gate 20
@@ -3381,15 +3381,14 @@ road_seal_pr() {  # road_seal_pr <pr>: close the order of an approved PR, push i
   git -C "$TREE" rev-parse --git-dir >/dev/null 2>&1 && [ "$(git -C "$TREE" symbolic-ref --short -q HEAD)" = "$BRANCH" ] || { road_hold "$pr" machine "$TREE is not a git tree with $BRANCH checked out"; return 1; }
   # The PR can have moved elsewhere: a clean tree that is only behind follows it.
   if [ -z "$(git -C "$TREE" status --porcelain 2>/dev/null)" ] && git -C "$TREE" fetch origin "$BRANCH" >>"$LOG" 2>&1; then
-    git -C "$TREE" merge -q --ff-only "origin/$BRANCH" >>"$LOG" 2>&1 \
-      || { git -C "$TREE" show "HEAD:$rel" 2>/dev/null | grep -q '^status: closed' \
+    git -C "$TREE" merge -q --ff-only "origin/$BRANCH" >>"$LOG" 2>&1 || { git -C "$TREE" show "HEAD:$rel" 2>/dev/null | grep -q '^status: closed' \
            && ! git -C "$TREE" merge -q --no-edit "origin/$BRANCH" >>"$LOG" 2>&1 && git -C "$TREE" merge --abort >>"$LOG" 2>&1; } || true
   fi
   head="$(git -C "$TREE" rev-parse HEAD 2>/dev/null)"; pr_head="$(pr_head_sha "$pr")"
   if ! git -C "$TREE" show "HEAD:$rel" 2>/dev/null | grep -q '^status: closed'; then
     [ -n "$head" ] && [ "$head" = "$pr_head" ] || { road_hold "$pr" wait "HEAD $head is not the PR head $pr_head"; return 1; }
     [ "$(sed -n '1p' "$ROAD_BOX/refused" 2>/dev/null)" != "$head" ] || {
-      ! rm -- "$ROAD_BOX/rebuilt" 2>/dev/null || bump_attempt "$ISSUE" "a build left the refused head as it was"
+      [ "$(cat "$ROAD_BOX/rebuilt" 2>/dev/null)" != "$head" ] || { rm -f -- "$ROAD_BOX/rebuilt"; bump_attempt "$ISSUE" "a build left the refused head as it was"; }
       road_hold "$pr" refused "$(sed -n '2p' "$ROAD_BOX/refused")"; return 1; }
     while [ "$turn" -lt 4 ]; do
       turn=$((turn+1)); road_call seal "$pr"
@@ -4587,7 +4586,9 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
       clear_drift_rounds "$ISSUE"
     fi
     # A carry leaves the verdict record at the old head, and so does a run that died after its seal.
-    if [ "$GATE" = "40" ] && road_approved "$EXISTING_PR" "$CURRENT_SHA"; then GATE=10; fi
+    if [ "$GATE" = "40" ] && road_approved "$EXISTING_PR" "$CURRENT_SHA"; then
+      rework_gate "$PR_VERDICT" "$MERGE_STATE" "$CURRENT_SHA" "$CURRENT_SHA"; GATE=$?   # a conflict still gets its round
+    fi
     if [ "$GATE" = "10" ]; then
       # ARM BEFORE THE SKIP (PR #33 review round 3, finding 1 -- major). This
       # branch is the population the issue is named for: approved, clean, pinned
@@ -4603,7 +4604,6 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
       # must run in that same repo. $TARGET_REPO can be a different checkout.
       ROAD_HOLD=""
       if ! road_land "$EXISTING_PR" "$PR_SCOPE_DIR" && [ "$AUTOMERGE:$ROAD_HOLD" = held:refused ]; then
-          touch "$ROAD_BOX/rebuilt"
           REWORK="$REWORK
 
 PR #$EXISTING_PR was approved by review, but the road refused to close its order: $(sed -n '2p' "$ROAD_BOX/refused"). Repair it with a new commit on this PR."
@@ -5570,6 +5570,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     write_run_records
     break
   fi
+  [ "${ROAD_HOLD:-}" != refused ] || sed -n 1p "$ROAD_BOX/refused" > "$ROAD_BOX/rebuilt" 2>/dev/null   # the runner did build
 
   # 4b. A REFUSAL IS A DECISION, NOT A FAILURE (ASK-275).
   #
