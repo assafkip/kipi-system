@@ -8,6 +8,7 @@ github.com. Fixture content is placeholder text only: kipi-system is public.
 """
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -122,3 +123,40 @@ def test_added_then_deleted_is_still_refused(clone):
     assert git(clone, "diff", "--name-only", "origin/main...HEAD").split() == ["q-system/lessons/a.md"]
     r = run_guard(clone)
     assert r.returncode == 2 and "lesson-candidates/held-0001.md" in r.stderr, r.stderr
+
+
+def test_only_the_records_of_a_lessons_order_may_ride_along(clone):
+    order = "ASK-2736-lessons-20261228-0e2ffa7c7"
+    commit(clone, "q-system/lessons/a.md")
+    commit(clone, f".prd-os/issues/{order}.md")
+    commit(clone, f".prd-os/reviews/{order}-standard-r1.md")
+    commit(clone, ".prd-os/receipts.d/20261228T1-receipt-1a.jsonl", json.dumps({"issue_id": order}) + "\n")
+    r = run_guard(clone)
+    assert r.returncode == 0, r.stderr
+    commit(clone, ".prd-os/receipts.d/20261228T2-receipt-2b.jsonl", '{"issue_id": "ASK-1"}\n')
+    commit(clone, ".prd-os/issues/ASK-1.md")
+    r = run_guard(clone)
+    assert r.returncode == 2 and "issues/ASK-1.md" in r.stderr and "receipt-2b" in r.stderr
+    assert order not in r.stderr and "receipt-1a" not in r.stderr
+
+
+def test_the_orders_check_is_red_without_the_ledger_rows(clone):
+    """The order's own check. A lesson whose source is not in the ledger is published twice."""
+    ledger = "lesson-candidates/.processed.json"
+    commit(clone, "q-system/lessons/new-one.md")
+    commit(clone, ledger, json.dumps({"k1": {"status": "published", "lesson_id": "new-one"}, "k2": {"status": "held"}}))
+    guard = [sys.executable, str(SCRIPT)]
+    r = subprocess.run([*guard, "--ticket", "Lessons"], cwd=clone, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    ticket = json.loads(r.stdout)
+    command = ticket["description"].split("`")[1].split()
+    assert ticket["title"] == "Lessons"
+    assert command[:2] == ["python3", "q-system/.q-system/scripts/lessons-push-guard.py"]
+    assert command[2:] == ["--rows", "k1", "k2", "q-system/lessons/new-one.md"]
+
+    def check():
+        return subprocess.run([*guard, *command[2:]], cwd=clone, capture_output=True, text=True)
+    assert check().returncode == 0, check().stderr
+    for broken, named in (({"k2": {}}, "new-one"), ({"k1": {"lesson_id": "new-one"}}, "k2")):
+        (clone / ledger).write_text(json.dumps(broken))
+        assert check().returncode == 2 and named in check().stderr

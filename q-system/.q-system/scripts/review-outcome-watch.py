@@ -43,6 +43,9 @@ baseline, scaled to a week):
                 review-seats-health.log. Reported, never alerted: a login without
                 credit is an outage, not work.
 
+  trial         (ASK-3829) among trial-model reads, misses are reverts or non-excluded first red commits on main.
+                It cannot see a fault nobody reverted and no main check caught, or a PR last read by another model.
+
 WORSE = the window value is above the baseline AND the window has at least
 MIN_SAMPLE events. The minimum sample is what ASK-7038's cancel asked for: 3 vs 2
 is not a signal.
@@ -55,8 +58,8 @@ open a weekly repeat lands on it as a comment; once it is closed or canceled the
 next week's miss opens a NEW ticket. A sustained miss never goes silent after one
 cancel, which is exactly what happened to ASK-7038.
 
-STATE: <state>/review-outcome-watch.json (latest) and .jsonl (one line per run).
-This script is the only writer of both.
+STATE: <state>/review-outcome-watch.json (latest), .jsonl (one line per run), and
+review-trial.json (the trial count). This script is the only writer of all three.
 
 Exit: 0 healthy or filed; 1 a source could not be read or an alert did not file,
 so com.kipi.launchd-health sees a broken loop instead of a quiet one.
@@ -383,6 +386,34 @@ def count(prs, commits, red, labels, rca_dir, start, end, fix_days) -> dict:
     }
 
 
+def trial_count(prs, commits, red, labels, reviews: Path, repo: str, trial: dict, old: dict, now) -> dict:
+    start = parse_ts(trial["start"] + "T00:00:00Z")
+    merged = sorted((p for p in prs if start <= p["merged_at"] <= now), key=lambda p: p["merged_at"])
+    read, unreadable = [], []
+    for p in merged:
+        path = reviews / f"{repo.replace('/', '_')}__pr-{p['number']}.verdict.json"
+        try:
+            record = json.loads(path.read_text())
+            by_trial = record.get("reviewed_by") == trial["model"]
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, AttributeError):
+            unreadable.append(p["number"])
+            continue
+        if by_trial:
+            read.append(p)
+    read = read[-trial["window_merges"]:]
+    reverted = MS.find_reverts(prs, commits)[0]
+    red_oids = {r["first_red"] for r in red if (label_for(r["first_red"], labels) or {}).get("class") not in EXCLUDED_CLASSES}
+    misses = [{"pr": p["number"], "why": f"reverted by {reverted[p['number']][:10]}" if p["number"] in reverted
+               else "first red commit on main"} for p in read if p["number"] in reverted or p["oid"] in red_oids]
+    # Off stays off: old misses leave the window, the fault does not (ASK-3829).
+    stayed_off = old.get("start") == trial["start"] and old.get("off") is True
+    misses = (old.get("misses") or []) if stayed_off else misses
+    return {"start": trial["start"], "model": trial["model"], "read": len(read), "misses": misses,
+            "unreadable": unreadable, "off": stayed_off or len(misses) >= trial["max_misses"], "counted_at": now.timestamp()}
+
+
 def compare(window: dict, base: dict) -> tuple[dict, list[str]]:
     """Baseline per week, and the worse metrics. Reverts compare as a rate."""
     weeks = BASELINE / WINDOW
@@ -453,6 +484,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--rca-dir", default=None, help="RCA directory (default: <rca-root>/q-system/output/rca)")
     ap.add_argument("--rca-root", default=None, help="checkout whose q-system/output/rca holds the RCAs (default: --checkout)")
     ap.add_argument("--labels", default=str(LABELS_DEFAULT))
+    ap.add_argument("--routing", default=str(HERE.parent / "model-routing.json"))
     ap.add_argument("--fix-days", type=int, default=7)
     ap.add_argument("--now", help="ISO time to evaluate at (tests); default: now")
     ap.add_argument("--prs-json", help="fixture: gh pr list JSON (tests)")
@@ -485,6 +517,17 @@ def main(argv: list[str]) -> int:
         window = count(prs, commits, red, labels, rca_dir, win_start, now, a.fix_days)
         base = count(prs, commits, red, labels, rca_dir, base_start, win_start, a.fix_days)
         read_by = readers(Path(a.reviews_dir), win_start, now)
+        table = json.loads(Path(a.routing).read_text())
+        trial = ((table.get("jobs") or {}).get("review") or {}).get("trial") or None
+        try:
+            old = json.loads((state_dir() / "review-trial.json").read_text()) if trial else {}
+        except FileNotFoundError:
+            old = {}
+        except (OSError, ValueError) as exc:
+            raise MS.SourceError(f"cannot read trial count: {exc}") from exc
+        if not isinstance(old, dict):
+            raise MS.SourceError("trial count is not a dict")
+        measured = trial_count(prs, commits, red, labels, Path(a.reviews_dir), a.repo, trial, old, now) if trial else None
     except (MS.SourceError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"review-outcome-loop: COULD NOT READ, nothing judged: {exc}", file=sys.stderr)
         return 1
@@ -498,9 +541,21 @@ def main(argv: list[str]) -> int:
     failed = []
     pending = [(m, alert_line(m, window, per_week)) for m in worse]
     pending += [(f"nightly_red:{row['workflow']}", nightly_alert_line(row)) for row in nightly]
+    if measured:
+        result["trial"] = measured
+        d = state_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        tmp = d / "review-trial.json.tmp"
+        tmp.write_text(json.dumps(measured, indent=2) + "\n")
+        tmp.replace(d / "review-trial.json")
+        if measured["off"]:
+            pending.append((f"trial:{measured['start']}",
+                            f"review-outcome-loop: trial is off after misses on PRs {', '.join('#' + str(m['pr']) for m in measured['misses'])}. "
+                            "Reviews of normal changes are back on Opus by themselves. Read the misses, then delete the trial row "
+                            "or give it a new start date. (ASK-3829)"))
     for key, line in pending:
-        if alerted.get(key) == week:
-            continue  # this metric or workflow already filed this ISO week
+        if key in alerted and (key.startswith("trial:") or alerted[key] == week):
+            continue  # already filed this ISO week; the end of a trial is said once
         if file_alert(line):
             alerted[key] = week
         else:

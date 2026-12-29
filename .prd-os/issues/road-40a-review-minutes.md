@@ -19,6 +19,11 @@ deliverables_count: 6
 ---
 <!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-53 at=2026-12-24T08:30:39Z -->
 
+> **REPLACED on 2026-12-28 by steps S1 and S5 of the plan of 2026-12-27. Do not build this issue.**
+> The models were compared on 16 old changes before S1. After S5 the misses are counted in normal work. The tool `review_minutes.py` and a new replay set are not built.
+> The status above still says open, because the merge check knows no word for replaced. The text below is history.
+> See "Sixth amendment" in `.prd-os/prds/prd-one-road-2026-12-23.md`.
+
 # The minutes of a review are counted by one tool, and the replay set is fixed
 
 ## Context

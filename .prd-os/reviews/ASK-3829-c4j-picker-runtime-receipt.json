@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_change_size.py'",
+  "output": "........................................................................ [ 68%]\n..............s..................                                        [100%]\n104 passed, 1 skipped in 10.81s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-29T08:32:00+00:00"
+}

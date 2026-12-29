@@ -14,6 +14,7 @@ import functools
 import importlib.util
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,16 @@ def check(name, got, want):
     else:
         print(f"  FAIL {name}: got {got!r}, want {want!r}")
         FAILS.append(name)
+
+
+def ending(fails, passed, seconds):
+    """What this file prints last: a count when green and when red. issue_runner.py skips a run without one, so
+    a broken copy that turned this file red read as caught by nobody (PR 1842)."""
+    if not fails:
+        return f"all spec-merge-gate checks passed\n{len(passed)} passed in {seconds:.2f}s"
+    return "\n".join([f"FAIL: {len(fails)} check(s): " + "; ".join(fails),
+                      *(f"FAILED {Path(__file__).name}::" + "_".join(name.split()) for name in fails),
+                      f"{len(fails)} failed, {len(passed)} passed in {seconds:.2f}s"])
 
 
 def pr(branch="gs/gs-runtime-checkout", title="Pinned runtime checkout", body=""):
@@ -443,7 +454,7 @@ def hub_gh(args, cwd, until=None):
         return json.dumps({"headRefOid": git("rev-parse", "pr")})
     if any(a.startswith("repos/{owner}/{repo}/pulls?state=open") for a in args):
         return "".join("\t".join(row) + "\n" for row in open_prs)
-    if "repos/{owner}/{repo}/check-runs" in args:
+    if "repos/{owner}/{repo}/check-runs" in args or any("/statuses/" in a for a in args):
         posted.append(" ".join(args))
         return "{}"
     path = args[-1].removeprefix("repos/{owner}/{repo}/")
@@ -471,6 +482,15 @@ def road(name, word, *reasons):
     says = "GREEN" if word == "GREEN" else "WAITING"
     fits = {"GREEN": 0, "WAITING": 2, "UNREADABLE": 3}[word] == rc and all(w in line for w in (says, *reasons))
     check(name, fits or (rc, line), True)
+    posted.clear()
+    g.report("7", str(tmp), "kipi/road")   # GitHub counts a commit status there, and not a check run
+    said = "".join(posted)
+    says = [w in said for w in ("/check-runs", "state=success", "state=pending", f"/statuses/{git('rev-parse', 'pr')} ")]
+    # With no head to write on nothing is written, and a required check that is missing holds the merge too.
+    wrote = " at : " not in line
+    check("    ... and the status kipi/road " + ("lets it merge" if word == "GREEN" else "holds it"),
+          (says, len(said.partition("description=")[2]) <= 140),
+          ([False, word == "GREEN", word != "GREEN" and wrote, wrote], True))
 
 
 hub.mkdir()
@@ -535,6 +555,37 @@ try:
     road("a merge of main into the same file keeps GREEN: the PR's own patch is the same", "GREEN")
     commit({"b.py": "slipped in\n"}, "--amend")
     road("... and a line slipped into that merge waits", "WAITING", "b.py")
+
+    # Lines that all look alike: a line put in at another place gives the same patch but for its @@ line.
+    lib, r = Path(g.__file__).with_name("pr-verdict-lib.sh"), lambda at, new="new\n", end="": "x\n" * at + new + "x\n" * (30 - at) + A + end
+    git("branch", "-f", "before", "main")
+    git("checkout", "-q", "main")
+    commit({"r.py": r(0, "")})
+    for name, theirs, merged, word in (
+            ("main's own lines in the same file", r(0, "", "main\n"), None, "GREEN"),
+            ("... and the PR's line moved to a place that looks the same", r(0, "", "main\n"), r(20, end="main\n"), "WAITING"),
+            ("... and the PR's line changed", r(0, "", "main\n"), r(10, "other\n", "main\n"), "WAITING"),
+            ("... and a line of main's left out", r(0, "", "main\n"), r(10), "WAITING"),
+            ("both sides changed one place, and a hand chose", r(10, "main\n"), r(10), "WAITING"),
+            ("no merge: a later commit moves the line", None, r(20), "WAITING")):
+        git("branch", "-f", "then", "main")
+        allowed = {OWN: order(files=("r.py",))}
+        closed = commit({**closing(start({"r.py": r(10), OWN: allowed[OWN].replace("closed", "in-progress")})), **allowed})
+        if theirs:
+            git("checkout", "-q", "main")
+            commit({"r.py": theirs})
+            git("checkout", "-q", "pr")
+            git("merge", "-q", "--no-edit", "main")
+        if merged:
+            commit({"r.py": merged}, *(["--amend"] if theirs and word != "GREEN" and not git("ls-files", "-u") else []))
+        road(f"main comes in with {name}", word, *(["r.py changed after the review"] if word == "WAITING" else []))
+        same = subprocess.run(["bash", "-c", f'. "{lib}"; approval_carry_paths "$@"', "-", str(hub), "main", closed,
+                               git("rev-parse", "pr")], capture_output=True, text=True).stdout.strip()
+        check("    and pr-verdict-lib.sh, which keeps an approval, says the same", same.split(":")[0],
+              {"GREEN": "carry", "WAITING": "no"}[word])
+        git("checkout", "-qf", "main")
+        git("reset", "-q", "--keep", "then")
+    git("reset", "-q", "--keep", "before")
 
     commit(closing(start({"plugins/p/x.py": "new\n", **plugin(2)})))
     road("a version number rides along with its plugin", "GREEN")
@@ -621,15 +672,20 @@ if (SCRIPTS.parents[2] / "instance-registry.json").is_file():
     check("road.yml runs main's judge when verify ends on a PR, and never fetches the PR's code",
           ([w in said for w in ("  workflow_run:\n    workflows: [verify]\n    types: [completed]\n", 'road-repair.py --run-head "$HEAD_SHA"',
                                 "github.event.workflow_run.event == 'pull_request'", "contents: read",
-                                "HEAD_SHA: ${{ github.event.workflow_run.head_sha }}", "continue-on-error: true")],
+                                "HEAD_SHA: ${{ github.event.workflow_run.head_sha }}", "continue-on-error: true",
+                                "inputs.what == 'ask-open'", "road-repair.py --open", "  checks: write\n", "  statuses: write\n")],
            [w for w in ("pull_request_target:", "head_branch", "head_ref", "refs/pull", "display_title", "artifact",
-                        "statuses: write", "contents: write") if w in said], said.count("head_sha")), ([True] * 6, [], 1))
+                        "contents: write") if w in said], said.count("head_sha")), ([True] * 10, [], 1))
     check("... and it cancels no run, because a cancelled job reads as red CI", "cancel-in-progress" in said, False)
 
+print("-- this file's own last lines, read by the runner")
+runner = runpy.run_path(str(SCRIPTS / "../../../plugins/kipi-dsse/scripts/issue_runner.py"))
+for name, fails, want in (("a red run shows its count and its failed case", ["one case"], ((3, 0), {f"{Path(__file__).name}::one_case"})),
+                          ("a green run shows its count and no failed case", [], ((2, 0), set()))):
+    said = ending(fails, ["a", "b"], 1.0)
+    check(name, (runner["_count_ran"](said, ""), runner["_failing_tests"](said, "")), want)
+
 print()
-if FAILS:
-    print(f"FAIL: {len(FAILS)} check(s): " + "; ".join(FAILS))
-    sys.exit(1)
-print("all spec-merge-gate checks passed")
 # CI's re-verify of a closed order reads this shape and refuses a test that prints no count.
-print(f"{len(PASSED)} passed in {time.perf_counter() - BEGAN:.2f}s")
+print(ending(FAILS, PASSED, time.perf_counter() - BEGAN))
+sys.exit(1 if FAILS else 0)

@@ -13,9 +13,11 @@ pytestmark = pytest.mark.skipif(not (ROOT / "instance-registry.json").is_file(),
 
 
 def steps():
-    """The steps of verify.yml as (run, working-directory, the classifier it names), without a YAML package."""
+    """The steps of the job `verify` as (run, working-directory, the classifier it names), without a YAML package."""
     found = []
-    for text in re.split(r"\n      - ", (ROOT / ".github/workflows/verify.yml").read_text())[1:]:
+    job = re.split(r"\n  (?=[\w-]+:\n)", (ROOT / ".github/workflows/verify.yml").read_text().split("\njobs:")[1])[1]
+    assert job.startswith("verify:\n")   # another job of that file has a `worktree add` of its own
+    for text in re.split(r"\n      - ", job)[1:]:
         ran = re.search(r"^ *run: (.+)$", text, re.M)
         place = re.search(r"^ *working-directory: (.+)$", text, re.M)
         sizer = re.search(r"^ *KIPI_SIZE_CLASSIFIER: (.+)$", text, re.M)

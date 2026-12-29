@@ -760,7 +760,10 @@ def run(args) -> int:
         print(f"board walk failed ({exc}); nothing decided", file=sys.stderr)
         return EXIT_INCOMPLETE
 
-    names = target_names(ladder.targets(), board_lower)
+    # Reviewed-only targets have no dispatcher, so no ticket can be routed there.
+    names = target_names(
+        [target for target in ladder.targets() if not target.get("reviewed_only")],
+        board_lower)
     pop = order(population(issues, facts, board_lower), failed_before())
     batch = pop[:args.limit] if args.limit else pop
     print(f"linear-route-decide: {len(pop)} ticket(s) with no project that no rule routes; "

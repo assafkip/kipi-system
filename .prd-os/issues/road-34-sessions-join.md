@@ -25,6 +25,11 @@ deliverables_count: 4
 ---
 <!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-30 at=2026-12-23T11:58:48Z -->
 
+> **REPLACED on 2026-12-28 by steps C1, C3 and C4 of the plan of 2026-12-27. Do not build this issue.**
+> The check on GitHub holds a session's PR with no closed order. C3 takes in a PR that came another way. The local hook `session_road_gate.py` is not built.
+> The status above still says open, because the merge check knows no word for replaced. The text below is history.
+> See "Sixth amendment" in `.prd-os/prds/prd-one-road-2026-12-23.md`.
+
 # A change made in a session gets the same receipts as one made by the fleet
 
 ## Context

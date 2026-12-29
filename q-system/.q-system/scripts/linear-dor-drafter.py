@@ -70,6 +70,8 @@ import fleet_door  # noqa: E402
 from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
+ORDER_PROJECT = "kipi-system"  # the one repository on the road (linear-worker.sh road_mode)
+ORDER_REPO = HERE.parents[2]
 QROOT = HERE.parent.parent
 STATE = Path.home() / ".config" / "kipi" / "linear-dor-state.json"
 DOR_HEADING = "## Definition of Ready"
@@ -237,7 +239,7 @@ REDRAFT_CAP = 3
 #     the rationale must live on the issue, so must the number behind it.
 # Single writer: this job is the only thing that writes this marker, and it
 # writes it only inside apply_write(), which is the one path to a description write.
-REDRAFT_MARKER_RE = re.compile(r"<!--\s*kipi-dor:\s*redrafts=(\d+)(\s+terminal)?(?:\s+unwritten=(\d+): ([^>]+?))?\s*-->")
+REDRAFT_MARKER_RE = re.compile(r"<!--\s*kipi-dor:\s*redrafts=(\d+)(\s+terminal)?(?:\s+unwritten=(\d+): (.+?))?\s*-->")
 
 # What goes on the issue when the cap is spent. Deliberately NOT a new escalation
 # tier -- the PRD rejects manufactured tiers (codex finding 5). It is an honest
@@ -267,7 +269,8 @@ TERMINAL_NOTE = f"""> **Redraft cap reached ({REDRAFT_CAP} of {REDRAFT_CAP}). Th
 FILES_RULE = """the explicit paths you'd expect to touch, comma-separated on ONE
   line, each REPO-RELATIVE (`q-system/.q-system/scripts/foo.py`, never `~/x`, never
   `/Users/...`, never a bare URL). Nothing else on that line: no prose, no "and its
-  tests", no parentheses. If the paths are genuinely unknown, write exactly
+  tests", no parentheses. Every test file by its path, never a folder that holds folders.
+  If the paths are genuinely unknown, write exactly
   "unknown - needs a recon pass" rather than inventing them."""
 
 # ONE wording for the draft and the redraft, so the two cannot drift apart.
@@ -303,8 +306,8 @@ code fences. Use exactly these five bullets, in this order:
 - **Outcome:** one sentence, what is true when this is done, in plain terms.
   {size_rule}
 - **Files:** {files_rule}
-- **Check:** the command that proves it works, or that currently fails. Runnable.
-  If none exists, say what would have to be written.
+- **Check:** one test command in backticks, red today and green after, for example
+  `python3 -m pytest -q path/to/test_x.py`. The test may be new: name it here and in Files.
 - **Blast radius:** does this propagate to other repos via `kipi update`? Is it
   skeleton-only or fleet-wide? Does it touch always-on rules or settings?
 - **Not doing:** the adjacent thing this issue explicitly does not cover, never a part of it.
@@ -345,8 +348,8 @@ exactly these five bullets, in this order:
 - **Outcome:** one sentence, what is true when this is done, in plain terms.
   {size_rule}
 - **Files:** {files_rule}
-- **Check:** the command that proves it works, or that currently fails. Runnable.
-  If none exists, say what would have to be written.
+- **Check:** one test command in backticks, red today and green after, for example
+  `python3 -m pytest -q path/to/test_x.py`. The test may be new: name it here and in Files.
 - **Blast radius:** does this propagate to other repos via `kipi update`? Is it
   skeleton-only or fleet-wide? Does it touch always-on rules or settings?
 - **Not doing:** the adjacent thing this issue explicitly does not cover, never a part of it.
@@ -587,6 +590,12 @@ def split_dor_section(desc: str) -> tuple:
             desc[match.end():nxt.start()], desc[nxt.start():])
 
 
+def _marker(desc: str):
+    before = split_dor_section(desc)[0]
+    lines = before.rstrip().splitlines()
+    return REDRAFT_MARKER_RE.search(lines[-1]) if lines else None
+
+
 def redraft_state(desc: str) -> tuple:
     """(redrafts_done, already_terminal) off the marker. (0, False) if absent.
 
@@ -599,9 +608,7 @@ def redraft_state(desc: str) -> tuple:
     HONEST BOUNDARY: text a human puts in that exact slot is still indistinguishable
     from this job's own. The slot is narrow and machine-shaped, not immune.
     """
-    before = split_dor_section(desc)[0]
-    lines = before.rstrip().splitlines()
-    match = REDRAFT_MARKER_RE.search(lines[-1]) if lines else None
+    match = _marker(desc)
     if not match:
         return 0, False
     return int(match.group(1)), bool(match.group(2))
@@ -877,6 +884,7 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
                   f"not in {len(CLAUDE_FALLBACKS)} known install locations)")
         print(f"  {issue['identifier']}: {reason}", file=sys.stderr)
         return None, reason
+    note = repo_note(issue, redraft=prompt is not None)
     if prompt is None:
         prompt = PROMPT.format(
             files_rule=FILES_RULE, size_rule=SIZE_RULE,
@@ -912,7 +920,7 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
             # origin/main -- so merging the reviewed fix had not closed
             # the live risk. That note is kept because the gap it names
             # is general: a merged fix is not a deployed one here.
-            [binary, "-p", prompt],
+            [binary, "-p", prompt + note],
             capture_output=True, text=True, timeout=timeout,
             stdin=subprocess.DEVNULL, runner=fleet_door.runner(DOOR_ACTOR),
             job="dor-drafting",  # the model is the routing table's row (ASK-4013)
@@ -960,7 +968,8 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
     if start:
         out = out[start.start():].strip()
     if "**Energy:**" not in out:
-        reason = f"draft had no Energy/Time line ({len(out)} chars), not written{missing}"
+        # "draft ..." is counted in main(). A short answer can be the machine's own line, so it is not.
+        reason = f"{'draft' if len(out) > 300 else 'answer'} had no Energy/Time line ({len(out)} chars), not written{missing}"
         print(f"  {issue['identifier']}: {reason}", file=sys.stderr)
         return None, reason
     # The Files line is the dispatcher's whole input for a parallel lane, so a draft
@@ -994,6 +1003,76 @@ def _parallel_gate():
     sys.modules["kipi_parallel_eligibility"] = mod
     spec.loader.exec_module(mod)
     return mod
+
+
+def order_problem(issue: dict, description: str) -> str:
+    """Why the order maker refuses this description, or ''. Its own reading, no copy of a rule."""
+    if (issue.get("project") or {}).get("name") != ORDER_PROJECT:
+        return ""
+    gate = _parallel_gate()
+    ps = gate._load("kipi_prd_split", gate.PRD_SPLIT)
+    try:
+        ps._validate_entry(ps._entry_from_dor(
+            issue["identifier"], issue.get("title") or "", description,
+            exists=ps._RepoExists(ORDER_REPO)), 0, id_re=ps.LINEAR_ISSUE_ID_RE)
+    except (ps.LinearDoRError, ValueError) as exc:
+        return str(exc).removeprefix(issue["identifier"] + ": ")
+    return ""
+
+
+def _git_lines(*args) -> list | None:
+    try:
+        res = subprocess.run(["git", *args], cwd=ORDER_REPO, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return None
+    return res.stdout.splitlines() if res.returncode == 0 else None
+
+
+def repo_matches(text: str) -> list | None:
+    """Tracked files that match a ticket's words, best first; None when git cannot be read."""
+    files = _git_lines("ls-files")
+    if files is None:
+        return None
+    files = [p for p in files if "/fixtures/" not in p
+             and not p.startswith((".prd-os/", "q-system/output/", "q-system/lessons/"))]
+    text = _parallel_gate().unwrap_autolinks(text)
+    words = list(dict.fromkeys(re.findall(r"[\w./-]*\w", text)))
+    named = [p for w in words for p in files if p == w or "." in w and p.endswith("/" + w)]
+    # Code names only: prose words are in every file. In more than 25 files a word says nothing.
+    names = [w for w in words if len(w) > 5 and "/" not in w
+             and (re.search(r"\w[-_.]\w", w) or f"`{w}`" in text)]
+    scores = {}
+    for word in names[:15]:
+        hits = _git_lines("grep", "-lIF", "-e", word, "--", "*.py", "*.sh", "*.yml", "kipi") or []
+        for path in hits if len(hits) <= 25 else []:
+            scores[path] = scores.get(path, 0) + 1 / len(hits)
+    found = [p for p in sorted(scores, key=scores.get, reverse=True) if p in files]
+
+    def tests(sources):
+        stems = [Path(p).stem.replace("-", "_") for p in sources if len(Path(p).stem) > 5]
+        return [p for s in stems for p in files
+                if Path(p).name.startswith("test") and s in Path(p).name.replace("-", "_")]
+    return list(dict.fromkeys(named + tests(named) + found + tests(found[:5])))
+
+
+def repo_note(issue: dict, redraft: bool) -> str:
+    """What the model cannot look up: it has no tools, because the ticket's text is untrusted (ASK-1132)."""
+    if (issue.get("project") or {}).get("name") != ORDER_PROJECT:
+        return ""
+    note, desc = "", issue.get("description") or ""
+    if redraft:  # REDRAFT_PROMPT carries the old section alone
+        before, _heading, _old, after = split_dor_section(desc)
+        note = f"\n\nThe rest of the ticket:\n---\n{(strip_owned_marker(before) + chr(10) + after)[:4000]}\n---\n"
+    paths = repo_matches(f"{issue.get('title') or ''}\n{desc}")
+    if paths is None:
+        note += "\nThe repository could not be searched for this ticket's words.\n"
+    else:
+        note += ("\nFiles of this repository that match the ticket's words, found by a script. The right one may "
+                 "be missing. Name a new file only in a folder that exists.\n"
+                 + ("".join(f"- {p}\n" for p in paths[:40]) or "(nothing matched)\n"))
+    return note + ("\nA script reads the draft and refuses: unknown files, a folder that holds folders, a test "
+                   "without its path, a Check without a runnable command in backticks. If no file is the place, "
+                   "\"unknown - needs a recon pass\" is still the right answer: an invented path is worse.\n")
 
 
 def files_line_problem(body: str) -> str:
@@ -1208,7 +1287,7 @@ def rebuild_description(desc: str, body: str, count: int,
     prefix = strip_owned_marker(before)
     last = REDRAFT_MARKER_RE.search((before.rstrip().splitlines() or [""])[-1])
     refused = int(last and last.group(3) or 0) + bool(unwritten)
-    reason = unwritten or (last and last.group(4))
+    reason = " ".join((unwritten or (last and last.group(4)) or "").replace("-->", "").split())[:300]
     note = f" unwritten={refused}: {reason}" if refused else ""
     marker = f"<!-- kipi-dor: redrafts={count}{' terminal' if terminal else note} -->"
     # The founder's own heading wording is theirs, not this job's. Reuse it when
@@ -1220,9 +1299,10 @@ def rebuild_description(desc: str, body: str, count: int,
             cause += f"\n> **Never written:** {refused} of the {REDRAFT_CAP} drafts, refused by the drafter, last: {reason}"
         out += (f"\n{TERMINAL_NOTE}\n>\n"
                 f"> **Cause:** {cause}\n"
-                "> **Next step:** agent sana (owner:sana) cuts this ticket in a session: write "
-                "`- [ ] Part 1: ...` lines that each fit one PR into the section above, delete "
-                "the kipi-dor line, remove needs-scope.\n")
+                "> **Next step:** agent sana (owner:sana) answers the last reason in a session: names "
+                "the files and one test command, or writes `- [ ] Part 1: ...` lines that each fit one PR "
+                "into the section above, deletes the kipi-dor line, removes needs-scope. Then "
+                "linear-worker.sh picks it up. No script takes it before that.\n")
     if after.strip():
         out += f"\n{after.lstrip()}"
     return out
@@ -1334,7 +1414,7 @@ class Skipped(NamedTuple):
 
 
 def apply_write(ls, issue: dict, mode: str, body: str,
-                attempt: int = 0) -> Skipped | None:
+                attempt: int = 0, unwritten: str = "") -> Skipped | None:
     """THE path from a drafted body to a description write. Every mode goes here.
 
     Returns None when the write landed, or a short reason when it was deliberately
@@ -1399,7 +1479,13 @@ def apply_write(ls, issue: dict, mode: str, body: str,
             return Skipped("it gained a Definition of Ready while this "
                            "attempt was drafting",
                            selection_mode(fresh, admitted_started(issue)) is not None)
-        payload = {"description": fresh_desc.rstrip() + f"\n\n{DOR_HEADING}\n\n{body}\n"}
+        if unwritten:
+            # Held in one mutation, or it comes back every run as a new first draft.
+            found = ls.graphql('query{issueLabels(filter:{name:{eq:"%s"}}){nodes{id}}}' % NEEDS_SCOPE_LABEL, {})
+            payload = {"description": rebuild_description(fresh_desc, body, 1, unwritten=unwritten),
+                       "addedLabelIds": [found["issueLabels"]["nodes"][0]["id"]]}
+        else:
+            payload = {"description": fresh_desc.rstrip() + f"\n\n{DOR_HEADING}\n\n{body}\n"}
 
     update_issue(ls, issue, payload)
     return None
@@ -1637,7 +1723,7 @@ def main() -> int:
     drafted, failed, done_redrives = 0, [], 0
     stopped = ""
     elsewhere, elsewhere_redrives = 0, 0
-    shaped = 0   # plan-shaped titles refused by rule: not planned work (ASK-7791)
+    shaped = kept = 0   # plan-shaped titles refused by rule: not planned work (ASK-7791)
     for mode, issue in batch:
         desc = issue.get("description") or ""
         attempt = 0  # bound for every mode; only a redraft carries a real number
@@ -1680,6 +1766,9 @@ def main() -> int:
         if mode == "redraft":
             attempt = redraft_state(desc)[0] + 1
             refusal = refusal_reason(ls, issue)
+            for said, why in (("The order maker refuses the present section", order_problem(issue, desc)),
+                              ("The drafter refused a draft", (_marker(desc) or [""] * 5)[4])):
+                refusal += f"\n{said}: {why}" if why else ""
             body, reason = draft_one(issue, args.timeout, REDRAFT_PROMPT.format(
                 attempt=attempt, cap=REDRAFT_CAP, files_rule=FILES_RULE,
                 size_rule=SIZE_RULE,
@@ -1690,7 +1779,7 @@ def main() -> int:
             ))
         else:
             body, reason = draft_one(issue, args.timeout)
-        if not body:
+        if not body and not reason.startswith("draft "):
             failed.append(f"{issue['identifier']}: {reason}")
             if reason.startswith(RUNNER_REFUSED):
                 # The machine refused, and it refuses every issue behind this one the
@@ -1699,16 +1788,20 @@ def main() -> int:
                 break
             continue
 
-        problem = parts_problem(desc, body, refusal)
+        problem = reason or parts_problem(desc, body, refusal) or order_problem(  # as it would be written
+            issue, rebuild_description(desc, _exec_gate().carry_parts(dor_section(desc), body), attempt))
         if problem:
             failed.append(f"{issue['identifier']}: {problem}, not written")
             print(f"  {issue['identifier']}: {problem}, not written", file=sys.stderr)
-            if mode == "redraft":  # counted, or one ticket costs a model call every night with no end
-                try:
+            try:
+                if mode == "redraft":  # counted, or one ticket costs a model call every night with no end
                     apply_write(ls, issue, "uncut", problem, attempt)
-                except Exception as exc:  # noqa: BLE001
-                    print(f"  {issue['identifier']}: update failed: {str(exc)[:120]}", file=sys.stderr)
-                    failed.append(f"{issue['identifier']}: Linear update failed: {str(exc)[:120]}")
+                else:
+                    apply_write(ls, issue, "draft", "(no draft accepted yet)", 1, unwritten=problem)
+                kept += 1  # a verdict that is on the ticket, not work left undone
+            except Exception as exc:  # noqa: BLE001
+                print(f"  {issue['identifier']}: update failed: {str(exc)[:120]}", file=sys.stderr)
+                failed.append(f"{issue['identifier']}: Linear update failed: {str(exc)[:120]}")
             continue
 
         try:
@@ -1769,7 +1862,7 @@ def main() -> int:
         # leaves the rest of the batch unattempted, and that is the "did far less
         # than planned" shape the heartbeat's in/done pair cannot see.
         planned = len(batch) - elsewhere - shaped
-        _job_effect().record("com.kipi.linear-dor", planned, drafted, planned - drafted)
+        _job_effect().record("com.kipi.linear-dor", planned, drafted + kept, planned - drafted - kept)
     if args.heartbeat:
         # in = the runs that reached a verdict. A skip (another writer finished it)
         # is neither work done nor work refused, so it is in neither count.

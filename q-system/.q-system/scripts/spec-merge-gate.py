@@ -58,6 +58,7 @@ import re
 import runpy
 import subprocess
 import sys
+import tempfile
 import time
 from typing import NamedTuple
 
@@ -340,14 +341,25 @@ def review_order(hub, path, now, rows, code, head, frontmatter, foreign):
         return f"{sid}: its allowed files or its bypass_check changed after the review"
     return Reviewed(path, row["closed_at"], front, hub.own(sha))
 
-def same_change(path, reviewed, now):
-    """Does a path carry the same change at the head as at its review?"""
+def same_change(hub, path, reviewed, now):
+    """Same entries, or the same patch and modes and exactly git's clean merge at the head."""
     one, two = reviewed.change[0].get(path, (None, None)), now[0].get(path, (None, None))
     # A merge of main moves the lines but not the PR's own patch, so @@ lines are reduced.
     a, b = [None if text is None else "\n".join("@@" if x.startswith("@@") else x for x in text.split("\n"))
             for text in (reviewed.change[1].get(path), now[1].get(path))]
     modes = tuple(x[0] if x else None for x in one) == tuple(x[0] if x else None for x in two)
-    return one == two or (modes and a is not None and a == b)
+    if one == two: return True
+    if not (modes and a is not None and a == b) or one[0] == two[0] or not all(one + two): return False
+    base, ours, theirs, wanted = [hub.text(x) for x in (one[0], one[1], two[0], two[1])]
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("base", base), ("ours", ours), ("theirs", theirs)):
+                with open(os.path.join(d, name), "w") as f: f.write(text)
+            p = subprocess.run(["git", "merge-file", "-p", "--quiet", *[os.path.join(d, x) for x in ("ours", "base", "theirs")]],
+                               capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise CannotTell(f"git merge-file could not run ({exc})")
+    return p.returncode == 0 and p.stdout == wanted
 
 def version_only(path, change):
     """Is an existing plugin manifest's entire patch only its version number?"""
@@ -365,7 +377,7 @@ def own_gate(hub, path, pair, good, decode):
     return any(SPEC_RE.fullmatch(o.order).group(1) == row["issue_id"] and o.scope.get("bypass_check")
                and decode(o.scope["bypass_check"]) == row["command"] for o in good)
 
-def judge_files(code, good, now, match):
+def judge_files(hub, code, good, now, match):
     """Return every scope or post-review reason raised by the PR's changed files."""
     reasons = []
     def allows(order, path):
@@ -378,7 +390,7 @@ def judge_files(code, good, now, match):
                 and any(q != p and q.startswith(m[1]) and any(allows(o, q) for o in good) for q in code)): continue
         allowed = [o for o in good if allows(o, p)]
         if good and not allowed: reasons.append(f"{p} is outside the order's allowed files")
-        if allowed and all(not same_change(p, o, now) for o in allowed): reasons.append(f"{p} changed after the review")
+        if allowed and all(not same_change(hub, p, o, now) for o in allowed): reasons.append(f"{p} changed after the review")
     if good:
         newest = max(good, key=lambda o: str(o.closed_at))
         # Files of the newest order that are gone at the head were taken back out after the review.
@@ -410,7 +422,7 @@ def judge_at_head(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str, str]:
             reasons.append("no order of its own" + (" (closed by another PR: %s)" % ", ".join(other) if other else ""))
         decode = runner["_decode_bypass_check"]
         code = [p for p in code if not own_gate(hub, p, now[0][p], good, decode)]
-        reasons += judge_files(code, good, now, runner["_match"])
+        reasons += judge_files(hub, code, good, now, runner["_match"])
         words = "; ".join(reasons[:6]) + (f"; and {len(reasons) - 6} more" if len(reasons) > 6 else "")
         if not words: words = "records only" if not code else "every code change is inside its reviewed order"
         return (2 if reasons else 0), f"road: {'WAITING' if reasons else 'GREEN'} PR #{n} at {head[:8]}: {words}", head
@@ -419,13 +431,15 @@ def judge_at_head(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str, str]:
         return 3, f"road: WAITING PR #{n} at {head[:8]}: {exc}", head
 
 def report(n: str, cwd: str, name: str, only: str = "", last: bool = True) -> tuple[bool, str]:
-    """Write the answer on the judged head as the check run `name`. Returns (did GitHub answer, the job's line).
+    """Write the answer as check run `name`, or a commit status for kipi/road. Returns (answered, the job's line).
     `only`: the one head to write on. Not `last`: what GitHub did not let us read is not written yet.
 
-    WHY neutral for WAITING, and not a pending status (ASK-3829, step C1). pr-owner.py's ci_state and
-    light_ci_state in pr-review-agent.sh read any pending status as "checks still running", so a report
-    would have held every arm. GitHub counts neutral as passed for a REQUIRED check: before step C4
-    requires this name, WAITING has to become pending and those readers have to skip it."""
+    WHY neutral for WAITING (ASK-3829, step C1). A name ending in -report is only a report, so WAITING
+    stays completed + neutral. Any other name gets an unfinished check run, because GitHub counts neutral as passed.
+    WHY a commit status for kipi/road (step C4). Required from GitHub Actions, GitHub never counted the check run
+    that the job's token posted, and it did count the status (proof on a throwaway branch, 2026-12-28). The newest
+    status counts, so WAITING writes pending over an older green. Check readers skip the road names:
+    pr-owner.py's ci_state, light_ci_state in pr-review-agent.sh, and ci-redrive.py's is_not_ci."""
     code, line, head = judge_at_head(n, cwd)
     if not head:
         return False, f"{line}\n::warning::road: no head to write on, so nothing was written"
@@ -435,9 +449,14 @@ def report(n: str, cwd: str, name: str, only: str = "", last: bool = True) -> tu
         # Read again: the judge takes seconds, and a push may have landed since it read the head.
         if only and (head != only or Hub(cwd, "HEAD").ask("pr", "view", n, "--json", "headRefOid").find(only) < 0):
             return True, f"{line}\nroad: a push came in, so nothing was written; verify's end on the new head asks again"
-        gh(["api", "repos/{owner}/{repo}/check-runs", "-f", f"name={name}", "-f", f"head_sha={head}",
-            "-f", "status=completed", "-f", f"conclusion={'success' if code == 0 else 'neutral'}",
-            "-f", f"output[title]={line[:120]}", "-f", f"output[summary]={line}"], cwd)
+        if name == "kipi/road":
+            gh(["api", f"repos/{{owner}}/{{repo}}/statuses/{head}", "-f", f"state={'success' if code == 0 else 'pending'}",
+                "-f", "context=kipi/road", "-f", f"description={line[:140]}"], cwd)
+        else:
+            answer = (["-f", "status=completed", "-f", f"conclusion={'success' if code == 0 else 'neutral'}"]
+                      if code == 0 or name.endswith("-report") else ["-f", "status=in_progress"])
+            gh(["api", "repos/{owner}/{repo}/check-runs", "-f", f"name={name}", "-f", f"head_sha={head}",
+                *answer, "-f", f"output[title]={line[:120]}", "-f", f"output[summary]={line}"], cwd)
     except (CannotTell, FileNotFoundError) as exc:
         return False, f"{line}\n::warning::road: the answer could not be written: {exc}"
     return code != 3, line
@@ -493,7 +512,7 @@ def main(argv=None) -> int:
     ap.add_argument("--ci-armed", choices=("true", "false"),
                     help="in the verify job: is auto-merge on for this PR, as the event says")
     ap.add_argument("--road", action="store_true", help="judge the PR through GitHub, without a checkout")
-    ap.add_argument("--post", metavar="NAME", help="with --road: write the answer as this check run; "
+    ap.add_argument("--post", metavar="NAME", help="with --road: write this check run (a commit status for kipi/road); "
                     "exit 0, or 75 when GitHub did not answer")
     ap.add_argument("--run-head", metavar="SHA", help="with --road --post: judge open PRs at this head")
     ap.add_argument("--own-order", action="store_true",

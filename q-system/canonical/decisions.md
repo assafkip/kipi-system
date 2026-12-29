@@ -563,6 +563,7 @@ Founder, 2026-11-13, verbatim: "remember - every decision needs to be anchored i
 - **Held by:** `q-system/.q-system/tests/test_model_routing.py` (QualityReceipt), `q-system/.q-system/model-routing.json` (the ruling in `founder`, the receipt path in `quality_receipts`).
 - **Not yet:** ASK-4765 refuses an interactive build agent launched on Sonnet or Haiku with no receipt. ASK-4038's both-models test writes the receipts.
 - **Revisit:** When a receipt lands for a class.
+- **Amended:** 2026-12-28, for reviews of normal changes only: RULE-2026-12-28-SONNETTRIAL.
 
 ### RULE-2026-11-13-C: Nothing waits on the founder, and what reaches him goes through chief
 - **Origin:** [USER-DIRECTED] (founder, 2026-11-12, verbatim: "nothing should be waiting for me" and "I dont use the q-morning - I use chief")
@@ -931,3 +932,43 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Enforcement:** CODE
 - **Held by:** `PR_MAX_LINES` in `q-system/.q-system/scripts/change-size.py` and `size_door` in `q-system/.q-system/scripts/pr-review-agent.sh`; the texts by `q-system/.q-system/tests/test_small_change_rule.py`.
 - **Revisit:** when the report per ticket shows more rounds or hours than before the rule.
+
+### RULE-2026-12-28-ONEPATH: PRD OS is the only way code and tickets move
+- **Origin:** [USER-DIRECTED] (founder, 2026-12-28): go for all steps of the plan of 2026-12-27 except the two for Chief, C6 and D4. About the release from the rule of 2026-12-25 that only Chief tickets run, verbatim: "This work may run now although only Chief tickets were allowed since 12-25. Record that release with these words of mine, for the tickets of this plan only."
+- **Decision:** a change merges only when its own order is closed with its receipts, and a ticket is Done only with a receipt. The steps, and what each replaces, are in the sixth amendment of `.prd-os/prds/prd-one-road-2026-12-23.md`. The release covers the tickets of this plan and nothing else. Chief stays parked, and C6 and D4 wait until he resumes it.
+- **What runs everywhere:** the review cap job (`cap-ladder.py`) runs in every repository whose changes our reviewer reads, Chief included. [USER-DIRECTED] (founder, 2026-12-28 7:01 PM PT), verbatim: "I want the 4th round rule to be applied everywhere that it was supposed to be - in every repo - you must make sure of that". Correction: this line said that the job stays off outside Chief by his ruling of 2026-12-25. He never said that; a session disabled the job. It was switched on again at 7:04 PM PT on 2026-12-28. The archived engagement stays out (RULE-2026-10-23-B).
+- **No waiting:** no step waits for a day, a quiet period or a count of normal changes. Founder, 2026-12-27, verbatim: "nothing needs to wait for anything, you can manufacture all of the tests yourself."
+- **A project that has not started costs nothing:** [USER-DIRECTED] (founder, 2026-12-28 about 8:00 PM PT), verbatim: "you dont have to work all the stuck ticket in this session. this is just the speed and cost work. The stuck tickets should be read to work when I start their projects" ("read" means ready). The review cap job covers every repository, but while `.kipi-no-dispatch` is in a project's path or its dispatch copy it only names the capped change as ready. When that file goes, the next run works it with no other step.
+- **Date:** 2026-12-28
+- **Enforcement:** PARTIAL
+- **Held by:** `q-system/.q-system/scripts/spec-merge-gate.py` and `.github/workflows/road.yml`, which only report today.
+- **Not yet:** the check is not required on main (step C4), and Done asks for no receipt (steps D1 to D3). ASK-3829.
+- **Revisit:** when he resumes Chief.
+
+### RULE-2026-12-28-JUDGE: The road check starts on workflow_run and reports until the switch
+- **Origin:** [SYSTEM-INFERRED] Decided by the lead session on 2026-12-28. The founder was not asked and did not rule on it.
+- **Decision:** the judge starts on `workflow_run`, after `verify`, and not on `pull_request_target` as the plan said. GitHub's protection that blocks `pull_request_target` on public repositories stays on. The check reports as `kipi/road-report` until step C4. Only then does `kipi/road` become a required check.
+- **Why:** GitHub blocks `pull_request_target` on public repositories since 2026-12-02. `workflow_run` also takes its workflow from main, so a PR still cannot change its own judge, and no protection has to be switched off.
+- **Date:** 2026-12-28
+- **Enforcement:** CODE
+- **Held by:** `.github/workflows/road.yml`.
+- **Revisit:** at step C4.
+
+### RULE-2026-12-28-LANEEND: Step S6 comes after step C3
+- **Origin:** [SYSTEM-INFERRED] Decided by the lead session on 2026-12-28. The founder was not asked and did not rule on it.
+- **Decision:** step S6, a lane may end when a script owns the next step, is built after step C3 and not in the first wave. S7 stays after S6. C3 also gives a young PR with a closed order, green tests and an approval its next step, and a lane's own mark does not count as a next step.
+- **Why:** today the only yes for a fresh PR comes from a mark that the agent writes itself, because `pr-owner.py` leaves PRs alone for 48 hours. A lane would end with nobody behind it.
+- **Date:** 2026-12-28
+- **Enforcement:** ADVISORY
+- **Advisory because:** it is an order of building, and neither step is built yet. The code that holds it comes with C3 and S6 themselves.
+- **Revisit:** when C3 is live.
+
+### RULE-2026-12-28-SONNETTRIAL: Sonnet 5.6 reads normal changes as a trial
+- **Origin:** [USER-DIRECTED] (founder, 2026-12-28): his go for all steps of the plan of 2026-12-27, here step S5 (RULE-2026-12-28-ONEPATH).
+- **Decision:** when a review falls to the Claude seat, Sonnet 5.6 reads it if the change is normal: one code file, several code files, tests, config or text. Risky kinds, client work, unknown changes and every change that needs two models stay on Opus 5.6. A later round whose diff shows only a part of the change counts as unknown. Builds stay under RULE-2026-11-13-B. It runs for kipi-system alone, the one repo whose misses are counted.
+- **Off switch:** a miss is a merged PR that Sonnet read last and that was reverted or was the first red commit on main. Two among its last 30 merges end the trial by script. Without a count from the last three days Opus reads too.
+- **Why:** 16 old changes, one read each: Sonnet 5.6 found 11 of 15 known faults for $0.47 a read, Opus 5.6 about 12 for $1.05. That is a hint and no receipt: not blind, and no change of tests, config or text alone was among them.
+- **Date:** 2026-12-28
+- **Enforcement:** CODE
+- **Held by:** `review_trial` in `q-system/.q-system/scripts/model_route.py`, `trial_count` in `q-system/.q-system/scripts/review-outcome-watch.py`, the `trial` row in `q-system/.q-system/model-routing.json`; `q-system/.q-system/tests/test_model_routing.py` (ReviewTrial).
+- **Revisit:** when the count ends the trial.

@@ -1,5 +1,5 @@
 {
- "_": "The road's own files (ASK-3829). When the judge gives a wrong answer on a sample, road-repair.py lets a pull request go green without an order only if it touches nothing but `files`. test_road_repair.py proves that the list is enough to run the judge. `answers`: what GitHub would say about the sample pull request; `but`: what one sample changes in it.",
+ "_": "The road's own files (ASK-3829). When the judge gives a wrong answer on a sample, road-repair.py lets a pull request go green without an order only if it touches nothing but `files`. test_road_repair.py proves that the list is enough to run the judge. The prd-os files are the twins that tests hold equal to the kipi-dsse ones, so a repair changes both. `answers`: what GitHub would say about the sample pull request; `but`: what one sample changes in it. `runner` counts only in the way in for a broken runner.",
  "files": [
   ".github/workflows/road.yml",
   "q-system/.q-system/road-files.json",
@@ -10,8 +10,15 @@
   "plugins/kipi-dsse/scripts/check_budget.py", "plugins/kipi-dsse/scripts/concurrency.py", "plugins/kipi-dsse/scripts/issue_findings.py",
   "plugins/kipi-dsse/scripts/issue_runner.py", "plugins/kipi-dsse/scripts/ledger_fragments.py", "plugins/kipi-dsse/scripts/review_cap_grants.py",
   "plugins/kipi-dsse/scripts/review_discipline.py", "plugins/kipi-dsse/scripts/runtime_receipt.py", "plugins/kipi-dsse/scripts/same_fault.py",
-  "plugins/kipi-dsse/scripts/ticket_passes.py", "plugins/kipi-dsse/scripts/tree_copy.py", "plugins/kipi-dsse/scripts/work_item_age.py"
+  "plugins/kipi-dsse/scripts/ticket_passes.py", "plugins/kipi-dsse/scripts/tree_copy.py", "plugins/kipi-dsse/scripts/work_item_age.py",
+  "plugins/prd-os/scripts/concurrency.py", "plugins/prd-os/scripts/ledger_fragments.py", "plugins/prd-os/scripts/review_cap_grants.py",
+  "plugins/prd-os/scripts/review_discipline.py", "plugins/prd-os/scripts/runtime_receipt.py", "plugins/prd-os/scripts/tree_copy.py"
  ],
+ "runner": {
+  "plugins/kipi-dsse/scripts/prd_road.py": "It opens, verifies and seals an order.", "plugins/kipi-dsse/scripts/real_path_observer/sitecustomize.py": "issue_runner.py copies it beside every check it runs.", "plugins/prd-os/scripts/prd_split.py": "prd_road.py loads it, and it writes the order.", "plugins/prd-os/scripts/config.py": "prd_split.py loads it to read the order configuration.", "plugins/prd-os/scripts/one_job.py": "prd_split.py loads it for shared order rules.",
+  "plugins/prd-os/scripts/prd_runner.py": "issue_runner.py loads it at the close for the standing gate.", "plugins/prd-os/scripts/findings_writer.py": "issue_runner.py loads it for the class of a finding.", "plugins/prd-os/scripts/review_rounds.py": "findings_writer.py loads it for review round state.", "q-system/.q-system/scripts/change-size.py": "check_budget.py loads it to classify a change's size.", "q-system/.q-system/scripts/review-tier.py": "check_budget.py loads it to choose the review tier.",
+  "plugins/kipi-dsse/scripts/test_prd_road.py": "It covers opening, verifying and sealing an order.", "plugins/kipi-dsse/scripts/test_import_review.py": "It covers importing review findings for an order.", "plugins/kipi-dsse/scripts/test_computed_receipts.py": "It covers receipts computed when an order closes.", "plugins/kipi-dsse/scripts/test_close_verified_tree.py": "It covers closing only a verified tree.", "plugins/kipi-dsse/scripts/test_ticket_passes.py": "It covers the ticket checks used by the runner.", "plugins/prd-os/tests/test_prd_split_from_linear.py": "It covers writing an order from Linear through prd_split.py."
+ },
  "samples": [
   {"name": "its own closed order", "want": 0, "but": {}},
   {"name": "no order", "want": 2, "but": {"git/trees/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?recursive=1": {"truncated": false, "tree": [{"path": "a.py", "mode": "100644", "type": "blob", "sha": "two"}]}}},

@@ -47,7 +47,8 @@ def write_ladder_copy(path: Path, text: str) -> None:
     # ASK-3866: and approved_waits.py (with the ci-redrive.py slot rule it imports), which
     # main() asks for every capped PR before a rung. road-08b: review-rounds.py, which
     # the counted-round and unread-head reads load from beside the ladder.
-    for name in ("approved_waits.py", "ci-redrive.py", "review-rounds.py", "cap_states.py"):
+    # ASK-3829: pr-owner.py, whose pause_file() main() asks for every repository.
+    for name in ("approved_waits.py", "ci-redrive.py", "review-rounds.py", "cap_states.py", "pr-owner.py"):
         shutil.copy(SCRIPTS / name, path.parent / name)
     shutil.copy(SCRIPTS.parent / "cap-states.json", path.parent / "cap-states.json")
 FAILS: list = []

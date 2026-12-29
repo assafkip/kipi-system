@@ -190,8 +190,8 @@ def any_ci_red(buckets: dict) -> bool:
     (ci-redrive's rule, imported not copied), so a REQUEST CHANGES status cannot
     hold a recovered record open.
     """
-    is_slot = _ci_redrive().is_reviewer_slot
-    return any(bucket in ("fail", "cancel") and not is_slot(name)
+    is_not_ci = _ci_redrive().is_not_ci
+    return any(bucket in ("fail", "cancel") and not is_not_ci(name)
                for name, bucket in buckets.items())
 
 

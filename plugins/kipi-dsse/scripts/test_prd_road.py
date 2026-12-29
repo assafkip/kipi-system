@@ -1,6 +1,7 @@
 """ASK-3829: the road classifies ticket, machine and usage failures in real scratch repos."""
 import json
 import re
+import runpy
 import sys
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import prd_road
 from test_import_review import APPROVE_BODY, CHANGES_BODY, PR, REPO, _env, _verdict
 from test_worker_ticket_road import CHANGE, TOOL, _commit, _git, _run, _ticket_repo
 ROAD = DSSE / "prd_road.py"
+ORDER = ".prd-os/issues/ASK-999.md"
 GOOD = ("## Definition of Ready\n- **Files:** `scripts/tool.py`, `tests/test_tool.py`\n"
         "- **Check:** `python3 -m pytest -q tests/test_tool.py`\n- **Outcome:** it works\n")
 
@@ -424,14 +426,19 @@ def test_a_newer_verify_in_the_state_folder_replaces_the_trees_old_state(tmp_pat
     assert row["verified_at"] == json.loads((box / "active-issue.json").read_text())["receipts"]["verified"]
 
 
-@pytest.mark.parametrize("verb", ["seal", "tiny"])
-def test_a_close_whose_commit_failed_is_finished_by_the_same_command(tmp_path, verb):
-    repo, payload = (_verified(tmp_path), None) if verb == "seal" else _setup(tmp_path, CHANGE)
-    env, read = _said(repo, tmp_path), _git(repo, "rev-parse", "HEAD")
+def _no_commits(repo):
     hook = repo / ".git/hooks/pre-commit"
     hook.parent.mkdir(exist_ok=True)
     hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
+    return hook
+
+
+@pytest.mark.parametrize("verb", ["seal", "tiny"])
+def test_a_close_whose_commit_failed_is_finished_by_the_same_command(tmp_path, verb):
+    repo, payload = (_verified(tmp_path), None) if verb == "seal" else _ordered(tmp_path)[:2]
+    env, read = _said(repo, tmp_path), _git(repo, "rev-parse", "HEAD")
+    hook = _no_commits(repo)
     assert _road(repo, verb, payload, env)[0].returncode == 75
     hook.unlink()
     r, _ = _road(repo, verb, payload, env)
@@ -450,12 +457,122 @@ def _long(lines):   # one line of TOOL changes, and it takes one away: lines - 2
     return {**CHANGE, "scripts/tool.py": TOOL + "X = 1\n" * (lines - 2)}
 
 
-def test_a_tiny_change_goes_from_ticket_to_sealed_in_one_command(tmp_path):
-    repo, payload = _setup(tmp_path, _long(20))
-    env, read = _said(repo, tmp_path), _git(repo, "rev-parse", "HEAD")
+def _judged(repo, monkeypatch):
+    """spec-merge-gate.py --road on this branch, with GitHub's answers taken from the repository."""
+    gate = runpy.run_path(str(DSSE.parents[2] / "q-system/.q-system/scripts/spec-merge-gate.py"))
+    git = lambda *args: _git(repo, *args)
+
+    def compare(_, a, b):
+        a, b = (git("rev-parse", "origin/main" if x == "HEAD" else x) for x in (a, b))
+        fork, ahead = git("merge-base", a, b), int(git("rev-list", "--count", f"{a}..{b}"))
+        files = [{"filename": f, "patch": git("diff", fork, b, "--", f).partition("\n@@")[2]}
+                 for f in git("diff", "--no-renames", "--name-only", fork, b).splitlines()]
+        return {"status": "ahead" if ahead else "identical", "ahead_by": ahead,
+                "merge_base_commit": {"sha": fork}, "files": files}
+    rows = lambda sha: (line.split(None, 3) for line in git("ls-tree", "-r", sha).splitlines())
+    for name, answer in {"compare": compare, "text": lambda _, entry: git("cat-file", "blob", entry[1]) + "\n",
+                         "tree": lambda _, sha: {path: (mode, blob) for mode, _k, blob, path in rows(sha)},
+                         "ask": lambda *_: json.dumps({"headRefOid": git("rev-parse", "HEAD")})}.items():
+        monkeypatch.setattr(gate["Hub"], name, answer)
+    return gate["road"](str(PR), str(repo))
+
+
+def _ordered(tmp_path, change=None):
+    """A tiny change after the first call: its order is committed, and nobody has read that commit."""
+    repo, payload = _setup(tmp_path, change or _long(18))
+    env, code, hook = _said(repo, tmp_path), _git(repo, "rev-parse", "HEAD"), _no_commits(repo)
+    r, _ = _road(repo, "tiny", payload, env)
+    assert r.returncode == 75, "the same command finishes a failed commit too"
+    assert 0 <= r.stdout.find("KIPI_REVIEW_LIGHT=0") < r.stdout.find("[split]"), "said after the long work"
+    hook.unlink()
     r, out = _road(repo, "tiny", payload, env)
-    assert r.returncode == 0 and out["break"] == "red without the change", r.stdout + r.stderr
-    _is_sealed(repo, read)
+    assert r.returncode == 2 and "next" in out, r.stdout + r.stderr
+    assert _git(repo, "rev-parse", "HEAD~1") == code and _git(repo, "status", "--porcelain") == ""
+    assert _git(repo, "show", "--name-only", "--format=", "HEAD") == ORDER
+    return repo, payload, env, out
+
+
+def test_tiny_commits_the_order_before_the_review_and_seals_after_it(tmp_path, monkeypatch):
+    repo, payload, old, first = _ordered(tmp_path)
+    ordered = _git(repo, "rev-parse", "HEAD")
+    assert first["next"] == (f"git -C {repo} push origin HEAD && KIPI_REVIEW_LIGHT=0 bash q-system/.q-system/scripts/"
+                             f"pr-review-agent.sh {PR} --repo {repo} --issue ASK-999 --post")
+    r, out = _road(repo, "tiny", payload, old)   # only the commit before the order was read
+    assert r.returncode == 2 and out["next"] == first["next"], r.stdout + r.stderr
+    r, out = _road(repo, "tiny", payload, _said(repo, tmp_path, "pending"))
+    assert r.returncode == 2 and "next" not in out, "a review that runs is not started again"
+    r, out = _road(repo, "tiny", payload, _said(repo, tmp_path, desc="light lane, size S, no model review: APPROVE"))
+    assert r.returncode == 2 and "KIPI_REVIEW_LIGHT=0" in out["next"] and "[verify]" not in r.stdout, r.stdout
+    assert _git(repo, "rev-parse", "HEAD") == ordered
+    env = _said(repo, tmp_path)
+    r, out = _road(repo, "tiny", payload, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    _is_sealed(repo, ordered)
+    assert _judged(repo, monkeypatch)[0] == 0, _judged(repo, monkeypatch)
+    sealed = _git(repo, "rev-parse", "HEAD")
+    r, out = _road(repo, "tiny", payload, env)
+    assert r.returncode == 2 and "closed" in out["why"], r.stdout + r.stderr
+    assert _git(repo, "rev-parse", "HEAD") == sealed and _git(repo, "status", "--porcelain") == ""
+
+
+def test_the_road_judge_does_not_take_an_order_written_after_the_review(tmp_path, monkeypatch):
+    repo = _verified(tmp_path)
+    assert _road(repo, "seal", env=_said(repo, tmp_path))[0].returncode == 0
+    code, line = _judged(repo, monkeypatch)
+    assert code == 2 and "changed after the review" in line, line
+
+
+def test_tiny_checks_a_repair_again_before_it_asks_for_the_next_review(tmp_path):
+    repo, payload, old, _ = _ordered(tmp_path)
+    _commit(repo, {"scripts/tool.py": TOOL.replace("42", "41")})
+    r, out = _road(repo, "tiny", payload, old)
+    assert r.returncode == 3 and "verify" in out["why"], r.stdout + r.stderr
+    _commit(repo, {"scripts/tool.py": TOOL + "X = 2\n"})
+    r, out = _road(repo, "tiny", payload, old)
+    assert r.returncode == 2 and "next" in out, r.stdout + r.stderr
+    _commit(repo, {"scripts/helper.py": "A = 1\n"})
+    r, out = _road(repo, "tiny", payload, old)
+    assert r.returncode == 3 and "scripts/helper.py" in out["why"], "a review is asked for a file outside the order"
+
+
+def test_tiny_goes_on_with_its_committed_order_in_a_new_tree(tmp_path):
+    repo, payload, _, _ = _ordered(tmp_path)
+    ordered = _git(repo, "rev-parse", "HEAD")
+    prd_road.issue_runner.Paths(repo).state_path.unlink()
+    r, _ = _road(repo, "tiny", payload, _said(repo, tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    _is_sealed(repo, ordered)
+
+
+def test_tiny_does_not_seal_allowed_files_that_the_review_did_not_see(tmp_path):
+    repo, payload, _, _ = _ordered(tmp_path)
+    spec, ordered = repo / ORDER, _git(repo, "rev-parse", "HEAD")
+    spec.write_text(spec.read_text().replace("allowed_files:\n", "allowed_files:\n  - README.md\n"))
+    r, out = _road(repo, "tiny", payload, _said(repo, tmp_path))
+    assert r.returncode == 2 and "next" in out, r.stdout + r.stderr
+    assert _git(repo, "rev-parse", "HEAD~1") == ordered and "status: in-progress" in spec.read_text()
+
+
+def test_a_change_that_grew_out_of_tiny_goes_on_as_a_normal_order(tmp_path):
+    repo, payload, _, _ = _ordered(tmp_path)
+    _commit(repo, _long(21))
+    grown = _git(repo, "rev-parse", "HEAD")
+    r, out = _road(repo, "tiny", payload, _said(repo, tmp_path))
+    assert r.returncode == 3 and "21 changed lines" in out["why"], r.stdout + r.stderr
+    assert "verify ASK-999 --order ASK-999" in out["next"] and _git(repo, "rev-parse", "HEAD") == grown
+    assert "before the review" in out["why"] and _road(repo, "verify")[0].returncode == 0
+    prd_road.issue_runner.Paths(repo).state_path.unlink()   # a new tree holds no loaded order
+    r, out = _road(repo, "tiny", payload, _said(repo, tmp_path))
+    assert "open ASK-999 --order ASK-999" in out["next"], out
+
+
+def test_tiny_still_refuses_an_edit_of_the_checks_in_an_order_of_main(tmp_path):
+    repo, payload, _, _ = _ordered(tmp_path)
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    spec = (repo / ORDER).read_text()
+    _commit(repo, {ORDER: spec.replace("required_checks:\n", "required_checks: \n"), "scripts/tool.py": TOOL})
+    r, out = _road(repo, "tiny", payload, _said(repo, tmp_path))
+    assert r.returncode == 3 and "required_checks" in out["why"], r.stdout + r.stderr
 
 
 @pytest.mark.parametrize("change, why", [
