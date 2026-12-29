@@ -476,7 +476,7 @@ def targets(left_out: list | None = None) -> list:
     for slug in sorted(reviewed - seen):
         row = by_slug.get(slug) or {}
         path = row.get("path", "") if Path(row.get("path") or "/nonexistent").is_dir() else ""
-        final.append({"slug": slug, "project": row.get("linear_project") or "",
+        final.append({"slug": slug, "project": linear_registry.linear_project(row) if row else "",
                       "path": path, "reviewed_only": True})
 
     guarded = []
@@ -1831,7 +1831,7 @@ def _reopen_for_finish(issue: str, pr: dict, slug: str, row: dict, state: dict,
         write_state(state)
     if not mark.get("commented"):
         note = (f"**Reopened by {JOB}**: PR #{n} on {branch} at {head} is still open "
-                f"and its work is not on main. {reason} Rung 4 (finish) takes it from here.")
+                f"and its work is not on main. {reason} The ladder takes it from here.")
         rc, out = run(SYNC + ["progress", issue, note, "--agent", "sana"])
         if rc != 0:
             return False, f"the reopen comment could not be posted ({out[-120:]})"
@@ -4567,28 +4567,12 @@ def _reviewed_only(slug: str, tgts: list) -> bool:
     return any(t.get("reviewed_only") for t in tgts if t.get("slug") == slug)
 
 
-def no_worker_wait(issue: str, pr: dict | None, slug: str, row: dict, tgts: list, report: list,
-                   finish: bool = False) -> str:
-    """The wait of a capped PR in a repository no worker enters, or "".
-
-    Every rung hands its change to linear-worker.sh, and the dispatcher enters only
-    repositories with a dispatch row. Without this the ladder asked three times for a
-    finish that nobody could run, read the silence as "finish is over" and closed the
-    PR with no work done on it (PR #1858 round 1). So each head gets its cause once,
-    and finish, the last step before a close, is never asked for there.
-    """
-    if not pr or not _reviewed_only(slug, tgts):
-        return ""
-    head = pr.get("headRefOid") or ""
-    taken = any(isinstance(e, dict) and head and head in (e.get("head"), e.get("round_head"))
-                for e in row.get("history") or [])
-    if not taken and not finish:
-        return ""
-    wait = (f"PR #{pr['number']} waits for a builder: no worker enters {slug}, it has no dispatch row; "
-            "its cause is on the ticket and the PR stays open")
-    enter(report, row, "waits_for_rework", issue, pr, slug, wait, wait=True, own_used=0,
-          actor="the builder start of cap-ladder.py (ASK-3829)")
-    return f"{issue}: {wait}, {NO_RUNG}"
+def cause_given(row: dict, pr: dict | None) -> bool:
+    """True when a rung already ran at this head, or for this ticket when no PR is open."""
+    head = (pr or {}).get("headRefOid") or ""
+    return any(isinstance(e, dict) and (head in (e.get("head"), e.get("round_head")) if head
+                                        else not e.get("pr") and not e.get("head"))
+               for e in row.get("history") or [])
 
 
 def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: dict,
@@ -4623,9 +4607,17 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         # Its one delta review is spent, or its tries are used: a cap like any
         # other. After the tries, the unread head takes the normal path.
         sigs = [f"reviewcap:{slug}#{pr['number']}"]
-    unserved = no_worker_wait(issue, pr, slug, row, tgts, report)
-    if unserved:
-        return unserved
+    # NO WORKER, NO LATER RUNG (PR #1858 round 1). Rungs 2 to 4 hand their change to
+    # linear-worker.sh, and the dispatcher enters only repositories with a dispatch row. The
+    # ladder asked three times for a finish nobody could run, read the silence as "finish is
+    # over" and closed the PR unworked. So there each head gets its cause, rung 1, once.
+    unserved = _reviewed_only(slug, tgts)
+    if unserved and cause_given(row, pr):
+        wait = (f"{'PR #' + str(pr['number']) if pr else 'it'} waits for a builder: no worker enters {slug}, "
+                "it has no dispatch row; its cause is on the ticket and nothing is closed")
+        enter(report, row, "waits_for_rework", issue, pr, slug, wait, wait=True, own_used=0,
+              actor="the builder start of cap-ladder.py (ASK-3829)")
+        return f"{issue}: {wait}, {NO_RUNG}"
     if _no_mover_after_rung(issue, pr, row, sigs):
         force_rung = 4
     if force_rung and finish_over(row, pr, slug) and not finish_taken(row, pr, slug):
@@ -4662,7 +4654,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             return shown
     # The close gate runs before ANY write for decide, including a pending close
     # retry. Scheduled runs report the refusal as a wait, not a spent rung.
-    r = int(force_rung) if force_rung else next_rung(row, pr, merged_at, slug)
+    r = 1 if unserved else int(force_rung) if force_rung else next_rung(row, pr, merged_at, slug)
     if r >= CLOSE_RUNG:
         refusal = close_gate(issue, pr, slug, row, r, "", False)
         if refusal:
@@ -4770,9 +4762,6 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         if unread and not spared(row, slug, pr):
             row.pop("pending_close", None)     # a close decided at another head
             row.pop("pending_close_head", None)
-    unserved = no_worker_wait(issue, pr, slug, row, tgts, report, finish=True) if r >= CLOSE_RUNG - 1 else ""
-    if unserved:
-        return unserved
     rec = review_record(REVIEWS, slug, pr["number"]) if pr else {}
     approved = bool(head) and ((rec.get("head_sha") == head and rec.get("verdict") in APPROVES)
                                or head_approved(slug, head))
@@ -4987,9 +4976,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # finds that suffix lane and the requeue belongs to it.
     # Nor is a PR in a repository no worker enters: the requeued ticket would reach a
     # worker of another repository, which starts a new branch there.
-    unserved = _reviewed_only(slug, tgts)
-    suffix = (r != 4 and bool(pr) and bool(new_pr or kept_pr)
-              and (unserved or (not title_mapped(pr) and branch.lower() != lane)))
+    suffix = unserved or (r != 4 and bool(pr) and bool(new_pr or kept_pr)
+                          and not title_mapped(pr) and branch.lower() != lane)
     reviewed = (review_successor(issue, slug, new_pr, tgts, report, r) if new_pr else
                 f"none at {head[:10]}, the head already reviewed; the next commit gets the ladder round"
                 ) if suffix else ""
@@ -5015,13 +5003,13 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                f"attempt beside this PR. Review of the new PR: {reviewed}. If that review asks for changes, "
                f"pr-owner.py takes the PR after 48h and may close it and requeue {issue} on {lane}. "
                if suffix and not unserved else "")
-            + (f"Not requeued: no worker enters {slug}, so this PR waits for a builder. " if unserved else "")
+            + (f"Not requeued: no worker enters {slug}, so it waits for a builder. " if unserved else "")
             + ("The next attempt runs on the other runner (Codex). " if act == 2 else "")
             + ("The Definition of Ready is rewritten by linear-dor-drafter.py in this run. " if act == 3 else "")
             + (f"Opus with tools finishes this PR on its own branch, lands it or cuts it to the part "
                f"that is ready; if it caps again the ladder takes decide, which can close it. "
                if r == 4 else "")
-            + next_step_line(r))
+            + ("" if unserved else next_step_line(r)))
     run(SYNC + ["progress", issue, note, "--agent", "sana"])
     # The state is written LAST: a run that dies above leaves the rung unspent.
     mark_handled(state, issue, row, sigs, rung=r, handled_head=head)

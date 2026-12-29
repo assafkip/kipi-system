@@ -64,7 +64,7 @@ def test_a_refused_record_with_no_dispatch_row_is_a_target(cl, tmp_path):
     out = []
     got = {t["slug"]: t for t in cl.targets(out)}
     assert list(got) == ["o/home", "o/no_row", "o/plain"]      # "unread" has no record
-    assert got["o/plain"]["path"] == str(tmp_path / "plain") and got["o/plain"]["reviewed_only"]
+    assert got["o/plain"] == {"slug": "o/plain", "project": "plain", "path": str(tmp_path / "plain"), "reviewed_only": True}
     assert "reviewed_only" not in got["o/home"]
     assert len(out) == 1 and "o/old-client" in out[0] and "RULE-2026-10-23-B" in out[0]
 
@@ -87,7 +87,7 @@ def test_what_no_rung_can_do_is_named(cl, tmp_path):
     lines = cl.coverage_lines(cl.targets(), listed)
     assert "o/no_row, o/plain" in lines[0]
     assert any("o/no_row" in x and "local path" in x for x in lines)
-    assert any("o/plain" in x and "Linear project" in x for x in lines)
+    assert any("o/no_row" in x and "Linear project" in x for x in lines)
     sync = [x for x in lines if "o/plain#5" in x]
     assert len(sync) == 1 and "pr-owner.py" in sync[0] and ".kipi-no-dispatch" not in sync[0]
     assert [x for x in lines if "o/plain#6" in x and "no ticket" in x]
@@ -97,21 +97,24 @@ def test_what_no_rung_can_do_is_named(cl, tmp_path):
     assert cl.issue_of_pr("kipi-sync/main", "carry ASK-1") == ""
 
 
-@pytest.mark.parametrize("branch", ["sana/ask-1", "sana/ask-1-own-files"])
+@pytest.mark.parametrize("branch", ["sana/ask-1", "sana/ask-1-own-files", ""], ids=["bare", "suffix", "no-pr"])
 def test_no_worker_means_one_cause_and_never_a_close(tmp_path, branch):
     """The real script over 9 days, on the fake GitHub, Linear and Fable of test_cap_ladder.py."""
     world = load("ladder_world", "test/test_cap_ladder.py")
     lane = load("ladder_lane", "test/test_cap_ladder_suffix_lane.py")
-    env = lane.suffix_world(world, str(tmp_path), [(10, branch)])
-    env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "", "path": "", "reviewed_only": True}])
+    env = lane.suffix_world(world, str(tmp_path), [(10, branch)] if branch else [])
+    env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "kipi-system", "path": "", "reviewed_only": True}])
     (tmp_path / "reviews/o_r__pr-10.verdict.json").write_text(json.dumps(
         {"usable": True, "usable_round": 3, "verdict": "REQUEST CHANGES"}))
     out = []
     for day in range(10, 19):
+        if day == 14 or not branch:        # led() moves an open PR's head: a new head gets its own cause
+            world.led(env, "record-capout", "ASK-1", "hit the 3-round cap still at 'REQUEST CHANGES' on PR #10")
         env["CAP_LADDER_NOW"] = f"2026-11-{day}T04:40:00+00:00"
         out.append(world.ladder(env, "--apply"))
     assert "rung 1 (rca) taken" in out[0] and "waits for a builder" in out[-1]
-    assert not [x for x in "".join(out).splitlines() if "taken on its" in x and "rung 1 " not in x]
+    taken = [x for x in "".join(out).splitlines() if "taken on its" in x]
+    assert len(taken) == (2 if branch else 1) and all("rung 1 " in x for x in taken)
     assert not [x for x in world.log(env, "gh") if x[:2] == ["pr", "close"]]
     sync = world.log(env, "sync")
     assert not [x for x in sync if x[0] == "requeue"]
