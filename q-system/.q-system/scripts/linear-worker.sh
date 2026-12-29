@@ -3609,7 +3609,7 @@ approved_head_why() {
   local pr="$1" rec verdict reviewed current merge g=0
   rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
   verdict="$(verdict_from_record "$rec")"
-  reviewed="$(head_sha_from_record "$rec")"
+  reviewed="$(approved_head_from_record "$rec")"
   [ -n "$reviewed" ] || return 1
   current="$(pr_head_sha "$pr")"
   [ -n "$current" ] || return 1
@@ -3633,7 +3633,7 @@ approved_conflict_why() {
   local pr="$1" rec verdict reviewed current merge g=0
   rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
   verdict="$(verdict_from_record "$rec")"
-  reviewed="$(head_sha_from_record "$rec")"
+  reviewed="$(approved_head_from_record "$rec")"
   test -n "$reviewed" || return 1   # spelled apart from approved_head_why: its mutant anchors on that line
   current="$(pr_head_sha "$pr")"
   [ -n "$current" ] || return 1
@@ -3716,6 +3716,7 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
     verdict="$(verdict_from_record "$rec")"
     case "$verdict" in
       APPROVE|"APPROVE WITH NITS")
+        # The reviewer's own confirm question starts at the head a model read.
         approved="$(head_sha_from_record "$rec")"
         current="$(pr_head_sha "$pr")"
         if [ -n "$approved" ] && [ -n "$current" ] && [ "$approved" != "$current" ]; then
@@ -3739,7 +3740,7 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
     [ -n "$latest" ] && verdict="$(extract_verdict "$latest")"
   fi
   merge="$(pr_merge_state "$pr")"
-  reviewed="$(head_sha_from_record "$rec")"
+  reviewed="$(approved_head_from_record "$rec")"
   current="$(pr_head_sha "$pr")"
   rework_gate "$verdict" "$merge" "$reviewed" "$current" >/dev/null; gate=$?
   case "$gate" in
@@ -3834,7 +3835,7 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
     out="$(review_mds_newest_first "$REVIEWS_DIR" "$TARGET_SLUG" "$pr" | head -1)"
     [ -n "$out" ] && verdict="$(extract_verdict "$out")"
   fi
-  reviewed="$(head_sha_from_record "$rec")"
+  reviewed="$(approved_head_from_record "$rec")"
   current="$(pr_head_sha "$pr")"
   merge="$(pr_merge_state "$pr")"
   if [ -z "$current$merge" ]; then _who unknown 'gh could not read the head or merge state of PR #%s' "$pr"; return 0; fi
@@ -4414,7 +4415,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
     #
     # APPENDED, NEVER INSERTED: $MERGE_STATE keeps argument 2. Reordering it would
     # silently stop ASK-212's rebase rounds from ever firing again.
-    REVIEWED_SHA="$(head_sha_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR")")"
+    REVIEWED_SHA="$(approved_head_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR")")"
     CURRENT_SHA="$(pr_head_sha "$EXISTING_PR")"
     # WAS THE ONLY REVIEW THE DEGRADED FALLBACK. Read here and said at gate 10,
     # never passed to the gate: ASK-3832 removed gate 50, so a degraded approval
@@ -6055,7 +6056,7 @@ Road order: $ROAD_ORDER; mode: $ROAD; last answer: ${ROAD_ANSWER%%:*}}" >/dev/nu
     # record. The record's checksum before and after is the evidence a verdict
     # was written; pr-review-agent.sh keeps its own disk round count the same way.
     ROUND_RECORD="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR_NUM")"
-    ROUND_RECORD_BEFORE="$(cksum < "$ROUND_RECORD" 2>/dev/null || true)"
+    ROUND_RECORD_BEFORE="$(read_sum_from_record "$ROUND_RECORD")"
     ROUNDS_PREV="$(python3 -c "
 import json
 try: d=json.load(open('$ATTEMPTS'))
@@ -6136,7 +6137,7 @@ print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
     elif [ "$REVIEW_RC" != "0" ]; then
       say "WARN: the claude reviewer failed on PR #$PR_NUM (the PR stands, unreviewed)"
     fi
-    if [ -s "$ROUND_RECORD" ] && [ "$(cksum < "$ROUND_RECORD" 2>/dev/null)" != "$ROUND_RECORD_BEFORE" ]; then
+    if [ -s "$ROUND_RECORD" ] && [ "$(read_sum_from_record "$ROUND_RECORD")" != "$ROUND_RECORD_BEFORE" ]; then
       ROUNDS="$(python3 -c "
 import json
 try: d=json.load(open('$ATTEMPTS'))
@@ -6168,7 +6169,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # so the values from the top of the loop describe a state that no longer
     # exists. The gate is the ONE reader of the comparison -- deriving it here
     # would be a second reader with drifting semantics.
-    FINAL_REVIEWED_SHA="$(head_sha_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR_NUM")")"
+    FINAL_REVIEWED_SHA="$(approved_head_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR_NUM")")"
     FINAL_CURRENT_SHA="$(pr_head_sha "$PR_NUM")"
     # AND THE GATE'S NOTE IS SAID, NOT SWALLOWED (PR #30 review round 3, minor 2).
     # converge.sh's own call site states the rule this line broke: "Swallowing it

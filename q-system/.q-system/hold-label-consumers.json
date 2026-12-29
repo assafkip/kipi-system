@@ -930,11 +930,6 @@
       "clears_on": "the build ends, or the worker's limit ends it"
     },
     "linear-worker.sh:ROAD_SECONDS": {"holds": false, "reason": "The time limit of one prd_road.py call. A call that reaches it is a machine fault: no attempt is charged.", "clears_on": "the call ends, or the next run of the ticket asks again"},
-    "linear-worker.sh:ROUND_RECORD_BEFORE": {
-      "holds": false,
-      "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
-      "clears_on": "the operation completes, or its caller retries"
-    },
     "linear-worker.sh:fresh": {
       "holds": false,
       "reason": "A local time value or intermediate calculation. The wait is the named constant or comparison that reads it, not this variable.",

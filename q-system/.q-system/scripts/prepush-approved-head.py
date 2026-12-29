@@ -80,13 +80,14 @@ def slug_of(url: str) -> str:
 
 def approved_records(reviews: Path, slug: str, head: str, approves) -> list[int]:
     """PR numbers whose newest record is a usable approval of exactly this commit."""
+    waits = _load("approved_waits")
     out = []
     for p in reviews.glob(f"{slug.replace('/', '_')}__pr-*.verdict.json"):
         try:
             d = json.loads(p.read_text())
         except (OSError, ValueError):
             continue
-        if isinstance(d, dict) and d.get("usable") is True and d.get("head_sha") == head and d.get("verdict") in approves:
+        if isinstance(d, dict) and d.get("usable") is True and waits.approval_head(d) == head and d.get("verdict") in approves:
             out.append(int(re.search(r"__pr-(\d+)\.", p.name)[1]))
     return sorted(out)
 
