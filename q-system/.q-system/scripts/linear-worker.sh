@@ -900,11 +900,14 @@ second_seat_run() {
     elif why="$(codex_env_reason "$(cat "$RUN_OUT_FILE" 2>/dev/null)" "$rc")"; then
       why="${why:-a machine refusal}"
     elif [ "$rc" != "0" ] && [ -z "$moved" ] && [ ! -f "$TREE/.codex-blocked-capability" ] \
-         && [ ! -f "$TREE/.sana-blocked-capability" ]; then
+         && [ ! -f "$TREE/.sana-blocked-capability" ] \
+         && [ ! -f "$TREE/.sana-needs-scope" ]; then
       why="exited $rc with no answer"
     else
       # An ANSWER, including a refusal. The later hand-over finds every link
       # already asked; it must read this answer, not an empty walk as an outage.
+      # A scope refusal is an answer, not a failed run: on rung 2 the caller charges any rc but 0.
+      [ ! -f "$TREE/.sana-needs-scope" ] || rc=0
       SECOND_RUNNER_LAST_ANSWER="$SEAT_NAME"
       SECOND_RUNNER_LAST_RC="$rc"
       return "$rc"
@@ -5263,6 +5266,7 @@ $WHOLE_FIRST
    the right answer is not a repo change at all):
 
    a) THE SPEC IS WRONG (unbounded, contradictory, names files that do not exist,
+      or the step's owner is outside its Files, a second break shows another cause,
       no achievable outcome). The environment is fine; the issue is not workable as written:
         printf '%s' \"<why it cannot be executed as written, and what a workable DoR would scope>\" > $TREE/.sana-needs-scope
       This routes to linear-dor-drafter.py to be re-scoped.
@@ -5819,7 +5823,7 @@ print(cbe.validate_recorded_probe(sys.stdin.read()))
     # RESET PER ISSUE, like $REFUSED above: this loop reuses every variable across
     # iterations, so a $CODEX_WHY that survived would attach the previous issue's
     # Codex refusal to the next issue's Linear comment.
-    CODEX_WHY=""; CODEX_CONTINUED=""; SEAT_DOWN=""; STANDIN_WHY=""
+    CODEX_WHY=""; CODEX_CONTINUED=""; SEAT_DOWN=""; STANDIN_WHY=""; CODEX_SCOPE=""
     if [ "$REFUSE_KIND" = "capability" ]; then
       # A stale sentinel from a previous run would be read as this run's refusal,
       # which is the same defect the Sana sentinel already has a comment about.
@@ -5861,6 +5865,9 @@ $WHOLE_FIRST
      printf '%s' \"<the exact capability YOU lack, and what refused it>\" > $TREE/.codex-blocked-capability
    Both refusals then go on the Linear issue together, naming what each runner
    lacked, and the issue parks. That is a correct outcome, not a failure.
+   If the SPEC is wrong instead (the step's owner is outside its Files, a second break
+   shows another cause), write that to the other file and stop; the drafter re-scopes it:
+     printf '%s' \"<why, and what a workable DoR would scope>\" > $TREE/.sana-needs-scope
    If a plain process could TEST for that capability, also record how, so the park
    expires on its own instead of waiting for a human:
      printf '%s' \"bin:<name>\" > $TREE/.codex-blocked-capability.probe
@@ -5912,6 +5919,23 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         # position guard refuses to reposition a dirty tree.
         rm -f "$TREE/.codex-blocked-capability"
       fi
+      # THE SECOND RUNNER ANSWERS IN THE FIRST ONE'S FILES TOO (PR #1926, #1927). Its prompt,
+      # PART_NOTE and token-guard.py order them, and none was read after it: the reason was lost
+      # under "The Definition of Ready is sound". The first runner's copies were consumed above,
+      # so these are the second runner's. A link is removed unread.
+      # Held by test-worker-refusal.sh, case 8a.
+      CODEX_DONE=""
+      if sentinel_is_plain "$TREE/.sana-blocked-capability" && [ -z "$CODEX_WHY" ]; then
+        CODEX_WHY="$(head -c 1500 "$TREE/.sana-blocked-capability" 2>/dev/null)"
+      fi
+      if sentinel_is_plain "$TREE/.sana-needs-scope"; then
+        CODEX_SCOPE="$(head -c 1500 "$TREE/.sana-needs-scope" 2>/dev/null)"
+        [ -n "$CODEX_SCOPE" ] || CODEX_SCOPE="refused the DoR but recorded no reason"
+      fi
+      if sentinel_is_plain "$TREE/.sana-already-done"; then
+        CODEX_DONE="$(head -c 1500 "$TREE/.sana-already-done" 2>/dev/null)"
+      fi
+      rm -f "$TREE/.sana-blocked-capability" "$TREE/.sana-needs-scope" "$TREE/.sana-already-done"
       CODEX_HEAD_AFTER="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"
       # A NEW COMMIT IS THE BAR, not exit 0. "Exited 0 having done nothing" is the
       # exact shape that stayed invisible to the attempt counter until ASK-221,
@@ -5933,6 +5957,9 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
          && [ "$CODEX_HEAD_AFTER" != "$CODEX_HEAD_BEFORE" ]; then
         CODEX_CHANGED_FILES="$(git -C "$TREE" diff --name-only "$CODEX_HEAD_BEFORE" "$CODEX_HEAD_AFTER" 2>/dev/null || true)"
       fi
+      # A diff wins over "already done", as for the first runner. Without one, a spec that asks
+      # for what already holds is the drafter's: nothing closes a ticket on this claim.
+      [ -n "$CODEX_SCOPE$CODEX_CHANGED_FILES" ] || CODEX_SCOPE="${CODEX_DONE:+it says the work already holds: $CODEX_DONE}"
       # CHECKED FIRST: no runner answered, so there is no commit, no sentinel and no refusal
       # to read (ASK-873). REFUSE_LABEL empty is the fix: a label is permanent, an outage is
       # not. One unit of --limit is spent, so one pass does not walk the whole queue.
@@ -5940,6 +5967,14 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         second_seats_down "$ISSUE"
         REFUSE_LABEL=""
         DONE=$((DONE+1))
+      elif [ -n "$CODEX_SCOPE" ] && [ -z "$CODEX_WHY" ]; then
+        # The same route as the first runner's scope refusal: the label, the note and the drafter.
+        # Work it committed first is still pushed and reviewed below, as for any refusal.
+        REFUSE_KIND="scope"; REFUSE_LABEL="needs-scope"
+        SCOPE_WHY="$SECOND_RUNNER: $CODEX_SCOPE
+
+The first runner had stopped on a missing capability: $SCOPE_WHY"
+        say "$ISSUE $SECOND_RUNNER REFUSED it as unexecutable: $CODEX_SCOPE -- parking it for the drafter"
       elif [ "$crc" -eq 0 ] && [ -z "$CODEX_WHY" ] && [ -n "$CODEX_CHANGED_FILES" ]; then
         CODEX_CONTINUED="$CODEX_HEAD_AFTER"
         say "$ISSUE $SECOND_RUNNER CONTINUED the work Sana was not equipped for (HEAD $CODEX_HEAD_BEFORE -> $CODEX_HEAD_AFTER) -- not parking it"

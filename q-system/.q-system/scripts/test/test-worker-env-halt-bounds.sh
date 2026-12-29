@@ -79,6 +79,7 @@ want "ladder-codex-down calls=codex:primary,codex:secondary,ergo,kimi,opus conti
 want "ladder-all-down calls=codex:primary,codex:secondary,ergo,kimi,opus continued=0 parked=0 down=1 attempts=0 pages=0" "rung 2 with every runner down charges the ticket nothing"
 want "opus-crash calls=codex:primary,codex:secondary,ergo,kimi,opus continued=0 parked=0 down=1 attempts=0 pages=0" "a last runner that dies with no answer has not answered: no park, no attempt"
 want "ladder-opus-crash calls=codex:primary,codex:secondary,ergo,kimi,opus continued=0 parked=0 down=1 attempts=0 pages=0" "the same on rung 2"
+want "ladder-codex-scope calls=codex:primary continued=0 parked=0 down=0 attempts=0 pages=0" "a scope refusal with an error exit is an answer: no other runner is asked, no attempt is charged"
 want "ladder-opus-refuse-sana calls=codex:primary,codex:secondary,ergo,kimi,opus continued=0 parked=0 down=0 attempts=1 pages=0" "rung 2's last link answered: the hand-over has no unasked links, but that is an answer, not an outage"
 want "ergo-down-kimi-up calls=codex:primary,codex:secondary,ergo,kimi continued=1 parked=0 down=0 attempts=1 pages=0" "Ergo is down: the door's Kimi build does the work in the same pass"
 want "ergo-refuses calls=codex:primary,codex:secondary,ergo continued=0 parked=0 down=0 attempts=1 pages=0" "a stand-in's own capability refusal is an answer, not a Codex outage"
