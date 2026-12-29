@@ -21,6 +21,7 @@ The last line of stdout is one JSON object. Exit codes: 0 ready, equal, dry or a
 from __future__ import annotations   # launchd jobs run python 3.9
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -164,32 +165,37 @@ def prove(repo, head, _main, out):
     return {"outcome": "not-equal" if wrong else "equal", "why": f"not as in the original: {wrong}" if wrong else ""}
 
 
-def call(*argv, **kw):
+def call(*argv, error=RuntimeError, **kw):
     r = subprocess.run([str(a) for a in argv], capture_output=True, text=True, **kw)
     if r.returncode:
         said = (r.stderr.strip() or r.stdout.strip())[-600:]
-        raise RuntimeError(f"{' '.join(str(a) for a in argv[:5])[:160]}: exit {r.returncode}: {said}")
+        raise error(f"{' '.join(str(a) for a in argv[:5])[:160]}: exit {r.returncode}: {said}")
     return r.stdout.strip()
 
 
-def ask_focus_gate(clone, branch):
-    """The gate reads the commands an agent types and would not see the ones in here. No gate, no go."""
-    asked = {"tool_name": "Bash", "cwd": str(clone), "tool_input": {"command": f"git worktree add -b {branch} x"}}
-    call(sys.executable, Path.home() / ".config/kipi/focus-gate/hooks/focus_gate.py", input=json.dumps(asked))
+class Conflict(RuntimeError):
+    """The part does not work on main as it is. A build in its tree can repair that."""
 
 
-def open_part(clone, main, ticket, name, tree, patch, title, body):
+def open_part(clone, main, ticket, name, tree, patch, mark, title, body):
     """The url of the part's new pull request. What stops it raises, and the next run goes on from there."""
-    git = "git", "-C", tree
-    if not tree.exists():
-        ask_focus_gate(clone, name)
-        known = call("git", "-C", clone, "branch", "--list", name)
-        call("git", "-C", clone, "worktree", "add", "-q", *([tree, name] if known else ["-b", name, tree, main]))
+    git, note = ("git", "-C", tree), f"branch.{name}.kipi-cut"
+    if not call("git", "-C", clone, "branch", "--list", name):
+        call("git", "-C", clone, "worktree", "add", "-q", "-b", name, tree, main)
+        call("git", "-C", clone, "config", note, mark)
+    elif not tree.exists():
+        call("git", "-C", clone, "worktree", "add", "-q", tree, name)
+    if call(*git, "config", "--default", "", "--get", note) != mark:
+        raise RuntimeError(f"the branch {name} holds a part of an older plan")
+    if call(*git, "status", "--porcelain", "--", ".", ":(exclude).prd-os"):
+        raise Conflict("its tree holds a repair that is not committed")
     if call(*git, "rev-list", "--count", f"{main}..HEAD") == "0":
-        if call(*git, "status", "--porcelain"):
-            raise RuntimeError("its tree holds a repair that is not committed")
-        call(*git, "apply", "--index", "--3way", patch)
+        call(*git, "apply", "--index", "--3way", patch, error=Conflict)
         call(*git, "commit", "-q", "-m", title)
+    marks = [len(re.findall(r"^\+(?:<{7}|>{7}) ", text, re.M))
+             for text in (call(*git, "diff", f"{main}...HEAD"), patch.read_text(errors="replace"))]
+    if marks[0] > marks[1]:
+        raise Conflict("a conflict marker is committed in it")
     if (tree / ".prd-os/config.json").exists():
         road = os.environ.get("KIPI_PRD_ROAD") or HERE.parents[2] / "plugins/kipi-dsse/scripts/prd_road.py"
         order = name.split("/")[1].replace(ticket.lower(), ticket)
@@ -212,36 +218,52 @@ def apply(repo, head, main, out, slug, number, go, trees):
     if not named or not parts:
         return {"outcome": "usage", "why": "the original's title names no ticket, or no part is left"}
     ticket, held, done = named[0], [], []
-    # The count and a link. The text of a finding is not for a public page (pr-review-agent.sh).
-    reads = [f"{(re.findall('Findings:.*', c['body']) or [''])[0]} {c['url']}"
-             for c in old["comments"] if c["body"].startswith("## Verdict:")]
+    if go:   # The gate reads what an agent types and would not see the commands in here. No gate, no go.
+        asked = f"git worktree add -b sana/{ticket.lower()}-cut{number} x"
+        try:
+            call(sys.executable, Path.home() / ".config/kipi/focus-gate/hooks/focus_gate.py",
+                 input=json.dumps({"tool_name": "Bash", "cwd": str(repo.clone), "tool_input": {"command": asked}}))
+        except RuntimeError as exc:
+            return {"outcome": "held", "open": [], "held": [{"part": "all", "why": str(exc)}]}
+    # Numbers and a link, from who may write here. The text of a finding is not for a public page.
+    counts = [(re.search(r"Verdict: [A-Z ]+\.?\s+Findings: (\d+(?: \([a-z0-9, ]+\))?)", c["body"]), c["url"])
+              for c in old["comments"] if c["authorAssociation"] in ("OWNER", "MEMBER", "COLLABORATOR")]
+    reads = [f"{m[1]} {url}" for m, url in counts if m]
     review = f"Open findings of its last review: {reads[-1] if reads else 'none on record'}"
     for part in parts:
         n, name = part["n"], f"sana/{ticket.lower()}-cut{number}-{part['n']}"
         tree, patch = trees / name.replace("/", "-"), (out / part["patch"]).resolve()
-        found = json.loads(call("gh", "pr", "list", "--repo", slug, "--head", name, "--state", "all", "--json", "url"))
+        mark = hashlib.sha256(patch.read_bytes()).hexdigest()[:16]   # a new plan can give the number to other lines
+        found = json.loads(call("gh", "pr", "list", "--repo", slug, "--head", name, "--state", "all",
+                                "--json", "url,state,body"))
+        mine = [p["url"] for p in found if mark in p["body"] and p["state"] != "CLOSED"]
         plain = re.sub(r" *\(ASK-[^)]*\)", "", old["title"])
         title = f"{plain}, part {n} of {len(parts)} ({ticket})"
         body = (f"Part {n} of {len(parts)} of #{number}, which is over the size limit. "
                 "The lines are the original's.\n\n"
-                f"Lands after: {', '.join(f'part {a}' for a in part['after']) or 'nothing'}.\n{review}\n\n"
+                f"Lands after: {', '.join(f'part {a}' for a in part['after']) or 'nothing'}.\n{review}\nCut: {mark}\n\n"
                 "\N{ROBOT FACE} Generated with [Claude Code](https://claude.com/claude-code)")
-        if found:
-            done.append([n, found[0]["url"]])
+        if mine:
+            done.append([n, mine[0]])
+        elif found:
+            held.append({"part": n, "why": f"{found[0]['url']} is closed, or it is a part of an older plan"})
         elif part["state"] == "hand":
             held.append({"part": n, "why": "needs a hand cut", "sizes": part["sizes"]})
         elif not go:
             print(f"would open part {n}, {part['state']}, {part['lines']} lines: {name}")
         else:
             try:
-                done.append([n, open_part(repo.clone, main, ticket, name, tree, patch, title, body)])
-            except RuntimeError as exc:
+                done.append([n, open_part(repo.clone, main, ticket, name, tree, patch, mark, title, body)])
+            except Conflict as exc:
                 ask = (f"Repair this part of a change so that it works on main. The part: {patch}. "
                        f"It stopped at: {exc}\n{review}")
                 build = shlex.join(["bash", str(HERE / "fleet-run.sh"), "build", "--model", KIMI,
                                     "--dir", str(tree), "--", ask])
-                commit = shlex.join(["git", "-C", str(tree), "commit", "-a", "-m", title])
+                commit = " && ".join(shlex.join(["git", "-C", str(tree), *a])
+                                     for a in (["add", "-A"], ["commit", "-m", title]))
                 held.append({"part": n, "why": str(exc), "next": f"{build} && {commit}, then apply again"})
+            except RuntimeError as exc:
+                held.append({"part": n, "why": str(exc), "next": "solve this outside of the part, then apply again"})
     if go and not held and old["state"] == "OPEN":
         listed = "\n".join(f"- part {n}: {url}" for n, url in done)
         call("gh", "pr", "close", number, "--repo", slug, "--comment",
