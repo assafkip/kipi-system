@@ -549,6 +549,16 @@ def test_a_young_pr_with_no_live_lane_is_refused(wc, monkeypatch):
     assert "young" in text
 
 
+def test_a_young_pr_with_pr_owners_order_is_read_like_pr_owner_reads_it(wc, monkeypatch, tmp_path):
+    fake_pr(wc, monkeypatch, age_h=1)
+    monkeypatch.setattr(wc.pr_owner(), "reviewer_state", lambda *a: ("approved", "APPROVE"))
+    state = tmp_path / "owner.json"
+    state.write_text(json.dumps({"orders": {"assafkip/kipi-system#9": {"order": "ASK-1-pr9", "head": "a" * 40}}}))
+    monkeypatch.setenv("KIPI_PR_OWNER_STATE", str(state))
+    ok, text = wc.consumer_for("assafkip/kipi-system#9")
+    assert ok and "decide(): seal" in text, text
+
+
 def test_a_reopened_pr_with_no_live_lane_is_refused(wc, monkeypatch):
     fake_pr(wc, monkeypatch, reopened=True)
     ok, text = wc.consumer_for("assafkip/kipi-system#9")

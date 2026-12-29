@@ -48,7 +48,7 @@ printf '#!/usr/bin/env bash\necho started >> "%s/seat.calls"\n' "$WORK" > "$WORK
 cat > "$WORK/caller.sh" <<EOF
 #!/usr/bin/env bash
 export PATH="$WORK/bin:\$PATH"
-. "$SRC_DIR/repo-slug-lib.sh"
+. "$SRC_DIR/pr-verdict-lib.sh"
 . "$SRC_DIR/review-risk-lib.sh"
 reviewer_status_run() { "\$@"; }
 SCRIPT_DIR="$WORK/scripts"; OUT_DIR="$WORK/out"; REVIEW_SLUG=assafkip/kipi-system; PR=1428; REPLAY=0

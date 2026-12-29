@@ -341,7 +341,8 @@ risk_promote() {
   [ "${REPLAY:-0}" = "1" ] && return 0
   local sha="$1" rec v
   rec="$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")"
-  v="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("verdict","") if d.get("head_sha")==sys.argv[2] and d.get("usable") is True else "")' "$rec" "$sha" 2>/dev/null)"
+  [ -n "$sha" ] && [ "$(approved_head_from_record "$rec")" = "$sha" ] || return 0
+  v="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("verdict","") if d.get("usable") is True else "")' "$rec" 2>/dev/null)"
   case "$v" in APPROVE|"APPROVE WITH NITS") ;; *) return 0 ;; esac
   # A SEAT APPROVAL THAT IS NO SECOND SIGNAL HAS AN EXIT (ASK-7787, PR 1442 round 1, the seat's
   # major). When the seat's route ends on the primary's own model (Codex and Kimi out, an Opus
@@ -415,14 +416,14 @@ risk_demote() {
   # this head (PR 1861): that seat decides. The seat itself (KIPI_RISK_SEAT_SHA) still demotes.
   local reading=0
   [ "${KIPI_RISK_SEAT_SHA:-}" != "$sha" ] && _risk_seat_reading "$sha" && reading=1
-  out="$(python3 - "$rec" "$sec" "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$reading" <<'PY'
+  out="$(python3 - "$rec" "$sec" "$sha" "$(approved_head_from_record "$rec")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$reading" <<'PY'
 import json, os, sys
-rec, sec, sha, ts, reading = sys.argv[1:6]
+rec, sec, sha, approved, ts, reading = sys.argv[1:7]
 try:
     d = json.load(open(rec))
 except (OSError, ValueError):
     sys.exit(0)
-if not (isinstance(d, dict) and d.get("head_sha") == sha and d.get("usable") is True
+if not (isinstance(d, dict) and approved == sha and d.get("usable") is True
         and d.get("verdict") in ("APPROVE", "APPROVE WITH NITS")):
     sys.exit(0)
 try:
@@ -440,6 +441,7 @@ if new:
     d["review"] = s.get("review") or d.get("review")
 d["verdict_from"] = "second-seat"
 d["demoted_at"] = ts
+d["head_sha"] = sha; d.pop("carried_head", None); d.pop("carried_head_of", None)
 tmp = rec + ".demote.tmp"
 json.dump(d, open(tmp, "w"), indent=2)
 os.replace(tmp, rec)

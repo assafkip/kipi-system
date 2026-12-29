@@ -56,6 +56,7 @@ an agent pushed it and held its review on purpose. So it gates every write. Then
     update-branch`, asked again each run until GitHub moves the head (BEHIND IS
     UPDATED, NOT CLOSED, in decide()).
   * no PRD OS order in a road repo: open and verify one from the diff, push it, then review (ASK-3829 step C3).
+  * an approved PR with our order: seal and push it, then review; an unanswered verify asks road.yml again (ASK-3829).
   * CI green and never reviewed: `kipi review <n> --repo <path> --post`, at most one
     per run, at most one per head per 48 hours.
   * red (CI failure, conflict, REQUEST CHANGES or BLOCK or no verdict, review cap,
@@ -138,6 +139,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -207,6 +209,7 @@ def restack_next(now: int, pr: dict | None = None) -> str:
 QUIET_S = 12 * 3600
 # A browser PR has no fleet script or session behind it, so 15 minutes after its last push is enough (ASK-3829).
 BROWSER_QUIET_S = 15 * 60
+ROAD_ANSWER_S = 15 * 60   # how long the road judge may take after verify ended before it is asked again (ASK-3829)
 # 30 days: how long a record outlives its PR's last appearance in an open list.
 # The close comment says this number in words; the contract test reads both.
 KEEP_DAYS = 30
@@ -214,7 +217,7 @@ KEEP_S = KEEP_DAYS * 86400
 LIST_LIMIT = 200
 # ASK-3829: owed is not pruned here: that forgets a PR 30 days after it leaves the open list,
 # while its repair row remains, so the same owed case would be told again.
-PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held", "stall_handoffs", "orders")
+PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held", "stall_handoffs", "orders", "road_asked")
 # EXIT 9 IS THE MACHINE, NOT THE PR. pr-review-agent.sh exits 9 when no review ran
 # for a reason of the machine (disk floor, GitHub unreachable, the runner out of
 # usage) and says "the next run reviews it". Read as a crash, it was not asked
@@ -858,6 +861,30 @@ def no_workflows(slug: str, base: str) -> bool:
     return not any(str((i or {}).get("name") or "").endswith((".yml", ".yaml")) for i in items if isinstance(i, dict))
 
 
+def ask_unread_road(slug, raw, state, now, apply):
+    """Start the road judge again where verify ended and no answer came. True: this run failed at it (ASK-3829)."""
+    unread = []
+    for item in raw or []:   # ask-open asks for main's PRs, so a stacked one would read as unread for good
+        roll = item.get("statusCheckRollup") or []
+        ended = [iso_s(c.get("completedAt")) for c in roll if c.get("name") == "verify" and c.get("status") == "COMPLETED"]
+        answered = any({"kipi/road", "kipi/road-report"} & {c.get("name"), c.get("context")} for c in roll)
+        if item.get("baseRefName") == "main" and not answered and any(at is not None and now - at >= ROAD_ANSWER_S for at in ended):
+            unread.append(item)
+    asked = state.setdefault("road_asked", {})
+    again = [f"#{i['number']}" for i in unread if (asked.get(f"{slug}#{i['number']}") or {}).get("head") == i.get("headRefOid")]
+    if unread:
+        print(f"road judge gave no answer at {slug} {', '.join('#' + str(i['number']) for i in unread)}: "
+              f"{'ask' if apply else 'would ask'} road.yml what=ask-open")
+    if not unread or not apply:
+        return False
+    rc, out, err = run(["gh", "workflow", "run", "road.yml", "-R", slug, "-f", "what=ask-open"])
+    if rc == 0:
+        asked.update({f"{slug}#{i['number']}": {"head": i.get("headRefOid"), "at": now} for i in unread})
+    if rc or again:
+        print(f"road judge at {slug} FAILED: " + (" ".join((err or out).split())[:160] if rc else f"asked before at this head: {', '.join(again)}"))
+    return bool(rc or again)
+
+
 # ONE SOURCE, the floor_desc() rule. linear-worker.sh picks a ticket in these state
 # types and no other (plus a started one it releases), so a rework round promised to any
 # other state is a promise to nobody. Read from the worker's own line; a copy here
@@ -908,6 +935,12 @@ def ticket_candidates(branch: str, title: str) -> list:
 def session_branch(branch: str) -> bool:
     """A fleet script or a session opened it: its name has their prefix or a ticket. A browser's has none."""
     return branch.startswith((OWN_PREFIX, SYNC_PREFIX, LESSONS_PREFIX)) or bool(ticket_candidates(branch, ""))
+
+
+def in_live_lane(pr, ticket, now) -> bool:
+    """A push of ours would cross a lane's or a worker's own next push, as for update-branch (ASK-3829)."""
+    return bool(ticket) and session_branch(pr["branch"]) and ticket["state_type"] == "started" and bool(
+        ticket.get("claim") or now - (ticket.get("started") or 0) < ticket["lane_hours"] * 3600)
 
 
 def worker_branch_issue(branch: str) -> str:
@@ -1277,7 +1310,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     of ours at this head that did not take; main() counts it failed and files its alert.
     "held_write" names that write by the name act() gives its failure, so a review that
     crashed and then gave no verdict is one alert, not two. Actions: skip, reopened, young, wait, outside,
-    outside-filed, ladder, hold, sync-red, restack, take-in, merge, update, review, close-superseded, rework,
+    outside-filed, ladder, hold, sync-red, restack, take-in, seal, merge, update, review, close-superseded, rework,
     close-requeue, close-comment.
     """
     key = f"{pr['slug']}#{pr['number']}"
@@ -1335,10 +1368,14 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     take_in = fit and pr.get("no_order", own.get("error") if ended else own.get("commented") and not own.get("order"))
     browser = take_in and not session_branch(pr["branch"]) and quiet >= BROWSER_QUIET_S
     # Our own push is the last one: a review that broke off is asked again now, not after 48 hours. Red stays its author's.
-    browser = browser or (fit and ended and own.get("order"))
-    if age < AGE_S and not sync and not browser:
+    # A repair on a browser PR with our order needs no more quiet than its first push did.
+    browser = browser or (fit and own.get("order") and (ended or quiet >= BROWSER_QUIET_S and not session_branch(pr["branch"])))
+    # Whoever opened an order closes it. What comes on top of the close, like a merge of main, is the merge gate's to judge.
+    seal = (fit and own.get("order") and pr.get("reviewer", ("unreviewed", ""))[0] == "approved" and not own.get("sealed")
+            and not (ended and own.get("error")) and pr.get("provenance") == ci_redrive().SAME_REPO)
+    if age < AGE_S and not sync and not browser and not seal:
         return {"action": "young", "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; whatever opened it still owns it"}
-    if quiet < QUIET_S and not sync and not browser:
+    if quiet < QUIET_S and not sync and not browser and not seal:
         return {"action": "wait", "reason": f"pushed {hours(quiet)} ago, under {hours(QUIET_S)} of quiet; whoever pushed still owns it"}
     if pr.get("provenance") != ci_redrive().SAME_REPO:
         filed = (state.get("outside") or {}).get(key)
@@ -1399,6 +1436,17 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     ci_ok = pr["ci"] == "green" or (pr["ci"] == "none" and no_ci is True)
     ci_said = ("CI green" if pr["ci"] == "green"
                else f"no CI check at this head and no workflow file on {pr['base']}, so the review is this repo's one check")
+    if seal:
+        ticket, err = resolve_ticket(pr, load_ticket)
+        if err:
+            return {"action": "hold", "reason": err}
+        if in_live_lane(pr, ticket, now):
+            return {"action": "wait", "ticket": ticket, "reason": f"{own['order']} is ready to close, but {ticket['id']} is in a live lane"}
+        if own.get("light") == pr["head"] and own.get("full") != pr["head"]:
+            if review_left <= 0:
+                return {"action": "wait", "ticket": ticket, "reason": "its approval came without a model, but this run's one review is spent"}
+            return {"action": "review", "full": True, "reason": "its approval came without a model, so one full read before the close"}
+        return {"action": "seal", "reason": f"approved with our open order {own['order']}; seal it, push and review the new head"}
     if take_in:
         if ended:
             return {"action": "wait", "reason": f"order take-in already ended at this head: {own.get('error') or own.get('order')}"}
@@ -1411,8 +1459,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
             if own.get("commented"):
                 return {"action": "wait", "ticket": ticket, "reason": body + " The PR was told already."}
             return {"action": "take-in", "ticket": ticket, "comment": body, "reason": body}
-        if session_branch(pr["branch"]) and ticket["state_type"] == "started" and (   # as for update-branch below
-                ticket.get("claim") or now - (ticket.get("started") or 0) < ticket["lane_hours"] * 3600):
+        if in_live_lane(pr, ticket, now):
             return {"action": "wait", "ticket": ticket, "reason": f"no order of its own, but {ticket['id']} is in a live lane"}
         if review_left <= 0:
             return {"action": "wait", "ticket": ticket, "reason": "no order of its own, but this run's one review is spent"}
@@ -1744,11 +1791,29 @@ def record_stall_action(pr: dict, action: str):
 
 
 def open_an_order(pr, ticket):
-    """Open, verify and push one order made from the PR's diff. (ok, detail, new head, at fault: the change).
+    """Open, verify and push one order made from the PR's diff. (detail, new head or "" when the change is at fault).
     Every argv is fixed, and title and body reach none: an outsider's text is data (ASK-3829)."""
     n, head, branch, base = str(pr["number"]), pr["head"], pr["branch"], pr["base"]
     order = f"{ticket['id']}-pr{n}"
     box = state_path().parent / "orders" / f"{pr['slug'].replace('/', '_')}-pr-{n}"
+    with own_tree(pr) as (tree, git):
+        shutil.rmtree(box, ignore_errors=True)   # a pass that died half way left its order loaded here
+        box.mkdir(parents=True)
+        start = git(tree, "merge-base", head, f"refs/remotes/origin/{base}")
+        for verb, more in (("open", ["--from-diff", start]), ("verify", [])):
+            rc, why = road_answer(verb, ticket["id"], order, tree, box, more)
+            if rc:
+                return why, ""
+        git(tree, "add", "--", f".prd-os/issues/{order}.md")
+        git(tree, "commit", "-q", "-m", f"Order opened: {order} ({ticket['id']})")
+        git(tree, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+        return f"opened and verified {order}", git(tree, "rev-parse", "HEAD")
+
+
+@contextlib.contextmanager
+def own_tree(pr):
+    """ASK-3829: a head-bound worktree and its fixed-argv git runner."""
+    head, branch, base = pr["head"], pr["branch"], pr["base"]
     tree = Path(tempfile.mkdtemp(prefix="pr-owner-order-"), "tree")
 
     def git(where, *argv):
@@ -1758,34 +1823,65 @@ def open_an_order(pr, ticket):
         return out.strip()
 
     try:
-        shutil.rmtree(box, ignore_errors=True)   # a pass that died half way left its order loaded here
-        box.mkdir(parents=True)
         git(pr["path"], "fetch", "-q", "origin", *(f"+refs/heads/{b}:refs/remotes/origin/{b}" for b in (base, branch)))
         tip = git(pr["path"], "rev-parse", f"refs/remotes/origin/{branch}")
         if tip != head:
             raise RuntimeError(f"a push came in: {branch} is at {tip[:8]}, not {head[:8]}")
         git(pr["path"], "worktree", "add", "-q", "--detach", str(tree), head)
-        start = git(tree, "merge-base", head, f"refs/remotes/origin/{base}")
-        for verb, more in (("open", ["--from-diff", start]), ("verify", [])):
-            rc, out, err = run([sys.executable, str(PRD_ROAD), verb, ticket["id"], "--order", order, "--repo-root",
-                                str(tree), "--state-dir", str(box), *more], timeout=1800, cwd=str(tree))
-            try:
-                why = str(json.loads(out.strip().splitlines()[-1]).get("why") or "")
-            except (ValueError, IndexError, AttributeError):
-                why = " ".join((err or out).split())[-200:]
-            if rc == 3:   # goes onto a public PR, so no path of this machine
-                return False, why.replace(str(tree), ".").replace(str(Path.home()), "~")[:400], "", True
-            if rc:
-                raise RuntimeError(f"prd_road.py {verb} exited {rc}: {why[:200]}")
-        git(tree, "add", "--", f".prd-os/issues/{order}.md")
-        git(tree, "commit", "-q", "-m", f"Order opened: {order} ({ticket['id']})")
-        git(tree, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
-        return True, f"opened and verified {order}", git(tree, "rev-parse", "HEAD"), False
-    except (OSError, RuntimeError) as exc:
-        return False, str(exc), "", False
+        yield tree, git
     finally:
         run(["git", "-C", pr["path"], "worktree", "remove", "--force", str(tree)])
         shutil.rmtree(tree.parent, ignore_errors=True)
+
+
+def road_answer(verb, ticket, order, tree, box, more=()):
+    """(0, 2 for an approval without a model or 3 for a refusal, why). Every other answer raises (ASK-3829)."""
+    rc, out, err = run([sys.executable, str(PRD_ROAD), verb, ticket, "--order", order, "--repo-root",
+                        str(tree), "--state-dir", str(box), *more], timeout=1800, cwd=str(tree))
+    try:
+        why = str(json.loads(out.strip().splitlines()[-1]).get("why") or "")
+    except (ValueError, IndexError, AttributeError):
+        why = " ".join((err or out).split())[-200:]
+    if rc not in (0, 3) and not (rc == 2 and "no model review ran" in why):
+        raise RuntimeError(f"prd_road.py {verb} exited {rc}: {why[:200]}")
+    return rc, why.replace(str(tree), ".").replace(str(Path.home()), "~")[:400]   # for a public PR: no path of this machine
+
+
+def seal_an_order(pr, state, now):
+    """ASK-3829: verify a moved head, seal, push, and review."""
+    slug, n, head = pr["slug"], str(pr["number"]), pr["head"]
+    key, rec = f"{slug}#{n}", state["orders"][f"{slug}#{n}"]
+    box = state_path().parent / "orders" / f"{slug.replace('/', '_')}-pr-{n}"
+
+    def keep(**new):
+        state.setdefault("orders", {})[key] = {**rec, **new, "at": now}
+        save_state(state_path(), state)
+
+    try:
+        with own_tree(pr) as (tree, git):
+            if re.search(r"(?m)^status:\s*closed\b", (tree / f".prd-os/issues/{rec['order']}.md").read_text()):
+                keep(head=head, sealed=head, error="")   # by hand, or by a pass that died after its push
+                return True, f"{rec['order']} is closed on the branch already; the merge is next", "", True
+            for verb in (["seal"] if rec.get("head") == head else ["verify", "seal"]):
+                rc, why = road_answer(verb, rec["ticket"], rec["order"], tree, box, ["--pr", n, "--repo", slug] if verb == "seal" else [])
+                if rc == 2:
+                    if rec.get("full") == head:
+                        return False, "seal found no model review after the full read at this head", "seal", False
+                    keep(light=head)
+                    return True, "its approval came without a model; the next run asks one full read", "", True
+                if rc == 3:
+                    body = f"pr-owner (ASK-3829): the order check stopped this change: {why}\n\nPush a repair and it is asked again."
+                    rc, out, err = gh_write(["pr", "comment", n, "-R", slug, "--body", body])
+                    if rc:
+                        return False, f"comment failed: {' '.join((err or out).split())[:160]}", "seal", False
+                    keep(head=head, error=why)
+                    return True, "the PR was told why its order is open", "", True
+            git(tree, "push", "-q", "origin", f"HEAD:refs/heads/{pr['branch']}")
+            new_head = git(tree, "rev-parse", "HEAD")
+    except (OSError, RuntimeError) as exc:
+        return False, str(exc), "seal", False
+    keep(head=new_head, sealed=new_head, error="")
+    return _act({**pr, "head": new_head}, {"action": "review", "reason": f"{rec['order']} is sealed"}, state, now)
 
 
 def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool]:
@@ -1803,9 +1899,11 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
         # A machine fault gets no record, so the next run asks again and its alert tells it.
         rec, body, new_head = dict((state.get("orders") or {}).get(key) or {}), d.get("comment"), ""
         if not body:
-            ok, what, new_head, at_fault = open_an_order(pr, d["ticket"])
-            if not ok and not at_fault:
-                return False, what, "take-in", False
+            try:
+                what, new_head = open_an_order(pr, d["ticket"])
+            except (OSError, RuntimeError) as exc:
+                return False, str(exc), "take-in", False
+            at_fault = not new_head
             rec.update(head=new_head or head, order="" if at_fault else f"{d['ticket']['id']}-pr{n}",
                        ticket=d["ticket"]["id"], error=what if at_fault else "")
             body = (f"pr-owner (ASK-3829): this change got no work order, so it cannot merge yet: {what}\n\n"
@@ -1821,6 +1919,8 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
         if not new_head:
             return True, "the PR was told what is missing", "", True
         return _act({**pr, "head": new_head}, {"action": "review", "reason": f"{rec['order']} is pushed"}, state, now)
+    if d["action"] == "seal":
+        return seal_an_order(pr, state, now)
     if d["action"] == "outside":
         notify = os.environ.get("KIPI_NOTIFY") or str(SCRIPTS / "slack-notify.sh")
         rc, out, err = run(["bash", notify, outside_alert(pr, d["reason"])])
@@ -1946,6 +2046,8 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
                       f"{hours(QUIET_S)} of quiet (a new head needs its own review)"), "", True
     if d["action"] == "review":
         argv = ["bash", str(ROOT / "kipi"), "review", n, "--repo", pr["path"], "--post"]
+        if d.get("full"):
+            argv = ["env", "KIPI_REVIEW_LIGHT=0", *argv]
         ticket, _ = resolve_ticket(pr, read_ticket)
         if ticket:
             argv += ["--issue", ticket["id"]]
@@ -1961,6 +2063,9 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
             detail = f": {tail}" if tail else ""
             return False, (f"the reviewer exited {rc}, its code for a machine condition (no review ran, no status "
                            f"posted); not recorded as asked, so the next run asks again (log {log}){detail}"), "review", False
+        if d.get("full") and 0 <= rc < 124:   # stopped by its time limit or a signal, it read nothing
+            state["orders"][key]["full"] = head
+            save_state(state_path(), state)
         if rc == REVIEW_REFUSED_RC:
             # A cap, reopen or size refusal is a decision, not a failed review.
             # The record names the next actor and is read back, so this PR is
@@ -2058,7 +2163,7 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
 
 # ---------------------------------------------------------------- main
 
-WRITES = ("outside", "sync-red", "restack", "take-in", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
+WRITES = ("outside", "sync-red", "restack", "take-in", "seal", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
 STALL_HANDOFFS = ("outside-filed", "ladder")
 RUNS = WRITES + STALL_HANDOFFS
 
@@ -2218,12 +2323,14 @@ def _run(argv=None) -> int:
                 if not only_sync or (item.get("headRefName") or "").startswith(SYNC_PREFIX):
                     print(f"ready {slug}#{item['number']} ({item.get('headRefName')}): waits for the project start: {paused}")
             continue
-        if Path(path, ".github/workflows/road.yml").exists():
+        if road_repo:
             try:
                 n_failed += owed_orders(slug, path, state, now, args.apply)
             except (RuntimeError, ValueError) as exc:
                 n_unreadable += 1
                 print(f"UNREADABLE {name} ({slug}): could not read owed road repairs: {exc}")
+        if road_repo and ask_unread_road(slug, raw, state, now, args.apply):
+            n_failed += 1
         if len(raw or []) < LIST_LIMIT:
             listed[slug] = {f"{slug}#{int(r['number'])}" for r in raw or []}
         for item in sorted(raw or [], key=lambda r: int(r["number"])):
@@ -2236,7 +2343,8 @@ def _run(argv=None) -> int:
                       f"fleet's {SYNC_PREFIX}* PRs there")
                 continue
             owned = session_branch(pr["branch"])
-            if now - (pr["created"] or now) >= AGE_S or is_sync_pr(pr) or (road_repo and not owned):
+            rec = (state.get("orders") or {}).get(f"{slug}#{pr['number']}") or {}
+            if now - (pr["created"] or now) >= AGE_S or is_sync_pr(pr) or (road_repo and not owned) or (road_repo and rec.get("order")):
                 try:
                     if pr["provenance"] == ci_redrive().SAME_REPO:
                         detail = gh_json(["pr", "view", str(pr["number"]), "-R", slug, "--json", DETAIL_FIELDS])
@@ -2261,7 +2369,6 @@ def _run(argv=None) -> int:
                     print(f"hold {tag}: could not read it ({exc})")
                     continue
             # The judge is asked last, for it costs GitHub calls, and not again at a head this file ended with.
-            rec = (state.get("orders") or {}).get(f"{slug}#{pr['number']}") or {}
             if (road_repo and pr["provenance"] == ci_redrive().SAME_REPO and not pr["draft"] and not pr.get("ladder")
                     and pr["ci"] != "red" and pr["mergeable"] == "MERGEABLE" and rec.get("head") != pr["head"]
                     and not pr["branch"].startswith((SYNC_PREFIX, LESSONS_PREFIX))

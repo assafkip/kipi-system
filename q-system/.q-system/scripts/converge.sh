@@ -1388,7 +1388,7 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
 
   VERDICT="$(verdict_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")")"
   SHA="$(pr_head_sha "$PR")"
-  REVIEWED_SHA="$(head_sha_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")")"
+  REVIEWED_SHA="$(approved_head_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")")"
 
   # ARGUMENT 2 IS THE MERGE STATE, and this driver still does not read it: ASK-212
   # scoped mergeability to the worker, which runs first inside every round here.
