@@ -731,6 +731,24 @@ def _parse_json(res):
         return None
 
 
+def _the_judge_wrote(status: dict, head: str, base: str, cwd: str, deadline: float) -> bool:
+    """A branch's own workflow posts as the same app and the same creator (sp-14f2ae1c), so road-repair.py's fake()
+    asks GitHub for the run the status names. No answer in time is no: the caller refuses."""
+    def ask(path):
+        said = _gh_json(["api", "repos/{owner}/{repo}/" + path], cwd, deadline)
+        if said is None:
+            raise RuntimeError("no answer")
+        return said
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "road_repair", Path(__file__).resolve().parent / "road-repair.py")
+        repair = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(repair)
+        return repair.fake(status.get("target_url"), status.get("created_at"), head, base, ask) == ""
+    except (Exception, SystemExit):  # noqa: BLE001
+        return False
+
+
 def _github_reports_required_green(rest: list[str], cwd: str,
                                    pin: str | None = None) -> bool:
     """True ONLY when GitHub says every required check is success on the PR head.
@@ -849,6 +867,8 @@ def _github_reports_required_green(rest: list[str], cwd: str,
             has_status = ctx in status_seen or bool(named)
             if not (has_run or has_status) or (has_run and not run_ok(ctx, app_id)):
                 return False
+            if ctx == "kipi/road" and not has_status:
+                return False  # the judge writes a status; a job that is only called so makes a green run (PR #1885)
             if has_status:
                 if not named or app_id != 15368:
                     return False
@@ -856,6 +876,8 @@ def _github_reports_required_green(rest: list[str], cwd: str,
                 creator = newest.get("creator")
                 if (newest.get("state") != "success" or not isinstance(creator, dict)
                         or creator.get("login") != "github-actions[bot]"):
+                    return False
+                if ctx == "kipi/road" and not _the_judge_wrote(newest, head, base, cwd, deadline):
                     return False
             continue
         # Unpinned: EVERY piece of evidence must agree, never any one of them.
