@@ -203,6 +203,57 @@ export LESSONS_DIR="$LREPO/q-system/lessons"
 PUB=0; HELD=0; TITLES=""
 field() { printf '%s' "$SUMMARY" | python3 -c "import json,sys;d=json.load(sys.stdin);print($1)" 2>/dev/null; }
 
+# THE PR'S ORDER (ASK-3829). The road judge lets no PR through without a closed order of its own.
+# ASK-2736 is the ticket of this job's PRs. The state lives beside the worktrees, so a later
+# run can close an order that waited for its review.
+road() {  # road <verb> [args]: ROAD_WHY is the reason in prd_road.py's answer
+  local verb="$1" out rc; shift
+  ROAD_WHY="no answer"; mkdir -p "$WT_ROOT/road/$ORDER" >> "$LOG" 2>&1 || return 1
+  out="$(python3 "${KIPI_LESSONS_ROAD:-$LREPO/plugins/kipi-dsse/scripts/prd_road.py}" "$verb" ASK-2736 \
+    --order "$ORDER" --repo-root "$LREPO" --state-dir "$WT_ROOT/road/$ORDER" "$@" 2>>"$LOG")"; rc=$?
+  printf '%s\n' "$out" >> "$LOG"
+  ROAD_WHY="$(printf '%s\n' "$out" | tail -1 | python3 -c 'import json,sys; print(str(json.load(sys.stdin).get("why") or "no answer").replace("\n", " ").replace("\r", " ")[:300])' 2>/dev/null)" || ROAD_WHY="no answer"
+  return "$rc"
+}
+review_pr() {
+  export PR_NUMBER="${PR_URL##*/}"
+  if [ -n "${KIPI_REVIEW_CMD:-}" ]; then REVIEW="bash -c \"\$KIPI_REVIEW_CMD\""; else
+    REVIEW="bash \"$LREPO/q-system/.q-system/scripts/pr-review-agent.sh\" \"$PR_NUMBER\" --post"; fi
+  ( cd "$LREPO" && eval "$REVIEW" ) >> "$LOG" 2>&1; REVIEW_RC=$?
+  if [ "$REVIEW_RC" = "14" ]; then echo "$(TS) reviewer refused $PR_URL and no round was spent; the refusal record names the next step" >> "$LOG"
+  elif [ "$REVIEW_RC" != "0" ]; then echo "$(TS) reviewer did not finish cleanly on $PR_URL (rc=$REVIEW_RC); the PR waits for a verdict" >> "$LOG"
+  fi; return 0
+}
+land_lessons() {  # review, close the order, push it, carry the approval, arm. Every step can be repeated.
+  local slug sha waited=0 guard="$SKEL/q-system/.q-system/scripts/lessons-push-guard.py"
+  slug="$(printf '%s' "$PR_URL" | sed -E 's#^https?://[^/]+/([^/]+/[^/]+)/pull/.*#\1#')"
+  if ! git -C "$LREPO" show "HEAD:.prd-os/issues/$ORDER.md" 2>/dev/null | grep '^status: closed' >/dev/null; then
+    # The light lane approves without a model, and prd_road.py seals no such approval.
+    KIPI_REVIEW_LIGHT=0 review_pr
+    if ! road seal --pr "${PR_URL##*/}" --repo "$slug" \
+       && ! { [[ "$ROAD_WHY" == *verify* ]] && road verify && road seal --pr "${PR_URL##*/}" --repo "$slug"; }; then
+      ROAD_WAIT="$PR_URL waits, its order is not closed: $ROAD_WHY"; echo "$(TS) $ROAD_WAIT" >> "$LOG"; return 1
+    fi
+  fi
+  if ! python3 "$guard" --repo "$LREPO" --base origin/main >> "$LOG" 2>&1; then
+    PUBLISH="FAILED ($PR_URL opened; lessons-push-guard refused its closed order, see log)"; return 1
+  elif ! git -C "$LREPO" push -q origin "HEAD:refs/heads/$BR" >> "$LOG" 2>&1; then
+    PUBLISH="FAILED ($PR_URL opened; the push of its closed order was refused)"; return 1
+  fi
+  # reviewer-floor writes a red on every new head and would bury an approval that came first.
+  sha="$(git -C "$LREPO" rev-parse HEAD)"
+  while [ "$waited" -lt "${KIPI_LESSONS_FLOOR_SECONDS:-300}" ] && [ "$(gh api "repos/$slug/commits/$sha/statuses?per_page=100" \
+          --jq 'any(.[]; .context == "kipi/reviewer-approved")' 2>>"$LOG")" != true ]; do sleep 10; waited=$((waited + 10)); done
+  review_pr   # carries the approval onto the head with the closed order, no model
+  # The fleet's one spec check runs before every arm (ASK-4947).
+  if ! SPEC_GATE_LINE="$(python3 "$SKEL/q-system/.q-system/scripts/spec-merge-gate.py" "$PR_URL" --dir "$LREPO" 2>&1)"; then
+    PUBLISH="FAILED ($PR_URL opened, not armed: ${SPEC_GATE_LINE:-spec-merge-gate.py refused})"; return 1
+  elif ! ( cd "$LREPO" && gh pr merge "$PR_URL" --auto --squash ) >> "$LOG" 2>&1; then
+    PUBLISH="FAILED ($PR_URL opened, auto-merge not armed)"; return 1
+  fi
+  echo "$(TS) lessons published: $PR_URL (branch $BR, auto-merge armed)" >> "$LOG"
+}
+
 # THE LESSONS HALF: distill, commit, publish. Every failure in it is
 # lessons_fail + return, never exit (see lessons_fail above). The one exit left
 # is local mode's quiet night, which has no fan-out to skip.
@@ -242,7 +293,7 @@ lessons_half() {
     # (codex, PR #551 round 2). Unknown is not empty.
     REMOTE_BR="$(git -C "$SKEL" ls-remote --heads origin 'refs/heads/auto/lessons-*' 2>>"$LOG")" \
       || { lessons_fail "could not list lessons branches on origin; nothing distilled"; return 1; }
-    PENDING_BR=""
+    PENDING_BR=""; OPEN_BR=""
     REFS="$(printf '%s\n' "$REMOTE_BR" | awk 'NF {sub("refs/heads/", "", $2); print $2}')"
     # ONE CALL FOR EVERY BRANCH. Asking per branch grew by one call a week, since
     # merged branches are never deleted, and any one failing cost that week's
@@ -261,7 +312,8 @@ lessons_half() {
                    --limit 1000 --json headRefName,state --jq '.[] | .state + " " + .headRefName' 2>>"$LOG")" \
         || { lessons_fail "could not ask GitHub which lessons branches merged; nothing distilled"; return 1; }
       for ref in $REFS; do
-        if grep -qxF -- "OPEN $ref" <<<"$PR_STATES"; then PENDING_BR="$PENDING_BR $ref"
+        if grep -qxF -- "OPEN $ref" <<<"$PR_STATES"; then
+          PENDING_BR="$PENDING_BR $ref"; [ -n "$OPEN_BR" ] || OPEN_BR="$ref"
         elif grep -qxF -- "MERGED $ref" <<<"$PR_STATES"; then :
         elif grep -qxF -- "CLOSED $ref" <<<"$PR_STATES"; then
           echo "$(TS) lessons branch $ref: its PR closed unmerged, so it holds nothing; its sources are distilled again from main" >> "$LOG"
@@ -275,6 +327,20 @@ lessons_half() {
     if [ -n "$PENDING_BR" ]; then
       HOLD="lessons branch(es) not merged yet:$PENDING_BR. Not distilling until they merge (or the same sources publish twice). Merge its PR, open one, or delete the branch."
       echo "$(TS) $HOLD" >> "$LOG"
+      ORDER="ASK-2736-${OPEN_BR#auto/}"
+      # Older lessons PRs have no road state and keep the old hold behaviour.
+      if [ -n "$OPEN_BR" ] && [ -d "$WT_ROOT/road/$ORDER" ]; then
+        if ! git -C "$LREPO" fetch -q origin "$OPEN_BR" >> "$LOG" 2>&1 \
+           || ! git -C "$LREPO" checkout -q --detach FETCH_HEAD >> "$LOG" 2>&1; then lessons_fail "could not fetch the open lessons order $ORDER"; return 1; fi
+        BR="$OPEN_BR"
+        if ! PR_URL="$(cd "$LREPO" && gh pr view "$OPEN_BR" --json url --jq .url 2>>"$LOG")"; then
+          lessons_fail "could not read the open lessons PR for $ORDER"; return 1
+        elif land_lessons; then HOLD="$HOLD Its order closed in this run and auto-merge is armed."
+        else
+          [ -n "${ROAD_WAIT:-}" ] || KEEP_WT=1
+          [ -z "${PUBLISH:-}" ] || echo "$(TS) lessons publish $PUBLISH; lessons are in $LREPO" >> "$LOG"
+        fi
+      fi
     fi
   fi
 
@@ -393,19 +459,29 @@ lessons_half() {
 
   # PUBLISH: the commit leaves this machine before anything else happens (ASK-2736).
   # Every failure keeps the worktree and names it, so nothing is lost and nothing
-  # is silent. The reviewer verdict is not a publish failure: an armed PR waits for
-  # it, and the open-PR check above alerts next run if it is still waiting.
+  # is silent. An order still waiting is safe on origin and resumes next run.
   [ "$PUBLISH_MODE" = pr ] && [ "${PERSIST:-}" = "FAILED" ] && KEEP_WT=1
   if [ "$PUBLISH_MODE" = pr ] && [ "${COMMITTED:-0}" = 1 ]; then
     KEEP_WT=1
     BR="auto/lessons-$(date +%Y%m%d)-$(git -C "$LREPO" rev-parse --short HEAD)"
+    ORDER="ASK-2736-${BR#auto/}"; TICKET="$WT_ROOT/road/$ORDER/ticket.json"
     PR_BODY="Automated lessons from lessons-daily.sh: ${PUB} published, ${HELD} held. Titles: ${TITLES:-none}"
+    mkdir -p "$WT_ROOT/road/$ORDER"
+    if ! python3 "$SKEL/q-system/.q-system/scripts/lessons-push-guard.py" --repo "$LREPO" --base origin/main --ticket "Lessons of $(date +%Y-%m-%d)" > "$TICKET" 2>>"$LOG"; then
+      PUBLISH="FAILED (order not opened: the order ticket was not written; nothing pushed)"
+    elif ! road open --linear-json "$TICKET"; then
+      PUBLISH="FAILED (order not opened: $ROAD_WHY; nothing pushed)"
+    elif ! ( cd "$LREPO" && git add -- ".prd-os/issues/$ORDER.md" \
+             && git commit --no-gpg-sign -m "Order opened: $ORDER (ASK-2736)" -- ".prd-os/issues/$ORDER.md" ) >> "$LOG" 2>&1; then
+      PUBLISH="FAILED (order not opened: the order commit failed; nothing pushed)"
+    elif ! road verify; then
+      PUBLISH="FAILED (order not verified: $ROAD_WHY; nothing pushed)"
     # THE PUSH GUARD (review of PR #551, round 4). This repo is public and a push is
     # permanent. On 2026-10-04 a Stop hook committed a non-lesson file onto the
     # cloud routine's lessons branch after its staged-set check, and it reached
     # PR #515. lessons-push-guard.py reads every commit on the branch, so this
     # path runs it before its push too.
-    if ! python3 "$SKEL/q-system/.q-system/scripts/lessons-push-guard.py" \
+    elif ! python3 "$SKEL/q-system/.q-system/scripts/lessons-push-guard.py" \
            --repo "$LREPO" --base origin/main >> "$LOG" 2>&1; then
       PUBLISH="FAILED (lessons-push-guard refused the branch, see log; nothing pushed)"
     elif ! git -C "$LREPO" push -q origin "HEAD:refs/heads/$BR" >> "$LOG" 2>&1; then
@@ -413,24 +489,8 @@ lessons_half() {
     elif ! PR_URL="$(cd "$LREPO" && gh pr create --base main --head "$BR" \
            --title "$COMMIT_MSG" --body "$PR_BODY" 2>>"$LOG")"; then
       PUBLISH="FAILED (branch $BR pushed, PR not opened)"
-    # The fleet's one spec check runs before every arm (ASK-4947): a lessons PR
-    # touches no spec, so this passes, and it stays true if that ever changes.
-    elif ! SPEC_GATE_LINE="$(python3 "$SKEL/q-system/.q-system/scripts/spec-merge-gate.py" "$PR_URL" --dir "$LREPO" 2>&1)"; then
-      PUBLISH="FAILED ($PR_URL opened, not armed: ${SPEC_GATE_LINE:-spec-merge-gate.py refused})"
-    elif ! ( cd "$LREPO" && gh pr merge "$PR_URL" --auto --squash ) >> "$LOG" 2>&1; then
-      PUBLISH="FAILED ($PR_URL opened, auto-merge not armed)"
-    else
-      export PR_NUMBER="${PR_URL##*/}"
-      if [ -n "${KIPI_REVIEW_CMD:-}" ]; then REVIEW="bash -c \"\$KIPI_REVIEW_CMD\""; else
-        REVIEW="bash \"$LREPO/q-system/.q-system/scripts/pr-review-agent.sh\" \"$PR_NUMBER\" --post"; fi
-      ( cd "$LREPO" && eval "$REVIEW" ) >> "$LOG" 2>&1; REVIEW_RC=$?
-      if [ "$REVIEW_RC" = "14" ]; then
-        echo "$(TS) reviewer refused $PR_URL and no round was spent; the refusal record names the next step" >> "$LOG"
-      elif [ "$REVIEW_RC" != "0" ]; then
-        echo "$(TS) reviewer did not finish cleanly on $PR_URL (rc=$REVIEW_RC); the armed PR waits for a verdict" >> "$LOG"
-      fi
-      echo "$(TS) lessons published: $PR_URL (branch $BR, auto-merge armed)" >> "$LOG"
-      KEEP_WT=0
+    elif land_lessons || [ -n "${ROAD_WAIT:-}" ]; then
+      KEEP_WT=0   # a waiting PR is on origin and its state is outside the worktree
     fi
     [ -n "${PUBLISH:-}" ] && echo "$(TS) lessons publish $PUBLISH; lessons are in $LREPO" >> "$LOG"
   fi
@@ -679,6 +739,7 @@ esac
 [ "${PERSIST:-}" = "FAILED" ] && MSG="$MSG · lessons commit FAILED (hook refusal or git error), not persisted, see log"
 [ "$PUBLISH_MODE" = pr ] && [ "${PERSIST:-}" = "FAILED" ] && MSG="$MSG · lessons left in $LREPO"
 [ -n "${PR_URL:-}" ] && [ -z "${PUBLISH:-}" ] && MSG="$MSG · this run's lessons are in $PR_URL, not in that update; they go out with the first daily run after it merges"
+[ -n "${ROAD_WAIT:-}" ] && MSG="$MSG · $ROAD_WAIT; the next daily run goes on with it"
 [ -n "${PUBLISH:-}" ] && MSG="$MSG · lessons publish $PUBLISH, lessons are in $LREPO"
 # The reason the alert never gave for six weeks (ASK-2736): name the branch.
 case "$PROP" in "propagate FAILED"*)
