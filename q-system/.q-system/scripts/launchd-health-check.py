@@ -687,8 +687,7 @@ def send_ping(message, project=""):
     send = _notify_sender()
     if send is None:
         return False
-    had_project = "KIPI_ALERT_PROJECT" in os.environ
-    old_project = os.environ.get("KIPI_ALERT_PROJECT", "")
+    before = os.environ.get("KIPI_ALERT_PROJECT")
     if project:
         os.environ["KIPI_ALERT_PROJECT"] = project
     try:
@@ -697,10 +696,9 @@ def send_ping(message, project=""):
         return False
     finally:
         if project:
-            if had_project:
-                os.environ["KIPI_ALERT_PROJECT"] = old_project
-            else:
-                os.environ.pop("KIPI_ALERT_PROJECT", None)
+            os.environ.pop("KIPI_ALERT_PROJECT", None)
+            if before is not None:
+                os.environ["KIPI_ALERT_PROJECT"] = before
 
 
 def is_dry_run(args):
@@ -1007,10 +1005,7 @@ def mover_tickets(rows):
     if not rows:
         return []
     try:
-        projects = {
-            target.get("slug"): target.get("project") or ""
-            for target in _ladder().targets()
-        }
+        projects = {t.get("slug"): t.get("project") or "" for t in _ladder().targets()}
     except Exception as exc:  # noqa: BLE001 - an unknown project must not lose the alert
         print(f"no-mover project lookup failed: {exc}", file=sys.stderr)
         projects = {}
@@ -1405,9 +1400,7 @@ def run(dry_run):
         due_keys = {key for key, _kind, _detail in due}
         mover_rows = [row for row in problems if row[1] == "no_mover"]
         for project, _message, rows in mover_tickets(mover_rows):
-            keys = ", ".join(
-                key if key in due_keys else f"{key} (already told)"
-                for key, _kind, _detail in rows)
+            keys = ", ".join(key if key in due_keys else f"{key} (already told)" for key, _kind, _d in rows)
             print(f"[dry] no-mover ticket in "
                   f"{project or 'no known project (where alerts go today)'}: {keys}")
         return
