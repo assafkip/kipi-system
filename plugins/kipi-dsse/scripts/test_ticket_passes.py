@@ -680,7 +680,7 @@ def test_faulty_another_tickets_merged_receipt_is_not_judged_here(tmp_path):
     git(t.repo, "merge", "-q", "--no-ff", "-m", "refs/pull/2/merge", mine)
     step = re.search(r"run: (python3 plugins/kipi-dsse/scripts/ci_reverify\.py.*)$", (FLOWS / "verify.yml").read_text(), re.M)[1]
     r = subprocess.run(["bash", "-c", step.replace("plugins/kipi-dsse/scripts", str(HERE))], cwd=t.repo,
-                       capture_output=True, text=True, env={**os.environ, **t.env, "BASE": old_main})
+                       capture_output=True, text=True, env={**os.environ, **t.env, "GITHUB_WORKSPACE": str(t.repo)})
     assert r.returncode == 0 and "closes no issue" in r.stdout, r.stdout + r.stderr
 
 
@@ -705,7 +705,7 @@ def _main_merge(t, changes):
                      (FLOWS / "verify.yml").read_text(), re.M)[1]
     return subprocess.run(["bash", "-c", step.replace("plugins/kipi-dsse/scripts", str(HERE))],
                           cwd=t.repo, capture_output=True, text=True,
-                          env={**os.environ, **t.env, "BASE": old_main})
+                          env={**os.environ, **t.env, "GITHUB_WORKSPACE": str(t.repo)})
 
 
 def test_main_adding_a_test_uses_the_pr_heads_count(tmp_path):

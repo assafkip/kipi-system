@@ -175,6 +175,10 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           PUSH_BEFORE: ${{ github.event.before }}
+      # The checker comes from main, not from the PR it is checking.
+      - name: check out main's re-verifier
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: git worktree add --detach "$RUNNER_TEMP/main" HEAD^1
       # CONTRACT 2, RECOMPUTED FROM THE COMMITTED BYTES (ASK-1819). Local verify runs as the
       # agent's own OS user, and three forgeries reached a green there (ASK-1810 findings 1,
       # 2 and 7b): a downgraded verify_contract in the untracked state file, a check that
@@ -186,9 +190,13 @@ jobs:
       # never posted blocks forever). !cancelled(): it reports even under a red step above.
       - name: re-verify contract 2 for every issue this PR closes (ASK-1819)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        working-directory: ${{ runner.temp }}/main
         env:
           # ci_reverify reads the ticket's repeats from the API again (ASK-7719).
           GH_TOKEN: ${{ github.token }}
-        # HEAD is GitHub's test merge: its first parent is main as merged, its second the PR.
-        # Not base.sha: that one goes stale, and then other tickets' merged receipts are judged here.
-        run: python3 plugins/kipi-dsse/scripts/ci_reverify.py --base HEAD^1 --head HEAD^2
+          # Without it the checker loads the PR's own change-size.py into its own process.
+          KIPI_SIZE_CLASSIFIER: ${{ runner.temp }}/main/q-system/.q-system/scripts/change-size.py
+        # With the PR's own copy a PR could change the code that checks it. HEAD^1 is main
+        # as merged, not base.sha, which can go stale. The limit: verify.yml itself is still
+        # the PR's own copy, and the road judge from main is what holds a merge.
+        run: python3 plugins/kipi-dsse/scripts/ci_reverify.py --repo "$GITHUB_WORKSPACE" --base HEAD^1 --head HEAD^2

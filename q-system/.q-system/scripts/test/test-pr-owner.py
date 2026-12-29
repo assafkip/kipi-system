@@ -981,6 +981,7 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
         return REAL_RUN(argv, timeout=60)
     if len(argv) > 1 and argv[1].endswith("slack-notify.sh"):
         return 1, "", "test: refused, only the temp copy of slack-notify.sh may run"
+    if argv[-1] == "close-overdue": return 0, "", ""   # no hatch is open
     return 1, "", "unfaked: " + " ".join(argv)
 
 

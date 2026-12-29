@@ -69,7 +69,7 @@ FILES_PERIOD = DOR + (
     "**Check that can fail.** Add test_cron_fires_accepts_cron_tz_prefix.\n"
 )
 
-# ASK-7112: an UNBOLDED `* Files:` line. _dor_fields returns {} for this section.
+# ASK-7112: an UNBOLDED `* Files:` line. Its value is prose.
 UNBOLDED_UNKNOWN = DOR + (
     "* Outcome: learned's scheduled run delivers or is quiet again\n"
     "* Files: decided by the builder from recon; the change lives in chief's repo\n"
@@ -127,10 +127,10 @@ def plan(desc, ident="ASK-FIXTURE"):
 CASES = [
     ("recovers paths from `**Allowed files**` (ASK-6919, ASK-6647)",
      ALLOWED_FILES, "write"),
-    ("recovers paths from `**Files.**` with a period (ASK-6690)",
-     FILES_PERIOD, "write"),
-    ("recovers paths from an unbolded `* Files:` line (ASK-7127 shape)",
-     UNBOLDED_PATHS, "write"),
+    ("the gate reads `**Files.**` itself, paths with a period (ASK-6690)",
+     FILES_PERIOD, "skip"),
+    ("the gate reads the paths of an unbolded `* Files:` line (ASK-7127 shape)",
+     UNBOLDED_PATHS, "skip"),
     ("leaves an already-readable Files line alone (ASK-7127)", ALREADY, "skip"),
     ("leaves the sanctioned unknown alone (ASK-5432 and 4 more)", UNKNOWN, "skip"),
     ("leaves an unbolded line whose value is prose alone (ASK-7112)",
@@ -233,7 +233,7 @@ print("== two backfilled tickets actually go parallel")
 a = plan(ALLOWED_FILES, "ASK-A")
 b = plan(FILES_PERIOD, "ASK-B")
 ia = pe.item_from_payload("ASK-A", {"description": a["description"]})
-ib = pe.item_from_payload("ASK-B", {"description": b["description"]})
+ib = pe.item_from_payload("ASK-B", {"description": b.get("description", FILES_PERIOD)})
 got_ok, why = pe.decide(ia, [ib], 0, "floor ok")
 if got_ok:
     ok(f"two disjoint backfilled tickets -> parallel ({why})")

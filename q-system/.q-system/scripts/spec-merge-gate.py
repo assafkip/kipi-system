@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A PR that implements a dsse issue spec does not merge until that spec reads closed.
 
-    spec-merge-gate.py <pr-number> [--dir <checkout>] [--road [--post NAME]]
+    spec-merge-gate.py [<pr-number> | --run-head SHA] [--dir <checkout>] [--road [--post NAME]]
 
 THE ROAD (ASK-3829). Five questions: the PR brings its own order; the order reads closed; the PR adds a close receipt
 with verified_at, reviewed_at and findings_triaged_at; every changed file is inside the allowed files; only records
@@ -418,8 +418,9 @@ def judge_at_head(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str, str]:
         # WHY: a crashed judge gave no answer, and a red job reads as a failed test.
         return 3, f"road: WAITING PR #{n} at {head[:8]}: {exc}", head
 
-def report(n: str, cwd: str, name: str) -> str:
-    """Write the answer on the judged head as the check run `name`. Returns the line for the job's log.
+def report(n: str, cwd: str, name: str, only: str = "", last: bool = True) -> tuple[bool, str]:
+    """Write the answer on the judged head as the check run `name`. Returns (did GitHub answer, the job's line).
+    `only`: the one head to write on. Not `last`: what GitHub did not let us read is not written yet.
 
     WHY neutral for WAITING, and not a pending status (ASK-3829, step C1). pr-owner.py's ci_state and
     light_ci_state in pr-review-agent.sh read any pending status as "checks still running", so a report
@@ -427,14 +428,45 @@ def report(n: str, cwd: str, name: str) -> str:
     requires this name, WAITING has to become pending and those readers have to skip it."""
     code, line, head = judge_at_head(n, cwd)
     if not head:
-        return f"{line}\n::warning::road: no head to write on, so nothing was written"
+        return False, f"{line}\n::warning::road: no head to write on, so nothing was written"
+    if code == 3 and not last:
+        return False, line
     try:
+        # Read again: the judge takes seconds, and a push may have landed since it read the head.
+        if only and (head != only or Hub(cwd, "HEAD").ask("pr", "view", n, "--json", "headRefOid").find(only) < 0):
+            return True, f"{line}\nroad: a push came in, so nothing was written; verify's end on the new head asks again"
         gh(["api", "repos/{owner}/{repo}/check-runs", "-f", f"name={name}", "-f", f"head_sha={head}",
             "-f", "status=completed", "-f", f"conclusion={'success' if code == 0 else 'neutral'}",
             "-f", f"output[title]={line[:120]}", "-f", f"output[summary]={line}"], cwd)
     except (CannotTell, FileNotFoundError) as exc:
-        return f"{line}\n::warning::road: the answer could not be written: {exc}"
-    return line
+        return False, f"{line}\n::warning::road: the answer could not be written: {exc}"
+    return code != 3, line
+
+
+PAUSE = 10
+
+
+def report_commit(sha: str, cwd: str, name: str, tries: int = 3) -> int:
+    """Judge the open pull requests into the default branch whose head is `sha`. 75 when GitHub did not answer:
+    road.yml shows that step as failed, so a run without an answer can be told from one with."""
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        print("::warning::road: --run-head is no commit id, so nothing was asked")
+        return 0
+    for left in reversed(range(tries)):
+        try:
+            # Not github.event.workflow_run.pull_requests: GitHub leaves that empty for a fork.
+            rows = [x.split("\t") for x in gh(
+                ["api", "--paginate", "repos/{owner}/{repo}/pulls?state=open&per_page=100", "--jq",
+                 ".[] | [.number, .head.sha, .base.ref, .base.repo.default_branch] | @tsv"], cwd).splitlines()]
+            found = [n for n, head, base, default in rows if head == sha and base == default]
+            said = [report(n, cwd, name, sha, not left) for n in found]
+            print("\n".join(line for _, line in said) or f"road: {sha} is no open pull request's head, nothing written")
+            if all(done for done, _ in said):
+                return 0
+        except (CannotTell, FileNotFoundError, ValueError) as exc:
+            print(f"::warning::road: the open pull requests could not be read: {exc}")
+        time.sleep(PAUSE if left else 0)
+    return 75
 
 
 def in_ci(n: str, rc: int, line: str, armed: bool) -> tuple[int, str]:
@@ -456,15 +488,23 @@ def in_ci(n: str, rc: int, line: str, armed: bool) -> tuple[int, str]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("pr")
+    ap.add_argument("pr", nargs="?")
     ap.add_argument("--dir", default=".")
     ap.add_argument("--ci-armed", choices=("true", "false"),
                     help="in the verify job: is auto-merge on for this PR, as the event says")
     ap.add_argument("--road", action="store_true", help="judge the PR through GitHub, without a checkout")
-    ap.add_argument("--post", metavar="NAME", help="with --road: write the answer as this check run, exit 0")
+    ap.add_argument("--post", metavar="NAME", help="with --road: write the answer as this check run; "
+                    "exit 0, or 75 when GitHub did not answer")
+    ap.add_argument("--run-head", metavar="SHA", help="with --road --post: judge open PRs at this head")
     ap.add_argument("--own-order", action="store_true",
                     help="a session asks: an order that another PR closed does not count")
     a = ap.parse_args(argv)
+    if (a.pr is None) == (a.run_head is None):
+        ap.error("give exactly one of pr and --run-head")
+    if a.run_head is not None and not (a.road and a.post):
+        ap.error("--run-head needs --road and --post")
+    if a.run_head is not None:
+        return report_commit(a.run_head, a.dir, a.post)
     # lessons-daily.sh holds the PR as the URL gh pr create printed.
     m = re.fullmatch(r"https://github\.com/[^/]+/[^/]+/pull/(\d+)/?", a.pr)
     if m:
@@ -475,8 +515,10 @@ def main(argv=None) -> int:
     if a.post and not a.road:
         ap.error("--post needs --road")
     if a.road and a.post:
-        print(report(a.pr, a.dir, a.post))
-        return 0
+        # The first repair of this fault covered --run-head only, and this way in still ended with 0.
+        done, line = report(a.pr, a.dir, a.post)
+        print(line)
+        return 0 if done else 75
     if a.road:
         rc, line = road(a.pr, a.dir)
         print(line)

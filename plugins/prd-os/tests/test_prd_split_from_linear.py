@@ -574,3 +574,91 @@ def test_a_folder_in_files_covers_what_is_under_it(fake_repo, write_config, run_
                                     "* **Check:** `python3 -m pytest -q tests/test_tool.py`\n"))
     assert result.returncode == 0, result.stderr
     assert "  - scripts/tool/**\n" in (fake_repo / ".prd-os/issues/ASK-999.md").read_text()
+
+
+# ---------------------------------------------------------------------------
+# the forms ready tickets really have (ASK-3829 R3b, spillover sp-18b63b35)
+# ---------------------------------------------------------------------------
+
+# Measured 2026-12-28 on the 245 ready kipi-system tickets. Every text below is one of their
+# shapes with made-up names: the repository is public.
+RUN = "python3 -m pytest -q tests/test_widget.py"
+BOTH = ["src/widget.py", "tests/test_widget.py"]
+FILES = "* **Files:** `src/widget.py`, `tests/test_widget.py`\n"
+CHECK = f"* **Check:** `{RUN}`\n"
+
+
+def _open_ticket(repo, write_config, run_prd_split, body):
+    _bootstrap(repo, write_config)
+    result = run_prd_split(repo, "--from-linear", "ASK-999", "--linear-json",
+                           _payload(repo, description="Words.\n\n## Definition of Ready\n\n" + body))
+    spec = repo / ".prd-os/issues/ASK-999.md"
+    return result, spec.read_text().split("\n---\n", 1)[0] if spec.exists() else None
+
+
+def _listed(front, key):
+    lines = front.split(f"\n{key}:", 1)[1].splitlines()[1:]
+    out = []
+    for line in lines:
+        if not line.startswith("  - "):
+            break
+        out.append(line[4:])
+    return out
+
+
+@pytest.mark.parametrize("body,files,checks", [
+    ("* **Files:** [src/widget.py](<http://src/widget.py>), `tests/test_widget.py`\n" + CHECK, BOTH, [RUN]),
+    ("**Files.** src/widget.py (`resize`), tests/test_widget.py\n\n**Check.** `" + RUN + "`\n", BOTH, [RUN]),
+    ("**Files**\n\n* src/\\_store.py\n* tests/test_widget.py\n\n" + CHECK,
+     ["src/_store.py", "tests/test_widget.py"], [RUN]),
+    ("* Files: src/widget.py, tests/test_widget.py\n* Check: `" + RUN + "`\n"
+     "* Done when: `bash tests/other.sh` is green\n", BOTH, [RUN]),
+    (FILES + "* **Check (red first):** `" + RUN + "`, one row per rule.\n", BOTH, [RUN]),
+    ("**Allowed files:** src/widget.py, tests/test_widget.py\n\n**Acceptance:**\n\n"
+     "- [ ] `" + RUN + "` passes, red first.\n- [ ] The numbers are kept.\n", BOTH, [RUN]),
+    (FILES + "* **Check:** `--apply`, `grep`, `bash -n`, `src/widget.py`, then `"
+     + RUN.replace("python3", "python") + "`\n", BOTH, [RUN]),
+    (FILES + "* **Check:**\n```bash\n" + RUN + "\n```\n", BOTH, [RUN]),
+    (FILES + "* **Check:** " + RUN + "\n", BOTH, [RUN]),
+    (FILES + "* **Check:** `python3 src/widget.py --root .` exits 0\n", BOTH, ["python3 src/widget.py --root ."]),
+], ids=["link", "period", "list-under-a-label", "no-bold", "words-after-the-label",
+        "allowed-files-and-acceptance", "words-are-no-checks", "fence",
+        "no-backticks", "a-script"])
+def test_a_clear_form_becomes_an_order(fake_repo, write_config, run_prd_split, body, files, checks):
+    result, front = _open_ticket(fake_repo, write_config, run_prd_split, body)
+    assert result.returncode == 0, result.stderr
+    assert _listed(front, "allowed_files") == files
+    assert _listed(front, "required_checks") == checks
+
+
+@pytest.mark.parametrize("body,reason", [
+    (FILES + "* **Check:** `--apply`, `grep`, `src/widget.py`\n", "names no command"),
+    (FILES + "* **Check:** `python3 src/widget.py --help`\n", "names no command"),
+    (FILES + "* **Check:** `bash -n src/widget.sh`\n", "names no command"),
+    (FILES + "* **Check:** `grep -n widget src/widget.py`\n", "names no command"),
+    (FILES + "* **Check:** a test that fails today and passes after\n", "names no command"),
+    (FILES + "* **Check:** " + RUN + " fails today\n", "names no command"),
+    (FILES + "\nRun `" + RUN + "` some day.\n", "no '**Check:**' line"),
+    ("The fault is in `src/widget.py`.\n\n" + CHECK, "no '**Files:**' line"),
+    ("**Files:**\n\nThe fault is in `src/widget.py`.\n\n" + CHECK, "no '**Files:**' line"),
+], ids=["words", "help", "syntax-only", "grep", "prose", "a-sentence", "check-outside-the-line",
+        "no-files-line", "empty-files-line"])
+def test_a_ticket_that_is_not_clear_stays_refused(fake_repo, write_config, run_prd_split, body, reason):
+    result, front = _open_ticket(fake_repo, write_config, run_prd_split, body)
+    assert result.returncode == 2 and front is None
+    assert reason in result.stderr
+    assert len(result.stderr.strip().splitlines()) == 1
+
+
+def test_a_command_that_proves_nothing_is_no_check_on_a_changed_branch_either(
+    fake_repo, write_config, run_prd_split
+):
+    # The diff path had its own collector and kept them (PR 1834, first read).
+    _bootstrap(fake_repo, write_config)
+    _git_repo(fake_repo)
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json", _payload(
+        fake_repo, description="## Definition of Ready\n\n* **Files:** `scripts/tool.py`\n"
+                               "* **Check:** `python3 scripts/tool.py --help`, `bash -n scripts/a.sh`\n"))
+    assert result.returncode == 0, result.stderr
+    front = (fake_repo / ".prd-os/issues/ASK-999.md").read_text().split("\n---\n", 1)[0]
+    assert _listed(front, "required_checks") == ["python3 -m pytest -q tests/test_tool.py"]
