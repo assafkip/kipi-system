@@ -173,6 +173,7 @@ def test_a_conflict_left_in_the_files_is_never_pushed(world):
         assert world.work(no_edit="") == 0, world.said
         assert world.head == old and world.count("gh.calls", "pr merge") == arms
         assert not merge_open(world) and world.git("-C", tree, "status", "--porcelain") == ""
+        assert "NOT converged" in world.said and " converged:" not in world.said.replace("NOT converged:", "") and "ok ASK-811" not in world.said
     assert (world.count("builds"), world.count("reads")) == (5, 1)   # one rework pass a round, and no second read of the same head
     refs = world.git("for-each-ref", "--format=%(refname)", "refs/kipi/refused/ASK-811").splitlines()
     assert refs and "<<<<<<<" in world.git("show", f"{refs[-1]}:tool.txt")

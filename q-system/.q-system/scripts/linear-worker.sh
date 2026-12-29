@@ -796,6 +796,7 @@ take_main_in() {
   git -C "$tree" -c core.quotePath=false diff --name-only --diff-filter=U | sort -u \
     | grep -vxFf <(printf '%s' "${marked:+$marked$'\n'}") >"$open" || rm -f "$open"
 }
+conflict_unsettled() { [ -n "$CONFLICT_ROUND" ] && [ "$(git -C "$TREE" rev-parse HEAD 2>/dev/null)" = "$ROAD_HEAD" ]; }
 
 # tree_fingerprint <tree>: one line that changes when any edit a runner could
 # make changes (tracked diff, status, untracked file bytes), sentinels excluded.
@@ -5592,7 +5593,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   # edits_last_10m > 0 on a timeout means the run was still producing when killed.
   RUN_WIP=""
   EDITS10="$(edits_in_last_10m "$TREE")"
-  RUN_OUTCOME="ok"; [ "$PRIMARY_RC" = "0" ] || RUN_OUTCOME="fail rc=$PRIMARY_RC"
+  RUN_OUTCOME="ok"; ! conflict_unsettled || RUN_OUTCOME="conflict not settled"; [ "$PRIMARY_RC" = "0" ] || RUN_OUTCOME="fail rc=$PRIMARY_RC"
   if [ "${RUN_TIMED_OUT:-0}" = "1" ]; then
     commit_runner_edits "$TREE" "$ISSUE" "WIP: the worker's ${TIMEOUT_SECONDS}s wall clock ended this run; partial tree saved so the next attempt resumes"
     case $? in
@@ -5634,7 +5635,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       # No builder was started, so nothing says that an outage is over.
       [ -n "$NO_BUILDER" ] || : > "$RUNNER_OK_FILE" 2>/dev/null || true
       python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
-      say "ok $ISSUE"
+      conflict_unsettled || say "ok $ISSUE"
       # Not on a capability refusal: it says so itself below, and with every second runner
       # down this line was the only thing said, once per pass (PR #1550 second seat).
       [ -f "$TREE/.sana-blocked-capability" ] \
@@ -6253,7 +6254,7 @@ $REFUSE_NOTE"
     case "$ROAD_RC" in 0) ;; 3) ROAD_HELD="$ROAD_WHY"; ROAD_REPAIR=charge ;; *) ROAD_HELD="the answers could not be read: $ROAD_ANSWER" ;; esac
   fi
   # The approved head did not move: one more read of it would only spend a round of the review cap.
-  if [ -n "$CONFLICT_ROUND" ] && [ "$(git -C "$TREE" rev-parse HEAD 2>/dev/null)" = "$ROAD_HEAD" ]; then
+  if conflict_unsettled; then
     ROAD_HELD="the conflict with $DEFAULT_BRANCH is not settled and nothing was pushed; the next conflict round takes it, at the cap cap-ladder.py"
   fi
 
@@ -6529,7 +6530,9 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # `continue`-ing: a claim held by a run that already finished wedges this
     # issue for every later run, which is worse than the wrong log line this
     # replaces.
-    if [ "$FINAL_GATE" = "40" ]; then
+    if [ -n "$CONFLICT_ROUND" ] && [ -n "$ROAD_HELD" ]; then
+      say "$ISSUE NOT converged: PR #$PR_NUM is approved and still conflicts: $ROAD_HELD"
+    elif [ "$FINAL_GATE" = "40" ]; then
       say "$ISSUE NOT converged: PR #$PR_NUM still reads '$FINAL_VERDICT' recorded at $FINAL_REVIEWED_SHA while the head is $FINAL_CURRENT_SHA -- this round's review wrote no record, so the code at the head is still unreviewed. Re-review next run ($(drift_rounds_for "$ISSUE")/$MAX_DRIFT_ROUNDS drift round(s) spent)."
     else
     case "$FINAL_VERDICT" in
@@ -6673,6 +6676,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
   # Sana's rc is 0 on a refusal. With every second runner down nobody finished the work, and
   # `ran` would let cap-ladder.py close out a finish that never happened (ASK-3817).
   [ -z "${SEAT_DOWN:-}" ] || RECORD_ENV_FAIL="${RECORD_ENV_FAIL:-every second runner is down}"
+  [ -z "$CONFLICT_ROUND" ] || [ -z "$ROAD_HELD" ] || RECORD_ENV_FAIL="${RECORD_ENV_FAIL:-the conflict is not settled}"
   write_run_records
 
   # 6. RELEASE at PR-open, not at close, so a reviewer can pick the tree up.
