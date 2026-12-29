@@ -150,6 +150,7 @@ class TestKimiUse(Base):
     def log(self, *rows):
         """rows: (hours after the suite's noon, model, in, cache_read, cache_write, out)."""
         with open(os.path.join(self.tmp.name, "fleet-run.log"), "w") as fh:
+            fh.buffer.write(b"a seat's own words, cut in a letter \xe2\x80\n")
             fh.write("2026-11-09T20:00:00Z build model=bedrock:%s seconds=5 rc=0 edited=1\n" % self.KIMI)
             for hours, *rest in rows:
                 at = (NOW_DT + dt.timedelta(hours=hours)).astimezone(dt.timezone.utc)
@@ -185,6 +186,8 @@ class TestKimiUse(Base):
             self.assertIn("at least", line)
             self.assertIn("1 call without a count", line)
             self.assertIn("$4.40", line)
+        self.log((0, self.KIMI, *["unknown"] * 4))
+        self.assertEqual(self.lines(), ["Kimi today: 1 call, tokens and cost unknown"] * 2)
 
     def test_no_line_today_and_no_log_are_two_answers(self):
         self.log()
@@ -192,6 +195,7 @@ class TestKimiUse(Base):
         os.unlink(os.path.join(self.tmp.name, "fleet-run.log"))
         for line in self.lines():
             self.assertIn("could not read", line)
+        self.assertNotIn(self.tmp.name, self.lines()[1], "a path in his line: chief's gate refuses the whole message")
 
 
 class TestContent(Base):

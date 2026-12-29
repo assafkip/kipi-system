@@ -242,7 +242,19 @@
   "bedrock": {
    "profile": "ktlyst",
    "region": "us-east-1",
-   "why": "Measured 2026-12-19: this profile answers Ergo, Kimi K3/K3.1 and Nova; every Anthropic model is refused on the account, so Claude cannot move onto Bedrock."
+   "why": "Measured 2026-12-19: this profile answers Ergo, Kimi K3/K3.1 and Nova; every Anthropic model is refused on the account, so Claude cannot move onto Bedrock.",
+   "list_price": {
+    "_": "fleet-api-report.py reads these rows to price the Kimi token lines in fleet-run.log.",
+    "us.moonshotai.kimi-k3.1": {
+     "input": 4.40,
+     "output": 22.00,
+     "cache_read": 0.22,
+     "cache_write": 5.50,
+     "per": "1M tokens, US CRIS, Standard tier",
+     "source": "https://aws.amazon.com/bedrock/pricing/",
+     "read_on": "2026-12-28"
+    }
+   }
   },
   "codex_homes": {
    "primary": "~/.codex",
