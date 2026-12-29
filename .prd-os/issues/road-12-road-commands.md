@@ -27,6 +27,11 @@ deliverables_count: 10
 ---
 <!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-14 at=2026-12-23T11:58:48Z -->
 
+> **REPLACED on 2026-12-28 by steps R1, R2 and K2 of the plan of 2026-12-27. Do not build this issue.**
+> `prd_road.py open` and `verify` come from R1, `seal` and `tiny` from R2, `build` from K2. There is no `review` and no `close` command: `seal` takes in the review and closes the order.
+> The status above still says open, because the merge check knows no word for replaced. The text below is history.
+> See "Sixth amendment" in `.prd-os/prds/prd-one-road-2026-12-23.md`.
+
 # Four road commands run PRD OS for one ticket: open, verify, review, close
 
 ## Context
