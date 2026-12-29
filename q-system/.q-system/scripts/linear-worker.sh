@@ -906,6 +906,8 @@ second_seat_run() {
     else
       # An ANSWER, including a refusal. The later hand-over finds every link
       # already asked; it must read this answer, not an empty walk as an outage.
+      # A scope refusal is an answer, not a failed run: on rung 2 the caller charges any rc but 0.
+      [ ! -f "$TREE/.sana-needs-scope" ] || rc=0
       SECOND_RUNNER_LAST_ANSWER="$SEAT_NAME"
       SECOND_RUNNER_LAST_RC="$rc"
       return "$rc"
@@ -5904,14 +5906,23 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         # position guard refuses to reposition a dirty tree.
         rm -f "$TREE/.codex-blocked-capability"
       fi
-      # THE SECOND RUNNER CAN FIND THE SPEC WRONG TOO (PR #1926). Its .sana-needs-scope was never
-      # read: the ticket was parked with "The Definition of Ready is sound". The first runner's
-      # copy was consumed above, so this one is the second runner's. A link is removed unread.
+      # THE SECOND RUNNER ANSWERS IN THE FIRST ONE'S FILES TOO (PR #1926, #1927). Its prompt,
+      # PART_NOTE and token-guard.py order them, and none was read after it: the reason was lost
+      # under "The Definition of Ready is sound". The first runner's copies were consumed above,
+      # so these are the second runner's. A link is removed unread.
+      # Held by test-worker-refusal.sh, case 8a.
+      CODEX_DONE=""
+      if sentinel_is_plain "$TREE/.sana-blocked-capability" && [ -z "$CODEX_WHY" ]; then
+        CODEX_WHY="$(head -c 1500 "$TREE/.sana-blocked-capability" 2>/dev/null)"
+      fi
       if sentinel_is_plain "$TREE/.sana-needs-scope"; then
         CODEX_SCOPE="$(head -c 1500 "$TREE/.sana-needs-scope" 2>/dev/null)"
         [ -n "$CODEX_SCOPE" ] || CODEX_SCOPE="refused the DoR but recorded no reason"
       fi
-      rm -f "$TREE/.sana-needs-scope"
+      if sentinel_is_plain "$TREE/.sana-already-done"; then
+        CODEX_DONE="$(head -c 1500 "$TREE/.sana-already-done" 2>/dev/null)"
+      fi
+      rm -f "$TREE/.sana-blocked-capability" "$TREE/.sana-needs-scope" "$TREE/.sana-already-done"
       CODEX_HEAD_AFTER="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"
       # A NEW COMMIT IS THE BAR, not exit 0. "Exited 0 having done nothing" is the
       # exact shape that stayed invisible to the attempt counter until ASK-221,
@@ -5933,6 +5944,9 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
          && [ "$CODEX_HEAD_AFTER" != "$CODEX_HEAD_BEFORE" ]; then
         CODEX_CHANGED_FILES="$(git -C "$TREE" diff --name-only "$CODEX_HEAD_BEFORE" "$CODEX_HEAD_AFTER" 2>/dev/null || true)"
       fi
+      # A diff wins over "already done", as for the first runner. Without one, a spec that asks
+      # for what already holds is the drafter's: nothing closes a ticket on this claim.
+      [ -n "$CODEX_SCOPE$CODEX_CHANGED_FILES" ] || CODEX_SCOPE="${CODEX_DONE:+it says the work already holds: $CODEX_DONE}"
       # CHECKED FIRST: no runner answered, so there is no commit, no sentinel and no refusal
       # to read (ASK-873). REFUSE_LABEL empty is the fix: a label is permanent, an outage is
       # not. One unit of --limit is spent, so one pass does not walk the whole queue.

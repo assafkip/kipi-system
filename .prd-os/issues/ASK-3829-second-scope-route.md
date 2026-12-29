@@ -7,10 +7,14 @@ parent_prd: linear:ASK-3829
 allowed_files:
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/scripts/test/test-worker-refusal.sh
+  - q-system/.q-system/scripts/test/test-worker-env-halt-bounds.sh
+  - q-system/.q-system/scripts/test/env-halt-bounds/repro-second-runner-chain.sh
+  - q-system/.q-system/terminal-states.json
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-worker-refusal.sh
   - bash q-system/.q-system/scripts/test/test-worker-rework-prompt.sh
+  - bash q-system/.q-system/scripts/test/test-terminal-states.sh
 required_reviews: []
 work_order: stated
 new_files: []
