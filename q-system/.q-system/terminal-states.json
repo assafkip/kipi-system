@@ -505,6 +505,17 @@
       "reentry": {"path": "kipi-dispatch.sh", "marker": "DISPATCH_ARGV=(./kipi converge --issue", "why": "The ticket is in Backlog, so the next dispatch launch selects it again."}
     },
     {
+      "id": "road-refusal-unread",
+      "source": "linear-worker",
+      "class": "infra-retry",
+      "marker": "could not be read into the order",
+      "sites": 1,
+      "what": "A repair run could not read the refusing review of its PR into the order (prd_road.py findings gave no valid answer). No model is called, no attempt is charged, the claim is released and the ticket goes back to Backlog with the reason.",
+      "consumer": "com.kipi.dispatch -- the next worker run reads the review again. converge.sh ends that round with exit 9 and names the reason, because the worker sets env_halt.",
+      "liveness_check": {"kind": "launchd", "label": "com.kipi.dispatch", "run_evidence": "~/.config/kipi/dispatch-lastbeat", "max_age_s": 3600},
+      "reentry": {"path": "kipi-dispatch.sh", "marker": "DISPATCH_ARGV=(./kipi converge --issue", "why": "The ticket is in Backlog, so the next dispatch launch selects it again."}
+    },
+    {
       "id": "next-part-not-started",
       "source": "linear-worker",
       "class": "infra-retry",

@@ -20,6 +20,8 @@ ORDER, BRANCH = ".prd-os/issues/ASK-811.md", "sana/ask-811"
 TICKET = "## Definition of Ready\n- **Files:** `tool.txt`\n- **Check:** `bash check.sh`\n- **Outcome:** the tool is built\n"
 BUILDER = """while [ $# -gt 1 ]; do [ "$1" = "--dir" ] && dir="$2"; shift; done
 echo build >> "$ONE_PR/builds"; [ ! -f "$ONE_PR/crash" ] || { echo "some tool error"; exit 1; }
+n=$(grep -c . "$ONE_PR/builds"); for last; do :; done; printf '%s' "$last" > "$ONE_PR/prompt-$n"
+[ ! -f "$ONE_PR/answers" ] || PROMPT="$ONE_PR/prompt-$n" BUILD=$n TREE="$dir" bash -e "$ONE_PR/answers" || exit 1
 [ -f "$ONE_PR/no-edit" ] || { echo built; cat "$ONE_PR/edit" 2>/dev/null; } > "$dir/tool.txt"; true"""
 # A read is answered here, as a model would. A head that moved without new code goes to the real reviewer.
 REVIEWER = """. "$SCRIPTS/pr-verdict-lib.sh"; head="$(gh pr view 7 --json headRefOid -q .headRefOid)"
@@ -27,10 +29,11 @@ rec="$KIPI_STATE_DIR/pr-reviews/o_kipi-system__pr-7.verdict.json"; old="$(head_s
 git -C "$KIPI_SKEL" fetch -q origin
 if [ -n "$old" ] && [ "$old" != "$head" ] && git -C "$KIPI_SKEL" diff --quiet "$old" "$head" -- . ':!.prd-os'; then exec bash "$SCRIPTS/pr-review-agent.sh" "$@"; fi
 echo read >> "$ONE_PR/reads"; md="${rec%.verdict.json}-20261229-00000$(grep -c . "$ONE_PR/reads").md"; mkdir -p "${rec%/*}"
-printf 'FINDINGS:\\nEND FINDINGS\\nVERDICT: APPROVE\\n' > "$md"
-printf '{"pr": 7, "issue": "ASK-811", "verdict": "APPROVE", "usable": true, "degraded": false, "head_sha": "%s", "review": "%s"}' "$head" "$md" > "$rec"
-gh api -X POST "repos/o/kipi-system/statuses/$head" -f state=success -f context=kipi/reviewer-approved -f description=APPROVE \\
-  -f target_url=https://github.com/o/kipi-system/pull/7#issuecomment-1"""
+n=$(grep -c . "$ONE_PR/reads"); v=APPROVE; st=success; [ ! -f "$ONE_PR/refuse-$n" ] || { v="REQUEST CHANGES"; st=failure; }
+{ echo FINDINGS:; cat "$ONE_PR/refuse-$n" 2>/dev/null; printf 'END FINDINGS\\nVERDICT: %s\\n' "$v"; } > "$md"; { echo "## Verdict: $v"; cat "$md"; } > "$ONE_PR/comment-$n"
+printf '{"pr": 7, "issue": "ASK-811", "verdict": "'"$v"'", "usable": true, "degraded": false, "head_sha": "%s", "review": "%s"}' "$head" "$md" > "$rec"
+gh api -X POST "repos/o/kipi-system/statuses/$head" -f state=$st -f context=kipi/reviewer-approved -f description="$v" \\
+  -f target_url=https://github.com/o/kipi-system/pull/7#issuecomment-$n"""
 # The real prd_road.py. A file seal-says holds the exit codes of the next seals instead.
 SEAL = f"""import json, os, subprocess, sys
 says, codes = os.path.join(os.environ["ONE_PR"], "seal-says"), []

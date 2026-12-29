@@ -3834,6 +3834,8 @@ def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
             rc, added = _import_findings(paths, state, rounds, repo, pr, refused[0])
             if rc:
                 return rc
+            # A second tree starts without the earlier rounds' answers; its first answer would write the file without them.
+            issue_findings.take_answers(paths.repo_root, state["issue_id"], pending_only=True)
             issue_findings.stamp_review(paths.repo_root, state["issue_id"], refused[0])
             state["refused_head"] = refused[0]   # prepush-approved-head.py lets no repair past an unread refusal
             _write_state(paths, state)
