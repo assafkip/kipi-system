@@ -27,14 +27,14 @@ Parent PRD: `https://linear.app/ask-consulting/issue/ASK-3829`
 
 ## Acceptance
 
-A test world runs the real converge.sh, worker, prd_road.py and reviewer carry on one ticket and one pull request. In report mode an approved PR stays approved and armed over three converge runs, with one build and one read.
+A test world runs the real converge.sh with its own carry, worker and prd_road.py on one ticket and one pull request. In report mode an approved PR stays approved and armed over three converge runs, with one build and one read.
 
 The PR stays under 300 changed lines, tests counted. When a review names a fault, look for the same fault
 everywhere and answer each place.
 
 ## Work order
 
-Outcome: A test world runs the real converge.sh, worker, prd_road.py and reviewer carry on one ticket and one pull request. In report mode an approved PR stays approved and armed over three converge runs, with one build and one read.
+Outcome: A test world runs the real converge.sh with its own carry, worker and prd_road.py on one ticket and one pull request. In report mode an approved PR stays approved and armed over three converge runs, with one build and one read.
 Readers: order ASK-3829-r4i-worker-close adds the mode on and the held seals to the same world
 Writers: none, tests only
 Callers: the CI test shards
