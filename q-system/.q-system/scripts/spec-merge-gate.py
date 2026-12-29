@@ -422,10 +422,10 @@ def report(n: str, cwd: str, name: str, only: str = "", last: bool = True) -> tu
     """Write the answer on the judged head as the check run `name`. Returns (did GitHub answer, the job's line).
     `only`: the one head to write on. Not `last`: what GitHub did not let us read is not written yet.
 
-    WHY neutral for WAITING, and not a pending status (ASK-3829, step C1). pr-owner.py's ci_state and
-    light_ci_state in pr-review-agent.sh read any pending status as "checks still running", so a report
-    would have held every arm. GitHub counts neutral as passed for a REQUIRED check: before step C4
-    requires this name, WAITING has to become pending and those readers have to skip it."""
+    WHY neutral for WAITING (ASK-3829, step C1). A name ending in -report is only a report, so WAITING
+    stays completed + neutral. Any other name may be required, and GitHub counts neutral as passed, so
+    WAITING is status=in_progress with no conclusion. Pull-request check readers skip the road names:
+    pr-owner.py's ci_state, light_ci_state in pr-review-agent.sh, and ci-redrive.py's is_not_ci."""
     code, line, head = judge_at_head(n, cwd)
     if not head:
         return False, f"{line}\n::warning::road: no head to write on, so nothing was written"
@@ -435,9 +435,10 @@ def report(n: str, cwd: str, name: str, only: str = "", last: bool = True) -> tu
         # Read again: the judge takes seconds, and a push may have landed since it read the head.
         if only and (head != only or Hub(cwd, "HEAD").ask("pr", "view", n, "--json", "headRefOid").find(only) < 0):
             return True, f"{line}\nroad: a push came in, so nothing was written; verify's end on the new head asks again"
+        answer = (["-f", "status=completed", "-f", f"conclusion={'success' if code == 0 else 'neutral'}"]
+                  if code == 0 or name.endswith("-report") else ["-f", "status=in_progress"])
         gh(["api", "repos/{owner}/{repo}/check-runs", "-f", f"name={name}", "-f", f"head_sha={head}",
-            "-f", "status=completed", "-f", f"conclusion={'success' if code == 0 else 'neutral'}",
-            "-f", f"output[title]={line[:120]}", "-f", f"output[summary]={line}"], cwd)
+            *answer, "-f", f"output[title]={line[:120]}", "-f", f"output[summary]={line}"], cwd)
     except (CannotTell, FileNotFoundError) as exc:
         return False, f"{line}\n::warning::road: the answer could not be written: {exc}"
     return code != 3, line

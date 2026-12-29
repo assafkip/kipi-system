@@ -78,7 +78,7 @@ def test_a_guard_that_cannot_answer_leaves_the_repository_out(cl, tmp_path):
     assert cl.targets() == []
 
 
-def test_what_no_rung_can_do_is_named(cl, tmp_path):
+def test_what_no_rung_can_do_is_named(cl):
     for n in (5, 6, 7):
         capped(cl, "o/plain", n)
     listed = [("o/no_row", pr(2)), ("o/plain", pr(5, "kipi-sync/main", "carry ASK-1")),
@@ -89,11 +89,9 @@ def test_what_no_rung_can_do_is_named(cl, tmp_path):
     assert any("o/no_row" in x and "local path" in x for x in lines)
     assert any("o/no_row" in x and "Linear project" in x for x in lines)
     sync = [x for x in lines if "o/plain#5" in x]
-    assert len(sync) == 1 and "pr-owner.py" in sync[0] and ".kipi-no-dispatch" not in sync[0]
+    assert len(sync) == 1 and "pr-owner.py" in sync[0]
     assert [x for x in lines if "o/plain#6" in x and "no ticket" in x]
     assert not [x for x in lines if "#7" in x or "#8" in x]
-    (tmp_path / "plain/.kipi-no-dispatch").write_text("")
-    assert any("o/plain#5" in x and ".kipi-no-dispatch" in x for x in cl.coverage_lines(cl.targets(), listed))
     assert cl.issue_of_pr("kipi-sync/main", "carry ASK-1") == ""
 
 

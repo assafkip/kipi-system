@@ -130,6 +130,9 @@ with tempfile.TemporaryDirectory() as d:
     check("sync does not rewrite a marker", json.load(open(Path(d) / "ASK-40.json")), before)
     check("sync still refuses a bad id", mark("sync", "not-an-id"), 64)
 
+said = subprocess.run([sys.executable, str(SCRIPTS / "lane-mark.py"), "--help"], capture_output=True, text=True).stdout
+check("the help says that start needs --agent", "start needs it" in " ".join(said.split()), True)
+
 print()
 if FAILS:
     print(f"FAILED: {len(FAILS)}")

@@ -640,6 +640,22 @@ def archived(path: str, label: str) -> bool:
     return '"permissionDecision":"deny"' in p.stdout.replace(" ", "")
 
 
+def pause_file(path: str, slug: str = "") -> str:
+    """The .kipi-no-dispatch that holds a project off, in its path or its dispatch copy, or "".
+
+    The home project is paused in its dispatch copy alone (2026-12-25). cap-ladder.py asks with
+    the slug and sees that; _run() asks with the path, as before, and keeps the open changes here.
+    """
+    folders = [Path(path)] if path else []
+    if slug:
+        folders.append(Path.home() / ".local/state/kipi/dispatch" / slug.rsplit("/", 1)[-1])
+    for folder in folders:
+        marker = folder / ".kipi-no-dispatch"
+        if marker.exists():
+            return str(marker)
+    return ""
+
+
 # ---------------------------------------------------------------- reading a PR
 
 PR_FIELDS = ("number,title,url,headRefName,headRefOid,baseRefName,baseRefOid,createdAt,isDraft,"
@@ -1945,7 +1961,7 @@ def _run(argv=None) -> int:
             n_excluded += 1
             print(f"EXCLUDED {name}: the archive guard refuses it (RULE-2026-10-23-B); not read")
             continue
-        if Path(path, ".kipi-no-dispatch").exists():
+        if pause_file(path):
             n_excluded += 1
             print(f"EXCLUDED {name}: {path}/.kipi-no-dispatch is present (kill switch)")
             continue

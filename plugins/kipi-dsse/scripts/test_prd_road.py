@@ -481,7 +481,9 @@ def _ordered(tmp_path, change=None):
     """A tiny change after the first call: its order is committed, and nobody has read that commit."""
     repo, payload = _setup(tmp_path, change or _long(18))
     env, code, hook = _said(repo, tmp_path), _git(repo, "rev-parse", "HEAD"), _no_commits(repo)
-    assert _road(repo, "tiny", payload, env)[0].returncode == 75   # the same command finishes this too
+    r, _ = _road(repo, "tiny", payload, env)
+    assert r.returncode == 75, "the same command finishes a failed commit too"
+    assert 0 <= r.stdout.find("KIPI_REVIEW_LIGHT=0") < r.stdout.find("[split]"), "said after the long work"
     hook.unlink()
     r, out = _road(repo, "tiny", payload, env)
     assert r.returncode == 2 and "next" in out, r.stdout + r.stderr
@@ -499,6 +501,8 @@ def test_tiny_commits_the_order_before_the_review_and_seals_after_it(tmp_path, m
     assert r.returncode == 2 and out["next"] == first["next"], r.stdout + r.stderr
     r, out = _road(repo, "tiny", payload, _said(repo, tmp_path, "pending"))
     assert r.returncode == 2 and "next" not in out, "a review that runs is not started again"
+    r, out = _road(repo, "tiny", payload, _said(repo, tmp_path, desc="light lane, size S, no model review: APPROVE"))
+    assert r.returncode == 2 and "KIPI_REVIEW_LIGHT=0" in out["next"] and "[verify]" not in r.stdout, r.stdout
     assert _git(repo, "rev-parse", "HEAD") == ordered
     env = _said(repo, tmp_path)
     r, out = _road(repo, "tiny", payload, env)
@@ -526,6 +530,9 @@ def test_tiny_checks_a_repair_again_before_it_asks_for_the_next_review(tmp_path)
     _commit(repo, {"scripts/tool.py": TOOL + "X = 2\n"})
     r, out = _road(repo, "tiny", payload, old)
     assert r.returncode == 2 and "next" in out, r.stdout + r.stderr
+    _commit(repo, {"scripts/helper.py": "A = 1\n"})
+    r, out = _road(repo, "tiny", payload, old)
+    assert r.returncode == 3 and "scripts/helper.py" in out["why"], "a review is asked for a file outside the order"
 
 
 def test_tiny_goes_on_with_its_committed_order_in_a_new_tree(tmp_path):
@@ -553,7 +560,10 @@ def test_a_change_that_grew_out_of_tiny_goes_on_as_a_normal_order(tmp_path):
     r, out = _road(repo, "tiny", payload, _said(repo, tmp_path))
     assert r.returncode == 3 and "21 changed lines" in out["why"], r.stdout + r.stderr
     assert "verify ASK-999 --order ASK-999" in out["next"] and _git(repo, "rev-parse", "HEAD") == grown
-    assert _road(repo, "verify")[0].returncode == 0
+    assert "before the review" in out["why"] and _road(repo, "verify")[0].returncode == 0
+    prd_road.issue_runner.Paths(repo).state_path.unlink()   # a new tree holds no loaded order
+    r, out = _road(repo, "tiny", payload, _said(repo, tmp_path))
+    assert "open ASK-999 --order ASK-999" in out["next"], out
 
 
 def test_tiny_still_refuses_an_edit_of_the_checks_in_an_order_of_main(tmp_path):
