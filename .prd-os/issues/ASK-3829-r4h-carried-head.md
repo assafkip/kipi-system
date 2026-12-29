@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-r4h-carried-head
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -56,4 +56,51 @@ Live check: on the jobs' copy, approved_head_from_record of a throwaway record w
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T10:29:35Z
+Reason: Review round 1: the readers belong with the rule, so they come in and the writer goes to order ASK-3829-r4h2-writer
+
+Before:
+- allowed_files: ['q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_carried_head.py.json', 'q-system/.q-system/scripts/approved_waits.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/test/test-risk-seat-answer-stands.sh', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'q-system/.q-system/tests/test_carried_head.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_carried_head.py']
+- disallowed_files: []
+- run_step: on the jobs' copy, approved_head_from_record of a throwaway record with carried_head prints the carried head
+
+After:
+- allowed_files: ['q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_carried_head.py.json', 'q-system/.q-system/scripts/approved_waits.py', 'q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/scripts/prepush-approved-head.py', 'q-system/.q-system/scripts/rearm-degraded-approvals.sh', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/test/test-risk-seat-answer-stands.sh', 'q-system/.q-system/tests/test_carried_head.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_carried_head.py']
+- disallowed_files: []
+- run_step: on the jobs' copy, approved_head_from_record of a throwaway record with carried_head prints the carried head
+
+### 2026-12-29T10:43:33Z
+Reason: GitHub's test shard 6 was red: the clock register still named ROUND_RECORD_BEFORE, whose value this change takes from a function
+
+Before:
+- allowed_files: ['q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_carried_head.py.json', 'q-system/.q-system/scripts/approved_waits.py', 'q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/scripts/prepush-approved-head.py', 'q-system/.q-system/scripts/rearm-degraded-approvals.sh', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/test/test-risk-seat-answer-stands.sh', 'q-system/.q-system/tests/test_carried_head.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_carried_head.py']
+- disallowed_files: []
+- run_step: on the jobs' copy, approved_head_from_record of a throwaway record with carried_head prints the carried head
+
+After:
+- allowed_files: ['q-system/.q-system/hold-label-consumers.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_carried_head.py.json', 'q-system/.q-system/scripts/approved_waits.py', 'q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/scripts/prepush-approved-head.py', 'q-system/.q-system/scripts/rearm-degraded-approvals.sh', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/test/test-risk-seat-answer-stands.sh', 'q-system/.q-system/tests/test_carried_head.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_carried_head.py']
+- disallowed_files: []
+- run_step: on the jobs' copy, approved_head_from_record of a throwaway record with carried_head prints the carried head
+
+### 2026-12-29T10:50:43Z
+Reason: round 2, second reader: carried_from is already cap-ladder.py's field for the predecessor PR; the new field is carried_head_of. Case G5d of test-review-chain.sh loads the library it needs
+
+Before:
+- allowed_files: ['q-system/.q-system/hold-label-consumers.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_carried_head.py.json', 'q-system/.q-system/scripts/approved_waits.py', 'q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/scripts/prepush-approved-head.py', 'q-system/.q-system/scripts/rearm-degraded-approvals.sh', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/test/test-risk-seat-answer-stands.sh', 'q-system/.q-system/tests/test_carried_head.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_carried_head.py']
+- disallowed_files: []
+- run_step: on the jobs' copy, approved_head_from_record of a throwaway record with carried_head prints the carried head
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/test/test-review-chain.sh', 'q-system/.q-system/hold-label-consumers.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_carried_head.py.json', 'q-system/.q-system/scripts/approved_waits.py', 'q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/scripts/prepush-approved-head.py', 'q-system/.q-system/scripts/rearm-degraded-approvals.sh', 'q-system/.q-system/scripts/review-risk-lib.sh', 'q-system/.q-system/scripts/test/test-risk-seat-answer-stands.sh', 'q-system/.q-system/tests/test_carried_head.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_carried_head.py']
+- disallowed_files: []
+- run_step: on the jobs' copy, approved_head_from_record of a throwaway record with carried_head prints the carried head
