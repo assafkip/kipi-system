@@ -11,6 +11,7 @@ allowed_files:
   - q-system/.q-system/tests/test_gates_workflow.py
   - q-system/.q-system/scripts/gate_parts.py
   - q-system/.q-system/scripts/test_gate_parts.py
+  - q-system/.q-system/problem-classes.json
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_workflow.py
