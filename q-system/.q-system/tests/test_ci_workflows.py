@@ -306,39 +306,45 @@ def test_verify_pull_request_diffs_against_its_target(tmp_path, repo):
 
 
 # A HUNG FETCH HELD ITS MACHINE FOR THE WHOLE JOB LIMIT (ASK-3829): nightly run
-# 52531975318 stood 24 minutes in the checkout, PR run 52529036158 stood 9, and the
-# red named no cause. The other 762 checkouts read on 2026-12-29 took 12 s at most.
-def _bad_checkouts(text: str) -> list[str]:
-    bad, seen = [], 0
-    for name, job in yaml.safe_load(text)["jobs"].items():
-        job_limit = job.get("timeout-minutes", 360)   # GitHub's own default
+# 52531975318 stood 24 minutes in the checkout, and the red named no cause. `verify`
+# stood 11 minutes with GitHub's own limit of 6 hours above it. Every workflow is read.
+def _missing_limits(text: str) -> list[str]:
+    jobs, bad = yaml.safe_load(text).get("jobs") or {}, []
+    for name, job in jobs.items():
+        if "uses" in job:   # GitHub allows no limit on a job that calls another workflow
+            continue
+        job_limit = job.get("timeout-minutes")
+        if type(job_limit) is not int or job_limit <= 0:
+            bad.append(f"{name}: job limit {job_limit!r}")
+            job_limit = 360   # GitHub's own default
         for step in job.get("steps") or []:
             if not str(step.get("uses", "")).startswith("actions/checkout@"):
                 continue
-            seen += 1
             limit = step.get("timeout-minutes")
             if type(limit) is not int or not 0 < limit < job_limit:
                 bad.append(f"{name}: checkout limit {limit!r}, job limit {job_limit}")
             if "continue-on-error" in step:
                 bad.append(f"{name}: a checkout that timed out must fail its job")
-    return bad if seen else ["no checkout step found: this check reads nothing"]
+    return bad if jobs else ["no job found: this check reads nothing"]
 
 
-@pytest.mark.parametrize("wf", [NIGHTLY, "validate.yml"])
+@pytest.mark.parametrize("wf", [p.name for p in _workflow_files()])
 def test_a_hung_checkout_ends_before_its_job(wf):
-    assert not _bad_checkouts((WORKFLOWS / wf).read_text())
+    assert _missing_limits((WORKFLOWS / wf).read_text()) == []
 
 
 @pytest.mark.parametrize("job, step, ok", [
     ({"timeout-minutes": 5}, {"timeout-minutes": 3}, True),
-    ({}, {"timeout-minutes": 3}, True),
+    ({"timeout-minutes": 5}, {"uses": "actions/setup-python@v6"}, True),
+    ({}, {"timeout-minutes": 3}, False),
     ({"timeout-minutes": 5}, {}, False),
     ({"timeout-minutes": 5}, {"timeout-minutes": 5}, False),
     ({"timeout-minutes": 5}, {"timeout-minutes": 3, "continue-on-error": True}, False),
 ])
-def test_the_checkout_check_can_fail(job, step, ok):
+def test_the_limit_check_can_fail(job, step, ok):
     steps = [{"uses": "actions/checkout@v6", **step}]
-    assert (not _bad_checkouts(yaml.safe_dump({"jobs": {"a": {**job, "steps": steps}}}))) is ok
+    assert (not _missing_limits(yaml.safe_dump({"jobs": {"a": {**job, "steps": steps}}}))) is ok
+    assert _missing_limits("jobs: {}"), "a file without a job was not read"
 
 
 if __name__ == "__main__":
