@@ -441,7 +441,7 @@ if new:
     d["review"] = s.get("review") or d.get("review")
 d["verdict_from"] = "second-seat"
 d["demoted_at"] = ts
-d["head_sha"] = sha; d.pop("carried_head", None); d.pop("carried_from", None)
+d["head_sha"] = sha; d.pop("carried_head", None); d.pop("carried_head_of", None)
 tmp = rec + ".demote.tmp"
 json.dump(d, open(tmp, "w"), indent=2)
 os.replace(tmp, rec)

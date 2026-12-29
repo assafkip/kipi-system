@@ -532,7 +532,7 @@ json.dump({"pr": 1, "head_sha": sys.argv[2], "verdict": "APPROVE", "usable": Fal
 PY
 : > "$WORK/api.calls"
 ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" bash -c '
-    SCRIPT_DIR="$(dirname "$1")"; . "$SCRIPT_DIR/repo-slug-lib.sh"; . "$SCRIPT_DIR/review-risk-lib.sh"
+    SCRIPT_DIR="$(dirname "$1")"; . "$SCRIPT_DIR/pr-verdict-lib.sh"; . "$SCRIPT_DIR/review-risk-lib.sh"
     reviewer_status_run() { "$@"; }
     OUT_DIR="$HOME/.config/kipi/pr-reviews"; REVIEW_SLUG=example-owner/example-repo; PR=1
     STATUS_REPO_PATH=example-owner/example-repo; REPLAY=0; ISSUE=""
