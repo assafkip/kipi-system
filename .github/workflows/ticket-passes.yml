@@ -58,7 +58,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: pip install pytest pytest-xdist git-filter-repo
+      - run: pip install pytest pytest-xdist pyyaml git-filter-repo
       # Last on purpose: the ticket's code runs here for the first time, and no step after it
       # can be changed by it. ticket_passes.py finds this step by its name.
       - name: The ticket's checks

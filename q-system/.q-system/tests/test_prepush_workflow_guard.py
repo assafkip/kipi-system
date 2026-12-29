@@ -53,9 +53,6 @@ def lane(tmp_path):
         return done.returncode != 0, done.stderr
 
     shutil.copytree(REPO / FLOWS, tree / FLOWS)
-    (tree / GUARD).parent.mkdir(parents=True)
-    if (REPO / GUARD).exists():
-        shutil.copy(REPO / GUARD, tree / GUARD)
     subprocess.run(["git", "init", "-q", "--bare", str(tmp_path / "remote.git")], check=True, env=env)
     for a in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "-m", "base"),
               ("remote", "add", "origin", str(tmp_path / "remote.git")), ("push", "-q", "origin", "main"),
@@ -65,7 +62,8 @@ def lane(tmp_path):
     assert step, "lefthook.yml does not run the guard with git's lines"
     hook = tree / ".git/hooks/pre-push"
     hook.parent.mkdir(exist_ok=True)
-    hook.write_text(f"#!/bin/sh\n{step[1]}\n")
+    assert GUARD in step[1]   # the tracked file itself runs, with the small repository as its folder
+    hook.write_text(f"#!/bin/sh\n{step[1].replace(GUARD, repr(str(REPO / GUARD)))}\n")
     hook.chmod(0o755)
     push.git = git
     return push
@@ -92,6 +90,8 @@ BAD = {
     "a name git puts in quotes": {FLOWS + "min\u00e9.yml": PLAIN.replace(RIGHTS, "permissions: write-all")},
     "another file's right": {FLOWS + "ticket-passes.yml": lambda s: re.sub(r"(?m)^permissions:\n", "permissions:\n  statuses: write\n", s)},
     "road.yml starts on a push": {FLOWS + "road.yml": lambda s: re.sub(r"(?m)^on:\n", "on:\n  push:\n", s)},
+    "road.yml gives its rights up and starts on a push": {FLOWS + "road.yml": lambda s: re.sub(
+        r"(?m)^on:\n", "on:\n  push:\n", s.replace(": write", ": read").replace("\n  look:\n", "\n  kipi/road:\n"))},
     "road.yml has a job verify": {FLOWS + "road.yml": lambda s: s.replace("\n  look:\n", "\n  verify:\n")},
     "verify.yml asks for the right": {FLOWS + "verify.yml": lambda s: s.replace("\n  verify:\n", "\n  verify:\n    permissions: {statuses: write}\n")},
 }

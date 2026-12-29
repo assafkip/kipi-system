@@ -77,11 +77,12 @@ def judge(path, tip, base, yaml):
     current = write_rights(doc)
     inherited, allowed = set(), {"workflow_run", "schedule"}   # these two run main's file only
     is_owner = len(foreign) < len(OWNERS)
-    if current and is_owner and base and git("ls-tree", base, "--", path):
+    if is_owner and base and git("ls-tree", base, "--", path):
         old = yaml.safe_load(git("show", f"{base}:{path}"))
         inherited, allowed = write_rights(old), allowed | events(old)
     reasons = [f"new {kind} write right" for kind in sorted(current - inherited)]
-    if current and is_owner:
+    # Asked without any right too: a job under the check's own name needs none.
+    if is_owner:
         reasons += [f"new start event: {event}" for event in sorted(events(doc) - allowed)]
     for job_id, job in jobs.items():
         shown = job.get("name") or job_id

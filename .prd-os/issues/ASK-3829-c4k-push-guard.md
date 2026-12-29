@@ -5,6 +5,9 @@ status: in-progress
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
+  - .github/workflows/ticket-passes.yml
+  - .github/workflows/validate.yml
+  - q-system/.q-system/requirements-verify.txt
   - lefthook.yml
   - q-system/.q-system/scripts/prepush-workflow-guard.py
   - q-system/.q-system/tests/test_prepush_workflow_guard.py
