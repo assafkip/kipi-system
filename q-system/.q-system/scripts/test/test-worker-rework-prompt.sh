@@ -171,7 +171,7 @@ has() {  # has <name> <literal> <label>
 }
 has rework   "## THIS IS A REWORK, NOT A FRESH START" "rework prompt carries the rework section"
 has rework   "Push to the SAME branch sana/ask-test. Do not open a second PR." "rework section reaches its last line"
-has rebase   "## THIS IS A REBASE ROUND. THE CONFLICT IS THE ONLY TASK." "rebase prompt carries the rebase section"
+has rebase   "## THIS IS A CONFLICT ROUND. THE CONFLICT IS THE ONLY TASK." "conflict prompt carries the conflict section"
 has rereview "## THIS IS A RE-REVIEW ROUND." "re-review prompt carries the re-review section"
 if grep -qF "## THIS IS A RE" "$WORK/fresh.prompt"; then
   bad "fresh prompt carries no round section" "a fresh start rendered a rework/rebase/re-review header"

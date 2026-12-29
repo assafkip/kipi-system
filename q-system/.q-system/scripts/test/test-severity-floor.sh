@@ -558,6 +558,8 @@ echo "worked" >> "$W2/worked.txt"
 if [ ! -s "$W2/tree-log.txt" ]; then
   git log --oneline -n 20 > "$W2/tree-log.txt" 2>&1
 fi
+# It settles a conflict by editing only, and leaves the commit to the worker (ASK-3829).
+if grep -qs '^<<<<<<<' f; then echo both > f; fi
 # THE PROMPT ITSELF, same first-writer-wins reasoning (PR #30 review, major 1).
 # WHICH prompt the worker hands the work-phase agent is the whole difference
 # between a drift round and a rework round, and it was previously unobservable
@@ -622,7 +624,8 @@ gh_says 777 DIRTY
 : > "$W2/worked.txt"; : > "$W2/pages.txt"
 run_worker "$S_DIRTY" "$W2/dirty.out"
 
-grep -q worked "$W2/worked.txt" 2>/dev/null \
+# Main goes in clean here, so there is no conflict for a builder (ASK-3829): the start line is the witness.
+grep -q "start ASK-AAA on" "$W2/dirty.out" \
   || fail "SKIPPED A BLOCKED PR: an approved PR that GitHub reports DIRTY was not
       dispatched. The worker said: $(grep -i skip "$W2/dirty.out" | head -1)"
 ok "approved + DIRTY reached the work phase (a rebase round was dispatched)"
@@ -708,8 +711,8 @@ ok "approved + CLEAN is left alone at gate 10, and pages nobody"
 #
 # ONE REPO PER SECTION: two worktrees in one repo cannot both hold
 # sana/ask-aaa, and every section below needs its own tree.
-make_repo() {
-  local d="$1"
+make_repo() {  # make_repo <dir> [clash]: with clash both sides wrote f, so a conflict round has work
+  local d="$1" clash="${2:-}"
   mkdir -p "$d"
   git init -q --bare "$d/origin" && git -C "$d/origin" symbolic-ref HEAD refs/heads/main
   git init -q "$d/skel"
@@ -718,9 +721,11 @@ make_repo() {
   git -C "$d/skel" remote add origin "$d/origin"
   git -C "$d/skel" push -q -u origin main
   G -C "$d/skel" checkout -q -b sana/ask-aaa
+  [ -z "$clash" ] || { echo ours > "$d/skel/f"; git -C "$d/skel" add f; }
   G -C "$d/skel" commit -q --allow-empty -m "the approved work (ASK-AAA)"
   git -C "$d/skel" push -q -u origin sana/ask-aaa
   G -C "$d/skel" checkout -q main
+  [ -z "$clash" ] || { echo theirs > "$d/skel/f"; git -C "$d/skel" add f; }
   # Drop the LOCAL branch: the PR's head now exists only as origin/sana/ask-aaa,
   # which is exactly the state after a worktree is swept between rounds.
   git -C "$d/skel" update-ref -d refs/heads/sana/ask-aaa
@@ -746,7 +751,7 @@ run_worker_in() {
 # wipes the approved diff off the remote, and --force-with-lease does not stop
 # it: the worker's own `git fetch origin` refreshed origin/<branch> first, so
 # the lease sees no surprise and allows the push.
-R_HEAD="$W2/repo-head"; make_repo "$R_HEAD"
+R_HEAD="$W2/repo-head"; make_repo "$R_HEAD" clash
 S_HEAD="$W2/state-head"; mkdir -p "$S_HEAD/pr-reviews"
 printf '{"verdict":"APPROVE","pr":781}\n' > "$S_HEAD/pr-reviews/pr-781.verdict.json"
 gh_says 781 DIRTY
@@ -788,7 +793,7 @@ ok "a rebase round's resulting diff is re-reviewed, and a no-verdict review is n
 # 2026-07-27 scar: SIGKILL/timeout/sleep leaves a lock nobody reclaims) then
 # burned the whole budget across two runs having dispatched ZERO rebase rounds,
 # paged a count that never happened, and locked the issue out permanently.
-R_STALE="$W2/repo-stale"; make_repo "$R_STALE"
+R_STALE="$W2/repo-stale"; make_repo "$R_STALE" clash
 S_STALE="$W2/state-stale"; mkdir -p "$S_STALE/pr-reviews" "$S_STALE/worktrees"
 printf '{"verdict":"APPROVE","pr":782}\n' > "$S_STALE/pr-reviews/pr-782.verdict.json"
 gh_says 782 DIRTY
@@ -872,7 +877,7 @@ ok "a PR that merges cleanly again resets its conflict budget and its page flag"
 # round for a permanently stalled issue, so a lossless move onto the PR's head
 # has to actually happen -- and "lossless" must not be defeated by the worker's
 # OWN claim file, which lands untracked inside the very tree being judged.
-R_LEGACY="$W2/repo-legacy"; make_repo "$R_LEGACY"
+R_LEGACY="$W2/repo-legacy"; make_repo "$R_LEGACY" clash
 S_LEGACY="$W2/state-legacy"; mkdir -p "$S_LEGACY/pr-reviews" "$S_LEGACY/worktrees"
 printf '{"verdict":"APPROVE","pr":784}\n' > "$S_LEGACY/pr-reviews/pr-784.verdict.json"
 gh_says 784 DIRTY

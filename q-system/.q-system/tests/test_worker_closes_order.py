@@ -112,3 +112,114 @@ def test_an_order_somebody_else_opened_is_continued(world):
     assert world.work(edit="repaired", answers=ANSWER) == 0, world.said
     assert (world.armed, branch_orders(world)) == (True, [renamed]), world.said
     assert "\nstatus: closed" in world.git("show", f"{world.head}:{renamed}")
+
+
+
+def move_main(world):
+    """Conflict the approved tool change; main also owns a mark-like fixture."""
+    record = world.state / "pr-reviews/o_kipi-system__pr-7.verdict.json"
+    record.write_text(json.dumps({**json.loads(record.read_text()), "head_sha": world.head}))
+    clone = world.top / "main-change"
+    world.git("clone", "-q", "-b", "main", world.top / "origin.git", clone)
+    (clone / "tool.txt").write_text("main\n")
+    (clone / "marks-fixture.txt").write_text("<<<<<<< already on main\n")
+    world.git("-C", clone, "add", "-A")
+    world.git("-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "move main")
+    world.git("-C", clone, "push", "-q", "origin", "main")
+    world.git("fetch", "-q", "origin")
+
+
+def disarm(world):
+    pr = json.loads((world.top / "gh.json").read_text())
+    (world.top / "gh.json").write_text(json.dumps({**pr, "armed": False}))
+
+
+def merge_open(world):
+    tree = world.state / "worktrees/ask-811"
+    return subprocess.run(["git", "-C", str(tree), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def assert_merged(world, old):
+    world.git("fetch", "-q", "origin")
+    world.git("merge-base", "--is-ancestor", "origin/main", world.head)
+    world.git("merge-base", "--is-ancestor", old, world.head)
+    assert world.head != old
+    assert not any(mark in world.git("show", f"{world.head}:tool.txt") for mark in ("<<<<<<<", "=======", ">>>>>>>"))
+
+
+def test_a_conflict_after_the_close_is_repaired_and_armed(world):
+    world.work()
+    old = world.head
+    move_main(world)
+    disarm(world)
+    answers = 'cp "$TREE/tool.txt" "$ONE_PR/conflict-seen"'
+    assert world.work(edit="resolved\n", answers=answers) == 0, world.said
+    prompt = (world.top / "prompt-2").read_text()
+    assert "git rebase" not in prompt and "force-with-lease" not in prompt
+    seen = (world.top / "conflict-seen").read_text()
+    assert all(mark in seen for mark in ("<<<<<<<", "=======", ">>>>>>>"))
+    assert_merged(world, old)
+    assert (world.armed, world.closed, world.count("builds")) == (True, True, 2), world.said
+
+
+def test_a_conflict_left_in_the_files_is_never_pushed(world):
+    world.work()
+    old = world.head
+    move_main(world)
+    arms = world.count("gh.calls", "pr merge")
+    tree = world.state / "worktrees/ask-811"
+    for _ in range(2):
+        assert world.work(no_edit="") == 0, world.said
+        assert world.head == old and world.count("gh.calls", "pr merge") == arms
+        assert not merge_open(world) and world.git("-C", tree, "status", "--porcelain") == ""
+    assert (world.count("builds"), world.count("reads")) == (5, 1)   # one rework pass a round, and no second read of the same head
+    refs = world.git("for-each-ref", "--format=%(refname)", "refs/kipi/refused/ASK-811").splitlines()
+    assert refs and "<<<<<<<" in world.git("show", f"{refs[-1]}:tool.txt")
+    assert world.work(no_edit="") == 0, world.said
+    assert "cap-ladder.py takes this cap" in world.said
+    ledger = json.loads((world.state / "linear-worker-attempts.json").read_text())
+    assert ledger["ASK-811"]["conflict_paged"] is True
+
+
+def test_main_that_goes_in_clean_needs_no_build_but_an_order(world):
+    """GitHub does not read merge=union, so it says DIRTY where the worker's merge has no conflict."""
+    (world.repo / ".gitattributes").write_text("tool.txt merge=union\n")
+    world.git("add", "-A")
+    world.git("commit", "-qm", "a union file")
+    world.git("push", "-q", "origin", "main")
+    world.work()
+    old = world.head
+    move_main(world)
+    disarm(world)
+    assert (world.work(), world.count("builds"), world.armed) == (0, 1, True), world.said
+    assert_merged(world, old)
+    assert branch_orders(world) == [".prd-os/issues/ASK-811-again-2.md", road_world.ORDER], world.said
+
+
+def test_a_worker_killed_in_the_conflict_goes_on(world):
+    world.work()
+    old = world.head
+    move_main(world)
+    disarm(world)
+    assert world.work(crash="") == 1, world.said
+    assert merge_open(world)
+    assert world.work(crash=None, edit="resumed\n") == 1, world.said
+    assert not merge_open(world)
+    assert_merged(world, old)
+    assert world.armed, world.said
+
+
+def test_a_refused_merge_commit_keeps_what_main_changed_in_hidden_files(tmp_path):
+    """A lean tree holds main's change to a hidden file only in the index; an unstage would undo it on the branch."""
+    done = subprocess.run(["bash", "-c", r"""set -u; LOG="$PWD/log"; STATE_DIR="$PWD"; ISSUE=ASK-1; say() { :; }
+git init -q -b main r; cd r; git config user.email t@t; git config user.name t
+mkdir big; echo old > big/shot; echo a > f; git add -A; git commit -qm seed; git checkout -qb b; echo b > f; git commit -qam b
+git checkout -q main; echo m > f; echo new > big/shot; git commit -qam m; git checkout -q b
+git sparse-checkout set --no-cone '/*' '!/big'; git merge -q main >/dev/null 2>&1
+. "$1/no-pr-reason-lib.sh"; eval "$(sed -n '/^RUNNER_DISPATCH_CLEARED=/,/^# clear_refused_edits/p' "$1/linear-worker.sh")"
+echo both > f; printf '#!/bin/sh\nexit 1\n' > .git/hooks/pre-commit; chmod +x .git/hooks/pre-commit
+commit_runner_edits "$PWD" ASK-1 one; echo "refused $?"; rm .git/hooks/pre-commit; commit_runner_edits "$PWD" ASK-1 two
+git log -1 --format=%p | wc -w | tr -d ' '; git show HEAD:big/shot HEAD:f""", "_", str(road_world.SCRIPTS)],
+                          cwd=tmp_path, capture_output=True, text=True)
+    assert done.stdout.split() == ["refused", "2", "2", "new", "both"], done.stdout + done.stderr
