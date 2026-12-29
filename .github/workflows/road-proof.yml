@@ -2,15 +2,10 @@ name: road-proof
 on:
   push:
     branches: [sana/ask-3829-c4-proof]
-permissions:
-  statuses: write
+permissions: {}
 jobs:
   fake:
+    name: kipi/road
     runs-on: ubuntu-latest
     steps:
-      - run: |
-          sleep 60
-          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=success -f context=kipi/road -f description="road: GREEN (a fake)" -f target_url="$CLAIM" --jq '.created_at'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CLAIM: "https://github.com/assafkip/kipi-system/actions/runs/52479373550"
+      - run: echo "a job that is only called so"
