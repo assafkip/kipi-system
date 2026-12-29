@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-dead-second-reader
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -44,3 +44,20 @@ Live check: python3 q-system/.q-system/scripts/test/test_cap_ladder_risk_sweep.p
 
 <!-- Check each box when it ships. -->
 - [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T19:44:07Z
+Reason: review round 1: exit 9 is handed back; the empty-stamp line was wrong and is out
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_risk_sweep.py']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder_risk_sweep.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_same_head_carry.py']
+- disallowed_files: []
+- run_step: python3 q-system/.q-system/scripts/test/test_cap_ladder_risk_sweep.py
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_risk_sweep.py']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder_risk_sweep.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_same_head_carry.py']
+- disallowed_files: []
+- run_step: python3 q-system/.q-system/scripts/test/test_cap_ladder_risk_sweep.py
