@@ -15,6 +15,7 @@ Holds:
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 from pathlib import Path
@@ -101,6 +102,39 @@ def test_a_retry_files_in_the_project_of_its_own_alert(fake, monkeypatch):
     monkeypatch.setenv("KIPI_ALERT_PROJECT", "Chief")
     mod.drain_queued_alerts(limit=5, now=2001.0)
     assert filed == {"one": "p-chief", "two": "p-kipi"} and os.environ["KIPI_ALERT_PROJECT"] == "Chief"
+
+
+def _chief_row(tmp_path, monkeypatch):
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({"instances": [
+        {"name": "home", "linear_project": "kipi-system", "path": str(tmp_path)},
+        {"name": "bot", "linear_project": "chief", "path": str(tmp_path / "bot")}]}))
+    monkeypatch.setenv("KIPI_INSTANCE_REGISTRY", str(registry))
+    monkeypatch.setenv("KIPI_ALERT_FALLBACK_PROJECT", "kipi-system")
+
+
+@pytest.mark.parametrize("old_entry", [False, True])
+def test_a_retry_does_not_take_the_repo_path_of_the_alert_that_runs_it(fake, monkeypatch, tmp_path, old_entry):
+    _chief_row(tmp_path, monkeypatch)
+    real, fake.graphql = fake.graphql, lambda q, v=None: {} if "issueCreate" in q else real(q, v)
+    monkeypatch.setenv("KIPI_ALERT_REPO_PATH", str(tmp_path / "bot"))
+    assert mod.file_alert("[x] launchd watchdog: com.kipi.one (exit 1)", now=1000.0)[0] == mod.EXIT_FAILED
+    if old_entry:                       # queued before the entry kept these two
+        queue = tmp_path / "linear-queue.jsonl"
+        rows = [json.loads(x) for x in queue.read_text().splitlines()]
+        queue.write_text("".join(json.dumps({k: v for k, v in r.items() if k not in ("project", "repo_path")}) + "\n"
+                                 for r in rows))
+    fake.graphql = real
+    monkeypatch.setenv("KIPI_ALERT_REPO_PATH", str(tmp_path))
+    mod.drain_queued_alerts(now=2000.0)
+    assert fake.payload["projectId"] == "p-chief" and os.environ["KIPI_ALERT_REPO_PATH"] == str(tmp_path)
+
+
+def test_no_note_when_the_repo_of_the_alert_resolved(fake, monkeypatch, tmp_path):
+    _chief_row(tmp_path, monkeypatch)
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", "bot")
+    mod.file_alert("[bot] launchd watchdog: com.kipi.one (exit 1)", now=1000.0)
+    assert fake.payload["projectId"] == "p-chief" and "did not resolve" not in fake.payload["description"]
 
 
 @pytest.mark.parametrize("project, wants, note", [("Chief", "p-chief", False), ("Gone", "p-kipi", True)])

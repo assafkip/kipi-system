@@ -1498,6 +1498,10 @@ def _load_queue():
     return queue
 
 
+# What a caller states about where its alert belongs, kept on the queue entry.
+_CALLER_FACTS = {"project": "KIPI_ALERT_PROJECT", "repo_path": "KIPI_ALERT_REPO_PATH"}
+
+
 def _queue_for_retry(message: str, fp: str, reason: str) -> tuple[str | None, str]:
     """Queue a failed create. Returns (key, note); key is None if not queued.
 
@@ -1534,7 +1538,7 @@ def _queue_for_retry(message: str, fp: str, reason: str) -> tuple[str | None, st
                      f"<!-- kipi-alert-fingerprint: {fp} -->"),
             "state": "Backlog", "source": ALERT_QUEUE_SOURCE,
             "message": message, "fingerprint": fp, "reason": reason,
-            "project": (os.environ.get("KIPI_ALERT_PROJECT") or "").strip(),
+            **{k: os.environ.get(v, "") for k, v in _CALLER_FACTS.items()},
         })
     except Exception as exc:
         return None, f"queue write failed ({exc})"
@@ -1892,20 +1896,21 @@ def drain_queued_alerts(limit: int = DRAIN_PER_RUN,
     out: list[tuple[bool, str]] = []
     for item in items[:max(0, limit)]:
         key = item["key"]
-        # The project THIS entry's caller stated, never the one of the alert that
-        # happens to run the drain: a case of chief retried under a kipi-system
-        # alert, or the other way round, landed in the wrong project.
-        own = os.environ.pop("KIPI_ALERT_PROJECT", None)
-        if item.get("project"):
-            os.environ["KIPI_ALERT_PROJECT"] = item["project"]
+        # What THIS entry's caller stated, never the alert that happens to run the
+        # drain: a case of chief retried under a kipi-system alert landed there. An
+        # entry from before it kept these has its best candidate in `repo`.
+        mine = {v: os.environ.pop(v, None) for v in _CALLER_FACTS.values()}
+        facts = item if "project" in item else {"project": item.get("repo")}
+        os.environ.update({v: facts[k] for k, v in _CALLER_FACTS.items() if facts.get(k)})
         try:
             code, line = file_alert(item["message"], now=now)
         except Exception as exc:
             code, line = EXIT_FAILED, f"unexpected {exc!r}"
         finally:
-            os.environ.pop("KIPI_ALERT_PROJECT", None)
-            if own is not None:
-                os.environ["KIPI_ALERT_PROJECT"] = own
+            for var, value in mine.items():
+                os.environ.pop(var, None)
+                if value is not None:
+                    os.environ[var] = value
         filed = _FILED_LINE.match(line) if code == EXIT_OK else None
         if filed:
             _append_op(queue, {"op": "drain", "key": key,
@@ -2659,7 +2664,9 @@ def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]
         # field no query can filter on.
         project_id = _project_id_for(ln, team_id, project_candidates(message))
         stated = (os.environ.get("KIPI_ALERT_PROJECT") or "").strip()
-        if stated and not _project_id_for(ln, team_id, [stated]):
+        # Only when it fell back: the repo path or label may still name the right one.
+        if (stated and not _project_id_for(ln, team_id, [stated])
+                and project_id == _project_id_for(ln, team_id, _digest_project_candidates())):
             payload["description"] = (
                 f"The Linear project {stated!r} did not resolve, so this is filed where alerts "
                 "without a project go.\n\n" + payload["description"])
