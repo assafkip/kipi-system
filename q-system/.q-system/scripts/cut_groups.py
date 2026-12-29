@@ -33,9 +33,14 @@ def stem(path):
 
 
 def _uses(texts):
-    """{file: {changed file it names: how often}}, by file name, or by module name for python."""
+    """{file: {changed file it names: how often}}, by file name, or by module name for python.
+
+    A comment that talks about a script does not need it, so whole-line comments of code are left
+    out, as change-size.py does it. A docstring counts: too many links is the safe side."""
     uses = {f: {} for f in texts}
     for f, text in texts.items():
+        if f.endswith((".py", ".sh")):
+            text = "\n".join(x for x in text.splitlines() if not x.lstrip().startswith("#"))
         words = mentions(text)
         for g in texts:
             n = words[Path(g).name.replace("-", "_")]
@@ -77,17 +82,29 @@ def group(lines, texts, renames, limit, is_test, is_code):
     is_test and is_code: {file: bool}, where a test is not code.
     """
     files, uses, unit = sorted(texts), _uses(texts), {f: f for f in texts}
+    for f in files:
+        if is_code[f]:   # code runs without its test, so the test may land after it
+            uses[f] = {g: n for g, n in uses[f].items() if not is_test[g]}
 
     def join(a, b):
         old, new = unit[b], unit[a]
         unit.update({f: new for f in files if unit[f] == old})
 
-    for f in (f for f in files if not is_code[f]):   # it lands with the code it is about
-        near = ([g for g in files if is_test[f] and is_code[g] and stem(g) in stem(f)]
-                or [g for g in uses[f] if not (is_test[f] and is_test[g])]
+    # What is not code lands with the code it is about: first the test named after it, whatever the
+    # size, for no code lands untested. A further test or a text joins only while there is room, or
+    # it lands after the code: it must not make a part too big that could have been cut.
+    own = {f: [g for g in files if is_test[f] and is_code[g] and stem(g) in stem(f)] for f in files}
+    has_test = set()
+    for f in sorted((f for f in files if not is_code[f]), key=lambda f: (not own[f], not is_test[f])):
+        near = (own[f] or [g for g in uses[f] if not (is_test[f] and is_test[g])]
                 or [g for g in files if f in uses[g]])
-        if near:
-            join(max(near, key=lambda g: (uses[f].get(g, 0), g)), f)
+        if not near:
+            continue
+        best = max(near, key=lambda g: (uses[f].get(g, 0), g))
+        together = sum(lines.get(g, 0) for g in files if unit[g] in (unit[f], unit[best]))
+        if together < limit or (is_test[f] and is_code[best] and best not in has_test):
+            join(best, f)
+            has_test.update({best} if is_test[f] else ())
     for old, new in renames:
         join(old, new)
     order, needs = _order(files, uses, unit, join)
@@ -107,13 +124,13 @@ def group(lines, texts, renames, limit, is_test, is_code):
 
     parts, current, place = [], {}, {}
     for u in order:
-        own, key = [f for f in files if unit[f] == u], family[u] if own_part[u] else None
-        if key not in current or sum(lines.get(f, 0) for f in own + parts[current[key]][0]) >= limit:
+        members, key = [f for f in files if unit[f] == u], family[u] if own_part[u] else None
+        if key not in current or sum(lines.get(f, 0) for f in members + parts[current[key]][0]) >= limit:
             current[key] = len(parts)
             parts.append(([], set()))
         n = place[u] = current[key]
-        parts[n][0].extend(own)
+        parts[n][0].extend(members)
         parts[n][1].update({place[v] + 1 for v in needs[u]} - {n + 1})
-        if family[u] not in tested and any(is_code[f] for f in own):
+        if family[u] not in tested and any(is_code[f] for f in members):
             parts[n][1].update(range(1, n + 1))   # no test would say that it came too early
     return [(own, sorted(after)) for own, after in parts]

@@ -60,9 +60,27 @@ def test_a_setting_lands_with_the_script_it_names():
 
 
 def test_a_plain_word_is_no_link_and_an_import_is():
-    prose, code = "# the jobs wait", "from pack import jobs"
+    prose, code = "print('the jobs wait')", "from pack import jobs"
     assert [after for _, after in cut({**tool("alpha", text=prose), **tool("jobs")})] == [[], []]
     assert [after for _, after in cut({**tool("alpha", text=code), **tool("jobs")})] == [[], [1]]
+
+
+def test_a_comment_that_names_a_script_is_no_link():
+    files = {**tool("alpha", text="  # beta.py calls this"), **tool("beta", text="import alpha")}
+    assert [after for _, after in cut(files)] == [[], [1]]
+
+
+def test_a_text_or_a_further_test_never_makes_a_part_too_big():
+    note, more = {"why.md": (100, "alpha.py did it")}, {"test_alpha_edges.py": (130, "import alpha")}
+    for extra in (note, more):
+        name = next(iter(extra))
+        code = {"alpha.py": (240, "# see " + name), "test_alpha.py": (30, "import alpha")}
+        assert cut({**code, **extra}) == [({"alpha.py", "test_alpha.py"}, []), ({name}, [1])]
+        assert len(cut({**code, **extra}, limit=401)) == 1
+
+
+def test_code_never_lands_without_its_test():
+    assert cut({"alpha.py": (200, ""), "test_alpha.py": (150, "import alpha")}) == [({"alpha.py", "test_alpha.py"}, [])]
 
 
 def test_the_two_ends_of_a_rename_stay_together():
