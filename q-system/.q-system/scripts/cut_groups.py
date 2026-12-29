@@ -99,8 +99,10 @@ def group(lines, texts, renames, limit, is_test, is_code):
     # What a test uses goes before what its name looks like.
     code = [g for g in files if is_code[g]]
     own = {f: [g for g in code if is_test[f] and stem(g) in stem(f) and (g in uses[f] or not uses[f])] for f in files}
+    # Code that has to land as one is joined first, or the room for a text is counted too large.
+    _order(code, {f: {g: n for g, n in uses[f].items() if is_code[g]} for f in code}, unit, join)
     has_test = set()
-    for f in sorted((f for f in files if not is_code[f]), key=lambda f: (not own[f], not is_test[f])):
+    for f in sorted((f for f in files if not is_code[f]), key=lambda f: (not own[f], not is_test[f], lines.get(f, 0))):
         near = (own[f] or [g for g in uses[f] if not (is_test[f] and is_test[g])]
                 or [g for g in files if f in uses[g]])
         if not near:
@@ -119,15 +121,13 @@ def group(lines, texts, renames, limit, is_test, is_code):
         for other in needs[u]:
             old, new = family[other], family[u]
             family = {k: new if v == old else v for k, v in family.items()}
-    size, tested = Counter(), set()
+    size = Counter()
     for f in files:
         size[family[unit[f]]] += lines.get(f, 0)
-        if is_test[f]:
-            tested.add(family[unit[f]])
-    own_part = {u: family[u] in tested and size[family[u]] >= SMALL for u in order}
     covered = {unit[f] for f in files if is_test[f]}   # a test here, or of what uses this
     for u in reversed(order):
         covered |= needs[u] if u in covered else set()
+    own_part = {u: u in covered and size[family[u]] >= SMALL for u in order}
     order.sort(key=lambda u: not own_part[u])   # small things and untested code share the last parts
 
     parts, current, place = [], {}, {}

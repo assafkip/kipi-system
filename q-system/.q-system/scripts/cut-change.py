@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Plan how a change over the PR limit is cut into parts (ASK-3829).
+"""Cut a change over the PR limit into parts, and prove that no line is lost (ASK-3829).
 
     cut-change.py plan  OWNER/NAME#N --clone DIR [--out DIR]
+    cut-change.py prove OWNER/NAME#N --clone DIR [--out DIR]
 
 `plan` groups the changed files with cut_groups.py and writes each part as a patch in --out, taken
-from the original's head. A part that cannot get under the limit by whole files is "hand". No branch
-is made and no checkout changes. The last line of stdout is one JSON object. Exit codes: 0 ready,
-2 usage, 4 the archived engagement, 10 a hand cut is needed, 11 a conflict with main, 12 nothing
-left, 75 the machine or git failed. Never 1, python's crash.
+from the original's head. A part that cannot get under the limit by whole files is "hand".
+`prove` applies all patches, the dropped ones too, to the merge base and compares the tree with the
+original's. No branch is made and no checkout changes.
+
+The last line of stdout is one JSON object. Exit codes: 0 ready or equal, 2 usage, 3 not equal,
+4 the archived engagement, 10 a hand cut is needed, 11 a conflict with main, 12 nothing left,
+75 the machine or git failed. Never 1, python's crash.
 """
 from __future__ import annotations   # launchd jobs run python 3.9
 
@@ -22,8 +26,8 @@ import tempfile
 from pathlib import Path
 
 RECORDS = re.compile(r"\.prd-os/(issues|reviews|receipts|gates|judgments|findings)\b")
-OUTCOMES = {"ready": 0, "usage": 2, "archived": 4, "needs-a-hand-cut": 10, "conflict": 11,
-            "nothing-left": 12, "machine": 75}
+OUTCOMES = {"ready": 0, "equal": 0, "usage": 2, "not-equal": 3, "archived": 4,
+            "needs-a-hand-cut": 10, "conflict": 11, "nothing-left": 12, "machine": 75}
 
 
 def load(name):
@@ -82,10 +86,9 @@ def plan(repo, head, main, out):
             dropped.setdefault(("a record of the original's order, each part gets its own", None), []).append(f)
             continue
         touched = repo.git("log", "--format=%H", f"{base}..{main}", "--", f).split()
-        blob = {c: repo.git("rev-parse", "-q", "--verify", f"{c}:{f}", ok=(0, 1, 128))
-                for c in {base, main, head, *touched}}
+        entry = {c: repo.git("ls-tree", c, "--", f) for c in {base, main, head, *touched}}   # mode and content
         # Main had this very file once and went on with it. If main took it back, it is not there.
-        landed = [c for c in touched if blob[c] == blob[head] and blob[main] != blob[base]]
+        landed = [c for c in touched if entry[c] == entry[head] and entry[main] != entry[base]]
         if f in differs and not landed:
             files.append(f)
         else:
@@ -133,9 +136,25 @@ def plan(repo, head, main, out):
             "hand": sorted(hand, key=lambda s: -s[1]), "conflict": clash}
 
 
+def prove(repo, head, _main, out):
+    if not (out / "plan.json").exists():
+        return {"outcome": "usage", "why": "no plan here, run plan first"}
+    cut = json.loads((out / "plan.json").read_text())
+    if cut["head"] != head:
+        return {"outcome": "machine", "why": "the head moved since the plan, plan again"}
+    tree = cut["merge_base"]
+    for piece in cut["parts"] + cut["dropped"]:
+        try:
+            tree = repo.tree(tree, (out / piece["patch"]).read_bytes())
+        except (RuntimeError, OSError) as exc:
+            return {"outcome": "not-equal", "why": f"{piece['patch']} ({' '.join(piece['files'])}): {exc}"}
+    wrong = repo.names("diff", "--no-renames", "--name-only", "-z", tree, head)
+    return {"outcome": "not-equal" if wrong else "equal", "why": f"not as in the original: {wrong}" if wrong else ""}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("verb", choices=("plan",))
+    ap.add_argument("verb", choices=("plan", "prove"))
     ap.add_argument("pr", metavar="OWNER/NAME#N")
     ap.add_argument("--clone", required=True, type=lambda p: Path(p).resolve())
     ap.add_argument("--out", type=Path)
@@ -157,7 +176,7 @@ def main(argv=None) -> int:
             refs = f"refs/kipi-cut/{number}", f"refs/remotes/origin/{branch}"
             repo.git("fetch", "-q", "origin", f"+refs/pull/{number}/head:{refs[0]}", f"+refs/heads/{branch}:{refs[1]}")
             commits = [repo.git("rev-parse", r) for r in refs]
-            answer.update(plan(repo, *commits, out))
+            answer.update((plan if args.verb == "plan" else prove)(repo, *commits, out))
     except Exception as exc:   # noqa: BLE001 - a crash is the machine's answer, never exit 1
         answer.update(outcome="machine", why=f"{type(exc).__name__}: {exc}")
     print(json.dumps(answer))
