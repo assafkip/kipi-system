@@ -50,7 +50,6 @@ def test_refused_once_and_repaired_closes(world):
     # A tree kept from before takes over what the close read since then, in its own checkout.
     kept, tree = world.state / "road/o-kipi-system/ASK-811/findings.jsonl", world.top / "old-tree"
     world.git("clone", "-q", "-b", road_world.BRANCH, world.top / "origin.git", tree)
-    (tree / ".prd-os/findings/issue-ASK-811.jsonl").write_text(kept.read_text())
     kept.write_text(kept.read_text() + json.dumps({**json.loads(kept.read_text().splitlines()[0]), "id": "finding-9", "disposition": "pending"}) + "\n")
     ask = subprocess.run([sys.executable, str(road_world.ROAD), "findings", "ASK-811", "--repo-root", str(tree), "--state-dir", str(kept.parent)], capture_output=True, text=True)
     assert ask.returncode == 3 and "finding-9" in ask.stdout, ask.stdout + ask.stderr

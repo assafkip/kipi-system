@@ -483,8 +483,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="road", required=True)
     path = lambda p: str(Path(p).resolve())
-    for name, func in (("verify", verify_order), ("seal", seal_order), ("tiny", tiny_order),
-                       ("findings", findings_order), ("open", open_order)):
+    for name, func in (("verify", verify_order), ("seal", seal_order), ("tiny", tiny_order), ("findings", findings_order), ("open", open_order)):
         p = sub.add_parser(name)
         p.set_defaults(func=func)
         p.add_argument("ticket", metavar="ASK-n")
