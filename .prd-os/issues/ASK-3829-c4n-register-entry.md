@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-c4n-register-entry
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -43,4 +43,21 @@ Live check: prd_road.py verify passes on PR 1901 after it takes main in
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T12:45:05Z
+Reason: the commit hook raises the plugin's version with every change to it
+
+Before:
+- allowed_files: ['plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/scripts/test_worker_ticket_road.py']
+- required_checks: ['python3 -m pytest -q plugins/kipi-dsse/scripts/test_worker_ticket_road.py']
+- disallowed_files: []
+- run_step: prd_road.py verify passes on PR 1901 after it takes main in
+
+After:
+- allowed_files: ['plugins/kipi-dsse/.claude-plugin/plugin.json', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/scripts/test_worker_ticket_road.py']
+- required_checks: ['python3 -m pytest -q plugins/kipi-dsse/scripts/test_worker_ticket_road.py']
+- disallowed_files: []
+- run_step: prd_road.py verify passes on PR 1901 after it takes main in
