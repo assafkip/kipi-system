@@ -1385,11 +1385,11 @@ check("the first run after the pause takes it in, an approval without an order t
 # An order that nobody closes holds the merge as surely as no order. Who opened it closes it.
 def taken_in(mode="0"):
     """The PR as the take-in left it: the order on the branch, the state folder, an approval at the head."""
-    fresh()
+    fresh(), MERGED.discard(5)
+    REVIEWER[5], PRS[:] = ("failure", FLOOR), browser()
     run_main("--apply")
     SHA[5] = tip()
-    ORDERED.add(SHA[5])
-    g("fetch", "-q", "origin")
+    ORDERED.add(SHA[5]), g("fetch", "-q", "origin")
     road_log.unlink()
     road_mode.write_text(mode)
     PUSHED[5], REVIEWER[5] = po.iso(NOW - 300), ("success", "APPROVE")
@@ -1397,11 +1397,8 @@ def taken_in(mode="0"):
 
 (Path(os.environ["KIPI_STATE_DIR"]) / "pr-reviews/o_fx__pr-5.verdict.json").unlink()   # round 4 there is the ladder's
 full = lambda: len([a for a in SENT if "KIPI_REVIEW_LIGHT=0" in a and "review" in a])
-REVIEWER[5] = ("failure", FLOOR)
-PRS[:] = browser()
 taken_in()
-opened = SHA[5]
-PRS[:] = browser(mergeStateStatus="BLOCKED")
+opened, PRS[:] = SHA[5], browser(mergeStateStatus="BLOCKED")
 rc_s, _ = run_main("--apply")
 g("fetch", "-q", "origin")
 check("an approved PR with our order: sealed in its first hour, pushed, and the approval is carried",
@@ -1411,21 +1408,20 @@ check("... with the PR, the repo and the folder the take-in kept", road_calls()[
       ["ASK-3829", "--order", "ASK-3829-pr5", "--repo-root", road_calls()[0][5], "--state-dir",
        str(po.state_path().parent / "orders/o_fx-pr-5"), "--pr", "5", "--repo", "o/fx"])
 SHA[5] = tip()
-PRS[:] = browser(mergeStateStatus="CLEAN")
-road_log.unlink()
+PRS[:], _ = browser(mergeStateStatus="CLEAN"), road_log.unlink()
 run_main("--apply")
 check("the next pass merges it and seals nothing", (road_calls(), 5 in MERGED), ([], True))
 MERGED.discard(5)
-g("fetch", "-q", "origin"), g("checkout", "-q", "--detach", SHA[5]), g("commit", "-q", "--allow-empty", "-m", "main came in")
+po.state_path().write_text(json.dumps({"orders": {"o/fx#5": {"order": "ASK-3829-pr5", "ticket": "ASK-3829", "head": opened}}}))
+rcs = [run_main("--apply")[0], run_main("--apply")[0]]
+check("closed on the branch, and our record does not know: noted, then merged", (rcs, road_calls(), 5 in MERGED), ([0, 0], [], True))
+MERGED.discard(5), g("fetch", "-q", "origin"), g("checkout", "-q", "--detach", SHA[5]), g("commit", "-q", "--allow-empty", "-m", "main came in")
 g("push", "-q", "origin", "HEAD:refs/heads/patch-1"), g("checkout", "-q", "main")
 SHA[5], PUSHED[5] = tip(), po.iso(NOW - H)
 ORDERED.add(SHA[5])
 PRS[:] = browser(mergeStateStatus="CLEAN")
 run_main("--apply")
 check("main came in after the close: merged, not closed again", (road_calls(), 5 in MERGED), ([], True))
-MERGED.discard(5)
-REVIEWER[5] = ("failure", FLOOR)
-PRS[:] = browser()
 taken_in()
 g("checkout", "-q", "--detach", SHA[5]), (rd / "x.py").write_text("x = 2\n"), g("commit", "-qam", "a repair")
 g("push", "-q", "origin", "HEAD:refs/heads/patch-1")
@@ -1437,22 +1433,21 @@ check("a repair an hour ago on a browser PR with our order: read now, not after 
 REVIEWER[5] = ("success", "APPROVE")
 run_main("--apply")
 check("a repair came after the order: verified again before the seal", [c[0] for c in road_calls()], ["verify", "seal"])
-REVIEWER[5] = ("failure", FLOOR)
 taken_in("light")
 run_main("--apply")
-_rl, po.run_logged = po.run_logged, lambda argv, log, **k: (SENT.append(argv) or po.REVIEW_ENV_RC, "disk")
-rc_e, _ = run_main("--apply")
+_rl, rc_e = po.run_logged, []
+for _rc in (po.REVIEW_ENV_RC, 124, 143):
+    po.run_logged = lambda argv, log, **k: (SENT.append(argv) or _rc, "stopped")
+    rc_e.append((run_main("--apply")[0], full()))
 po.run_logged, first = _rl, full()
 first = (first, rc_e, run_main("--apply")[0] or full(), tip() == SHA[5])
 rc_l, _ = run_main("--apply")
-check("an approval without a model: a full read, again after exit 9, and a second refusal is a failure, not a loop",
-      (first, full(), rc_l, 5 in MERGED), ((1, 2, 1, True), 0, 2, False))
-REVIEWER[5] = ("failure", FLOOR)
+check("an approval without a model: a full read, again after each stop, and a second refusal is a failure, not a loop",
+      (first, full(), rc_l, 5 in MERGED), ((1, [(2, 1)] * 3, 1, True), 0, 2, False))
 taken_in("3")
 run_main("--apply")
 first, _ = comments(), run_main("--apply")
 check("the seal is refused: one comment, not run again at this head", (len(first), comments(), len(road_calls())), (1, [], 1))
-REVIEWER[5] = ("failure", FLOOR)
 taken_in()
 REVIEWER[5] = ("failure", "REQUEST CHANGES")
 run_main("--apply")
