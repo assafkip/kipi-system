@@ -65,7 +65,7 @@ jobs:
           KIPI_TEST_SECONDS: ${{ runner.temp }}/seconds.json
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
-        with: { name: gate-plan, path: '${{ runner.temp }}/plan.json', if-no-files-found: error, overwrite: true }
+        with: { name: gate-plan, path: '${{ runner.temp }}/plan.json', overwrite: true }  # no plan: the join says so
 
   tests:
     name: tests ${{ matrix.part.n }}
