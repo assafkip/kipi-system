@@ -268,9 +268,9 @@ TERMINAL_NOTE = f"""> **Redraft cap reached ({REDRAFT_CAP} of {REDRAFT_CAP}). Th
 # is the enforcement half -- a prompt alone is not enforcement in this repo.
 FILES_RULE = """the explicit paths you'd expect to touch, comma-separated on ONE
   line, each REPO-RELATIVE (`q-system/.q-system/scripts/foo.py`, never `~/x`, never
-  `/Users/...`, never a bare URL). Name every test file by its path, never a folder
-  that holds folders. Nothing else on that line: no prose, no "and its tests", no
-  parentheses. If the paths are genuinely unknown, write exactly
+  `/Users/...`, never a bare URL). Nothing else on that line: no prose, no "and its
+  tests", no parentheses. Every test file by its path, never a folder that holds folders.
+  If the paths are genuinely unknown, write exactly
   "unknown - needs a recon pass" rather than inventing them."""
 
 # ONE wording for the draft and the redraft, so the two cannot drift apart.
@@ -591,7 +591,8 @@ def split_dor_section(desc: str) -> tuple:
 
 
 def _marker(desc: str):
-    lines = split_dor_section(desc)[0].rstrip().splitlines()
+    before = split_dor_section(desc)[0]
+    lines = before.rstrip().splitlines()
     return REDRAFT_MARKER_RE.search(lines[-1]) if lines else None
 
 
@@ -967,7 +968,8 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
     if start:
         out = out[start.start():].strip()
     if "**Energy:**" not in out:
-        reason = f"draft had no Energy/Time line ({len(out)} chars), not written{missing}"
+        # "draft ..." is counted in main(). A short answer can be the machine's own line, so it is not.
+        reason = f"{'draft' if len(out) > 300 else 'answer'} had no Energy/Time line ({len(out)} chars), not written{missing}"
         print(f"  {issue['identifier']}: {reason}", file=sys.stderr)
         return None, reason
     # The Files line is the dispatcher's whole input for a parallel lane, so a draft
@@ -1073,9 +1075,6 @@ def repo_note(issue: dict, redraft: bool) -> str:
                    "\"unknown - needs a recon pass\" is still the right answer: an invented path is worse.\n")
 
 
-FILES_UNREADABLE = "draft Files line unreadable by the parallel gate"
-
-
 def files_line_problem(body: str) -> str:
     """'' when the drafted DoR declares paths the parallel gate can read.
 
@@ -1103,7 +1102,7 @@ def files_line_problem(body: str) -> str:
         return ""
     if note == "DoR Files line says unknown":
         return ""
-    return f"{FILES_UNREADABLE}: {note}"
+    return f"draft Files line unreadable by the parallel gate: {note}"
 
 
 def parts_route(old, refusal="", otherwise=""):
@@ -1724,7 +1723,7 @@ def main() -> int:
     drafted, failed, done_redrives = 0, [], 0
     stopped = ""
     elsewhere, elsewhere_redrives = 0, 0
-    shaped = 0   # plan-shaped titles refused by rule: not planned work (ASK-7791)
+    shaped = kept = 0   # plan-shaped titles refused by rule: not planned work (ASK-7791)
     for mode, issue in batch:
         desc = issue.get("description") or ""
         attempt = 0  # bound for every mode; only a redraft carries a real number
@@ -1768,7 +1767,7 @@ def main() -> int:
             attempt = redraft_state(desc)[0] + 1
             refusal = refusal_reason(ls, issue)
             for said, why in (("The order maker refuses the present section", order_problem(issue, desc)),
-                              ("The last draft was not written", (_marker(desc) or [""] * 5)[4])):
+                              ("The drafter refused a draft", (_marker(desc) or [""] * 5)[4])):
                 refusal += f"\n{said}: {why}" if why else ""
             body, reason = draft_one(issue, args.timeout, REDRAFT_PROMPT.format(
                 attempt=attempt, cap=REDRAFT_CAP, files_rule=FILES_RULE,
@@ -1780,7 +1779,7 @@ def main() -> int:
             ))
         else:
             body, reason = draft_one(issue, args.timeout)
-        if not body and not reason.startswith(FILES_UNREADABLE):
+        if not body and not reason.startswith("draft "):
             failed.append(f"{issue['identifier']}: {reason}")
             if reason.startswith(RUNNER_REFUSED):
                 # The machine refused, and it refuses every issue behind this one the
@@ -1798,7 +1797,8 @@ def main() -> int:
                 if mode == "redraft":  # counted, or one ticket costs a model call every night with no end
                     apply_write(ls, issue, "uncut", problem, attempt)
                 else:
-                    apply_write(ls, issue, "draft", body or NO_SECTION_NOTE, 1, unwritten=problem)
+                    apply_write(ls, issue, "draft", "(no draft accepted yet)", 1, unwritten=problem)
+                kept += 1  # a verdict that is on the ticket, not work left undone
             except Exception as exc:  # noqa: BLE001
                 print(f"  {issue['identifier']}: update failed: {str(exc)[:120]}", file=sys.stderr)
                 failed.append(f"{issue['identifier']}: Linear update failed: {str(exc)[:120]}")
@@ -1862,7 +1862,7 @@ def main() -> int:
         # leaves the rest of the batch unattempted, and that is the "did far less
         # than planned" shape the heartbeat's in/done pair cannot see.
         planned = len(batch) - elsewhere - shaped
-        _job_effect().record("com.kipi.linear-dor", planned, drafted, planned - drafted)
+        _job_effect().record("com.kipi.linear-dor", planned, drafted + kept, planned - drafted - kept)
     if args.heartbeat:
         # in = the runs that reached a verdict. A skip (another writer finished it)
         # is neither work done nor work refused, so it is in neither count.

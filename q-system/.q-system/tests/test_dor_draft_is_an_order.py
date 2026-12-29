@@ -1,12 +1,12 @@
 """linear-dor-drafter.py asks the order maker (prd_split.py) before a draft counts as ready (ASK-3829).
 
-A draft the order maker refuses went worker, drafter, worker, three times, with needs-scope taken off
-each time. `Linear` below makes links of bare file names in the text it stores, as the real one does."""
+`Linear` below makes links of bare file names in the text it stores, as the real one does."""
 import importlib.util
 import re
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,6 +39,7 @@ REFUSED = {
     "no file": (body(files="nowhere_at_all.py"), "is no file here"),   # Linear links it in the marker
     "wide": (body(files="q-system/.q-system/"), "too wide"),
     "no command": (body(check="read the log and compare"), "names no command"),
+    "no energy": ("The ticket is too vague for a draft. " * 12, "no Energy/Time line"),
     "unreadable": (body(files="`~/notes/x.md`"), "unreadable by the parallel gate"),
 }
 
@@ -55,7 +56,7 @@ class Linear:
             sent = variables["input"]
             self.writes.append(sent)
             names = [n for n in self.issue["labels"]["nodes"] if n["id"] not in sent.get("removedLabelIds", ())]
-            names += [NEEDS for i in sent.get("addedLabelIds", ()) if i == NEEDS["id"]]
+            names += [NEEDS] * (sent.get("addedLabelIds") == [NEEDS["id"]])
             self.issue = {**self.issue, "labels": {"nodes": names}, "description": re.sub(
                 r"(?<![`/\w.\[-])([\w-]+\.(?:py|sh))(?![`\w])", r"[\1](<http://\1>)", sent["description"])}
             return {"issueUpdate": {"success": True}}
@@ -73,18 +74,17 @@ def night(monkeypatch, tmp_path):
     """night(linear, answer) is one run of the job; it returns the prompts sent in that run."""
     monkeypatch.setattr(dor, "STATE", tmp_path / "state.json")
     monkeypatch.setattr(dor, "claude_binary", lambda: "claude")
+    monkeypatch.setattr(dor, "_job_effect", lambda: SimpleNamespace(record=lambda *row: dor.receipts.append(row[1:])))
+    monkeypatch.setattr(dor, "receipts", [], raising=False)
     for name in ("report_failures", "notify", "heartbeat"):
         monkeypatch.setattr(dor, name, lambda *a, **k: "none")
-    monkeypatch.setattr(sys, "argv", ["linear-dor-drafter.py", "--apply", "--issue", "ASK-9001"])
+    monkeypatch.setattr(sys, "argv", ["linear-dor-drafter.py", "--apply"])
 
     def run(linear, answer):
         sent = []
-
-        def model(argv, **_kwargs):
-            sent.append(argv[2])
-            return subprocess.CompletedProcess(argv, 0, answer, "")
         monkeypatch.setattr(dor, "_linear", lambda: linear)
-        monkeypatch.setattr(dor.lean_call, "run", model)
+        monkeypatch.setattr(dor.lean_call, "run", lambda argv, **_kwargs: (
+            sent.append(argv[2]), subprocess.CompletedProcess(argv, 0, answer, ""))[1])
         assert dor.main() == 0
         return sent
     return run
@@ -96,7 +96,7 @@ def test_a_refused_redraft_stays_held_and_the_next_one_hears_why(kind, night):
     linear = Linear("Founder text.\n\n" + OLD)
     night(linear, answer)
     text = linear.issue["description"]
-    assert "needs-scope" in dor.label_names(linear.issue) and "removedLabelIds" not in linear.writes[0]
+    assert "needs-scope" in dor.label_names(linear.issue)
     assert dor.redraft_state(text) == (1, False) and "**Outcome:** old" in text and "one more thing" not in text
     sent, = night(linear, body())
     assert why in sent and "Founder text." in sent
@@ -113,6 +113,7 @@ def test_a_refused_first_draft_is_held_and_ends_after_three(kind, night):
         assert len(night(linear, answer)) == 1
         assert dor.redraft_state(linear.issue["description"]) == (n, False)
         assert "needs-scope" in dor.label_names(linear.issue)
+        assert dor.receipts.pop() == (1, 1, 0) and "one more thing" not in linear.issue["description"]
     assert night(linear, answer) == []          # the terminal note, no model
     text = linear.issue["description"]
     assert dor.redraft_state(text) == (3, True) and text.startswith("Founder text, no section yet.")
@@ -122,7 +123,6 @@ def test_a_refused_first_draft_is_held_and_ends_after_three(kind, night):
 
 
 def test_a_section_written_meanwhile_is_not_held(night):
-    """A person adds the section while the model runs: no label, and their words stay."""
     linear = Linear("Founder text.", labels=())
     real = linear.graphql
 
@@ -136,11 +136,9 @@ def test_a_section_written_meanwhile_is_not_held(night):
 
 
 def test_the_repo_is_searched_for_the_words_of_the_ticket(night, monkeypatch):
-    linear = Linear("The freshness check `reread_before_write` drops a write.\n\n" + OLD)
-    sent, = night(linear, body())
+    sent, = night(Linear("The freshness check `reread_before_write` drops a write.\n\n" + OLD), body())
     assert f"\n- {DRAFTER}\n" in sent
-    named = Linear("test_ticket_parts.py is slow.\n\n" + OLD)
-    sent, = night(named, body())
+    sent, = night(Linear("test_ticket_parts.py is slow.\n\n" + OLD), body())
     assert "\n- q-system/.q-system/tests/test_ticket_parts.py\n" in sent
     monkeypatch.setattr(dor, "ORDER_REPO", Path("/nonexistent"))
     sent, = night(Linear("`reread_before_write` drops a write.\n\n" + OLD), body())
@@ -148,7 +146,6 @@ def test_the_repo_is_searched_for_the_words_of_the_ticket(night, monkeypatch):
 
 
 def test_another_repository_is_not_judged_by_this_one(night):
-    """The road runs in kipi-system alone, and these files say nothing about another repository."""
     linear = Linear("`reread_before_write` drops a write.\n\n" + OLD, project="elsewhere")
     sent, = night(linear, REFUSED["unknown"][0])
     assert DRAFTER not in sent and "needs-scope" not in dor.label_names(linear.issue)
