@@ -3356,13 +3356,13 @@ road_seal_push() {  # for road_close, in its tree: sets ROAD_RC and ROAD_WHY
   fi
   # GitHub's floor posts a red status on every new head and would bury a carry posted before it.
   head="$(git -C "$TREE" rev-parse HEAD)"; end=$((SECONDS + ${KIPI_ROAD_FLOOR_SECONDS:-90}))
-  until gh api "repos/$TARGET_SLUG/commits/$head/statuses" --jq '.[].context' 2>/dev/null | grep -Fxq kipi/reviewer-approved \
+  until grep -Fxq kipi/reviewer-approved <<<"$(gh api "repos/$TARGET_SLUG/commits/$head/statuses" --jq '.[].context' 2>/dev/null)" \
         || [ "$SECONDS" -ge "$end" ]; do sleep 5; done
   if road_carry "$pr"; then ROAD_RC=0; else ROAD_WHY="the approval did not carry to the closed head $head"; fi
 }
 
 road_close() {  # road_close <pr>: 0 = arm now. 1 = held: ROAD_RC 3 needs a repair of the code, 75 only another run
-  local pr="$1" head files rel tmp TREE ROAD_ORDER="" ROAD_BOX
+  local pr="$1" head files rel spec tmp TREE ROAD_ORDER="" ROAD_BOX
   ROAD="$(road_mode "$TARGET_SLUG")"; ROAD_RC=75; ROAD_WHY="could not read the head or the orders of PR #$pr"
   case "$ROAD" in off) return 0 ;; report) say "$ISSUE: the order of PR #$pr is not closed here (mode report)"; return 0 ;; esac
   head="$(pr_head_sha "$pr")"
@@ -3370,7 +3370,9 @@ road_close() {  # road_close <pr>: 0 = arm now. 1 = held: ROAD_RC 3 needs a repa
      && files="$(git -C "$TARGET_REPO" diff --name-only --diff-filter=AM "origin/$DEFAULT_BRANCH...$head" -- ".prd-os/issues/$ISSUE.md" ".prd-os/issues/$ISSUE-*.md" 2>>"$LOG")"; then
     while IFS= read -r rel; do
       [ -n "$rel" ] || continue
-      git -C "$TARGET_REPO" cat-file blob "$head:$rel" 2>>"$LOG" | grep -q '^status:[[:space:]]*closed' || { ROAD_ORDER="$(basename "$rel" .md)"; break; }
+      # Not through a pipe: grep -q ends it early, and under pipefail a long closed order read as open.
+      spec="$(git -C "$TARGET_REPO" cat-file blob "$head:$rel" 2>>"$LOG")"
+      grep -q '^status:[[:space:]]*closed' <<<"$spec" || { ROAD_ORDER="$(basename "$rel" .md)"; break; }
     done <<<"$files"
     [ -n "$ROAD_ORDER" ] || return 0   # it brings no order, or a closed one
     ROAD_BOX="$STATE_DIR/road/${TARGET_SLUG//\//-}/$ROAD_ORDER"; ROAD_WHY="could not check out $head to close $ROAD_ORDER"

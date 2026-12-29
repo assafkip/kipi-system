@@ -49,3 +49,11 @@ def test_a_refused_seal_goes_to_a_build_and_is_charged_once(world):
 def test_every_run_after_a_refusal_costs_one_attempt(world):
     assert [world.work(seal_says="3"), world.work(seal_says="3 3", no_edit=""), world.work(seal_says="3 3", crash="")] == [1, 2, 3], world.said
     assert not world.armed and not world.closed
+
+
+def test_a_closed_order_longer_than_a_pipe_reads_as_closed(world, monkeypatch):
+    monkeypatch.setattr(road_world, "TICKET", road_world.TICKET.replace("is built", "is built " + "and tested " * 12000))
+    world.work()
+    pr = json.loads((world.top / "gh.json").read_text())
+    (world.top / "gh.json").write_text(json.dumps({**pr, "armed": False}))
+    assert (world.closed, world.work(), world.armed, world.count("builds")) == (True, 0, True, 1), world.said

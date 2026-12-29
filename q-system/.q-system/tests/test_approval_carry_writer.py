@@ -116,3 +116,21 @@ def test_converge_records_the_carry_over_its_own_receipt(approved):
     assert (after["head_sha"], after.get("carried_head"), after.get("carried_head_of")) == (at, head, at), first[2]
     assert converge(repo, record)[:2] == (1, False)
     assert git(repo, "ls-remote", "origin", "refs/heads/sana/ask-811").split()[0] == head, "a second receipt moved it again"
+
+
+@pytest.mark.parametrize("where", ["on a carried head", "nowhere, the repo keeps no receipts", "missing"])
+def test_a_run_without_a_tree_asks_origin_for_the_receipt(approved, where):
+    """PR 1909, round 1: it asked for the read commit only, and also in a repo that ignores receipts."""
+    repo, record, _, carried, review = approved
+    review("--post")
+    if where.startswith("on"):
+        git(repo, "checkout", "-q", "main")
+        git(repo, "worktree", "add", "-q", repo.parent / "tree", "sana/ask-811")
+        converge(repo, record)
+        assert carried in git(repo, "show", "sana/ask-811:.prd-os/receipts.jsonl"), "the receipt names the carried head"
+        git(repo, "worktree", "remove", "--force", repo.parent / "tree")
+    elif where.startswith("nowhere"):
+        (repo / ".git/info/exclude").write_text(".prd-os/receipts.jsonl\n")
+    code, unread, said = converge(repo, record)
+    assert (code, unread) == (1, False), said
+    assert ("no prd-os receipt" in said) == (where == "missing"), said

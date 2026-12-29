@@ -941,7 +941,7 @@ receipt_not_repo_content() {
 # It DOES change what the report says, which is a different thing: the exit code
 # is a contract other code reads, the page is what a human reads.
 receipt_ensure() {
-  local sha="$1" record="$2" reviewed="$3" pr="$4" tree lock probe under
+  local sha="$1" record="$2" reviewed="$3" pr="$4" tree lock probe at own ledger under
   RECEIPT_MISS=""; RECEIPT_FIX=""
   if [ -z "$sha" ]; then
     say "receipt: no head sha to pin one to, so no receipt was written"
@@ -979,6 +979,10 @@ receipt_ensure() {
     return 0
   fi
   tree="$(receipt_tree "$BRANCH")"
+  if receipt_not_repo_content "${tree:-$TARGET_REPO}"; then
+    say "receipt: not written. This repo ignores .prd-os/receipts.jsonl ($(git -C "${tree:-$TARGET_REPO}" check-ignore -v -- .prd-os/receipts.jsonl 2>/dev/null | cut -f1)) and no workflow here runs pr-receipt-gate.py, so no check reads one. The review is on the PR and in kipi/reviewer-approved."
+    return 0
+  fi
   if [ -z "$tree" ]; then
     RECEIPT_MISS="no worktree under $TARGET_REPO is on $BRANCH, so there was no tree to commit into"
     RECEIPT_FIX="git -C $TARGET_REPO worktree add <path> $BRANCH, then write a receipt for $ISSUE at $sha and push it"
@@ -986,15 +990,19 @@ receipt_ensure() {
     # An empty worktree asks: its FETCH_HEAD is its own, the shared checkout's moves under other runs.
     probe="$(mktemp -d)/tree"
     if git -C "$TARGET_REPO" worktree add -q --detach --no-checkout "$probe" HEAD 2>>"$LOG"; then
-      # The receipt names the commit that was read; the approval may stand on a head carried from it.
-      receipt_confirm_origin "$probe" "$(head_sha_from_record "$record")" "$record" "$pr"
+      # The receipt names the commit that was read, or a head the approval was carried to since: the
+      # branch's own commits after the read one. receipt_confirm_origin judges the one that is found.
+      at="$(head_sha_from_record "$record")"
+      if git -C "$probe" fetch -q origin "$BRANCH" 2>>"$LOG"; then
+        ledger="$(git -C "$probe" show FETCH_HEAD:.prd-os/receipts.jsonl 2>/dev/null)"
+        for own in $(git -C "$probe" rev-list --first-parent "$at..FETCH_HEAD" 2>>"$LOG"); do
+          case "$ledger" in *"\"$own\""*) at="$own"; break ;; esac
+        done
+      fi
+      receipt_confirm_origin "$probe" "$at" "$record" "$pr"
       git -C "$TARGET_REPO" worktree remove --force "$probe" 2>>"$LOG" || true
     fi
     [ -z "$RECEIPT_MISS" ] || say "receipt: no worktree under $TARGET_REPO is on $BRANCH, so there is no tree to commit a receipt into. Write one by hand or PR #23's gate will refuse this PR."
-    return 0
-  fi
-  if receipt_not_repo_content "$tree"; then
-    say "receipt: not written. This repo ignores .prd-os/receipts.jsonl ($(git -C "$tree" check-ignore -v -- .prd-os/receipts.jsonl 2>/dev/null | cut -f1)) and no workflow here runs pr-receipt-gate.py, so no check reads one. The review is on the PR and in kipi/reviewer-approved."
     return 0
   fi
   # Everything from the ledger read through the push is ONE transaction under one
