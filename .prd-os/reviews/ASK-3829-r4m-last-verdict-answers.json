@@ -1,0 +1,37 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "cbb17ce53986f9489987a4f60b7f74f73b3b0e6612c254b22ea4396c27501889",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Both places that wait now call last_verdict_held at the limit: it sets env_halt and the reason file, so converge.sh ends with exit 9 and names the reason instead of DONE. The worker's own exit stays 0, as for every held ticket. Test: test_at_the_deadline_the_pr_is_held_and_a_later_run_closes_it, both places through converge.sh",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4527",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: last_verdict_held at the start of a run on an existing PR",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4534",
+            "sha": "63b2b9c56498123e731d89850266220d68932bba",
+            "text": "if [ \"$APPLY\" = 1 ] && ! wait_last_verdict \"$EXISTING_PR\"; then last_verdict_held \"$EXISTING_PR\"; continue; fi"
+          },
+          {
+            "answer": "fixed: last_verdict_held after the review",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6347",
+            "sha": "63b2b9c56498123e731d89850266220d68932bba",
+            "text": "LAST_OPEN=\"\"; [ -n \"$ROAD_HELD$DISPUTED$REVIEW_REFUSAL\" ] || wait_last_verdict \"$PR_NUM\" || last_verdict_held \"$PR_NUM\""
+          }
+        ],
+        "search": "wait_last_verdict \""
+      },
+      "resolved_at": "2026-12-29T17:08:04Z",
+      "review": "6455e0b3edfdab4f462092002e70f023f3243679",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-r4m-last-verdict"
+}
