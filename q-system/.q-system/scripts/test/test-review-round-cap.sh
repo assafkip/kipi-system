@@ -90,6 +90,7 @@ CLAUDE_LOG="$WORK/claude-calls.txt"; : > "$CLAUDE_LOG"
 cat > "$STUB/claude" <<EOF
 #!/usr/bin/env bash
 echo call >> "$CLAUDE_LOG"
+echo "mark=\${KIPI_CAP_LADDER_RUN:-none}" > "$WORK/reader-mark"
 # An environmental failure: output with no findings block, as a provider blip leaves.
 [ -s "$WORK/blip" ] && { echo "API Error: 529 overloaded"; exit 0; }
 cat <<'REVIEW'
@@ -172,6 +173,19 @@ ok "round 4 made 0 model calls"
 
 [ "$(cat "$WORK/r4.out.rc")" = "14" ] || fail "round 4 exited $(cat "$WORK/r4.out.rc"); the cap refusal must exit 14"
 ok "round 4 exited 14 (refused, not failed)"
+
+# A REVIEW THE LADDER STARTED STARTS NO LADDER (ASK-3829). 2026-12-28: the ladder ran 6 times in
+# 92 minutes, because the reviews of one run reached their caps and asked for the next run.
+for by in 1 ""; do
+  mark="$(find "$WORK" -name '.round-cap-*pr-1' | head -1)"
+  [ -n "$mark" ] || fail "the cap left no mark, so the next refusal proves nothing"
+  mv "$mark" "$mark.seen"; : > "$KICK_LOG"
+  KIPI_CAP_LADDER_RUN="$by" run_reviewer "$WORK/r4by$by.out" --post
+  [ "$(cat "$WORK/r4by$by.out.rc")" = 14 ] || fail "started by '${by:-another}': not refused at the cap: $(tail -5 "$WORK/r4by$by.out")"
+  want=1; [ -z "$by" ] || want=0
+  [ "$(kicks)" = "$want" ] || fail "a cap refusal started by '${by:-another}' asked for the ladder $(kicks) time(s), expected $want"
+done
+ok "a cap refusal asks for the ladder, but not when the ladder started that review"
 
 grep -q 'pr comment' "$GH_LOG" || fail "round 4 posted no PR comment:
 $(cat "$GH_LOG")"
@@ -355,8 +369,9 @@ for r in [r for r in rr._rows(d) if r.get("pr") == 3][:2]:
 PY
 rm -f "$PRD_DIR"/.round-cap-*-pr-3 "$PRD_DIR"/*__pr-3.refused.json
 before="$(calls)"
-( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" KIPI_CAP_LADDER_RUN=1 \
     bash "$AGENT" 3 --engine claude --full --post ) >"$WORK/seat3b.out" 2>&1; _rc=$?
+[ "$(cat "$WORK/reader-mark")" = "mark=none" ] || fail "the ladder's mark reached the reader: a test it runs would see no ladder start"
 [ "$_rc" = 0 ] && [ "$(calls)" = "$((before + 1))" ] \
   || fail "PR 3 with two of four rounds struck did not run once (rc $_rc, calls $(( $(calls) - before ))): $(tail -20 "$WORK/seat3b.out")"
 ok "PR 3: two struck rounds are given back in both counts, so the model runs once"

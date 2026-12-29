@@ -29,6 +29,9 @@ WHAT IS PROVED, all of it from git:
      committed first, so its row often lands with the close (ASK-7854), and the reviewer may have
      read the order while it still said `closed` (four closes of ASK-7790). With a reopen row that
      status may stay as it was; without one nothing was closed.
+    It may instead name a later commit if every step from approval to it is linear and only ticks
+    boxes in that order. PR 1858, 2026-12-28, lost two approvals with no round left to this refusal.
+    A code line added and taken back on the way refuses too.
 """
 from __future__ import annotations
 
@@ -140,6 +143,39 @@ def findings_added(repo: str, approved: str, head: str, status: str, path: str, 
     return True
 
 
+def only_ticks(repo, approved, named, head, path) -> bool:
+    if not isinstance(named, str) or not re.fullmatch(r"[0-9a-f]{40}", named):
+        return False
+    try:
+        git(repo, "merge-base", "--is-ancestor", approved, named)
+        git(repo, "merge-base", "--is-ancestor", named, head)
+        before = approved
+        for row in git(repo, "rev-list", "--reverse", "--parents", f"{approved}..{named}").splitlines():
+            commits = row.split()
+            if len(commits) != 2 or commits[1] != before:
+                return False
+            commit = commits[0]
+            raw = git(repo, "diff", "--raw", "--no-abbrev", "--no-renames", before, commit).splitlines()
+            if len(raw) != 1:
+                return False
+            meta, tab, changed = raw[0].partition("\t")
+            fields = meta.split()
+            if not tab or changed != path or len(fields) != 5:
+                return False
+            if fields[4] != "M" or fields[0] != f":{fields[1]}":
+                return False
+            old = git(repo, "show", f"{before}:{path}", text=False).split(b"\n")
+            new = git(repo, "show", f"{commit}:{path}", text=False).split(b"\n")
+            if len(old) != len(new) or any(
+                    a != b and (not a.startswith(b"- [ ] ") or b != b"- [x] " + a[6:])
+                    for a, b in zip(old, new)):
+                return False
+            before = commit
+        return True
+    except No:
+        return False
+
+
 def close_of(repo: str, approved: str, head: str) -> str:
     git(repo, "merge-base", "--is-ancestor", approved, head)
     approved = git(repo, "rev-parse", f"{approved}^{{commit}}").strip()
@@ -184,7 +220,8 @@ def close_of(repo: str, approved: str, head: str) -> str:
         held = row_at(repo, head, gate)
         if held.get("issue_id") != order or not bypass_check(read) or held.get("command") != bypass_check(read):
             raise No(f"{gate} holds a command the order does not name")
-    if row.get("commit_sha") != approved:
+    if row.get("commit_sha") != approved and not only_ticks(
+            repo, approved, row.get("commit_sha"), head, path):
         raise No("the receipt closes another commit than the approved one")
     sealed = row.get("runtime_receipt")
     for status, path in others:

@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-r6-ladder-repos
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -45,4 +45,21 @@ Live check: the scheduled cap-ladder run on main prints a line that names a repo
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T05:36:54Z
+Reason: Review round 2 of PR 1858, finding 10: the new test needs its declaration in capability/expected_tests, so that file belongs to the order.
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/linear-route-decide.py', 'q-system/.q-system/scripts/test/test_ladder_every_repo.py', 'q-system/canonical/decisions.md']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test/test_ladder_every_repo.py']
+- disallowed_files: []
+- run_step: the scheduled cap-ladder run on main prints a line that names a repository with no dispatch row
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/linear-route-decide.py', 'q-system/.q-system/scripts/test/test_ladder_every_repo.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_ladder_every_repo.py.json', 'q-system/canonical/decisions.md']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test/test_ladder_every_repo.py']
+- disallowed_files: []
+- run_step: the scheduled cap-ladder run on main prints a line that names a repository with no dispatch row

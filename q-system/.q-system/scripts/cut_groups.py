@@ -101,17 +101,18 @@ def group(lines, texts, renames, limit, is_test, is_code):
     own = {f: [g for g in code if is_test[f] and stem(g) in stem(f) and (g in uses[f] or not uses[f])] for f in files}
     # Code that has to land as one is joined first, or the room for a text is counted too large.
     _order(code, {f: {g: n for g, n in uses[f].items() if is_code[g]} for f in code}, unit, join)
+    proves = {f for f in files if is_test[f] and lines.get(f)}   # a test that is only deleted proves nothing
     has_test = set()
-    for f in sorted((f for f in files if not is_code[f]), key=lambda f: (not own[f], not is_test[f], lines.get(f, 0))):
+    for f in sorted((f for f in files if not is_code[f]), key=lambda f: (not own[f], f not in proves, lines.get(f, 0))):
         near = (own[f] or [g for g in uses[f] if not (is_test[f] and is_test[g])]
                 or [g for g in files if f in uses[g]])
         if not near:
             continue
         best = max(near, key=lambda g: (uses[f].get(g, 0), len(stem(g)), g))
         together = sum(lines.get(g, 0) for g in files if unit[g] in (unit[f], unit[best]))
-        if together < limit or (is_test[f] and is_code[best] and best not in has_test):
+        if together < limit or (f in proves and is_code[best] and best not in has_test):
             join(best, f)
-            has_test.update({best} if is_test[f] else ())
+            has_test.update({best} if f in proves else ())
     for old, new in renames:
         join(old, new)
     order, needs = _order(files, uses, unit, join)
@@ -124,7 +125,7 @@ def group(lines, texts, renames, limit, is_test, is_code):
     size = Counter()
     for f in files:
         size[family[unit[f]]] += lines.get(f, 0)
-    covered = {unit[f] for f in files if is_test[f]}   # a test here, or of what uses this
+    covered = {unit[f] for f in proves}   # a test here, or of what uses this
     for u in reversed(order):
         covered |= needs[u] if u in covered else set()
     own_part = {u: u in covered and size[family[u]] >= SMALL for u in order}
