@@ -33,6 +33,7 @@ def _load(filename, name):
 
 iv = _load("launchd-intent-verify.py", "iv")
 wd = _load("launchd-health-check.py", "wd")
+wd.ladder_problems = lambda problems, _state: problems   # it reads the live launchd and GitHub
 
 failures = []
 

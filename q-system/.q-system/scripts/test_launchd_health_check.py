@@ -22,6 +22,7 @@ _spec = importlib.util.spec_from_file_location(
 )
 wd = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(wd)
+wd.ladder_problems = lambda problems, _state: problems   # it reads the live launchd and GitHub
 
 failures = []
 
