@@ -5,6 +5,7 @@ status: in-progress
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
+  - q-system/.q-system/tests/test_carried_head.py
   - q-system/.q-system/scripts/converge.sh
   - q-system/.q-system/scripts/test/test-worker-step0.sh
   - q-system/.q-system/scripts/test/test-repo-preflight.sh
