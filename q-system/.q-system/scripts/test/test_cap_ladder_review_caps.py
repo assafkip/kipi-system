@@ -333,11 +333,14 @@ def case_an_open_order_is_no_wait() -> None:
     seat = {"__typename": "StatusContext", "context": "kipi/reviewer-approved", "state": "PENDING", "description": "risk hold: second seat"}
     open_ = "spec-merge-gate: REFUSED PR #10 at {}: .prd-os/issues/ASK-1.md reads status: in-progress. Close it, then merge."
 
+    failed = []
+
     def run(rollup, line=open_.format("aaaaaaaa"), rc=2, armed=None, ticket=None, row=None):
         with tempfile.TemporaryDirectory() as td:
             env = world(td)
             gate = Path(td) / "bin/spec-gate"
             gate.write_text(f"import os, sys\nopen({td!r} + '/gate.log', 'a').write(' '.join(sys.argv[1:]) + '\\n')\nprint({line!r})\nsys.exit({rc})\n")
+            env["KIPI_JOB_EFFECT_DIR"] = str(Path(td) / "job-effect")
             env["CAP_LADDER_SPEC_GATE"] = f"{sys.executable} {gate}"
             env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "kipi-system", "path": td}])
             T.world(env, **{"o/r": [dict(pr_row(10, "sana/ask-1", "fix (ASK-1)"), statusCheckRollup=rollup,
@@ -352,6 +355,8 @@ def case_an_open_order_is_no_wait() -> None:
             out = T.ladder(env, "--apply")
             log = Path(td) / "gate.log"
             asked = log.read_text().splitlines() if log.exists() else []
+            failed.append([json.loads(ln)["failed"] for f in Path(td).rglob("com.kipi.cap-ladder.jsonl")
+                                 for ln in f.read_text().splitlines()])
             shut = any(c[:2] == ["pr", "close"] for c in T.log(env, "gh"))
             rung = _last_rung(env).get("rung") if not row else None
             rows = json.loads(Path(env["CAP_LADDER_REPORT"]).read_text())["rows"]
@@ -381,6 +386,7 @@ def case_an_open_order_is_no_wait() -> None:
         {"rung": 4, "pr": 10, "head": "a" * 40, "branch": "sana/ask-1", "slug": "o/r", "sigs": [], "at": "2026-11-08T00:00:00+00:00"}]})
     T.check("open order: with every rung used the approved PR is not closed, and the report is red",
             not shut and "no rung is spent" in out and last.get("red") is True, (last, out))
+    T.check("open order: only that last run is recorded as failed work", failed[-1] == [1] and not any(map(sum, failed[:-1])), failed)
 
 
 # The real shape of kipi-system #1356 at head e9e6e3a8 on 2026-12-21 (gh api

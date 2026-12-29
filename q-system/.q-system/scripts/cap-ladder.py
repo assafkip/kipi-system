@@ -5726,6 +5726,10 @@ def main(argv=None) -> int:
             if kept:
                 say(f"{issue}: {kept}; no rung is spent, the ladder looks again at its next run")
                 enter(report, row, "approved_waits", issue, pr, slug, kept, wait=True, red=stuck)
+                if stuck:   # this state has no tries that run out, so its end is counted here (PR #1930 round 1)
+                    report[-1]["_effect_planned"] = True
+                    effect_planned += 1
+                    effect_failed += 1
                 state[issue] = row
                 continue
             # THE PR IS THE UNIT OF WORK, NOT THE TICKET (ASK-7106). After lane_hold
