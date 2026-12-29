@@ -3071,7 +3071,9 @@ def run_logged(argv: list, log: Path, env: dict, timeout: int = 2700) -> int:
         with open(log, "w") as fh:
             # Started and noted BEFORE the turn is let go: room() must count the memory of a
             # child that began a moment ago.
-            p = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
+            # The mark: a review this run started asks for no further run at its cap (kick_cap_ladder).
+            p = subprocess.Popen(argv, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                 env=dict(env, KIPI_CAP_LADDER_RUN="1"))
             if side is None:
                 return _ended(p, timeout)
             side.pids.add(p.pid)

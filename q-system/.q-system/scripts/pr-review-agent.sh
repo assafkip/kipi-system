@@ -788,6 +788,12 @@ print(m.lane_marker(sys.argv[2]))' "$SCRIPT_DIR/linear-sync.py" "$ISSUE" 2>/dev/
 # to take the cap.
 kick_cap_ladder() {
   [ "$REPLAY" = "1" ] && return 0   # a replay moves nothing
+  # The ladder's own review asks for no further ladder (2026-12-28: 6 runs in 92 minutes, each
+  # started by the reviews of the one before). The run that started it, or the 2h one, takes the cap.
+  if [ "${KIPI_CAP_LADDER_RUN:-}" = 1 ]; then
+    echo "  cap ladder not started: PR #$PR was reviewed by a run of it"
+    return 0
+  fi
   if [ -n "${KIPI_CAP_LADDER_KICK:-}" ]; then
     $KIPI_CAP_LADDER_KICK >/dev/null 2>&1 || true
   else
