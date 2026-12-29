@@ -6,6 +6,7 @@ priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
   - q-system/.q-system/worktree-reaper.json
+  - q-system/.q-system/tests/test_worktree_reaper_ends.py
 disallowed_files: []
 required_checks:
   - python3 -c "import json, sys; held = json.load(open('q-system/.q-system/worktree-reaper.json'))['held_until']; print('FAIL' if held else 'PASS', 'no worktree is held by name', sorted(held)); sys.exit(bool(held))"
