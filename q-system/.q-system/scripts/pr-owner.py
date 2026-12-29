@@ -472,11 +472,18 @@ def tell_fake(slug, pr):
     if state == "OPEN":
         rc, _, _ = run(["gh", "pr", "merge", str(n), "-R", slug, "--disable-auto"])
         off = f" Auto merge is {'off' if rc == 0 else 'not switched off, look at it'}."
+    said = [str(row.get("description") or "") for row in gh_json(
+        ["api", f"repos/{slug}/commits/{pr['headRefOid']}/statuses?per_page=100"]) or [] if row.get("context") == ROAD_FAKE]
+    tests = [t for t in ("verify", "validate") if any(d.startswith(f"{t} is not from ") for d in said)]
+    road = not said or any(not d.startswith(("verify is not from ", "validate is not from ")) for d in said)
+    names, advice = " and ".join(["kipi/road"] * road + tests), "find the job that made it"
+    if state == "OPEN":   # after a merge nothing is held
+        advice += ", then run road.yml with ask-open" * road + ", then make a new push, which clears that test's hold" * bool(tests)
     notify = os.environ.get("KIPI_NOTIFY") or str(SCRIPTS / "slack-notify.sh")
     rc, out, _ = run(["bash", notify, (
-        f"pr-owner: {slug} PR #{n} ({pr.get('url')}, {state}) had a green kipi/road that main's judge did not write.{off} "
-        f"Decide: find the job that made it, then run road.yml with ask-open, or close or revert the PR, and record why "
-        f"on this ticket. Dedup key {alert_ref(f'{slug}#{n}@' + pr['headRefOid'])}.")])
+        f"pr-owner: {slug} PR #{n} ({pr.get('url')}, {state}) had a green {names} that was not made by its own job.{off} "
+        f"Decide: {advice}, or close or revert the PR, and record why on this ticket. "
+        f"Dedup key {alert_ref(f'{slug}#{n}@' + pr['headRefOid'])}.")])
     return rc == 0 and bool(filed_ticket(out))
 
 
