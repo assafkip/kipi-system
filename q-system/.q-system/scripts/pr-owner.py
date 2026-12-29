@@ -154,7 +154,8 @@ from zoneinfo import ZoneInfo
 SCRIPTS = Path(__file__).resolve().parent
 # scripts/ -> .q-system/ -> q-system/ -> repo root. KIPI_REPO is the dispatcher's
 # own name for the home checkout, so a test points both at one fixture.
-ROOT = Path(os.environ.get("KIPI_REPO") or SCRIPTS.parents[2])
+# Not parents[2]: a test copy in /tmp/<dir> is two folders deep, and the import died there.
+ROOT = Path(os.environ.get("KIPI_REPO") or SCRIPTS.parent.parent.parent)
 
 # 48 hours: two daily cycles of the worker, converge and both redrives. A PR older
 # than that with no mover is what the audit counted. 12 hours of quiet before any
