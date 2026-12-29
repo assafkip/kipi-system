@@ -68,7 +68,27 @@ def test_another_workflow_or_repo_is_another_ticket():
 
 
 def test_the_chief_nightly_key_takes_over_its_old_ticket():
-    assert mod._SUCCEEDS == {mod.fingerprint(NIGHT_1222): "ASK-7108"}
+    assert mod._SUCCEEDS == {mod.fingerprint(NIGHT_1222): "ASK-7108",
+                             mod.fingerprint(CHIEF_MOVER): "ASK-8247"}
+
+
+CHIEF_MOVER = "[kipi-system] launchd watchdog: com.kipi.cap-ladder.no-mover.chief (1 change(s): o/chief#1)"
+
+
+def test_a_stuck_change_lands_on_the_old_combined_ticket(fake):
+    code, line = mod.file_alert(CHIEF_MOVER, now=1000.0)
+    assert code == mod.EXIT_OK and fake.created == 0 and fake.asked[0] == "ASK-8247", line
+
+
+@pytest.mark.parametrize("project, wants, note", [("Chief", "p-chief", False), ("Gone", "p-kipi", True)])
+def test_a_stated_project_that_is_not_on_the_board_is_named(fake, monkeypatch, project, wants, note):
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", project)
+    monkeypatch.setenv("KIPI_ALERT_FALLBACK_PROJECT", "kipi-system")
+    message = f"[x] launchd watchdog: com.kipi.cap-ladder.no-mover.{project.lower()} (1 change(s): o/c#1)"
+    code, line = mod.file_alert(message, now=1000.0)
+    assert code == mod.EXIT_OK and fake.created == 1, line
+    assert fake.payload["projectId"] == wants
+    assert ("The Linear project 'Gone' did not resolve" in fake.payload["description"]) is note
 
 
 def test_a_red_main_is_exempt_from_the_queue_line():
