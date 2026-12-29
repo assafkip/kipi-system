@@ -24,9 +24,9 @@ n=$(grep -c . "$ONE_PR/builds"); for last; do :; done; printf '%s' "$last" > "$O
 [ ! -f "$ONE_PR/answers" ] || PROMPT="$ONE_PR/prompt-$n" BUILD=$n TREE="$dir" bash -e "$ONE_PR/answers" || exit 1
 [ -f "$ONE_PR/no-edit" ] || { echo built; cat "$ONE_PR/edit" 2>/dev/null; } > "$dir/tool.txt"; true"""
 # A read is answered here, as a model would. A head that moved without new code goes to the real reviewer.
-# A file second-says makes every approval wait for a second reader, one word a start: approve, refuse, die, slow.
+# A file second-says makes every approval wait for a second reader, one word a start: approve, refuse, die, slow (approves once a file go is there).
 SECOND = """rec="$KIPI_STATE_DIR/pr-reviews/o_kipi-system__pr-7.verdict.json"; head="$1"; word="$(sed -n 1p "$ONE_PR/second-says")"; sed -i.bak 1d "$ONE_PR/second-says"
-echo read >> "$ONE_PR/seconds"; sleep 3; [ "$word" != slow ] || sleep 12
+echo read >> "$ONE_PR/seconds"; sleep 3; [ "$word" != slow ] || for i in $(seq 120); do [ ! -f "$ONE_PR/go" ] || break; sleep 1; done
 post() { gh api -X POST "repos/o/kipi-system/statuses/$head" -f state="$1" -f context=kipi/reviewer-approved -f description="$2" -f target_url="https://github.com/o/kipi-system/pull/7#issuecomment-$3"; }
 case "$word" in
   approve|slow) post success "risk: reviewer + second signal: APPROVE" "$(grep -c . "$ONE_PR/reads")" ;;

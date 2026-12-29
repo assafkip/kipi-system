@@ -3412,6 +3412,14 @@ wait_last_verdict() {  # wait_last_verdict <pr>: 0 = no reader is out any more. 
   done
 }
 
+# Without the flag converge.sh reported this hold as "DONE, approved" (PR 1921 round 1). With it: exit 9, no charge, this reason.
+last_verdict_held() {  # last_verdict_held <pr>
+  local why="PR #$1 is held: $LAST_OPEN. $ROAD_ASKS_AGAIN"
+  say "$ISSUE: $why"
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+  mkdir -p "$STATE_DIR/next-part-why" && printf '%s' "$why" > "$STATE_DIR/next-part-why/$ISSUE" || true
+}
+
 road_open_order() {  # road_open_order <issue> <head>: the first order the change brings that is not closed. 1 = could not read
   local files rel spec
   git -C "$TARGET_REPO" fetch -q origin >>"$LOG" 2>&1 \
@@ -4523,9 +4531,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
   DRIFT_ROUND=""
   BUILT_SIZE=""
   if [ -n "$EXISTING_PR" ]; then
-    if [ "$APPLY" = 1 ] && ! wait_last_verdict "$EXISTING_PR"; then
-      say "skip $ISSUE: PR #$EXISTING_PR is held: $LAST_OPEN. $ROAD_ASKS_AGAIN"; continue
-    fi
+    if [ "$APPLY" = 1 ] && ! wait_last_verdict "$EXISTING_PR"; then last_verdict_held "$EXISTING_PR"; continue; fi
     PR_VERDICT="$(verdict_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR")")"
     if [ -z "$PR_VERDICT" ]; then
       # Fallback for PRs reviewed before the verdict record existed: extract
@@ -6338,7 +6344,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # Read back the verdict RECORD the reviewer just wrote (never re-grep the
     # review prose) and state what happens next in plain terms. Rework itself
     # fires on the NEXT run, through the severity-floor gate above.
-    LAST_OPEN=""; [ -n "$ROAD_HELD$DISPUTED$REVIEW_REFUSAL" ] || wait_last_verdict "$PR_NUM" || say "$ISSUE: PR #$PR_NUM is held: $LAST_OPEN. $ROAD_ASKS_AGAIN"
+    LAST_OPEN=""; [ -n "$ROAD_HELD$DISPUTED$REVIEW_REFUSAL" ] || wait_last_verdict "$PR_NUM" || last_verdict_held "$PR_NUM"
     FINAL_VERDICT="$(verdict_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR_NUM")")"
     # RE-GATE THE RECORD BEFORE REPORTING ON IT (PR #30 review round 2, major 3).
     # The reviewer above can fail -- it is a `|| say WARN` line, not a hard stop --

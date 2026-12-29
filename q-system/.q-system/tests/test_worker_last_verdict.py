@@ -46,12 +46,15 @@ def test_a_second_reader_that_dies_is_started_once_more(world, then):
     assert "road seal refused" not in world.said and "road seal usage" not in world.said
 
 
-def test_at_the_deadline_the_pr_is_held_and_the_next_run_closes_it(world):
+def test_at_the_deadline_the_pr_is_held_and_a_later_run_closes_it(world):
     world.env["KIPI_LAST_VERDICT_SECONDS"] = "2"
-    assert (world.work(second_says="slow\n"), world.armed, world.closed) == (0, False, False), world.said
-    assert "is held: the second reader of" in world.said and "kipi-dispatch.sh starts it" in world.said and "road seal" not in world.said
+    (world.top / "second-says").write_text("slow\n")
+    for _ in range(2):   # after the review, and at the start of a run on an existing PR
+        assert (world.run("converge.sh", "--issue", "ASK-811"), world.armed, world.closed) == (9, False, False), world.said
+        assert "NOT ATTEMPTED" in world.said and "is held: the second reader of" in world.said and "kipi-dispatch.sh starts it" in world.said
+        assert "road seal" not in world.said
     world.env["KIPI_LAST_VERDICT_SECONDS"] = "60"
-    assert (world.work(), world.armed, world.closed, world.count("builds")) == (0, True, True, 1), world.said
+    assert (world.work(go=""), world.armed, world.closed, world.count("builds")) == (0, True, True, 1), world.said
 
 
 def test_a_worker_killed_while_it_waits_leaves_a_pr_that_the_next_pass_offers(world, monkeypatch):
@@ -65,6 +68,7 @@ def test_a_worker_killed_while_it_waits_leaves_a_pr_that_the_next_pass_offers(wo
         time.sleep(0.5)
     os.killpg(run.pid, signal.SIGKILL)
     run.wait()
+    (world.top / "go").touch()
     while not any(row["state"] == "success" for rows in json.loads((world.top / "gh.json").read_text())["statuses"].values() for row in rows):
         assert time.time() < until, said.read_text()
         time.sleep(0.5)

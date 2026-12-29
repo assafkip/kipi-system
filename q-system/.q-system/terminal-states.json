@@ -519,7 +519,7 @@
       "id": "last-verdict-open",
       "source": "linear-worker",
       "class": "infra-retry",
-      "marker": "is held: $LAST_OPEN",
+      "marker": "last_verdict_held \"$EXISTING_PR\"",
       "sites": 1,
       "what": "The first reader approved the PR and the second reader gave no verdict before the deadline of wait_last_verdict, or none is running after its restarts. No build, no close, no attempt charged.",
       "consumer": "com.kipi.dispatch -- the next worker run waits for the verdict again and then closes or repairs; the pass offers an approved PR whose order is open once an hour (road_due).",
