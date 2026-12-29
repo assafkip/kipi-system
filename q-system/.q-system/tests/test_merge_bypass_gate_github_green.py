@@ -435,3 +435,25 @@ def test_an_order_that_github_is_too_slow_to_show_is_refused(tmp_path):
     decision, out, _ = _run(tmp_path, s, ARM, _with_clock(tmp_path / "budget", None, 55))
     assert decision == "deny" and "the work order of 701 was not read" in out, out
     assert "gh pr merge" not in out, out
+
+
+@pytest.mark.parametrize("run, status, want", [
+    ({"status": "completed", "conclusion": "success", "app": {"id": 15368}}, None, None),
+    ({"status": "in_progress", "conclusion": None, "app": {"id": 15368}}, None, "deny"),
+    (None, "success", "deny"),
+    ({"status": "in_progress", "conclusion": None, "app": {"id": 15368}}, "success", "deny")])
+def test_kipi_road_counts_only_from_github_actions_and_only_when_finished(tmp_path, run, status, want):
+    """The switch of ASK-3829, step C4. `gh` with the Mac's login can post a status of that name on any commit."""
+    s = _green_scenario()
+    s["api repos/{owner}/{repo}/branches/main/protection/required_status_checks"]["checks"].append(
+        {"context": "kipi/road", "app_id": 15368})
+    if run:
+        runs = s[f"api repos/{{owner}}/{{repo}}/commits/{HEAD}/check-runs"]
+        runs["check_runs"].append({"id": 8, "name": "kipi/road", "head_sha": HEAD, **run})
+        runs["total_count"] = 2
+    if status:
+        said = s[f"api repos/{{owner}}/{{repo}}/commits/{HEAD}/status"]
+        said["statuses"].append({"context": "kipi/road", "state": status})
+        said["total_count"] = 2
+    decision, out, _ = _run(tmp_path, s, PLAIN)
+    assert decision == want, out

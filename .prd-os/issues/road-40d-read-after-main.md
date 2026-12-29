@@ -25,6 +25,11 @@ deliverables_count: 4
 ---
 <!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-56 at=2026-12-24T08:30:39Z -->
 
+> **REPLACED on 2026-12-28 by step S4 of the plan of 2026-12-27. Do not build this issue.**
+> S4 compares the PR's own change before and after main comes in.
+> The status above still says open, because the merge check knows no word for replaced. The text below is history.
+> See "Sixth amendment" in `.prd-os/prds/prd-one-road-2026-12-23.md`.
+
 # After main is merged in, a review reads only what the change itself did since the last read
 
 ## Context

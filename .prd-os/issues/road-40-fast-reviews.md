@@ -34,6 +34,11 @@ deliverables_count: 7
 ---
 <!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-53 at=2026-12-24T08:30:39Z -->
 
+> **REPLACED on 2026-12-28 by steps S1, S3 and S5 of the plan of 2026-12-27. Do not build this issue.**
+> S1 is the newer reviewer, S3 the end line of a repair read, S5 the trial on normal changes. Several readers side by side for one change are not built.
+> The status above still says open, because the merge check knows no word for replaced. The text below is history.
+> See "Sixth amendment" in `.prd-os/prds/prd-one-road-2026-12-23.md`.
+
 # A review with tools ends in minutes and finds the same faults
 
 ## Context

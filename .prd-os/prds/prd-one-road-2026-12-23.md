@@ -174,12 +174,12 @@ The number in "After" is the issue number. An issue starts when those are merged
 | `road-09-hold-writer` | One function writes a hold, and it needs a reason, an ending and a next run | ASK-7444 | medium | 03, 07, 30 | nothing |
 | `road-10-pick-asks-classes` | The pick asks the class ledger before it pays, and a stopped class gets its study in that slot | ASK-7785 | medium | 01, 35, 36b | #1432 |
 | `road-11-work-order` | Opus writes a work order for every ticket, and code checks it before a build is paid for | ASK-7867 | large | 01, 02, 03, 04, 09, 29, 36, 36b | nothing |
-| `road-12-road-commands` | Four road commands run PRD OS for one ticket: open, verify, review, close | ASK-3829 | large | 03, 06, 09, 11 | nothing |
-| `road-13-worker-joins` | The fleet worker opens and verifies every ticket through the road commands | ASK-3829 | large | 08a, 08b, 10, 12, 35, 36, 36b | nothing |
-| `road-14-one-light` | One script turns the reviewer light green, and only with all three receipts | ASK-3829 | large | 01, 07, 13, 33, 34, 38 | nothing |
-| `road-15-close-gate-reports` | The close gate checks every close and only reports | ASK-3829 | large | 02, 14, 27, 29, 36, 36b | nothing |
+| `road-12-road-commands` | REPLACED by steps R1, R2 and K2. Four road commands run PRD OS for one ticket: open, verify, review, close | ASK-3829 | large | 03, 06, 09, 11 | nothing |
+| `road-13-worker-joins` | REPLACED by steps R3 and R4. The fleet worker opens and verifies every ticket through the road commands | ASK-3829 | large | 08a, 08b, 10, 12, 35, 36, 36b | nothing |
+| `road-14-one-light` | REPLACED by steps C1, C2 and C4. One script turns the reviewer light green, and only with all three receipts | ASK-3829 | large | 01, 07, 13, 33, 34, 38 | nothing |
+| `road-15-close-gate-reports` | REPLACED by step D1. The close gate checks every close and only reports | ASK-3829 | large | 02, 14, 27, 29, 36, 36b | nothing |
 | `road-16-chief-closers` | Chief's three ticket closers hand their proof to the close gate | ASK-3829 | medium | 15 | nothing |
-| `road-17-closers-and-switch` | The other closers use the gate, then the gate is switched on | ASK-3829 | large | 07, 15, 16, 26 | nothing |
+| `road-17-closers-and-switch` | REPLACED by steps D2 and D3. The other closers use the gate, then the gate is switched on | ASK-3829 | large | 07, 15, 16, 26 | nothing |
 | `road-18-waits-rest` | The waits that are left: one list of limits, live session marks, file level overlap | ASK-7444 | large | 09, 17 | nothing |
 | `road-19-class-study` | A study of a repeated problem ends in a check, and the class is counted again after it | ASK-7785 | large | 04, 11, 15, 18, 27 | nothing |
 | `road-20-filing-door` | The filing door places the class, returns repeats to the old ticket and limits each run | ASK-7789 | medium | 18, 19 | nothing |
@@ -196,17 +196,17 @@ The number in "After" is the issue number. An issue starts when those are merged
 | `road-31-stale-worktrees` | Every finished worktree is removed, and only when every byte in it is held elsewhere | ASK-7790 | large | nothing | #1503 and #1505, which hold its code |
 | `road-32-mail-gate-rest` | What is left of the mail gate: every mailbox is audited, and every sending tool meets the gate | ASK-6991 | medium | nothing | nothing. The consulting repository |
 | `road-33-deletes-read-first` | A change that deletes gets its deletion review first, and auto merge is off until it approves | ASK-3829 | large | 03, 08a, 25, 35 | nothing |
-| `road-34-sessions-join` | A change made in a session gets the same receipts as one made by the fleet | ASK-3829 | medium | 13, 27, 29, 33 | nothing |
+| `road-34-sessions-join` | REPLACED by steps C1, C3 and C4. A change made in a session gets the same receipts as one made by the fleet | ASK-3829 | medium | 13, 27, 29, 33 | nothing |
 | `road-35-builder-scratch` | Each builder and reviewer run has its own temp folder, which is gone when the run ends, and its output has a size limit | ASK-7790 | medium | 08a, 40c | nothing |
 | `road-36-done-answers-the-open-finding` | A ticket is not Done while its newest finding is open | ASK-3829 | small | nothing | nothing |
 | `road-36b-builders-get-the-finding` | Every builder gets the newest finding at the top of its prompt | ASK-3829 | small | 08b, 35, 36 | #1432 |
 | `road-37-chief-plan-watch` | One job in Chief asks every hour whether each point of its plan works on his phone | ASK-7547 | large | nothing | nothing. The Chief repository |
 | `road-38-only-what-he-can-do` | Only what he alone can do reaches him, as one mail when it is ready | ASK-3829 | medium | 04, 11 | nothing |
 | `road-39-approvals-observe` | Claude Approvals watches this repository and only reports | ASK-7788 | small | nothing | nothing |
-| `road-40a-review-minutes` | The minutes of a review are counted by one tool, and the replay set is fixed | ASK-7973 | small | nothing | #1508 and #1576. The runner takes the older work of the plan first |
-| `road-40b-no-test-twice` | No test runs twice in a review, and no command runs past 90 seconds | ASK-7973 | small | 40a | #1508 and #1607 |
-| `road-40d-read-after-main` | After main is merged in, a review reads only what the change itself did since the last read | ASK-7973 | small | 40b | nothing |
-| `road-40-fast-reviews` | A review with tools ends in minutes and finds the same faults | ASK-7973 | large | 08a, 40a, 40b, 40d | #1590, which comes back after `road-40b-no-test-twice` |
+| `road-40a-review-minutes` | REPLACED by steps S1 and S5. The minutes of a review are counted by one tool, and the replay set is fixed | ASK-7973 | small | nothing | #1508 and #1576. The runner takes the older work of the plan first |
+| `road-40b-no-test-twice` | REPLACED by steps S1 and S3. No test runs twice in a review, and no command runs past 90 seconds | ASK-7973 | small | 40a | #1508 and #1607 |
+| `road-40d-read-after-main` | REPLACED by step S4. After main is merged in, a review reads only what the change itself did since the last read | ASK-7973 | small | 40b | nothing |
+| `road-40-fast-reviews` | REPLACED by steps S1, S3 and S5. A review with tools ends in minutes and finds the same faults | ASK-7973 | large | 08a, 40a, 40b, 40d | #1590, which comes back after `road-40b-no-test-twice` |
 | `road-40c-every-project` | The faster review runs in every project, and the report shows it for each one | ASK-7973 | medium | 40 | nothing |
 | `road-41-merge-line` | Main tests a tree once, and a merge line reports before it may hold anything | ASK-1873 | medium | nothing | nothing. It shares `validate.yml` with #1576. #1542 has merged |
 
@@ -505,6 +505,33 @@ Fifth amendment, 2026-12-23, after the founder named the review as the bottlenec
 - New: `road-40b-no-test-twice`, which is points 2 and 3 of `road-40` as one small change that goes first, `road-40d-read-after-main`, the read after a merge of main, and `road-40c-every-project`, the rollout. Changed: `road-40a` prints the wait too, counts this repository only in the replay set, and reads every home folder of the CLI. `road-40` gets the class rule. `road-35-builder-scratch` waits for `road-40c`, because both edit `pr-review-agent.sh`.
 - Measured before it was written: the CLI holds the 90 seconds, a plain `&` gets past it, and most reads start before the tests are green. The last one changed the design. The reader is told what to do while tests still run.
 
+Sixth amendment, 2026-12-28, after the plan "PRD OS is the only way code and tickets move" of 2026-12-27.
+
+- Date: 2026-12-28. Ticket: ASK-3829. Status stays `approved`, for the same reason as above: PRD OS still has no command that amends an approved PRD, so this text is the record. No receipt and no approval was edited.
+- The plan reaches the same goal in fewer and smaller steps. Its idea: one check on GitHub, `kipi/road`, required on main, green only when the PR's own order is closed with its receipts. Until the switch in C4 it reports as `kipi/road-report` and blocks nothing.
+- Replaced: `road-12`, `road-13`, `road-14`, `road-15`, `road-17`, `road-34`, `road-40`, `road-40a`, `road-40b` and `road-40d`. Each file says so at its top and names the step. What a step does not name is not built. If it is still wanted, it needs a new order.
+- The status of the ten stays `open`. `spec-merge-gate.py` refuses a PR whose order reads anything but open or closed, and closed would need receipts that do not exist.
+- Nine open issues wait for a replaced one, directly or through another: `road-16`, `road-18`, `road-19`, `road-22`, `road-23`, `road-24`, `road-26`, `road-35` and `road-40c`. The order runner will not start them, because a replaced issue never closes. Whoever takes one first corrects what it waits for.
+- Founder, 2026-12-28: go for all steps except the two for Chief, C6 and D4. Those wait until he resumes Chief. The decisions are in `q-system/canonical/decisions.md`, under RULE-2026-12-28.
+
+| Step | What it builds | Issue it replaces | State on the evening of 2026-12-28 |
+|---|---|---|---|
+| R1 | `prd_road.py open` and `verify` | `road-12` | seen live |
+| R2 | `prd_road.py seal` and `tiny` | `road-12` | seen live |
+| R3 | The worker opens and verifies | `road-13` | seen live, in report mode only |
+| R4 | The worker seals before auto merge | `road-13` | not finished. PR 1839 is open |
+| R5 | PRs made by jobs get an order | none | merged, not yet recorded as seen live |
+| C1, C2 | The check, and the repair road | `road-14`, `road-34` | seen live, reports only |
+| C3 | A PR that came another way is taken in | `road-34` | not built |
+| C4 | The check becomes required | `road-14`, `road-34` | not switched on. PRs 1841, 1842 and 1843 prepare it and are open |
+| D1, D2, D3 | Done needs a receipt | `road-15`, `road-17` | not built |
+| S1, S3 | A newer reviewer, and an end line for repair reads | `road-40`, `road-40a`, `road-40b` | seen live |
+| S4 | After main comes in, only the own change is read | `road-40d` | seen live |
+| S5 | Normal changes get a cheaper reader, as a trial | `road-40`, `road-40a` | not built |
+| K2 | Sessions build and repair with Kimi by command | `road-12` | not built |
+
+The plan also has steps that replace no issue here: S0, S2, S6, S7, K1, K3, K4, C5 and C7. S6 moves after C3, and S7 stays after S6.
+
 ## Proof plan
 
 By hand first. A Sana agent runs the four road commands on five recorded tickets, before any fleet script calls them: one small, one medium, one small from another repository, one alert, one already done. In each it also tries four cheats: a file outside the list, a weaker test, a receipt written by hand, and Done set in Linear. All four are refused or put back.
@@ -550,6 +577,8 @@ Time the road adds: under 1 minute for a small ticket and about 1 to 3 minutes f
 - **A tree that is already green is not tested again on main.** Decided on 2026-12-23, and built first. Rationale: 8 of the last 11 red runs on main were random, and the second run of the same bytes is where they came from.
 - **Fast reviews come before the line.** Decided on 2026-12-23. Rationale: a review with tools takes a median of 17.1 minutes on every change, and a collision happens on 1 in 400.
 - **The review bar was set before the replay.** Decided on 2026-12-23: 40 past changes, and no fewer known faults found than today. A faster review that finds less does not ship.
+
+- **Ten issues are replaced, and not deleted.** Decided on 2026-12-28 by the lead. The sixth amendment names the step for each. Rationale: 3 of 47 issues were closed in four days, and two plans for one road would both be built.
 
 ### What the review changed
 

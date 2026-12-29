@@ -38,6 +38,11 @@ deliverables_count: 6
 ---
 <!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-17 at=2026-12-23T11:58:48Z -->
 
+> **REPLACED on 2026-12-28 by step D1 of the plan of 2026-12-27. Do not build this issue.**
+> D1 asks for the close receipt at Done. It is run over the last 50 closes first, and not over 20 sealed records.
+> The status above still says open, because the merge check knows no word for replaced. The text below is history.
+> See "Sixth amendment" in `.prd-os/prds/prd-one-road-2026-12-23.md`.
+
 # The close gate checks every close and only reports
 
 ## Context

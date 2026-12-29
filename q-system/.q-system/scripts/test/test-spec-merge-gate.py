@@ -14,6 +14,7 @@ import functools
 import importlib.util
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,16 @@ def check(name, got, want):
     else:
         print(f"  FAIL {name}: got {got!r}, want {want!r}")
         FAILS.append(name)
+
+
+def ending(fails, passed, seconds):
+    """What this file prints last: a count when green and when red. issue_runner.py skips a run without one, so
+    a broken copy that turned this file red read as caught by nobody (PR 1842)."""
+    if not fails:
+        return f"all spec-merge-gate checks passed\n{len(passed)} passed in {seconds:.2f}s"
+    return "\n".join([f"FAIL: {len(fails)} check(s): " + "; ".join(fails),
+                      *(f"FAILED {Path(__file__).name}::" + "_".join(name.split()) for name in fails),
+                      f"{len(fails)} failed, {len(passed)} passed in {seconds:.2f}s"])
 
 
 def pr(branch="gs/gs-runtime-checkout", title="Pinned runtime checkout", body=""):
@@ -471,6 +482,12 @@ def road(name, word, *reasons):
     says = "GREEN" if word == "GREEN" else "WAITING"
     fits = {"GREEN": 0, "WAITING": 2, "UNREADABLE": 3}[word] == rc and all(w in line for w in (says, *reasons))
     check(name, fits or (rc, line), True)
+    posted.clear()
+    g.report("7", str(tmp), "kipi/road")   # the required name: only an unfinished check holds a merge, neutral passes
+    says = [w in "".join(posted) for w in ("status=completed", "conclusion=", "conclusion=success", "status=in_progress")]
+    # With no head to write on nothing is written, and a required check that is missing holds the merge too.
+    check("    ... and kipi/road " + ("lets it merge" if word == "GREEN" else "holds it"), says,
+          [word == "GREEN"] * 3 + [word != "GREEN" and " at : " not in line])
 
 
 hub.mkdir()
@@ -652,15 +669,20 @@ if (SCRIPTS.parents[2] / "instance-registry.json").is_file():
     check("road.yml runs main's judge when verify ends on a PR, and never fetches the PR's code",
           ([w in said for w in ("  workflow_run:\n    workflows: [verify]\n    types: [completed]\n", 'road-repair.py --run-head "$HEAD_SHA"',
                                 "github.event.workflow_run.event == 'pull_request'", "contents: read",
-                                "HEAD_SHA: ${{ github.event.workflow_run.head_sha }}", "continue-on-error: true")],
+                                "HEAD_SHA: ${{ github.event.workflow_run.head_sha }}", "continue-on-error: true",
+                                "inputs.what == 'ask-open'", "road-repair.py --open")],
            [w for w in ("pull_request_target:", "head_branch", "head_ref", "refs/pull", "display_title", "artifact",
-                        "statuses: write", "contents: write") if w in said], said.count("head_sha")), ([True] * 6, [], 1))
+                        "statuses: write", "contents: write") if w in said], said.count("head_sha")), ([True] * 8, [], 1))
     check("... and it cancels no run, because a cancelled job reads as red CI", "cancel-in-progress" in said, False)
 
+print("-- this file's own last lines, read by the runner")
+runner = runpy.run_path(str(SCRIPTS / "../../../plugins/kipi-dsse/scripts/issue_runner.py"))
+for name, fails, want in (("a red run shows its count and its failed case", ["one case"], ((3, 0), {f"{Path(__file__).name}::one_case"})),
+                          ("a green run shows its count and no failed case", [], ((2, 0), set()))):
+    said = ending(fails, ["a", "b"], 1.0)
+    check(name, (runner["_count_ran"](said, ""), runner["_failing_tests"](said, "")), want)
+
 print()
-if FAILS:
-    print(f"FAIL: {len(FAILS)} check(s): " + "; ".join(FAILS))
-    sys.exit(1)
-print("all spec-merge-gate checks passed")
 # CI's re-verify of a closed order reads this shape and refuses a test that prints no count.
-print(f"{len(PASSED)} passed in {time.perf_counter() - BEGAN:.2f}s")
+print(ending(FAILS, PASSED, time.perf_counter() - BEGAN))
+sys.exit(1 if FAILS else 0)
