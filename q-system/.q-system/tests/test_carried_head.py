@@ -1,37 +1,24 @@
-"""An approval that was carried over a clean order close names the head it stands on (ASK-3829).
+"""An approval that was carried to a new head counts at that head, for every gate that asks (ASK-3829).
 
-PR 1839 lost four review rounds because the verdict record kept the head a model read and each reader
-compared it to the closed head by itself. The real pr-review-agent.sh runs its real carry here, against a
-GitHub with one pull request (fixtures/one_pr_gh.py). No model is asked and nothing leaves the machine.
-KIPI_SCRIPTS_UNDER_TEST points at another copy of the scripts, for a broken-copy run.
+PR 1839 lost four review rounds because the verdict record keeps the head a model read, and each reader
+compared it to the head of a closed order by itself. The record gets carried_head and carried_from from
+pr-review-agent.sh in the next PR (order ASK-3829-r4h2-writer); these cases hold the readers.
 """
 import importlib.util
 import json
-import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
-HERE = Path(__file__).resolve().parent
-SCRIPTS = Path(os.environ.get("KIPI_SCRIPTS_UNDER_TEST") or HERE.parent / "scripts")
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 RECORD = "o_kipi-system__pr-7.verdict.json"
-ORDER = ".prd-os/issues/ASK-811.md"
-
-
-def sh(*args, cwd=None, env=None):
-    return subprocess.run([str(a) for a in args], cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
-
-
-def git(repo, *args):
-    done = sh("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", *args)
-    assert done.returncode == 0, done.stderr
-    return done.stdout.strip()
 
 
 def lib(call, *args):
     """What pr-verdict-lib.sh answers a shell caller."""
-    return sh("bash", "-c", f'. "$0"; {call}', SCRIPTS / "pr-verdict-lib.sh", *args).stdout.strip()
+    return subprocess.run(["bash", "-c", f'. "$0"; {call}', SCRIPTS / "pr-verdict-lib.sh", *args],
+                          capture_output=True, text=True, timeout=120).stdout.strip()
 
 
 def load(name):
@@ -39,66 +26,6 @@ def load(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-@pytest.fixture
-def approved(tmp_path):
-    """An approved PR whose head then moved by an empty commit: a clean carry."""
-    repo, reviews = tmp_path / "repo", tmp_path / "home/.config/kipi/pr-reviews"
-    git(tmp_path, "init", "-q", "--bare", "-b", "main", "origin.git")
-    git(tmp_path, "init", "-q", "-b", "main", "repo")
-    git(repo, "config", f"url.{tmp_path}/origin.git.insteadOf", "https://github.com/o/kipi-system.git")
-    git(repo, "remote", "add", "origin", "https://github.com/o/kipi-system.git")
-    (repo / "tool.txt").write_text("old\n")
-    git(repo, "add", "-A"); git(repo, "commit", "-qm", "base"); git(repo, "push", "-q", "origin", "main")
-    git(repo, "checkout", "-qb", "sana/ask-811")
-    (repo / "tool.txt").write_text("new\n")
-    git(repo, "commit", "-qam", "change"); read = git(repo, "rev-parse", "HEAD")
-    git(repo, "commit", "-q", "--allow-empty", "-m", "close"); head = git(repo, "rev-parse", "HEAD")
-    git(repo, "push", "-q", "origin", "sana/ask-811"); git(repo, "push", "-q", "origin", "HEAD:refs/pull/7/head")
-    reviews.mkdir(parents=True)
-    (reviews / RECORD).write_text(json.dumps({"pr": 7, "issue": "ASK-811", "verdict": "APPROVE", "usable": True, "round": 1,
-                                              "head_sha": read, "degraded": False, "review": "", "ts": "2026-12-29T00:00:00Z"}))
-    (tmp_path / "gh.json").write_text(json.dumps({"branch": "sana/ask-811", "title": "Fix the tool (ASK-811)", "statuses": {
-        read: [{"context": "kipi/reviewer-approved", "state": "success", "description": "APPROVE"}]}}))
-    (tmp_path / "bin").mkdir()
-    (tmp_path / "bin/gh").symlink_to(HERE / "fixtures/one_pr_gh.py")
-
-    def review(*args):
-        env = {**os.environ, "HOME": str(tmp_path / "home"), "ONE_PR": str(tmp_path), "KIPI_NOTIFY": "/usr/bin/true",
-               "KIPI_STATE_DIR": str(tmp_path / "state"), "KIPI_FLEET_API_KEYS": "0", "KIPI_AWS_BIN": "/usr/bin/false",
-               "PATH": f"{tmp_path}/bin:{os.environ['PATH']}"}
-        return sh("bash", SCRIPTS / "pr-review-agent.sh", "7", "--repo", repo, "--issue", "ASK-811", *args, env=env)
-
-    return repo, reviews / RECORD, read, head, review
-
-
-def test_a_posted_carry_is_kept_in_the_record(approved):
-    repo, record, read, head, review = approved
-    before, read_sum = json.loads(record.read_text()), lib('read_sum_from_record "$1"', record)
-    done = review("--post")
-    after = json.loads(record.read_text())
-    assert "approval carried" in done.stdout, done.stdout + done.stderr
-    assert (after.pop("carried_head", None), after.pop("carried_from", None)) == (head, read)
-    assert after == before, "what a model read, its round and its time stay as they were"
-    assert lib('read_sum_from_record "$1"', record) == read_sum, "linear-worker.sh counts a review round when this sum changes"
-    record.with_name("next.json").write_text(json.dumps({**before, "ts": "2026-12-29T01:00:00Z"}))
-    assert lib('read_sum_from_record "$1"', record.with_name("next.json")) != read_sum, "a new read is a round"
-    gate = 'rework_gate "$(verdict_from_record "$1")" "" "$(approved_head_from_record "$1")" "$2" >/dev/null; echo $?'
-    assert lib(gate, record, head) == "10"
-    git(repo, "commit", "-q", "--allow-empty", "-m", "one more")
-    assert lib(gate, record, git(repo, "rev-parse", "HEAD")) == "40", "a later push is not covered by the carry"
-
-
-@pytest.mark.parametrize("how", ["dry run", "GitHub refuses the status"])
-def test_a_carry_that_did_not_reach_github_is_not_kept(approved, how):
-    repo, record, _, _, review = approved
-    before = record.read_text()
-    if how != "dry run":
-        (repo.parent / "no-status").touch()
-    done = review(*([] if how == "dry run" else ["--post"]))
-    assert "approval carried" in done.stdout, done.stdout + done.stderr
-    assert record.read_text() == before
 
 
 A, B, C = "a" * 40, "b" * 40, "c" * 40
@@ -119,6 +46,35 @@ def test_shell_and_python_give_one_answer(tmp_path, name):
     assert [h for h in (A, B, C) if waits.approved_at(rec, h)] == ([want] if want and "refusal" not in name else [])
 
 
+def test_the_gate_opens_at_the_carried_head_and_no_other(tmp_path):
+    (tmp_path / RECORD).write_text(json.dumps({"verdict": "APPROVE", "usable": True, "head_sha": A, "carried_head": B, "carried_from": A}))
+    gate = 'rework_gate "$(verdict_from_record "$1")" "" "$(approved_head_from_record "$1")" "$2" >/dev/null; echo $?'
+    assert [lib(gate, tmp_path / RECORD, h) for h in (B, C, A)] == ["10", "40", "40"]
+
+
+def test_a_carry_is_no_review_round(tmp_path):
+    """linear-worker.sh counts a round when this sum changes."""
+    rec, sums = {"verdict": "APPROVE", "usable": True, "head_sha": A, "ts": "1"}, []
+    for more in ({}, {"carried_head": B, "carried_from": A}, {"ts": "2"}):
+        (tmp_path / RECORD).write_text(json.dumps({**rec, **more}))
+        sums.append(lib('read_sum_from_record "$1"', tmp_path / RECORD))
+    assert sums[0] == sums[1] != sums[2]
+
+
+def test_the_python_readers_take_a_carried_head(tmp_path, monkeypatch):
+    (tmp_path / RECORD).write_text(json.dumps({"pr": 7, "verdict": "APPROVE", "usable": True, "usable_round": 3, "head_sha": A,
+                                               "carried_head": B, "carried_from": A}))
+    slug, ladder = "o/kipi-system", load("cap-ladder")
+    monkeypatch.setattr(ladder, "REVIEWS", tmp_path)
+    monkeypatch.setattr(ladder, "counted_rounds", lambda *a: 3)
+    assert [ladder.head_read(slug, h) for h in (B, C)] == [True, False]
+    assert [ladder.head_approved(slug, h) for h in (B, C)] == [True, False]
+    assert ladder.review_sigs(slug, 7, tmp_path, B) == []
+    assert ladder.review_sigs(slug, 7, tmp_path, C) == [f"approvedmoved:{slug}#7@{C}"]
+    push = load("prepush-approved-head")
+    assert [push.approved_records(tmp_path, slug, h, ("APPROVE",)) for h in (B, C)] == [[7], []]
+
+
 def test_a_seat_that_refuses_a_carried_head_takes_the_approval_back(tmp_path):
     (tmp_path / "codex").mkdir()
     (tmp_path / RECORD).write_text(json.dumps({"verdict": "APPROVE", "usable": True, "head_sha": A, "carried_head": B, "carried_from": A}))
@@ -127,3 +83,12 @@ def test_a_seat_that_refuses_a_carried_head_takes_the_approval_back(tmp_path):
     lib(call, SCRIPTS / "review-risk-lib.sh", tmp_path)
     after = json.loads((tmp_path / RECORD).read_text())
     assert (after["verdict"], after["head_sha"]) == ("BLOCK", B), "the refusal is about the carried head"
+
+
+def test_every_gate_in_shell_asks_the_shared_rule():
+    """Each direct read of head_sha is named here with its reason; a new one has to be added on purpose."""
+    direct = {name: [line.strip() for line in (SCRIPTS / name).read_text().splitlines()
+                     if "head_sha_from_record" in line and not line.lstrip().startswith("#")]
+              for name in ("linear-worker.sh", "converge.sh", "rearm-degraded-approvals.sh")}
+    # The confirm question starts at the head a model read, as the reviewer's own does.
+    assert direct == {"linear-worker.sh": ['approved="$(head_sha_from_record "$rec")"'], "converge.sh": [], "rearm-degraded-approvals.sh": []}

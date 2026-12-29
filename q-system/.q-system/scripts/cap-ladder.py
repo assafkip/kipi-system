@@ -827,7 +827,7 @@ def review_sigs(slug: str, pr_number, reviews: Path, head: str | None,
             last_round = False
     approved = rec.get("verdict") in APPROVES
     if head is not None and approved and (marked or last_round):
-        if rec.get("head_sha") == head:
+        if _approved_waits().approved_at(rec, head):
             return []
         return [f"approvedmoved:{slug}#{pr_number}@{head}"]
     if marked or (last_round and not approved):
@@ -3358,7 +3358,7 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
     rc = run_logged(REVIEWER + [str(pr["number"]), "--repo", path, "--issue", issue, "--post"], log, env)
     row["delta_inflight"].pop(key, None)
     got = review_record(REVIEWS, slug, pr["number"])
-    verdict = got.get("verdict") if got.get("head_sha") == head else ""
+    verdict = got.get("verdict") if _approved_waits().approval_head(got) == head else ""
     recorded = verdict in APPROVES or verdict in REFUSAL_VERDICTS
     rec = {"head": head, "at": now().isoformat(), "rc": rc}
     if recorded:
@@ -3411,7 +3411,7 @@ def arm_if_approved(issue: str, pr: dict, slug: str, path: str, log: Path, rec: 
     """
     got = review_record(REVIEWS, slug, pr["number"])
     head = pr.get("headRefOid", "")
-    if got.get("verdict") not in APPROVES or not head or got.get("head_sha") != head:
+    if not _approved_waits().approved_at(got, head):
         rec["arm"] = "not approved on this head"
         return "; not approved on the current head, so not armed"
     if os.environ.get("CAP_LADDER_GH") and not os.environ.get("CAP_LADDER_ARM"):
@@ -4446,7 +4446,8 @@ def _verdict_records(slug: str, number: str = "*") -> list:
 
 def head_read(slug: str, head: str) -> bool:
     """True when a reviewer with tools gave a verdict on this sha, under any PR number."""
-    return any(r.get("head_sha") == head for r in _verdict_records(slug))
+    aw = _approved_waits()
+    return any(aw.approval_head(r) == head for r in _verdict_records(slug))
 
 
 def head_approved(slug: str, head: str) -> bool:
@@ -4455,7 +4456,8 @@ def head_approved(slug: str, head: str) -> bool:
     head_read() and this read the same records: PR 1508 round 7, a demoted approval was a read
     to the one and a refusal to the other, and the closing rung skipped its pass.
     """
-    return any(r.get("head_sha") == head and r.get("verdict") in APPROVES for r in _verdict_records(slug))
+    aw = _approved_waits()
+    return any(aw.approval_head(r) == head and r.get("verdict") in APPROVES for r in _verdict_records(slug))
 
 
 def read_key(slug: str, pr: dict) -> str:
@@ -4648,13 +4650,14 @@ def unread_head_review(issue: str, pr: dict, slug: str, row: dict, state: dict, 
     seen.update(landed=seen["landed"] + 1, fails=0)
     write_state(state)
     rec = review_record(REVIEWS, slug, n)
-    if rec.get("verdict") not in APPROVES or rec.get("head_sha") not in heads:
+    aw = _approved_waits()
+    if rec.get("verdict") not in APPROVES or aw.approval_head(rec) not in heads:
         return ""
     # arm_retry_sweep() finds a PR whose arm did not take by this key (ASK-6802).
     ent = {"head": pr["headRefOid"], "at": now().isoformat(), "rc": rc}
     row.setdefault("delta_reviewed", {})[delta] = ent
     armed = arm_if_approved(issue, pr, slug, path, log, ent, report)
-    mark_handled(state, issue, row, sigs, handled_head=rec["head_sha"])
+    mark_handled(state, issue, row, sigs, handled_head=aw.approval_head(rec))
     write_state(state)
     return f"{issue}: PR #{n}: its unread head {head[:10]} was reviewed once and approved{armed}; no step taken"
 
@@ -4859,7 +4862,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             row.pop("pending_close", None)     # a close decided at another head
             row.pop("pending_close_head", None)
     rec = review_record(REVIEWS, slug, pr["number"]) if pr else {}
-    approved = bool(head) and ((rec.get("head_sha") == head and rec.get("verdict") in APPROVES)
+    approved = bool(head) and (_approved_waits().approved_at(rec, head)
                                or head_approved(slug, head))
     if approved and not spared(row, slug, pr):
         # A close decided before the approval. Finishing it would skip the pass and cancel
