@@ -8,39 +8,39 @@
       "places": {
         "answers": [
           {
-            "answer": "fixed: An unsettled conflict round no longer reads as done: its outcome, its ok line, its closing line and its run record all say that the conflict is not settled. The worker exit code stays 0 as for every held round; converge.sh reads the PR. A test asserts the lines.",
+            "answer": "fixed: An unsettled conflict round is held: no ok line, no review, NOT converged, the next mover is named.",
             "path": "q-system/.q-system/scripts/linear-worker.sh:6257",
             "sha": "",
             "text": ""
           },
           {
-            "answer": "fixed: the one test that says a conflict round moved nothing, also after a take-in that failed",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:799",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "not the same: this is the one question, is the head still the one this conflict round began with. The five readers below ask it",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:800",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "conflict_unsettled() { [ -n \"$CONFLICT_ROUND\" ] && [ \"$(git -C \"$TREE\" rev-parse HEAD 2>/dev/null)\" = \"$ROAD_HEAD\" ]; }"
           },
           {
-            "answer": "fixed: the run outcome says conflict not settled",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:5596",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: the outcome line of the run says conflict not settled, not ok",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5600",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "RUN_OUTCOME=\"ok\"; ! conflict_unsettled || RUN_OUTCOME=\"conflict not settled\"; [ \"$PRIMARY_RC\" = \"0\" ] || RUN_OUTCOME=\"fail rc=$PRIMARY_RC\""
           },
           {
-            "answer": "fixed: no ok line for a round that moved nothing",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:5638",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: no ok line for an unsettled round",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5642",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "conflict_unsettled || say \"ok $ISSUE\""
           },
           {
-            "answer": "fixed: the hold uses the same test as the outcome",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:6257",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: an unsettled round is held here, so it starts no review of the unmoved head and no arming",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6261",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "if conflict_unsettled; then"
           },
           {
-            "answer": "fixed: this reason is now printed in the closing line as NOT converged, and the run record says failed",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:6258",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: the closing line prints this reason as NOT converged and names the next mover",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6262",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "ROAD_HELD=\"the conflict with $DEFAULT_BRANCH is not settled and nothing was pushed; the next conflict round takes it, at the cap cap-ladder.py\""
           }
         ],
@@ -58,49 +58,49 @@
       "places": {
         "answers": [
           {
-            "answer": "fixed: Paths that git leaves unmerged without a mark go into .sana-conflict-open. A line left there refuses the commit in commit_runner_edits, the one committer. A test covers the deleted file nobody decided on.",
+            "answer": "fixed: Paths without marks are listed in .sana-conflict-open and a line left there refuses the commit in the one committer.",
             "path": "q-system/.q-system/scripts/linear-worker.sh:710",
             "sha": "",
             "text": ""
           },
           {
-            "answer": "fixed: conflict_marks also prints the lines left in .sana-conflict-open, so the commit is refused",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:713",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: the one check of the one committer; it refuses while a mark or a line of .sana-conflict-open is left. A run cut off by the clock is refused one line above it",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:714",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "marks=\"$(conflict_marks \"$tree\" HEAD MERGE_HEAD)\""
           },
           {
-            "answer": "fixed: the second runner commits through the same refusal",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:936",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: the second runner commits through the same check",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:937",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "|| commit_runner_edits \"$TREE\" \"$ISSUE\" \"$SEAT_NAME $label edits, committed by the worker\" || commit_rc=$?"
           },
           {
-            "answer": "fixed: the first builder commits through the same refusal",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:5503",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: Kimi and Ergo commit through the same check, and a failed conflict build does not commit at all",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5507",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "|| commit_runner_edits \"$TREE\" \"$ISSUE\" \"$built build edits, committed by the worker\" || commit_rc=$?"
           },
           {
-            "answer": "fixed: the rework pass commits through the same refusal",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:5521",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: the rework pass commits through the same check",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5525",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "commit_runner_edits \"$TREE\" \"$ISSUE\" \"$built build edits after one rework pass on a refused commit, committed by the worker\" || true"
           },
           {
-            "answer": "fixed: the Claude seat's merge is concluded through the same refusal",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:5562",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: the Claude seat is concluded through the same check",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5566",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "commit_runner_edits \"$TREE\" \"$ISSUE\" \"conflict resolution, committed by the worker\" || true"
           },
           {
-            "answer": "fixed: a run cut by the clock commits through the same refusal",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:5598",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: a build cut off by the clock is refused in an open merge, marks or not, so its half done file is not pushed; the next round goes on with it (test_a_worker_killed_in_the_conflict_goes_on)",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5602",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "commit_runner_edits \"$TREE\" \"$ISSUE\" \"WIP: the worker's ${TIMEOUT_SECONDS}s wall clock ended this run; partial tree saved so the next attempt resumes\""
           }
         ],
-        "search": "commit_runner_edits \"\\$TREE\" \"\\$ISSUE\"|marks=\"\\$\\(conflict_marks"
+        "search": "commit_runner_edits \"\\$TREE\" \"\\$ISSUE\"|marks=\"\\$\\(conflict_marks \"\\$tree\""
       },
       "resolved_at": "2026-12-29T21:43:56Z",
       "review": "c510a00dc177bca57b329b88ff7931f976319394",
@@ -114,27 +114,27 @@
       "places": {
         "answers": [
           {
-            "answer": "fixed: A round that starts no builder sets NO_BUILDER and writes no runner-ok file, so the outage claim stays. A test asserts the claim is still there.",
+            "answer": "fixed: A round without a builder sets NO_BUILDER and writes no runner-ok file.",
             "path": "q-system/.q-system/scripts/linear-worker.sh:5469",
             "sha": "",
             "text": ""
           },
           {
-            "answer": "fixed: this round without a builder now sets NO_BUILDER before it returns",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:5475",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: the round without a builder sets NO_BUILDER here",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5479",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "if [ -n \"$CONFLICT_ROUND\" ] && ! git -C \"$TREE\" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then"
           },
           {
-            "answer": "fixed: writes the file only when a builder was started",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:5636",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: no runner-ok file when no builder was started; a test asserts that the outage claim stays",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5640",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "[ -n \"$NO_BUILDER\" ] || : > \"$RUNNER_OK_FILE\" 2>/dev/null || true"
           },
           {
-            "answer": "not the same: this is the branch of a failed build, and a round without a builder returns 0 and never gets here",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:5669",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "not the same: a builder ran here and failed by itself, so the machine is up",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5673",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": ": > \"$RUNNER_OK_FILE\" 2>/dev/null || true"
           }
         ],
@@ -152,39 +152,39 @@
       "places": {
         "answers": [
           {
-            "answer": "fixed: An unsettled conflict round no longer reads as done: its outcome, its ok line, its closing line and its run record all say that the conflict is not settled. The worker exit code stays 0 as for every held round; converge.sh reads the PR. A test asserts the lines.",
+            "answer": "fixed: Same as finding-1: the closing report reads the hold, and the round that ended is recorded as ran, so cap-ladder.py climbs.",
             "path": "q-system/.q-system/scripts/linear-worker.sh:6257",
             "sha": "",
             "text": ""
           },
           {
-            "answer": "fixed: the one test that says a conflict round moved nothing, also after a take-in that failed",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:799",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "not the same: this is the one question, is the head still the one this conflict round began with. The five readers below ask it",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:800",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "conflict_unsettled() { [ -n \"$CONFLICT_ROUND\" ] && [ \"$(git -C \"$TREE\" rev-parse HEAD 2>/dev/null)\" = \"$ROAD_HEAD\" ]; }"
           },
           {
-            "answer": "fixed: the run outcome says conflict not settled",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:5596",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: the outcome line of the run says conflict not settled, not ok",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5600",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "RUN_OUTCOME=\"ok\"; ! conflict_unsettled || RUN_OUTCOME=\"conflict not settled\"; [ \"$PRIMARY_RC\" = \"0\" ] || RUN_OUTCOME=\"fail rc=$PRIMARY_RC\""
           },
           {
-            "answer": "fixed: no ok line for a round that moved nothing",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:5638",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: no ok line for an unsettled round",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5642",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "conflict_unsettled || say \"ok $ISSUE\""
           },
           {
-            "answer": "fixed: the hold uses the same test as the outcome",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:6257",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: an unsettled round is held here, so it starts no review of the unmoved head and no arming",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6261",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "if conflict_unsettled; then"
           },
           {
-            "answer": "fixed: this reason is now printed in the closing line as NOT converged, and the run record says failed",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:6258",
-            "sha": "acc04e148a121f817f041e2e745f946609c6cc54",
+            "answer": "fixed: the closing line prints this reason as NOT converged and names the next mover",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6262",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
             "text": "ROAD_HELD=\"the conflict with $DEFAULT_BRANCH is not settled and nothing was pushed; the next conflict round takes it, at the cap cap-ladder.py\""
           }
         ],
@@ -193,6 +193,106 @@
       "resolved_at": "2026-12-29T21:43:55Z",
       "review": "c510a00dc177bca57b329b88ff7931f976319394",
       "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "2b62bbad67f480ca475c1bfad3795d425856f43baabd7d7dc6e867b47dacc966",
+      "id": "finding-5",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The round is counted where its ran row is written, no longer when it starts, and an unsettled round is recorded as ran.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6679",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: an outage of the machine; the run did not end, so no row and now no conflict round either",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5722",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
+            "text": "RECORD_ENV_FAIL=\"$ENV_FAIL\""
+          },
+          {
+            "answer": "not the same: an outage of the machine, as above; an unsettled conflict is not put in here any more",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6678",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
+            "text": "RECORD_ENV_FAIL=\"${ENV_FAIL:-}\""
+          },
+          {
+            "answer": "not the same: a fault that many tickets share holds the queue, not this ticket",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6679",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
+            "text": "[ -z \"${SHAPE_HALT:-}\" ] || RECORD_ENV_FAIL=\"${RECORD_ENV_FAIL:-shared fault halt}\""
+          },
+          {
+            "answer": "not the same: GitHub did not answer, so nothing was run",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6680",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
+            "text": "[ -z \"${CLOSED_HEAD_FAULT:-}\" ] || RECORD_ENV_FAIL=\"${RECORD_ENV_FAIL:-closed head read failed}\""
+          },
+          {
+            "answer": "not the same: no builder answered; the next run asks again and no conflict round is counted",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6683",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
+            "text": "[ -z \"${SEAT_DOWN:-}\" ] || RECORD_ENV_FAIL=\"${RECORD_ENV_FAIL:-every second runner is down}\""
+          },
+          {
+            "answer": "fixed: a conflict round is counted here, with its ran row and never without one, so the cap and the row that cap-ladder.py climbs on always come together. A failed or killed round, or one out of usage, counts no conflict round; its own attempt count leads to the same ladder",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:2701",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
+            "text": "[ -z \"${CONFLICT_ROUND:-}\" ] || [ \"$outcome\" != ran ] || bump_conflict_round \"$ISSUE\""
+          },
+          {
+            "answer": "fixed: an unsettled round that ended is recorded as ran again; the failed value that run_ended skipped is gone. Walked to the end on a copy: every rung is taken and the last one closes the ticket with its reason",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:2686",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
+            "text": "outcome=\"$(run_outcome_for_records \"${PRIMARY_RC:-1}\" \"${RUN_TIMED_OUT:-0}\" \"${RECORD_ENV_FAIL:-${ENV_FAIL:-}}\")\""
+          }
+        ],
+        "search": "bump_conflict_round \"\\$ISSUE\"|outcome=\"\\$\\(run_outcome_for_records|RECORD_ENV_FAIL=\""
+      },
+      "resolved_at": "2026-12-29T22:52:51Z",
+      "review": "93874a7637bf06a7e5e70d37d065b69525f06b9c",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "c0f8a5d79e1e4e677bda441bdc4ec105d5f8944d21d0ae71c863b5990ab37876",
+      "id": "finding-6",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A refused push holds the round: no review of the old head, and the closing line compares the head on GitHub and says NOT converged.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6533",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the next line holds the round, so a refused push starts no review of the old head",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6295",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
+            "text": "say \"WARN: $ISSUE could not push $BRANCH: ${push_why:-git gave no reason}; commits stay on $BRANCH\""
+          },
+          {
+            "answer": "fixed: the reason of that hold; the next run pushes the same commit again",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6296",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
+            "text": "[ -z \"$CONFLICT_ROUND\" ] || ROAD_HELD=\"the push did not arrive, the next run pushes it again\""
+          },
+          {
+            "answer": "fixed: compares the head on GitHub with the head the round began with, not the local one, and says NOT converged",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6539",
+            "sha": "0125fb447d32fb66e3baf6ef079402dd7a99f4d9",
+            "text": "say \"$ISSUE NOT converged: PR #$PR_NUM is approved, its head did not move and it still conflicts: ${ROAD_HELD:-GitHub still shows the old head}\""
+          }
+        ],
+        "search": "could not push \\$BRANCH|the push did not arrive|GitHub still shows the old head"
+      },
+      "resolved_at": "2026-12-29T22:52:51Z",
+      "review": "93874a7637bf06a7e5e70d37d065b69525f06b9c",
+      "severity": "minor"
     }
   ],
   "order": "ASK-3829-conflict-round"
