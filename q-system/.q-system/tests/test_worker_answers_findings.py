@@ -47,6 +47,13 @@ def test_refused_once_and_repaired_closes(world):
     assert answers(world) == [("major", "accepted", "fixed: repaired, said in build 3"), ROUND_1[1]]
     world.git("cat-file", "-e", f"{json.loads((world.state / 'pr-reviews/o_kipi-system__pr-7.verdict.json').read_text())['head_sha']}:{RECORD}")
     assert "breaks on empty input" in (world.top / "prompt-2").read_text() and refused != world.head
+    # A tree kept from before takes over what the close read since then, in its own checkout.
+    kept, tree = world.state / "road/o-kipi-system/ASK-811/findings.jsonl", world.top / "old-tree"
+    world.git("clone", "-q", "-b", road_world.BRANCH, world.top / "origin.git", tree)
+    (tree / ".prd-os/findings/issue-ASK-811.jsonl").write_text(kept.read_text())
+    kept.write_text(kept.read_text() + json.dumps({**json.loads(kept.read_text().splitlines()[0]), "id": "finding-9", "disposition": "pending"}) + "\n")
+    ask = subprocess.run([sys.executable, str(road_world.ROAD), "findings", "ASK-811", "--repo-root", str(tree), "--state-dir", str(kept.parent)], capture_output=True, text=True)
+    assert ask.returncode == 3 and "finding-9" in ask.stdout, ask.stdout + ask.stderr
 
 
 @pytest.mark.parametrize("second_try", [True, False])

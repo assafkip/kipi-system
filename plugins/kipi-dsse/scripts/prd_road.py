@@ -364,7 +364,8 @@ def findings_order(tree, ticket, *, pr=None, repo=None, order=None, state_dir=No
     order = order or ticket
     ledger = issue_runner._findings_path(issue_runner.Paths(tree), order)
     kept = Path(state_dir or tree / ".claude/state") / "findings.jsonl"   # git ignores the ledger; seal reads this one too
-    if not ledger.exists() and kept.is_file():
+    # The newer one: the close, in its own checkout, may have read findings that a tree kept from before does not have.
+    if kept.is_file() and (not ledger.exists() or kept.stat().st_mtime > ledger.stat().st_mtime):
         ledger.parent.mkdir(parents=True, exist_ok=True)
         ledger.write_bytes(kept.read_bytes())
     if pr:
