@@ -257,6 +257,8 @@ class Prober:
             rc, out = self.run(sha, argv, {})
             if rc not in (0, 1):
                 raise ProbeError(f"capability gate exited {rc} at {sha[:7]}: {out.strip()[-200:]}")
+            if f"NOT RUN, needs macOS: {finding['path']} " in out:
+                raise ProbeError("this test needs a Mac and the probes run on Linux")
             for red in [l[len("  RED: "):] for l in out.splitlines() if l.startswith("  RED: ")]:
                 k2, p2, key2 = normalize(red)
                 if key2 == finding["key"]:
@@ -442,7 +444,8 @@ class FixtureGitHub:
 # ---------------------------------------------------------------- the run
 def read_night(gh, run_id, limit_minutes) -> tuple[list[dict], set[str], bool]:
     """Findings, steps that ran, and whether every graded job was green."""
-    graded = [j for j in gh.jobs(run_id) if not j["name"].startswith("report-")]
+    # GitHub also lists a check that another workflow posted, as kipi/road-report (run 52521666904).
+    graded = [j for j in gh.jobs(run_id) if not j["name"].startswith(("report-", "kipi/"))]
     if not any(j["name"] == "gates" for j in graded):
         raise RuntimeError(f"run {run_id} has no `gates` job")
     lost = [f"{j['name']} ({j.get('conclusion')})" for j in graded
@@ -475,7 +478,8 @@ def read_night(gh, run_id, limit_minutes) -> tuple[list[dict], set[str], bool]:
 
     steps = {}
     for job in graded:
-        for step in job.get("steps") or []:
+        # GitHub skips the "Post ..." clean-up of a failed job; that is no check.
+        for step in [s for s in job.get("steps") or [] if not s["name"].startswith("Post ")]:
             steps.setdefault(step["name"], []).append(step.get("conclusion"))
     ran = {name for name, conclusions in steps.items()
            if all(c in ("success", "failure") for c in conclusions)}

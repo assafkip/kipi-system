@@ -314,6 +314,75 @@ def test_an_order_with_no_code_to_break_says_so_and_verifies(tmp_path):
     assert json.loads(r.stdout)["break"].startswith("none: ")
 
 
+# The files of PR 1901 at 12870f488: a test, its helper and its new register entry, no code.
+REGISTER = "q-system/.q-system/capability/expected_tests/"
+ROAD = "q-system/.q-system/tests/test_road_three_runs.py"
+HELPER = "q-system/.q-system/tests/fixtures/road_world.py"
+ENTRY = REGISTER + ROAD.replace("/", "__") + ".json"
+OLD = REGISTER + "tests__test_old.py.json"
+
+
+def _register_entry(path, **more) -> str:
+    return json.dumps({"path": path, "runner": "pytest", "timeout_s": 300, **more}, indent=1) + "\n"
+
+
+def _register_repo(tmp_path, change, moved=(), scope=None) -> Path:
+    """Main with a test and its entry, then `change` on the branch; a file given as None is deleted."""
+    repo = _ticket_repo(tmp_path, {"notes.md": "a\n"})
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, {"tests/test_old.py": "def test_old():\n    assert True\n", OLD: _register_entry("tests/test_old.py")})
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "-qB", "sana/ask-999")
+    if moved:
+        _git(repo, "mv", *moved)
+    for gone in [p for p, text in change.items() if text is None]:
+        _git(repo, "rm", "-q", gone)
+    _commit(repo, {ROAD: "def test_a():\n    assert 1 + 1 == 2\n", HELPER: "ONE = 1\n",
+                   **{p: text for p, text in change.items() if text is not None}})
+    _start(repo, tmp_path)
+    if scope:
+        state = repo / ".claude/state/active-issue.json"
+        held = json.loads(state.read_text())
+        held["allowed_files_snapshot"] = scope
+        state.write_text(json.dumps(held))
+    return repo
+
+
+def test_the_new_register_entry_of_an_orders_own_test_is_no_code(tmp_path):
+    # PR 1901: two approvals, and verify refused, because taking the entry away turns no test red.
+    repo = _register_repo(tmp_path, {ENTRY: _register_entry(ROAD)})
+    r = _issue(repo, "mutant", "without-the-change", "--revert-change")
+    assert r.returncode == 2 and "nothing to take away" in r.stderr, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("change, more, named", [
+    ({OLD: _register_entry("tests/test_old.py", timeout_s=9)}, {}, OLD),
+    ({OLD: None}, {}, OLD),
+    ({ENTRY: _register_entry(ROAD)}, {"moved": (OLD, ENTRY)}, ENTRY),
+    ({ENTRY: _register_entry([ROAD, "tests/test_old.py"])}, {}, ENTRY),
+    ({ENTRY: '{"path": "%s", "path": "tests/test_old.py"}' % ROAD}, {}, ENTRY),
+    ({ENTRY: _register_entry("tests/test_old.py")}, {"scope": [ENTRY, "tests/*"]}, ENTRY),
+    ({ENTRY: _register_entry(ROAD)}, {"scope": [ENTRY, HELPER]}, ENTRY),
+    ({ENTRY: _register_entry("q-system/.q-system/tests/test_gone.py")}, {}, ENTRY),
+    ({ENTRY: _register_entry("tests/test_old.py"), "tests/test_old.py": None}, {}, ENTRY),
+    ({ENTRY: _register_entry("notes.md"), "notes.md": "b\n"}, {}, ENTRY),
+    ({ENTRY: "{not json"}, {}, ENTRY),
+    ({"q-system/other/test_road.json": _register_entry(ROAD).replace("pytest", "x"), "conf/road.json": _register_entry(ROAD)}, {}, "conf/road.json"),
+], ids=["changed", "deleted", "renamed", "two names", "a name twice", "test not touched", "test outside the order",
+        "no such test", "test deleted", "not a test", "unreadable", "another folder"])
+def test_any_other_register_change_stays_code(tmp_path, change, more, named):
+    repo = _register_repo(tmp_path, change, **more)
+    r = _issue(repo, "mutant", "without-the-change", "--revert-change")
+    assert r.returncode == 0 and named in json.loads(r.stdout)["reverted"], r.stdout + r.stderr
+
+
+def test_a_register_entry_that_differs_from_its_commit_is_refused(tmp_path):
+    repo = _register_repo(tmp_path, {ENTRY: _register_entry("tests/test_old.py")})
+    (repo / ENTRY).write_text(_register_entry(ROAD))
+    r = _issue(repo, "mutant", "without-the-change", "--revert-change")
+    assert r.returncode == 2 and "uncommitted edits in " + ENTRY in r.stderr, r.stdout + r.stderr
+
+
 def test_state_and_receipts_live_in_the_folder_the_caller_passes(tmp_path):
     repo = _ticket_repo(tmp_path, CHANGE)
     box = tmp_path / "road/ASK-999"

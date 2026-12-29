@@ -1551,14 +1551,48 @@ def _change_base(paths: Paths, state: dict) -> str | None:
     return (state.get("scope_base") or {}).get("sha")
 
 
+_TEST_REGISTER = "q-system/.q-system/capability/expected_tests/"
+
+
+def _new_test_entries(paths: Paths, state: dict, base: str, changed: set[str]) -> set[str]:
+    """New register entries that name a test of this same order. Taking one away turns no test red.
+
+    why (ASK-3829): PR 1901 held a test and its entry, and verify asked for a break of the entry. The
+    register says which tests have to exist, so a changed, deleted or renamed entry can hide one: with
+    any of those in the change, every entry stays code. So does one that is unreadable, not committed
+    as it lies here, or that names anything but one test file which this order adds or changes."""
+    entries = {p for p in changed if p.startswith(_TEST_REGISTER)}
+    if not entries:
+        return set()
+    root = paths.repo_root
+    r = subprocess.run(["git", "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", base, "HEAD"],
+                       cwd=str(root), capture_output=True, text=True)
+    dirty = _changed_paths(root, "HEAD")
+    if r.returncode != 0 or dirty is None or entries - set(r.stdout.split("\0")):
+        return set()
+    allowed = list(state.get("allowed_files_snapshot") or [])
+    found = set()
+    for entry in entries - dirty:
+        try:
+            pairs = json.loads((root / entry).read_text(encoding="utf-8"), object_pairs_hook=list)
+            named = [v for k, v in pairs if k == "path"]
+        except (OSError, ValueError, TypeError):
+            continue
+        if (len(named) == 1 and isinstance(named[0], str) and named[0] in changed and _is_test_path(named[0])
+                and (root / named[0]).is_file() and any(_match(pat, named[0]) for pat in allowed)):
+            found.add(entry)
+    return found
+
+
 def _changed_break_paths(paths: Paths, state: dict) -> list[str] | None:
     """Every changed file a deliberate break may take away, in or out of allowed_files."""
     base = _change_base(paths, state)
     changed = _changed_paths(paths.repo_root, base) if base else None
     if changed is None:
         return None
+    entries = _new_test_entries(paths, state, base, changed)
     return [p for p in sorted(changed)
-            if not _runner_owned(paths, p)
+            if not _runner_owned(paths, p) and p not in entries
             and not _is_test_path(p) and not p.endswith(("_test.py", "_test.sh", "-test.sh", ".md"))
             and not _PLUGIN_MANIFEST.match(p)]
 
