@@ -643,7 +643,8 @@ def archived(path: str, label: str) -> bool:
 def pause_file(path: str, slug: str = "") -> str:
     """The .kipi-no-dispatch that holds a project off, in its path or its dispatch copy, or "".
 
-    The home repository's own checkout never carries it, only its dispatch copy does.
+    The home project is paused in its dispatch copy alone (2026-12-25). cap-ladder.py asks with
+    the slug and sees that; _run() asks with the path, as before, and keeps the open changes here.
     """
     folders = [Path(path)] if path else []
     if slug:

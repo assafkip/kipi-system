@@ -5129,7 +5129,7 @@ def main(argv=None) -> int:
             started.append((slug, pr))
             continue
         issue = issue_of_pr(pr.get("headRefName", ""), pr.get("title", ""))
-        if issue:
+        if issue and not title_mapped(pr):     # a title only names a ticket; its own project decides
             resting[issue] = file
         if (not args.issue or args.issue == issue) and cap_sigs(
                 ledger_now.get(issue) or {}, slug, pr["number"], head=pr.get("headRefOid", ""),

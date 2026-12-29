@@ -82,6 +82,18 @@ def test_a_run_for_one_ticket_waits_too(world):
     assert f"ready, waits for the project start: {held}" in out and spent(base, env) == []
 
 
+def test_a_title_in_a_paused_project_does_not_hold_another_projects_ticket(world):
+    base, env, tmp = world
+    pause(tmp, "paused/.kipi-no-dispatch")
+    env["CAP_LADDER_TARGETS"] = json.dumps(json.loads(env["CAP_LADDER_TARGETS"]) + [
+        {"slug": "o/p", "project": "other", "path": str(tmp / "paused")}])
+    gh = tmp / "gh-world.json"
+    pr = {"number": 77, "headRefName": "fix/thing", "headRefOid": "b" * 40, "title": "touch a thing (ASK-1)",
+          "baseRefName": "main", "url": "u/77", "state": "OPEN"}
+    gh.write_text(json.dumps({**json.loads(gh.read_text()), "o/r": [], "o/p": [pr]}))
+    assert "ASK-1: rung 1 (rca) taken" in base.ladder(env, "--apply")
+
+
 def test_a_held_ticket_does_not_re_enter_while_paused(world):
     base, env, tmp = world
     (tmp / "attempts.json").write_text("{}")
