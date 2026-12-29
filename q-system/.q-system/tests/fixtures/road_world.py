@@ -20,11 +20,11 @@ TICKET = "## Definition of Ready\n- **Files:** `tool.txt`\n- **Check:** `bash ch
 BUILDER = """while [ $# -gt 1 ]; do [ "$1" = "--dir" ] && dir="$2"; shift; done
 echo build >> "$ONE_PR/builds"; [ ! -f "$ONE_PR/crash" ] || { echo "some tool error"; exit 1; }
 [ -f "$ONE_PR/no-edit" ] || { echo built; cat "$ONE_PR/edit" 2>/dev/null; } > "$dir/tool.txt"; true"""
-# A first read of new code is answered here, as a model would; everything else goes to the real reviewer.
+# A read is answered here, as a model would. A head that moved without new code goes to the real reviewer.
 REVIEWER = """. "$SCRIPTS/pr-verdict-lib.sh"; head="$(gh pr view 7 --json headRefOid -q .headRefOid)"
 rec="$KIPI_STATE_DIR/pr-reviews/o_kipi-system__pr-7.verdict.json"; old="$(head_sha_from_record "$rec")"
 git -C "$KIPI_SKEL" fetch -q origin
-if [ -n "$old" ] && git -C "$KIPI_SKEL" diff --quiet "$old" "$head" -- . ':!.prd-os'; then exec bash "$SCRIPTS/pr-review-agent.sh" "$@"; fi
+if [ -n "$old" ] && [ "$old" != "$head" ] && git -C "$KIPI_SKEL" diff --quiet "$old" "$head" -- . ':!.prd-os'; then exec bash "$SCRIPTS/pr-review-agent.sh" "$@"; fi
 echo read >> "$ONE_PR/reads"; md="${rec%.verdict.json}-20261229-00000$(grep -c . "$ONE_PR/reads").md"; mkdir -p "${rec%/*}"
 printf 'FINDINGS:\\nEND FINDINGS\\nVERDICT: APPROVE\\n' > "$md"
 printf '{"pr": 7, "issue": "ASK-811", "verdict": "APPROVE", "usable": true, "degraded": false, "head_sha": "%s", "review": "%s"}' "$head" "$md" > "$rec"
