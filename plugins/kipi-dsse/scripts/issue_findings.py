@@ -844,8 +844,7 @@ def cmd_set_disposition(args: argparse.Namespace) -> int:
         sys.stderr.write(f"finding {args.finding_id!r} not found in {path}\n")
         return 2
     _write_all(path, records)
-    if not getattr(args, "by_rule", False):
-        _write_answers(repo_root, args.issue_id, records)
+    _write_answers(repo_root, args.issue_id, records)
     if target is not None:
         _sync_spillover(repo_root, args.issue_id, target)
     print(json.dumps({"set": args.finding_id, "disposition": args.disposition}))

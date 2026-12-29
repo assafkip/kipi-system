@@ -314,6 +314,7 @@ def test_minors_and_nits_of_an_approval_are_decided_by_rule_and_named(tmp_path):
         assert f"{row['id']} ({severity})" in _git(repo, "log", "-1", "--format=%B")
         assert {"id": row["id"], "severity": severity, "path": row["affected_path"]} in out["decided"]
     assert len(out["decided"]) == 2
+    assert not (repo / RECORD).exists(), "said after the approval, so no reviewer read it"
 
 
 @pytest.mark.parametrize("row", ["major|breaks on empty input|scripts/tool.py:1", "blocker|loses data|docs/far.md:4"])
