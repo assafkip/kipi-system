@@ -19,7 +19,7 @@ an agent's opinion of its own change:
         L   anything larger, or ANY escalator below
         The tier is the HUMAN ceremony: how much review the change earns.
   tests every declared test that SCANS the tree OR works out the repository root
-        (631 of 965 on 2026-12-28: it reads files nobody named, so no selection
+        (656 of 965 on 2026-12-28: it reads files nobody named, so no selection
         can be trusted to include it); plus declared test artifacts that name a
         changed file, or a script that uses it, one step out (an edge is a mention
         on a line that executes; a comment does not run it); for a fixture, tests
