@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-c3b-open
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -47,4 +47,36 @@ Live check: a throwaway pull request of kipi-system gets its order pushed by ope
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-29T10:01:03Z
+Reason: PR 1891 round 1: the new 15 minute wait gets its row in the clock list, and its test is a check
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner.py']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py']
+- disallowed_files: []
+- run_step: a throwaway pull request of kipi-system gets its order pushed by open_an_order(), and the road judge no longer says 'no order of its own'
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/hold-label-consumers.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_hold_label_consumers.py']
+- disallowed_files: []
+- run_step: a throwaway pull request of kipi-system gets its order pushed by open_an_order(), and the road judge no longer says 'no order of its own'
+
+### 2026-12-29T10:13:53Z
+Reason: PR 1891 round 2, second reader: wait-has-consumer.py lists the take-in as an act
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/hold-label-consumers.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_hold_label_consumers.py']
+- disallowed_files: []
+- run_step: a throwaway pull request of kipi-system gets its order pushed by open_an_order(), and the road judge no longer says 'no order of its own'
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/hold-label-consumers.json', 'q-system/.q-system/scripts/wait-has-consumer.py']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_hold_label_consumers.py']
+- disallowed_files: []
+- run_step: a throwaway pull request of kipi-system gets its order pushed by open_an_order(), and the road judge no longer says 'no order of its own'
