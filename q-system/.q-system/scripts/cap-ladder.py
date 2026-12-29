@@ -141,7 +141,7 @@ RUNNER_FLAG = "ladder_runner_codex"   # read by linear-worker.sh ladder_runner_f
 JOB = "cap-ladder.py (com.kipi.cap-ladder, every 2h)"
 LANE_PREFIX = "sana/"
 SYNC_PREFIX = "kipi-sync/"
-UNREAD_REPOS = set()                  # repositories gh did not list in this process
+UNREAD_REPOS = set()                  # not listed by gh, or left out by a guard that gave no answer
 
 
 def env_path(name: str, default: Path) -> Path:
@@ -477,6 +477,7 @@ def targets(left_out: list | None = None) -> list:
             reason = "RULE-2026-10-23-B"
         except RuntimeError as exc:
             denied, reason = True, str(exc)
+            UNREAD_REPOS.add(target["slug"])     # no answer is not a clean answer
         if not denied:
             guarded.append(target)
         elif left_out is not None:
@@ -3968,9 +3969,8 @@ def _last_move(slug, number, issue, state, runs):
     """Combine one PR's records without borrowing another issue's history."""
     stamps = []
     for directory in (REVIEWS, REVIEWS / "codex"):
-        filename = f"{slug.replace('/', '_')}__pr-{number}.verdict.json"
         try:
-            record = json.loads((directory / filename).read_text())
+            record = json.loads((directory / f"{slug.replace('/', '_')}__pr-{number}.verdict.json").read_text())
         except (OSError, ValueError):
             continue  # Only verdicts count. A refusal is not a move.
         if isinstance(record, dict):
@@ -3989,20 +3989,15 @@ def _last_move(slug, number, issue, state, runs):
         same_pr = run_row.get("slug") == slug and str(run_row.get("pr")) == str(number)
         if same_pr and run_row.get("outcome", "ran") == "ran":
             stamps.append(run_row.get("at"))
-    moves = [_at_time(value) for value in stamps]
-    return max((move for move in moves if move is not None), default=None)
+    return max((move for move in map(_at_time, stamps) if move is not None), default=None)
 
 
 def unmoved(hours: int = 24) -> tuple:
     """Find capped PRs stuck beyond the window so the watchdog can report them."""
     UNREAD_REPOS.clear()
     state = read_state()
-    try:
-        lines = RUNS.read_text().splitlines()
-    except OSError:
-        lines = []
     runs = []
-    for line in lines:
+    for line in RUNS.read_text().splitlines() if RUNS.exists() else []:
         try:
             row = json.loads(line)
         except ValueError:

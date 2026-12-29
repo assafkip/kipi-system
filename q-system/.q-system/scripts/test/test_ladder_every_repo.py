@@ -166,8 +166,11 @@ def test_a_capped_change_with_no_mover_for_a_day(cl, tmp_path, monkeypatch):
     assert cl.unmoved()[0] == []
 
 
-def test_a_repository_github_did_not_list_is_unread(cl):
+def test_a_repository_github_or_the_guard_did_not_answer_for_is_unread(cl, tmp_path, monkeypatch):
     assert cl.unmoved() == ([], {"o/home", "o/no_row", "o/plain"})
+    monkeypatch.setattr(cl, "open_prs", lambda slug: [])
+    (tmp_path / ".claude/hooks/ps-archive-deny.sh").unlink()
+    assert cl.unmoved() == ([], {"o/no_row", "o/old-client", "o/plain"})
 
 
 # --- the health job ----------------------------------------------------------

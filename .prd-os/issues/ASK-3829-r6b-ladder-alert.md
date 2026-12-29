@@ -9,6 +9,9 @@ allowed_files:
   - q-system/.q-system/scripts/launchd-health-check.py
   - q-system/.q-system/scripts/test_launchd_health_check.py
   - q-system/.q-system/scripts/test/test_ladder_every_repo.py
+  - q-system/.q-system/scripts/test_ask_7895_rework.py
+  - q-system/.q-system/scripts/test_launchd_intent_verify.py
+  - q-system/.q-system/tests/test_ticket_admission.py
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test/test_ladder_every_repo.py
