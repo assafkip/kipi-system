@@ -33,10 +33,12 @@ jobs:
     steps:
       # The judge is this branch's copy. It leaves the workspace before the ticket's code comes.
       - uses: actions/checkout@v6
+        timeout-minutes: 3
         with:
           persist-credentials: false
       - run: cp -R plugins/kipi-dsse/scripts "$RUNNER_TEMP/judge"
       - uses: actions/checkout@v6
+        timeout-minutes: 3
         with:
           ref: ${{ inputs.commit }}
           fetch-depth: 0

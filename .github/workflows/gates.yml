@@ -228,7 +228,9 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@v6
-        timeout-minutes: 3
+        # Longer than the others: this job files the red night's issue, and a hung fetch
+        # has come back after 9 and 11.6 minutes. Cut at 3, the night would file nothing.
+        timeout-minutes: 15
         with:
           fetch-depth: 0
 

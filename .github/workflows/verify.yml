@@ -17,6 +17,8 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    # Without a limit GitHub waits 6 hours. 17 minutes was the slowest of 697 runs (ASK-3829).
+    timeout-minutes: 45
     steps:
       # THE SAME MISSING IDENTITY validate.yml carries a scar for, in the other
       # door. verify.sh runs q-system/hooks/test/test_auto_commit_run_marker.py,
@@ -39,6 +41,7 @@ jobs:
           git config --global user.email "ci@kipi.invalid"
 
       - uses: actions/checkout@v4
+        timeout-minutes: 3
         with:
           # FULL HISTORY, not the default depth-1 shallow clone.
           #
@@ -211,6 +214,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 3
         with: {fetch-depth: 0, persist-credentials: false}
       - name: Configure git identity for tests that spawn git
         run: |

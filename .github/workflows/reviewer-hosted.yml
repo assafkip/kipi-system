@@ -39,6 +39,7 @@ jobs:
       # could edit the reviewer to post success. The PR head is DATA here: the
       # reviewer reads its diff through gh and posts onto its head sha.
       - uses: actions/checkout@v6
+        timeout-minutes: 3
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 1
