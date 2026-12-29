@@ -92,4 +92,6 @@ def test_every_gate_in_shell_asks_the_shared_rule():
                      if "head_sha_from_record" in line and not line.lstrip().startswith("#")]
               for name in ("linear-worker.sh", "converge.sh", "rearm-degraded-approvals.sh")}
     # The confirm question starts at the head a model read, as the reviewer's own does.
-    assert direct == {"linear-worker.sh": ['approved="$(head_sha_from_record "$rec")"'], "converge.sh": [], "rearm-degraded-approvals.sh": []}
+    # converge.sh looks for a receipt, and a receipt names the commit that was read.
+    assert direct == {"linear-worker.sh": ['approved="$(head_sha_from_record "$rec")"'], "converge.sh": ['receipt_confirm_origin "$probe" "$(head_sha_from_record "$record")" "$record" "$pr"'],
+                      "rearm-degraded-approvals.sh": []}

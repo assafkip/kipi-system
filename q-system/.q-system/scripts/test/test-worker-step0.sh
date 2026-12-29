@@ -103,10 +103,15 @@ printf 'import sys\nsys.exit(1)\n' > "$WORK/broken.py"
 printf 'import time\ntime.sleep(30)\n' > "$WORK/hang.py"
 
 # KIPI_NOTIFY=/usr/bin/true: a suite that can reach slack-notify.sh pages the founder.
+# The stand-ins for the CLIs stand first on PATH: the worker builds through fleet-run.sh, which reads no
+# seam of its own, so an --apply run here started a real bot turn, and two of them wrote on the live ASK-961.
+mkdir -p "$WORK/bin"
+for cli in claude codex opencode; do printf '#!/bin/sh\necho %s >> "%s/cli-called"\nexit 1\n' "$cli" "$WORK" > "$WORK/bin/$cli"; done
+chmod +x "$WORK/bin/"*
 run_worker() {  # run_worker <limit> [args]
-  env KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" \
+  env PATH="$WORK/bin:$PATH" KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" \
       KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" \
-      KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" KIPI_NOTIFY="/usr/bin/true" \
+      KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" KIPI_FLEET_API_KEYS=0 KIPI_AWS_BIN=/usr/bin/false KIPI_NOTIFY="/usr/bin/true" \
       KIPI_LESSONS_CORPORA="$WORK/lessons" \
       bash "$WORKER" --limit "$@" 2>&1
 }

@@ -117,8 +117,8 @@
       "source": "linear-worker",
       "class": "transient",
       "marker": "arm_automerge",
-      "sites": 1,
-      "what": "rework_gate returned 10: approved, clean, pinned to its own head. Nothing to rework. The branch arms auto-merge and skips.",
+      "sites": 2,
+      "what": "rework_gate returned 10: approved, clean, pinned to its own head. Nothing to rework. The branch arms auto-merge and skips. In the road mode on, an order that did not close skips without the arm.",
       "consumer": "com.kipi.dispatch -- the next worker run re-evaluates this PR and re-arms; GitHub merges once required checks are green",
       "liveness_check": {
         "kind": "launchd",
@@ -130,6 +130,26 @@
         "path": "kipi-dispatch.sh",
         "marker": "DISPATCH_ARGV=(./kipi converge --issue",
         "why": "The dispatcher's launch line re-runs converge on the issue, which re-runs the worker and re-evaluates this PR."
+      }
+    },
+    {
+      "id": "approval-not-carried",
+      "source": "linear-worker",
+      "class": "transient",
+      "marker": "road_only_closed",
+      "sites": 1,
+      "what": "The order of an approved PR closed, and the approval did not reach the new head. No build and no attempt: only the carry is missing.",
+      "consumer": "com.kipi.dispatch -- the next worker run asks the reviewer for the carry again",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher's launch line re-runs converge on the issue, which re-runs the worker and its carry."
       }
     },
     {

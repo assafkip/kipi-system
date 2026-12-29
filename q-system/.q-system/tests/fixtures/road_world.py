@@ -1,8 +1,9 @@
 """One ticket and one pull request for the whole road, for tests that run the real scripts (ASK-3829).
 
-The real converge.sh, linear-worker.sh, prd_road.py, issue_runner.py and pr-review-agent.sh, its real carry
-included, run against a fixture Linear and one_pr_gh.py. Stand-ins: the builder, and the model behind a first
-read. KIPI_SCRIPTS_UNDER_TEST names the scripts of another tree, for a run against older code.
+The real converge.sh with its own carry, linear-worker.sh, prd_road.py and issue_runner.py run against a
+fixture Linear and one_pr_gh.py. Stand-ins: the builder, and the model behind a read. The real
+pr-review-agent.sh runs only for a head that moved without new code; the mode `on` has one, after the order closed.
+KIPI_SCRIPTS_UNDER_TEST names the scripts of another tree, for a run against older code.
 """
 import contextlib
 import json
