@@ -24,16 +24,36 @@ n=$(grep -c . "$ONE_PR/builds"); for last; do :; done; printf '%s' "$last" > "$O
 [ ! -f "$ONE_PR/answers" ] || PROMPT="$ONE_PR/prompt-$n" BUILD=$n TREE="$dir" bash -e "$ONE_PR/answers" || exit 1
 [ -f "$ONE_PR/no-edit" ] || { echo built; cat "$ONE_PR/edit" 2>/dev/null; } > "$dir/tool.txt"; true"""
 # A read is answered here, as a model would. A head that moved without new code goes to the real reviewer.
+# A file second-says makes every approval wait for a second reader, one word a start: approve, refuse, die, slow.
+SECOND = """rec="$KIPI_STATE_DIR/pr-reviews/o_kipi-system__pr-7.verdict.json"; head="$1"; word="$(sed -n 1p "$ONE_PR/second-says")"; sed -i.bak 1d "$ONE_PR/second-says"
+echo read >> "$ONE_PR/seconds"; sleep 3; [ "$word" != slow ] || sleep 12
+post() { gh api -X POST "repos/o/kipi-system/statuses/$head" -f state="$1" -f context=kipi/reviewer-approved -f description="$2" -f target_url="https://github.com/o/kipi-system/pull/7#issuecomment-$3"; }
+case "$word" in
+  approve|slow) post success "risk: reviewer + second signal: APPROVE" "$(grep -c . "$ONE_PR/reads")" ;;
+  refuse) printf '## Verdict: REQUEST CHANGES\\nFINDINGS:\\nmajor|the second reader sees a fault|tool.txt:1\\nEND FINDINGS\\n' > "$ONE_PR/comment-90"
+    python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["verdict"]="REQUEST CHANGES"; json.dump(d,open(p,"w"))' "$rec"
+    post failure "risk hold: second seat said REQUEST CHANGES at this head; rework from its findings" 90 ;;
+esac"""
+START_SECOND = """stamp="$KIPI_STATE_DIR/risk-second-seat/o/kipi-system__pr-7.$head"; mkdir -p "${stamp%/*}"
+start_second() { python3 -c 'import os, sys; os.setsid(); os.execvp("bash", ["bash", *sys.argv[1:]])' "$ONE_PR/bin/pr-review-agent.sh" "$head" >/dev/null 2>&1 </dev/null & echo "{\\"pid\\": $!, \\"starts\\": $1}" > "$stamp"; }
+case " $* " in *" --gate-only "*)
+  if grep -q '"starts": 1' "$stamp"; then start_second 2; exit; fi
+  python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["verdict"]=""; json.dump(d,open(p,"w"))' "$rec"
+  gh api -X POST "repos/o/kipi-system/statuses/$head" -f state=pending -f context=kipi/reviewer-approved -f description="risk hold: second seat died twice at this head with no verdict; cap-ladder.py takes this PR"; exit ;;
+esac
+"""
 REVIEWER = """. "$SCRIPTS/pr-verdict-lib.sh"; head="$(gh pr view 7 --json headRefOid -q .headRefOid)"
 rec="$KIPI_STATE_DIR/pr-reviews/o_kipi-system__pr-7.verdict.json"; old="$(head_sha_from_record "$rec")"
-git -C "$KIPI_SKEL" fetch -q origin
+""" + START_SECOND + """git -C "$KIPI_SKEL" fetch -q origin
 if [ -n "$old" ] && [ "$old" != "$head" ] && git -C "$KIPI_SKEL" diff --quiet "$old" "$head" -- . ':!.prd-os'; then exec bash "$SCRIPTS/pr-review-agent.sh" "$@"; fi
 echo read >> "$ONE_PR/reads"; md="${rec%.verdict.json}-20261229-00000$(grep -c . "$ONE_PR/reads").md"; mkdir -p "${rec%/*}"
 n=$(grep -c . "$ONE_PR/reads"); v=APPROVE; st=success; [ ! -f "$ONE_PR/refuse-$n" ] || { v="REQUEST CHANGES"; st=failure; }
+d="$v"; [ "$v" != APPROVE ] || [ ! -s "$ONE_PR/second-says" ] || { st=pending; d="risk hold (high review_gate: no second seat on this head): APPROVE"; }
 { echo FINDINGS:; cat "$ONE_PR/refuse-$n" 2>/dev/null; printf 'END FINDINGS\\nVERDICT: %s\\n' "$v"; } > "$md"; { echo "## Verdict: $v"; cat "$md"; } > "$ONE_PR/comment-$n"
 printf '{"pr": 7, "issue": "ASK-811", "verdict": "'"$v"'", "usable": true, "degraded": false, "head_sha": "%s", "review": "%s"}' "$head" "$md" > "$rec"
-gh api -X POST "repos/o/kipi-system/statuses/$head" -f state=$st -f context=kipi/reviewer-approved -f description="$v" \\
-  -f target_url=https://github.com/o/kipi-system/pull/7#issuecomment-$n"""
+gh api -X POST "repos/o/kipi-system/statuses/$head" -f state=$st -f context=kipi/reviewer-approved -f description="$d" \\
+  -f target_url=https://github.com/o/kipi-system/pull/7#issuecomment-$n
+[ "$st" != pending ] || start_second 1"""
 # The real prd_road.py. A file seal-says holds the exit codes of the next seals instead.
 SEAL = f"""import json, os, subprocess, sys
 says, codes = os.path.join(os.environ["ONE_PR"], "seal-says"), []
@@ -47,13 +67,15 @@ sys.exit(subprocess.run([sys.executable, {str(ROAD)!r}, *sys.argv[1:]]).returnco
 
 
 class Linear(BaseHTTPRequestHandler):
+    state, attachments = {"name": "backlog", "type": "backlog"}, []
+
     def log_message(self, *args):
         pass
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
         one = {"id": "ASK-811", "identifier": "ASK-811", "title": "Fix the tool", "description": TICKET, "comments": {"nodes": []},
-               "state": {"name": "backlog", "type": "backlog"}, "project": {"name": "kipi-system"},
+               "state": self.state, "startedAt": "2026-12-01T00:00:00Z", "attachments": {"nodes": self.attachments}, "project": {"name": "kipi-system"},
                "labels": {"nodes": [{"name": "owner:sana"}]}}
         data = ({"teams": {"nodes": [{"id": "t"}]}} if "teams(" in body else {"issue": one} if "issue(" in body else
                 {"issues": {"nodes": [one], "pageInfo": {"hasNextPage": False, "endCursor": None}}})
@@ -70,7 +92,7 @@ class World:
         for folder in ("bin", "home/.config/kipi", "state/pr-reviews", "kipi-system/.prd-os/issues"):
             (top / folder).mkdir(parents=True)
         (top / "home/.config/kipi/pr-reviews").symlink_to(top / "state/pr-reviews")   # where the reviewer writes
-        for name, text in {"claude": "exit 0", "true.sh": "exit 0", "opencode": BUILDER, "reviewer": REVIEWER,
+        for name, text in {"claude": "exit 0", "true.sh": "exit 0", "opencode": BUILDER, "reviewer": REVIEWER, "pr-review-agent.sh": SECOND,
                            "notify": 'echo "$*" >> "$ONE_PR/pages"'}.items():
             (top / "bin" / name).write_text("#!/usr/bin/env bash\n" + text + "\n")
             (top / "bin" / name).chmod(0o755)
@@ -103,7 +125,7 @@ class World:
                     "KIPI_LINEAR_API_KEY": "fixture", "KIPI_PR_REVIEWER": b + "reviewer", "KIPI_CODEX_RUNNER": b + "true.sh",
                     "KIPI_SECOND_RUNNER_FALLBACK": "", "KIPI_NOTIFY": b + "notify", "KIPI_DOR_DRAFTER": b + "true.sh",
                     "KIPI_OPENCODE_BIN": b + "opencode", "KIPI_BEDROCK_PROBE": "true", "KIPI_FLEET_API_KEYS": "0",
-                    "KIPI_AWS_BIN": "/usr/bin/false", "KIPI_ROAD_FLOOR_SECONDS": "0", "KIPI_WORKTREE_REAPER_CONFIG": str(top / "reaper.json")}
+                    "KIPI_AWS_BIN": "/usr/bin/false", "KIPI_ROAD_FLOOR_SECONDS": "0", "KIPI_LAST_VERDICT_POLL": "1", "KIPI_WORKTREE_REAPER_CONFIG": str(top / "reaper.json")}
         self.env.pop("KIPI_ROUTE_SEAT", None)
 
     def git(self, *args):
