@@ -398,12 +398,12 @@ def judge_files(hub, code, good, now, match):
                     if not RECORDS_RE.match(p)]
     return reasons
 
-def road(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str]:
+def road(n: str, cwd: str, main: str = "sana/ask-3829-c4-probe") -> tuple[int, str]:
     """Judge a PR through GitHub and return its exit code and one-line report. `main`: what to judge it
     against, the default branch or, for road-replay.py, the commit main stood at when the PR was merged."""
     return judge_at_head(n, cwd, main)[:2]
 
-def judge_at_head(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str, str]:
+def judge_at_head(n: str, cwd: str, main: str = "sana/ask-3829-c4-probe") -> tuple[int, str, str]:
     """road(), and the head it judged. "" when GitHub did not name one."""
     head = ""
     try:
