@@ -217,7 +217,7 @@ def test_the_receipt_path_is_not_starved_by_the_green_lookup(tmp_path):
     (rec / "pr-701.json").write_text(json.dumps({"result": "green", "sha": HEAD}))
     decision, out, calls = _run(tmp_path, s, PLAIN)
     assert decision is None, out
-    assert len(calls) == 4, calls   # the PR, then its three checks, and nothing after them
+    assert len(calls) == 5, calls   # the PR, then its four lists, and nothing after them
 
 
 def test_merge_commit_and_rebase_stay_denied_even_when_green(tmp_path):
@@ -290,14 +290,14 @@ def test_env_prefix_is_denied_even_when_github_is_green(tmp_path):
     assert decision == "deny", out
 
 
-def test_the_allow_path_asks_for_the_three_checks_at_once(tmp_path):
+def test_the_allow_path_asks_for_the_four_lists_at_once(tmp_path):
     """Round 2's serial four-call lookup denied a green PR on a slow GitHub,
     re-wedging the exact case ASK-5997 fixes (PR #974 r2)."""
     s = _green_scenario()
     s["__sleep__"] = 2
     decision, out, calls = _run(tmp_path, s, PLAIN)
     assert decision is None, out
-    assert [c.startswith("done ") for c in calls] == [False, True] + [False] * 3 + [True] * 3, calls
+    assert [c.startswith("done ") for c in calls] == [False, True] + [False] * 4 + [True] * 4, calls
 
 
 # --- ASK-4947: the plain merge asks the work-order gate too ---------------------------------
@@ -437,23 +437,36 @@ def test_an_order_that_github_is_too_slow_to_show_is_refused(tmp_path):
     assert "gh pr merge" not in out, out
 
 
-@pytest.mark.parametrize("run, status, want", [
-    ({"status": "completed", "conclusion": "success", "app": {"id": 15368}}, None, None),
-    ({"status": "in_progress", "conclusion": None, "app": {"id": 15368}}, None, "deny"),
-    (None, "success", "deny"),
-    ({"status": "in_progress", "conclusion": None, "app": {"id": 15368}}, "success", "deny")])
-def test_kipi_road_counts_only_from_github_actions_and_only_when_finished(tmp_path, run, status, want):
-    """The switch of ASK-3829, step C4. `gh` with the Mac's login can post a status of that name on any commit."""
+DONE, OPEN = ({"status": a, "conclusion": b, "app": {"id": 15368}} for a, b in (("completed", "success"), ("in_progress", None)))
+BOT, MAC = "github-actions[bot]", "assafkip"
+
+
+@pytest.mark.parametrize("run, history, app, want", [
+    (DONE, [], 15368, None), (OPEN, [], 15368, "deny"), (None, [], 15368, "deny"),
+    (None, [("success", BOT)], 15368, None), (None, [("success", BOT), ("pending", BOT)], 15368, None),
+    (None, [("success", BOT), ("success", MAC)], 15368, None),
+    (None, [("success", MAC)], 15368, "deny"), (None, [("success", MAC), ("success", BOT)], 15368, "deny"),
+    (None, [("pending", BOT), ("success", BOT)], 15368, "deny"), (None, [("success", None)], 15368, "deny"),
+    (None, [("success", BOT)], 999, "deny"), (None, None, 15368, "deny"),
+    (OPEN, [("success", BOT)], 15368, "deny"), (DONE, [("success", MAC)], 15368, "deny")])
+@pytest.mark.parametrize("turned", [False, True], ids=["newest first", "the list turned round"])
+def test_a_pinned_check_counts_only_from_github_actions_and_only_its_newest_word(tmp_path, run, history, app, want, turned):
+    """The switch of ASK-3829, step C4. `history`: the statuses of kipi/road, newest first; None: GitHub shows no list.
+    `gh` with the Mac's login can post a status of that name on any commit, also on top of the real one."""
     s = _green_scenario()
     s["api repos/{owner}/{repo}/branches/main/protection/required_status_checks"]["checks"].append(
-        {"context": "kipi/road", "app_id": 15368})
+        {"context": "kipi/road", "app_id": app})
     if run:
         runs = s[f"api repos/{{owner}}/{{repo}}/commits/{HEAD}/check-runs"]
         runs["check_runs"].append({"id": 8, "name": "kipi/road", "head_sha": HEAD, **run})
         runs["total_count"] = 2
-    if status:
+    if history or history is None:
         said = s[f"api repos/{{owner}}/{{repo}}/commits/{HEAD}/status"]
-        said["statuses"].append({"context": "kipi/road", "state": status})
+        said["statuses"].append({"context": "kipi/road", "state": history[0][0] if history else "success"})
         said["total_count"] = 2
+    rows = [{"id": 90 - i, "context": "kipi/road", "state": state, "creator": who and {"login": who}}
+            for i, (state, who) in enumerate(history or [])]
+    listed = {"__fail__": "HTTP 502"} if history is None else rows[::-1] if turned else rows
+    s = {f"api repos/{{owner}}/{{repo}}/commits/{HEAD}/statuses": listed, **s}   # before /status, which it starts with
     decision, out, _ = _run(tmp_path, s, PLAIN)
     assert decision == want, out

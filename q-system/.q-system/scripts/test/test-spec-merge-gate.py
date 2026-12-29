@@ -454,7 +454,7 @@ def hub_gh(args, cwd, until=None):
         return json.dumps({"headRefOid": git("rev-parse", "pr")})
     if any(a.startswith("repos/{owner}/{repo}/pulls?state=open") for a in args):
         return "".join("\t".join(row) + "\n" for row in open_prs)
-    if "repos/{owner}/{repo}/check-runs" in args:
+    if "repos/{owner}/{repo}/check-runs" in args or any("/statuses/" in a for a in args):
         posted.append(" ".join(args))
         return "{}"
     path = args[-1].removeprefix("repos/{owner}/{repo}/")
@@ -483,11 +483,14 @@ def road(name, word, *reasons):
     fits = {"GREEN": 0, "WAITING": 2, "UNREADABLE": 3}[word] == rc and all(w in line for w in (says, *reasons))
     check(name, fits or (rc, line), True)
     posted.clear()
-    g.report("7", str(tmp), "kipi/road")   # the required name: only an unfinished check holds a merge, neutral passes
-    says = [w in "".join(posted) for w in ("status=completed", "conclusion=", "conclusion=success", "status=in_progress")]
+    g.report("7", str(tmp), "kipi/road")   # GitHub counts a commit status there, and not a check run
+    said = "".join(posted)
+    says = [w in said for w in ("/check-runs", "state=success", "state=pending", f"/statuses/{git('rev-parse', 'pr')} ")]
     # With no head to write on nothing is written, and a required check that is missing holds the merge too.
-    check("    ... and kipi/road " + ("lets it merge" if word == "GREEN" else "holds it"), says,
-          [word == "GREEN"] * 3 + [word != "GREEN" and " at : " not in line])
+    wrote = " at : " not in line
+    check("    ... and the status kipi/road " + ("lets it merge" if word == "GREEN" else "holds it"),
+          (says, len(said.partition("description=")[2]) <= 140),
+          ([False, word == "GREEN", word != "GREEN" and wrote, wrote], True))
 
 
 hub.mkdir()
@@ -670,9 +673,9 @@ if (SCRIPTS.parents[2] / "instance-registry.json").is_file():
           ([w in said for w in ("  workflow_run:\n    workflows: [verify]\n    types: [completed]\n", 'road-repair.py --run-head "$HEAD_SHA"',
                                 "github.event.workflow_run.event == 'pull_request'", "contents: read",
                                 "HEAD_SHA: ${{ github.event.workflow_run.head_sha }}", "continue-on-error: true",
-                                "inputs.what == 'ask-open'", "road-repair.py --open")],
+                                "inputs.what == 'ask-open'", "road-repair.py --open", "  checks: write\n", "  statuses: write\n")],
            [w for w in ("pull_request_target:", "head_branch", "head_ref", "refs/pull", "display_title", "artifact",
-                        "statuses: write", "contents: write") if w in said], said.count("head_sha")), ([True] * 8, [], 1))
+                        "contents: write") if w in said], said.count("head_sha")), ([True] * 10, [], 1))
     check("... and it cancels no run, because a cancelled job reads as red CI", "cancel-in-progress" in said, False)
 
 print("-- this file's own last lines, read by the runner")

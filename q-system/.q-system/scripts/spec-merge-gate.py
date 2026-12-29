@@ -431,12 +431,14 @@ def judge_at_head(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str, str]:
         return 3, f"road: WAITING PR #{n} at {head[:8]}: {exc}", head
 
 def report(n: str, cwd: str, name: str, only: str = "", last: bool = True) -> tuple[bool, str]:
-    """Write the answer on the judged head as the check run `name`. Returns (did GitHub answer, the job's line).
+    """Write the answer as check run `name`, or a commit status for kipi/road. Returns (answered, the job's line).
     `only`: the one head to write on. Not `last`: what GitHub did not let us read is not written yet.
 
     WHY neutral for WAITING (ASK-3829, step C1). A name ending in -report is only a report, so WAITING
-    stays completed + neutral. Any other name may be required, and GitHub counts neutral as passed, so
-    WAITING is status=in_progress with no conclusion. Pull-request check readers skip the road names:
+    stays completed + neutral. Any other name gets an unfinished check run, because GitHub counts neutral as passed.
+    WHY a commit status for kipi/road (step C4). Required from GitHub Actions, GitHub never counted the check run
+    that the job's token posted, and it did count the status (proof on a throwaway branch, 2026-12-28). The newest
+    status counts, so WAITING writes pending over an older green. Check readers skip the road names:
     pr-owner.py's ci_state, light_ci_state in pr-review-agent.sh, and ci-redrive.py's is_not_ci."""
     code, line, head = judge_at_head(n, cwd)
     if not head:
@@ -447,10 +449,14 @@ def report(n: str, cwd: str, name: str, only: str = "", last: bool = True) -> tu
         # Read again: the judge takes seconds, and a push may have landed since it read the head.
         if only and (head != only or Hub(cwd, "HEAD").ask("pr", "view", n, "--json", "headRefOid").find(only) < 0):
             return True, f"{line}\nroad: a push came in, so nothing was written; verify's end on the new head asks again"
-        answer = (["-f", "status=completed", "-f", f"conclusion={'success' if code == 0 else 'neutral'}"]
-                  if code == 0 or name.endswith("-report") else ["-f", "status=in_progress"])
-        gh(["api", "repos/{owner}/{repo}/check-runs", "-f", f"name={name}", "-f", f"head_sha={head}",
-            *answer, "-f", f"output[title]={line[:120]}", "-f", f"output[summary]={line}"], cwd)
+        if name == "kipi/road":
+            gh(["api", f"repos/{{owner}}/{{repo}}/statuses/{head}", "-f", f"state={'success' if code == 0 else 'pending'}",
+                "-f", "context=kipi/road", "-f", f"description={line[:140]}"], cwd)
+        else:
+            answer = (["-f", "status=completed", "-f", f"conclusion={'success' if code == 0 else 'neutral'}"]
+                      if code == 0 or name.endswith("-report") else ["-f", "status=in_progress"])
+            gh(["api", "repos/{owner}/{repo}/check-runs", "-f", f"name={name}", "-f", f"head_sha={head}",
+                *answer, "-f", f"output[title]={line[:120]}", "-f", f"output[summary]={line}"], cwd)
     except (CannotTell, FileNotFoundError) as exc:
         return False, f"{line}\n::warning::road: the answer could not be written: {exc}"
     return code != 3, line
@@ -506,7 +512,7 @@ def main(argv=None) -> int:
     ap.add_argument("--ci-armed", choices=("true", "false"),
                     help="in the verify job: is auto-merge on for this PR, as the event says")
     ap.add_argument("--road", action="store_true", help="judge the PR through GitHub, without a checkout")
-    ap.add_argument("--post", metavar="NAME", help="with --road: write the answer as this check run; "
+    ap.add_argument("--post", metavar="NAME", help="with --road: write this check run (a commit status for kipi/road); "
                     "exit 0, or 75 when GitHub did not answer")
     ap.add_argument("--run-head", metavar="SHA", help="with --road --post: judge open PRs at this head")
     ap.add_argument("--own-order", action="store_true",
