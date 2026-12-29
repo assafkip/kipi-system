@@ -287,7 +287,7 @@ def test_the_measuring_runs_the_prs_test_on_main_and_on_the_merge(road, code, ch
         (copy / path).parent.mkdir(parents=True, exist_ok=True)
         (copy / path).write_text(text)
     git("add", "-A"), git("commit", "-qm", "pr"), git("checkout", "-q", "main"), git("merge", "-q", "--no-ff", "-m", "m", "pr")
-    done = road.run("--measure", str(copy))
+    done = subprocess.run([sys.executable, str(ROOT / REPAIR), "--measure", str(copy)], capture_output=True, text=True)
     assert done.returncode == code and "measured:" in done.stdout, done.stdout + done.stderr
 
 
