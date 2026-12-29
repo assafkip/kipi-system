@@ -826,6 +826,8 @@ def review_sigs(slug: str, pr_number, reviews: Path, head: str | None,
             marked = False
             last_round = False
     approved = rec.get("verdict") in APPROVES
+    if head is not None and rec.get("head_sha") == head and _no_read_left(rec, head, slug, pr_number):
+        return [f"reviewcap:{slug}#{pr_number}"]
     if head is not None and approved and (marked or last_round):
         if _approved_waits().approved_at(rec, head):
             return []
@@ -2490,18 +2492,22 @@ def close_gate(issue: str, pr: dict | None, slug: str, row: dict, rung_no: int,
     return ""
 
 
-def _no_mover_after_rung(issue: str, pr: dict | None, row: dict, sigs: list) -> bool:
+def _no_mover_after_rung(issue: str, pr: dict | None, row: dict, sigs: list, slug: str = "") -> bool:
     """A rung below finish was taken at this head, on a branch no worker run serves.
 
     linear-worker.sh works sana/<id> only, and pr-owner.py's one action for a capped PR
     on another branch is a close. So nothing would ever move the head: the next step is
     finish, which works this PR on its own branch. A live lane is held before this.
+    Nor does a worker run serve an approval with no second reader left (_no_read_left): it reads
+    the first review, hands the PR back as approved, and rung 1 waited for ever (ASK-3829).
     """
     head = str((pr or {}).get("headRefOid") or "")
     branch = str((pr or {}).get("headRefName") or "")
     if not head or not sigs or any(x.startswith("attempts:") for x in sigs):
         return False
-    if branch.lower() == f"{LANE_PREFIX}{issue.lower()}":
+    if branch.lower() == f"{LANE_PREFIX}{issue.lower()}" and not (
+            slug and _no_read_left(_record_at(REVIEWS / f"{slug.replace('/', '_')}__pr-{pr['number']}.verdict.json", head),
+                                   head, slug, pr["number"])):
         return False
     here = [e for e in row.get("history") or []
             if isinstance(e, dict) and e.get("head") == head
@@ -3590,13 +3596,30 @@ def _seat_due(prim_rec: dict, sec_rec: dict, old: int) -> bool:
     return held and not other
 
 
+def _extra_read_file(slug: str, n: int) -> Path:
+    return STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{n}-extra-read.json"
+
+
+def _extra_read_state(slug: str, n: int) -> dict:
+    try:
+        d = json.loads(_extra_read_file(slug, n).read_text())
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _extra_read_spent(rec: dict, slug: str, n: int) -> bool:
+    return bool(rec.get("carry_second_seat")) or _extra_read_state(slug, n).get("spent") is True
+
+
 def _second_seat_once(slug: str, new: int, head: str, prim: Path, issue: str, tgts: list) -> str:
     """#1385's shape: one approval held, the second seat refused at its cap, no verdict.
 
     The approval is restored at the same sha by the same reviewer (the demotion kept it in
     primary_verdict), the codex engine gets the ladder's one raise for this PR, and the seat
     runs once now on a different model's seat. risk_promote / risk_demote in that run write
-    the outcome. carry_second_seat on the record is written first, so it never runs twice.
+    the outcome. It is spent before the start, so a killed ladder never reads twice. A reader
+    that could not run (exit 9, the machine) hands it back, up to EXTRA_READ_UNRUN times.
     """
     d = _record_at(prim, head)
     if d.get("primary_verdict") not in APPROVALS:
@@ -3606,6 +3629,7 @@ def _second_seat_once(slug: str, new: int, head: str, prim: Path, issue: str, tg
         return f"no checkout path for {slug}; the second seat did not run"
     if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("CAP_LADDER_REVIEWER"):
         return "REFUSED under pytest: CAP_LADDER_REVIEWER not redirected (live reviewer)"
+    k = _extra_read_state(slug, new).get("unrun", 0)
     seat = _seat_for(str(d.get("reviewed_by") or ""))
     restored = {k: v for k, v in d.items() if k not in ("verdict_from", "demoted_at")}
     restored.update(verdict=d["primary_verdict"], stated=d["primary_verdict"], derived=d["primary_verdict"],
@@ -3613,9 +3637,22 @@ def _second_seat_once(slug: str, new: int, head: str, prim: Path, issue: str, tg
     write_json(prim, restored)
     _rounds_mod().write_raise(str(REVIEWS / "codex"), slug, str(new), now().isoformat(),
                               str(STATE.parent / "raises.jsonl"))
+    state = _extra_read_file(slug, new)
+    write_json(state, {"spent": True, "unrun": k})
     log = STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{new}-second-seat.log"
-    rc = run_logged(REVIEWER + [str(new), "--engine", "codex", "--repo", path, "--issue", issue, "--post"],
-                    log, dict(os.environ, KIPI_FLEET_API_KEYS="0", KIPI_ROUTE_SEAT=seat, KIPI_REVIEW_SEAT=seat))
+    argv = REVIEWER + [str(new), "--engine", "codex", "--repo", path, "--post"]
+    if issue.startswith("ASK-"):
+        argv += ["--issue", issue]
+    rc = run_logged(argv, log, dict(os.environ, KIPI_FLEET_API_KEYS="0",
+                                    KIPI_ROUTE_SEAT=seat, KIPI_REVIEW_SEAT=seat))
+    second = _record_at(REVIEWS / "codex" / f"{slug.replace('/', '_')}__pr-{new}.verdict.json", head)
+    if rc in (9, 127) and not second.get("verdict") and k + 1 < EXTRA_READ_UNRUN:
+        write_json(state, {"spent": False, "unrun": k + 1})
+        current = _record_at(prim, head)
+        if current.get("carry_second_seat") and current.get("verdict") in APPROVALS:
+            write_json(prim, d)
+        return (f"second reader did not run: a condition of the machine (rc {rc}, log {log}); "
+                "the next ladder run starts it again")
     return f"second seat ran once on its own raise, seat {seat} (rc {rc}, log {log})"
 
 
@@ -3727,6 +3764,7 @@ def _high_risk(slug: str, n: int) -> bool:
 
 
 SEAT_MAX_STARTS = 2   # review-risk-lib.sh MAX_STARTS: the two-start rule this sweep is bounded by
+EXTRA_READ_UNRUN = 12  # a day of two-hourly runs, as cap-states.json's waits_for_rework
 
 
 def _usable_other_model(prim_rec: dict, head: str, slug: str, n) -> bool:
@@ -3750,6 +3788,21 @@ def _both_approved(prim_rec: dict, head: str, slug: str, n) -> bool:
             and _different_model(prim_rec.get("reviewed_by"), other.get("reviewed_by")))
 
 
+def _no_read_left(prim_rec: dict, head: str, slug: str, n) -> bool:
+    """An approval taken back for want of a second verdict, and no reader will come any more.
+
+    THE END OF A HELD HEAD IS A CAP (ASK-3829). The status said "cap-ladder.py takes this PR", but
+    the rungs take only a cap and this was none: on 2026-12-29 such a PR stood still for good.
+    Either the seat answered here without a second signal (its own model, or unusable), or both
+    its starts and the PR's extra reads are spent.
+    """
+    if not (_no_verdict_demotion(prim_rec) and prim_rec.get("primary_verdict") in APPROVALS):
+        return False
+    if _seat_answered(REVIEWS / "codex" / f"{slug.replace('/', '_')}__pr-{n}.verdict.json", head):
+        return not _both_approved(prim_rec, head, slug, n)
+    return (_seat_stamp(slug, int(n), head).get("starts") or 0) >= SEAT_MAX_STARTS and _extra_read_spent(prim_rec, slug, n)
+
+
 def risk_sweep(listed: list, tgts: list, apply: bool, state: dict | None = None,
                report: list | None = None) -> list:
     """Every open fleet PR whose gate is held at its head while its second seat is dead or refused.
@@ -3761,8 +3814,9 @@ def risk_sweep(listed: list, tgts: list, apply: bool, state: dict | None = None,
     reviewer by hand. So every run, for each such head, this runs the reviewer ONCE with
     --gate-only: no model call, it posts the head's recorded approval through the one status
     writer, whose risk hold restarts a dead seat (the lib's two-start rule) or makes a seat's
-    refusal stand. A no-verdict demotion is restored first, the way _second_seat_once does, only
-    while the seat has a start left. Keyed on the gating status not being success: gh's rollup
+    refusal stand. A no-verdict demotion is restored first, the way _second_seat_once does, while
+    the seat has a start left. After two dead starts, another model reads; a machine-only failure
+    is retried up to EXTRA_READ_UNRUN, then review_sigs caps it. Keyed on the gate: gh's rollup
     carries no description, so the "risk hold" text is not readable here.
     """
     out = []
@@ -3801,10 +3855,25 @@ def risk_sweep(listed: list, tgts: list, apply: bool, state: dict | None = None,
                        "its verdict decides, this sweep looks again next run")
             continue
         both = _both_approved(d, head, slug, n)
-        if demoted and not both and starts >= SEAT_MAX_STARTS:
-            continue          # the seat spent both starts here: the ladder's rungs own this cap
         if demoted and not both and _seat_answered(REVIEWS / "codex" / f"{key}__pr-{n}.verdict.json", head):
             continue          # the seat answered here: no restore (the kick's own rule, see _seat_answered)
+        if demoted and not both and starts >= SEAT_MAX_STARTS:
+            if _extra_read_spent(d, slug, n):
+                continue          # review_sigs calls it capped: the ladder's rungs own it
+            if not apply:
+                out.append(f"[dry] {issue}: PR #{n} held at {head[:10]}: one extra second read by the "
+                           f"{seat} seat would run; an unrun read is handed back, up to {EXTRA_READ_UNRUN} starts")
+                continue
+            line = f"{issue}: PR #{n} held at {head[:10]}: " + _second_seat_once(slug, n, head, prim, issue, tgts)
+            second = _record_at(REVIEWS / "codex" / f"{key}__pr-{n}.verdict.json", head)
+            current = _record_at(prim, head)
+            if (not second.get("verdict") and current.get("carry_second_seat")
+                    and current.get("verdict") in APPROVALS):
+                # Keep the reviewer's refusal or second-seat approval; only a still-restored approval demotes.
+                write_json(prim, dict(d, carry_second_seat=current["carry_second_seat"]))
+                line += "; the extra read died too: climb() takes the PR as a review cap at the next run"
+            out.append(line)
+            continue
         path = next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
         what = ("restore the held approval and re-run the gate" if demoted else "re-run the gate")
         if not apply:
@@ -4717,7 +4786,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         enter(report, row, "waits_for_rework", issue, pr, slug, wait, wait=True, own_used=0,
               actor="the builder start of cap-ladder.py (ASK-3829)")
         return f"{issue}: {wait}, {NO_RUNG}"
-    if _no_mover_after_rung(issue, pr, row, sigs):
+    if _no_mover_after_rung(issue, pr, row, sigs, slug):
         force_rung = 4
     if force_rung and finish_over(row, pr, slug) and not finish_taken(row, pr, slug):
         force_rung = CLOSE_RUNG
@@ -5416,7 +5485,7 @@ def main(argv=None) -> int:
             r = next_rung(row, pr, merged_at, slug)
             if _no_mover_after_rung(args.issue, pr, row, cap_sigs(
                     ledger_now.get(args.issue) or {}, slug, pr["number"],
-                    head=pr.get("headRefOid", ""), branch=pr.get("headRefName", ""), issue=args.issue)):
+                    head=pr.get("headRefOid", ""), branch=pr.get("headRefName", ""), issue=args.issue), slug):
                 r = CLOSE_RUNG if finish_over(row, pr, slug) and not finish_taken(row, pr, slug) else 4
             name = rung_name(r)
             head = str(pr.get("headRefOid") or "")
