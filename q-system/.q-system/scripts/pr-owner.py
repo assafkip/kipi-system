@@ -154,7 +154,8 @@ from zoneinfo import ZoneInfo
 SCRIPTS = Path(__file__).resolve().parent
 # scripts/ -> .q-system/ -> q-system/ -> repo root. KIPI_REPO is the dispatcher's
 # own name for the home checkout, so a test points both at one fixture.
-ROOT = Path(os.environ.get("KIPI_REPO") or SCRIPTS.parents[2])
+# Not parents[2]: a test copy in /tmp/<dir> is two folders deep, and the import died there.
+ROOT = Path(os.environ.get("KIPI_REPO") or SCRIPTS.parent.parent.parent)
 
 # 48 hours: two daily cycles of the worker, converge and both redrives. A PR older
 # than that with no mover is what the audit counted. 12 hours of quiet before any
@@ -638,6 +639,22 @@ def archived(path: str, label: str) -> bool:
         raise RuntimeError(f"the archive guard exited {p.returncode} "
                            f"({' '.join((p.stderr or p.stdout).split())[-120:]})")
     return '"permissionDecision":"deny"' in p.stdout.replace(" ", "")
+
+
+def pause_file(path: str, slug: str = "") -> str:
+    """The .kipi-no-dispatch that holds a project off, in its path or its dispatch copy, or "".
+
+    The home project is paused in its dispatch copy alone (2026-12-25). cap-ladder.py asks with
+    the slug and sees that; _run() asks with the path, as before, and keeps the open changes here.
+    """
+    folders = [Path(path)] if path else []
+    if slug:
+        folders.append(Path.home() / ".local/state/kipi/dispatch" / slug.rsplit("/", 1)[-1])
+    for folder in folders:
+        marker = folder / ".kipi-no-dispatch"
+        if marker.exists():
+            return str(marker)
+    return ""
 
 
 # ---------------------------------------------------------------- reading a PR
@@ -1945,7 +1962,7 @@ def _run(argv=None) -> int:
             n_excluded += 1
             print(f"EXCLUDED {name}: the archive guard refuses it (RULE-2026-10-23-B); not read")
             continue
-        if Path(path, ".kipi-no-dispatch").exists():
+        if pause_file(path):
             n_excluded += 1
             print(f"EXCLUDED {name}: {path}/.kipi-no-dispatch is present (kill switch)")
             continue

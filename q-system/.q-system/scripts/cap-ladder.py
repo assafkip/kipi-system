@@ -82,6 +82,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -519,6 +520,16 @@ def review_cap_rounds() -> int:
 def _rounds_mod():
     import importlib.util
     spec = importlib.util.spec_from_file_location("review_rounds_ladder", str(HERE / "review-rounds.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@functools.lru_cache(maxsize=1)
+def _pr_owner():
+    """pr-owner.py, the one reader of the pause file and of the archive guard."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pr_owner_ladder", str(HERE / "pr-owner.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -5118,6 +5129,27 @@ def main(argv=None) -> int:
     project_slug = {t["project"]: t["slug"] for t in tgts if t.get("project")}
     prs_by_issue, slug_by_pr = {}, {}
     listed = [(tg["slug"], pr) for tg in tgts for pr in open_prs(tg["slug"])]
+    # A PROJECT THAT HAS NOT STARTED COSTS NOTHING. Founder, 2026-12-28: "The stuck tickets
+    # should be read to work when I start their projects". So a paused project's change is
+    # named and nothing else: a cause or a review is spend too. Nothing is recorded, so the
+    # first run after the file goes works it as a new cap.
+    paused = {t["slug"]: file for t in tgts
+              if (file := _pr_owner().pause_file(t.get("path", ""), t["slug"]))}
+    ledger_now = read_ledger()
+    resting, started = {}, []
+    for slug, pr in listed:
+        file = paused.get(slug, "")
+        if not file:
+            started.append((slug, pr))
+            continue
+        issue = issue_of_pr(pr.get("headRefName", ""), pr.get("title", ""))
+        if issue and not title_mapped(pr):     # a title only names a ticket; its own project decides
+            resting[issue] = file
+        if (not args.issue or args.issue == issue) and cap_sigs(
+                ledger_now.get(issue) or {}, slug, pr["number"], head=pr.get("headRefOid", ""),
+                branch=pr.get("headRefName", ""), issue=issue):
+            say(f"{slug}#{pr['number']}: ready, waits for the project start: {file}")
+    listed = started
     # BRANCH FIRST, TITLE SECOND (PR #913 round 1, finding 3): a newer PR whose
     # title mentions ASK-1 must never shadow ASK-1's own sana/ask-1 PR.
     # WHICH LANE PR IS THE ISSUE'S (PR #982 rounds 1-2). Rungs act on sana/<id>-<suffix>
@@ -5128,7 +5160,6 @@ def main(argv=None) -> int:
     # then the other own-cap lane PRs (bare, suffix), then the bare lane, then a
     # suffix lane, then a title-mapped PR. The sort is stable, so list order breaks
     # ties (ASK-7973). gh's list order never decides (round 1, 3).
-    ledger_now = read_ledger()
     state_now = read_state()
     own_capped = set()                 # ASK-7973: rank() runs once per PR, in the sort key
 
@@ -5168,6 +5199,8 @@ def main(argv=None) -> int:
     if args.issue:
         pr = prs_by_issue.get(args.issue)
         if not pr:
+            if args.issue in resting:
+                return 0
             say(f"{args.issue}: no open PR; there is no PR for a rung to close")
         else:
             slug = slug_by_pr[(args.issue, pr["number"])]
@@ -5218,6 +5251,20 @@ def main(argv=None) -> int:
     if fixture_mode:
         for issue, check in refusal_causes.items():
             caps.setdefault(issue, [f"worker-refusal:{check}"])
+    if paused:
+        for issue in list(caps):
+            if prs_by_issue.get(issue):
+                continue
+            if issue in resting:
+                caps.pop(issue)
+                continue
+            t = ticket(issue)
+            if not t or t.get("state_type") in DEAD_TYPES:
+                continue
+            file = paused.get(project_slug.get(t.get("project", ""), ""), "")
+            if file:
+                say(f"{issue}: ready, waits for the project start: {file}")
+                caps.pop(issue)
     fleet_groups = fleet_refusal_groups(refusal_causes, tests=refusal_tests)
     # None = the log was not read: then no fleet hold is released on its account.
     # (PR #1381 review, minor: an existing file that fails to read is unread too.)
@@ -5602,6 +5649,9 @@ def main(argv=None) -> int:
         # Silent when none is labelled: a quiet night prints nothing new
         # (held_stays_quiet in test_cap_ladder.py pins that).
         labelled = step0_labelled()
+        if labelled and paused:
+            labelled = [row for row in labelled if project_slug.get(
+                (ticket(row["id"]) or {}).get("project", "")) not in paused]
         if labelled:
             for line in step0().sweep(labelled, LEDGER + [str(ATTEMPTS)], SYNC, args.apply):
                 say(line)
@@ -5631,6 +5681,8 @@ def main(argv=None) -> int:
                 continue
             d = row.get("decision") or {}
             slug = project_slug.get(t.get("project", "")) or (tgts[0]["slug"] if tgts else "")
+            if slug in paused or issue in resting:
+                continue
             # UNREADABLE IS NOT OWNERLESS (PR #662 round 4, minor). ticket() is None on a
             # failed read and owned_open(None) is False, so the row went red as "lost its
             # owner" and named linear-owner-sweep.py for a fault it cannot fix. A failed

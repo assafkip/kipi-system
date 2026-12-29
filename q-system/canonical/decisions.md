@@ -938,6 +938,7 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Decision:** a change merges only when its own order is closed with its receipts, and a ticket is Done only with a receipt. The steps, and what each replaces, are in the sixth amendment of `.prd-os/prds/prd-one-road-2026-12-23.md`. The release covers the tickets of this plan and nothing else. Chief stays parked, and C6 and D4 wait until he resumes it.
 - **What stays off:** the review cap job (`cap-ladder.py`) stays off outside Chief, by his ruling of 2026-12-25. This go does not switch it on.
 - **No waiting:** no step waits for a day, a quiet period or a count of normal changes. Founder, 2026-12-27, verbatim: "nothing needs to wait for anything, you can manufacture all of the tests yourself."
+- **A project that has not started costs nothing:** [USER-DIRECTED] (founder, 2026-12-28 about 8:00 PM PT), verbatim: "you dont have to work all the stuck ticket in this session. this is just the speed and cost work. The stuck tickets should be read to work when I start their projects" ("read" means ready). The review cap job covers every repository, but while `.kipi-no-dispatch` is in a project's path or its dispatch copy it only names the capped change as ready. When that file goes, the next run works it with no other step.
 - **Date:** 2026-12-28
 - **Enforcement:** PARTIAL
 - **Held by:** `q-system/.q-system/scripts/spec-merge-gate.py` and `.github/workflows/road.yml`, which only report today.
