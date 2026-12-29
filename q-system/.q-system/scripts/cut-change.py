@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""Cut a change over the PR limit into parts, and prove that no line is lost (ASK-3829).
+"""Plan how a change over the PR limit is cut into parts (ASK-3829).
 
     cut-change.py plan  OWNER/NAME#N --clone DIR [--out DIR]
-    cut-change.py prove OWNER/NAME#N --clone DIR [--out DIR]
 
 `plan` groups the changed files with cut_groups.py and writes each part as a patch in --out, taken
-from the original's head. A part that cannot get under the limit by whole files is "hand". `prove`
-applies all patches to the merge base and compares the trees. No branch is made and no checkout
-changes. The last line of stdout is one JSON object. Exit codes:
-0 ready or equal, 2 usage, 3 not equal, 4 the archived engagement, 10 a hand cut is needed,
-11 a conflict with main, 12 nothing left, 75 the machine or git failed. Never 1, python's crash.
+from the original's head. A part that cannot get under the limit by whole files is "hand". No branch
+is made and no checkout changes. The last line of stdout is one JSON object. Exit codes: 0 ready,
+2 usage, 4 the archived engagement, 10 a hand cut is needed, 11 a conflict with main, 12 nothing
+left, 75 the machine or git failed. Never 1, python's crash.
 """
 from __future__ import annotations   # launchd jobs run python 3.9
 
@@ -24,8 +22,8 @@ import tempfile
 from pathlib import Path
 
 RECORDS = re.compile(r"\.prd-os/(issues|reviews|receipts|gates|judgments|findings)\b")
-OUTCOMES = {"ready": 0, "equal": 0, "usage": 2, "not-equal": 3, "archived": 4,
-            "needs-a-hand-cut": 10, "conflict": 11, "nothing-left": 12, "machine": 75}
+OUTCOMES = {"ready": 0, "usage": 2, "archived": 4, "needs-a-hand-cut": 10, "conflict": 11,
+            "nothing-left": 12, "machine": 75}
 
 
 def load(name):
@@ -85,14 +83,20 @@ def plan(repo, head, main, out):
         elif f in differs:
             files.append(f)
         else:
-            commit = repo.git("log", "-1", "--format=%H", f"{base}..{main}", "--", f) or None
+            # The first commit that gave main this very file, for main may have changed it again since.
+            touched = repo.git("log", "--format=%H", f"{base}..{main}", "--", f).split()
+            blob = {c: repo.git("rev-parse", "-q", "--verify", f"{c}:{f}", ok=(0, 1, 128)) for c in [head, *touched]}
+            commit = ([c for c in touched if blob[c] == blob[head]][-1:] or touched[:1] or [None])[0]
             dropped.setdefault(("main has it already", commit), []).append(f)
 
-    def text(f):   # a test is read whole: the name of what it tests may stand in an unchanged line
+    def text(f):   # what may name another file: all of a test, else the added lines and the imports
+        whole = repo.git("show", f"{head}:{f}", ok=(0, 128))
         if repo.size.is_test_path(f):
-            return repo.git("show", f"{head}:{f}", ok=(0, 128))
+            return whole
+        # A new call can go through an import that the change does not touch.
+        old = [x for x in whole.splitlines() if re.match(r"\s*(from|import|source|\.)\s", x)]
         diff = repo.patch(base, head, [f]).decode(errors="replace").splitlines()
-        return "\n".join(x[1:] for x in diff if x.startswith("+") and not x.startswith("+++ "))
+        return "\n".join(old + [x[1:] for x in diff if x.startswith("+") and not x.startswith("+++ ")])
 
     status = repo.names("diff", "-M", "--diff-filter=R", "--name-status", "-z", base, head)
     renames = [(a, b) for a, b in zip(status[1::3], status[2::3]) if a in files and b in files]
@@ -106,9 +110,10 @@ def plan(repo, head, main, out):
     for n, (own, after) in enumerate(groups, 1):
         patch, total = repo.patch(base, head, own), sum(lines.get(f, 0) for f in own)
         (out / f"part-{n}.patch").write_bytes(patch)
-        state = "hand" if total >= limit else "conflict" if set(clash) & set(own) else "ready"
-        if state == "ready":   # counted on main, where the part is going to stand
+        clean = not set(clash) & set(own)
+        if clean:   # counted on main, where the part is going to stand
             total = repo.lines_on(main, repo.tree(main, patch))
+        state = "hand" if total >= limit else "ready" if clean else "conflict"
         parts.append({"n": n, "state": state, "lines": total, "after": after, "patch": f"part-{n}.patch",
                       "files": own, "sizes": sorted(([f, lines.get(f, 0)] for f in own), key=lambda s: -s[1])})
         print(f"part {n}: {state}, {total} lines, after {after}: {' '.join(own)}")
@@ -125,25 +130,9 @@ def plan(repo, head, main, out):
             "hand": sorted(hand, key=lambda s: -s[1]), "conflict": clash}
 
 
-def prove(repo, head, _main, out):
-    if not (out / "plan.json").exists():
-        return {"outcome": "usage", "why": "no plan here, run plan first"}
-    cut = json.loads((out / "plan.json").read_text())
-    if cut["head"] != head:
-        return {"outcome": "machine", "why": "the head moved since the plan, plan again"}
-    tree = cut["merge_base"]
-    for piece in cut["parts"] + cut["dropped"]:
-        try:
-            tree = repo.tree(tree, (out / piece["patch"]).read_bytes())
-        except (RuntimeError, OSError) as exc:
-            return {"outcome": "not-equal", "why": f"{piece['patch']} ({' '.join(piece['files'])}): {exc}"}
-    wrong = repo.names("diff", "--no-renames", "--name-only", "-z", tree, head)
-    return {"outcome": "not-equal" if wrong else "equal", "why": f"not as in the original: {wrong}" if wrong else ""}
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("verb", choices=("plan", "prove"))
+    ap.add_argument("verb", choices=("plan",))
     ap.add_argument("pr", metavar="OWNER/NAME#N")
     ap.add_argument("--clone", required=True, type=lambda p: Path(p).resolve())
     ap.add_argument("--out", type=Path)
@@ -153,17 +142,19 @@ def main(argv=None) -> int:
     answer = {"verb": args.verb, "pr": args.pr, "plan": str(out)}
     try:
         repo = Repo(args.clone)
-        url = re.sub(r"\.git$", "", repo.git("remote", "get-url", "origin")).replace(":", "/")
-        if not (re.fullmatch(r"[\w.-]+/[\w.-]+", slug) and number.isdigit() and url.endswith(f"/{slug}")):
-            answer.update(outcome="usage", why=f"{args.pr} is not a change of {args.clone}")
-        elif load("pr-owner").archived(str(args.clone), slug):   # RULE-2026-10-23-B; no answer raises
+        if not (re.fullmatch(r"[\w.-]+/[\w.-]+", slug) and number.isdigit()):
+            answer.update(outcome="usage", why=f"{args.pr} is no OWNER/NAME#N")
+        # RULE-2026-10-23-B, asked before anything in the clone is read. A guard with no answer raises.
+        elif load("pr-owner").archived(str(args.clone), slug):
             answer.update(outcome="archived", why="the archive guard refuses this repository")
+        elif not re.sub(r"\.git$", "", repo.git("remote", "get-url", "origin")).replace(":", "/").endswith(f"/{slug}"):
+            answer.update(outcome="usage", why=f"{args.clone} is no clone of {slug}")
         else:
             branch = re.search(r"refs/heads/(\S+)\s+HEAD", repo.git("ls-remote", "--symref", "origin", "HEAD"))[1]
             refs = f"refs/kipi-cut/{number}", f"refs/remotes/origin/{branch}"
             repo.git("fetch", "-q", "origin", f"+refs/pull/{number}/head:{refs[0]}", f"+refs/heads/{branch}:{refs[1]}")
             commits = [repo.git("rev-parse", r) for r in refs]
-            answer.update((plan if args.verb == "plan" else prove)(repo, *commits, out))
+            answer.update(plan(repo, *commits, out))
     except Exception as exc:   # noqa: BLE001 - a crash is the machine's answer, never exit 1
         answer.update(outcome="machine", why=f"{type(exc).__name__}: {exc}")
     print(json.dumps(answer))

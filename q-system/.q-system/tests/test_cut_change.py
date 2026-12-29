@@ -1,4 +1,4 @@
-"""cut-change.py cuts one change over the limit into parts, and proves that no line is lost (ASK-3829).
+"""cut-change.py plans how one change over the limit is cut into parts (ASK-3829).
 
 A scratch origin with refs/pull/7/head stands in for GitHub: nothing here leaves the machine."""
 import json
@@ -73,6 +73,7 @@ TWO = {"tool_a.py": lines("a", 100), "tests/test_tool_a.py": lines("ta", 60, "im
 def test_parts_fit_hold_code_with_its_test_and_drop_what_main_has(rig):
     landed = rig.change({**TWO, "landed.py": "x = 1\n", ".prd-os/issues/ASK-1.md": "the old order\n"},
                         main={"landed.py": "x = 1\n"})
+    rig.commit("main", {"landed.py": "x = 1\ny = 2\n"})   # main went on with it; the first commit is named
     code, answer = rig.cut("plan")
     plan = rig.plan
     assert (code, answer["outcome"], answer["parts"]) == (0, "ready", 2)
@@ -80,18 +81,21 @@ def test_parts_fit_hold_code_with_its_test_and_drop_what_main_has(rig):
         frozenset({"tool_a.py", "tests/test_tool_a.py"}): 160, frozenset({"tool_b.py", "tests/test_tool_b.py"}): 220}
     dropped = {f: d for d in plan["dropped"] for f in d["files"]}
     assert dropped["landed.py"]["commit"] == landed and ".prd-os/issues/ASK-1.md" in dropped
-    assert plan["head"] == rig.head and rig.cut("prove")[0] == 0
+    assert plan["head"] == rig.head
 
 
-@pytest.mark.parametrize("old,new", [("+a_5 = 5\n", ""), ("+a_5 = 5\n", "+a_5 = 5\n+extra = 1\n")])
-def test_prove_goes_red_when_a_line_is_lost_or_added(rig, old, new):
-    rig.change(TWO)
-    rig.cut("plan")
-    part = next(p for p in rig.out.glob("*.patch") if old in p.read_text())
-    count = 100 + new.count("\n") - 1
-    part.write_text(part.read_text().replace(old, new).replace("@@ -0,0 +1,100 @@\n+a_0", f"@@ -0,0 +1,{count} @@\n+a_0"))
-    code, answer = rig.cut("prove")
-    assert (code, answer["outcome"]) == (3, "not-equal") and "tool_a.py" in json.dumps(answer)
+def test_a_call_through_an_import_that_is_not_new_is_seen(rig):
+    rig.commit("main", {"alpha.py": "import jobs\n", "jobs.py": "x = 1\n"})
+    rig.change({"alpha.py": "import jobs\n" + lines("a", 200) + "jobs.go()\n", "tests/test_alpha.py": "import alpha\n",
+                "jobs.py": lines("j", 200), "tests/test_jobs.py": "import jobs\n"})
+    assert rig.cut("plan")[0] == 0
+    assert [("jobs.py" in p["files"], p["after"]) for p in rig.plan["parts"]] == [(True, []), (False, [1])]
+
+
+def test_a_part_has_the_size_that_is_left_of_it_on_main(rig):
+    landed = lines("a", 200) + "one\ntwo\nthree\n"
+    rig.change({"README.md": landed + lines("z", 120)}, main={"README.md": landed})
+    assert rig.cut("plan")[0] == 0 and rig.plan["parts"][0]["lines"] == 120
 
 
 @pytest.mark.parametrize("code_lines,test_lines", [(320, 10), (200, 150)])
@@ -102,7 +106,7 @@ def test_what_cannot_get_under_the_limit_is_named_with_its_size(rig, code_lines,
     assert (code, answer["outcome"]) == (10, "needs-a-hand-cut")
     assert ["big.py", code_lines] in answer["hand"]
     assert all(p["lines"] < 300 for p in rig.plan["parts"] if p["state"] == "ready")
-    assert sum(p["state"] == "ready" for p in rig.plan["parts"]) == 2 and rig.cut("prove")[0] == 0
+    assert sum(p["state"] == "ready" for p in rig.plan["parts"]) == 2
 
 
 def test_a_conflict_with_main_is_named_and_not_solved(rig):
@@ -117,7 +121,7 @@ def test_all_of_it_on_main_leaves_nothing_to_cut(rig):
 
 
 @pytest.mark.parametrize("guard,slug,want", [(DENY, "acme/widget#7", 4), ("exit 1", "acme/widget#7", 75),
-                                             (ALLOW, "acme/other#7", 2)])
+                                             (DENY, "acme/other#7", 4), (ALLOW, "acme/other#7", 2)])
 def test_the_archive_and_a_wrong_clone_are_never_read(rig, guard, slug, want):
     rig.change(TWO)
     rig.guard(guard)
