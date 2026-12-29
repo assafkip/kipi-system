@@ -317,7 +317,7 @@ SAID = {"name": f"road {HEAD}", "status": "completed", "started_at": "2026-12-29
 def seen(url=URL, when=WHEN, run=ROAD_RUN, job=SAID, main="identical", state="SUCCESS", base="main", checks=(), merged=None, known=None, before=()):
     pull = {"number": 7, "headRefOid": HEAD, "baseRefName": base, "mergedAt": merged, "commits": {"nodes": [
         {"commit": {"status": state and {"context": {"state": state, "targetUrl": url, "createdAt": when}, "known": known},
-                    "statusCheckRollup": {"contexts": {"totalCount": len(checks), "nodes": [{"name": x} for x in checks[:100]]}}}}]}}
+                    "statusCheckRollup": {"contexts": {"totalCount": len(checks), "nodes": [x if isinstance(x, dict) else {"name": x} for x in checks[:100]]}}}}]}}
     found = {"open": {"nodes": [] if merged else [pull]}, "merged": {"nodes": [pull] if merged else []}, "defaultBranchRef": {"name": "main"}}
     return {"graphql": json.dumps({"data": {"repository": found}}), "runs/5/jobs": json.dumps({"total_count": 1, "jobs": [job]}),
             "runs/5": json.dumps(run), "compare/": json.dumps({"status": main}),
@@ -368,6 +368,42 @@ NOW = "2999-01-01T00:00:00Z"
     ids=["a fake", "hidden behind a pending", "the judge still said waiting", "a real green before a pending", "a job called so", "real", "before the switch", "recorded before", "long ago"])
 def test_a_merged_pull_request_without_the_judges_green_is_recorded_once(road, github, recorded):
     assert list(look(road, github)[0]) == (["kipi/road-fake"] if recorded else [])
+
+
+def job(name="verify", path=None, conclusion="SUCCESS", link="https://github.com/o/r/actions/runs/5/job/9"):
+    return {"name": name, "conclusion": conclusion, "databaseId": 9, "detailsUrl": link,
+            "checkSuite": {"workflowRun": path and {"file": {"path": f".github/workflows/{path}"}}}}
+
+
+REAL, FAKE = job(path="verify.yml"), job(path="mine.yml")
+FOREIGN = {"another workflow": [REAL, FAKE], "no workflow": [job()], "validate too": [job("validate", "verify.yml")],
+           "made through the API": [job(path="verify.yml", link="https://github.com/o/r/runs/9")],
+           "a status": [REAL, {"context": "verify", "state": "SUCCESS"}]}
+
+
+@pytest.mark.parametrize("how", FOREIGN)
+def test_a_green_test_that_another_workflow_made_is_held_and_recorded(road, how):
+    name = "validate" if "validate" in how else "verify"
+    posts, said = look(road, seen(state=None, checks=FOREIGN[how]), "--since", NOW)
+    assert list(posts) == [name, "kipi/road-fake"] and posts[name]["state"] == "pending", said
+    assert "new push" in posts[name]["description"] and len(posts[name]["description"]) <= 140
+    (road.box / "posted").unlink()
+    assert list(look(road, seen(state=None, checks=FOREIGN[how], merged=NOW))[0]) == ["kipi/road-fake"]
+
+
+@pytest.mark.parametrize("github", [
+    seen(state=None, checks=[REAL, job("validate", "validate.yml"), job("other", "mine.yml")]),
+    seen(state=None, checks=[job(path="mine.yml", conclusion="FAILURE"), job(path="mine.yml", conclusion=None)]),
+    seen(state=None, checks=[FAKE, {"context": "verify", "state": "PENDING"}]), seen(state=None, checks=[FAKE], base="side"),
+    seen(checks=[FAKE], merged=NOW, known={"state": "SUCCESS"}), seen(state=None, checks=[FAKE], merged="2020")],
+    ids=["real ones", "not green", "held before", "not into main", "recorded before", "long ago"])
+def test_a_real_test_and_a_known_fake_stay_untouched(road, github):
+    assert look(road, github)[0] == {}
+
+
+def test_the_status_names_the_button_when_a_re_run_made_the_real_green_look_old(road):
+    said = look(road, seen(when="2026-12-29T07:32:31Z"))[0]["kipi/road"]["description"]
+    assert "re-run" in said and said.endswith("run road.yml with ask-open") and len(said) <= 140
 
 
 def test_an_older_green_is_not_asked_again_and_no_answer_changes_nothing(road):

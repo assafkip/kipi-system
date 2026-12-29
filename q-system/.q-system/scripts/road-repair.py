@@ -236,7 +236,7 @@ def fake(url, created, head, main, ask):
     if not any(x["name"] == "kipi/road is green" and x["conclusion"] == "success" for x in job["steps"]):
         return "its run did not say green"
     # An old green of this head can be shown again after a later WAITING, so the time has to fit too.
-    return "" if job["started_at"] <= created <= job["completed_at"] else "it was written outside its run's time"
+    return "" if job["started_at"] <= created <= job["completed_at"] else "outside its run's time, as after a re-run"
 
 def greens(head, ask):
     """Every green kipi/road this commit ever had, also those that a later status hides."""
@@ -257,7 +257,23 @@ open:pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC
 merged:pullRequests(states:MERGED,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){...p}}}
 fragment p on PullRequestConnection{nodes{number headRefOid baseRefName mergedAt commits(last:1){nodes{commit{
 status{context(name:"kipi/road"){state targetUrl createdAt} known:context(name:"kipi/road-fake"){state}}
-statusCheckRollup{contexts(first:100){totalCount nodes{... on CheckRun{name}}}}}}}}}"""
+statusCheckRollup{contexts(first:100){totalCount nodes{... on StatusContext{context state}
+... on CheckRun{name conclusion databaseId detailsUrl checkSuite{workflowRun{file{path}}}}}}}}}}}}"""
+OWN = {"verify": ".github/workflows/verify.yml", "validate": ".github/workflows/validate.yml"}
+
+def foreign(checks):
+    """The required tests whose green was not made by a job of their own file. A pending status of the name holds it.
+    GitHub knows the file of a run. It puts a check run made through the API under any run of the commit, but only a
+    real job links to its own id. Not found: a pull request that changes the file itself."""
+    held = {x.get("context") for x in checks if x.get("state") == "PENDING"}
+    found = []
+    for x in checks:
+        name = x.get("name") or x.get("context")
+        if name not in OWN or name in held or "SUCCESS" not in (x.get("conclusion"), x.get("state")): continue
+        run = (x.get("checkSuite") or {}).get("workflowRun") or {}
+        own = (run.get("file") or {}).get("path") == OWN[name] and x["detailsUrl"].endswith(f"/job/{x['databaseId']}")
+        if not own and name not in found: found.append(name)
+    return found
 
 def look(since):
     """Take back every green that is not the judge's, and leave a record on the commit, also after a merge.
@@ -279,9 +295,18 @@ def look(since):
         road = status.get("context")
         # The judge makes no check run of this name. Any job called so does, and GitHub counts it. Over 100 can hide it.
         checks = (commit["statusCheckRollup"] or {}).get("contexts") or {"totalCount": 0, "nodes": []}
-        if not road and (checks["totalCount"] > 100 or {"name": "kipi/road"} in checks["nodes"]):
+        if not road and (checks["totalCount"] > 100 or any(x.get("name") == "kipi/road" for x in checks["nodes"])):
             road = {"state": "SUCCESS", "targetUrl": "", "createdAt": since}
-        if pr["baseRefName"] != main or not road: continue
+        if pr["baseRefName"] != main: continue
+        to = ["api", f"{PREFIX}statuses/{head}", "-f"]
+        # Nothing to ask here, so no --since: the look by the clock and every other one sees the same.
+        for name in [] if merged and (status.get("known") or merged < lately) else foreign(checks["nodes"]):
+            print(f"road: FAKE GREEN on PR #{n} at {head[:8]}: {name} is not from {OWN[name]}")
+            hold = [*to, f"context={name}", "-f", "state=pending", "-f",
+                    f"description=this green is not from {OWN[name]}. Find who made it. A new push clears this"]
+            mark = [*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={name} is not from {OWN[name]}"]
+            missed += sum(thrice(lambda: gh(args) or "done", f"PR #{n}") is None for args in ([mark] if merged else [hold, mark]))
+        if not road: continue
         if max(road["createdAt"], merged or "") < (since or (lately if merged else "")): continue
         if status.get("known") if merged else road["state"] != "SUCCESS": continue
         # After a merge a fake can hide behind a later pending, and an honest pending is no fake (PR #1888 r1).
@@ -294,7 +319,6 @@ def look(since):
         if not why: continue   # the judge's own, still running, or no answer: nothing is written
         print(f"road: FAKE GREEN on PR #{n} at {head[:8]}: {why}")
         said = f"road: this green was not the judge's: {why}. Find who posted it, then run road.yml with ask-open"
-        to = ["api", f"{PREFIX}statuses/{head}", "-f"]
         # The record is a success, because readers take any other word for a failed test.
         writes = [] if merged else [[*to, "context=kipi/road", "-f", "state=pending", "-f", f"description={said[:140]}"]]
         writes.append([*to, "context=kipi/road-fake", "-f", "state=success", "-f", f"description={why}"])
