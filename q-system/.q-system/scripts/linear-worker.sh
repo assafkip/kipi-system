@@ -215,6 +215,8 @@ SECOND_RUNNER_FALLBACK="${KIPI_SECOND_RUNNER_FALLBACK-$FLEET_CLAUDE -p${SECOND_R
 ENV_OUTAGE_MAX_AGE=86400
 STATE_DIR="${KIPI_STATE_DIR:-$HOME/.config/kipi}"
 ATTEMPTS="$STATE_DIR/linear-worker-attempts.json"
+# ASK-3829: PR 1839 used three review rounds because every new charge had to know the older ones.
+ATTEMPT_RUN="$$-$(date +%s)"
 # THE one writer of that ledger. Six functions here used to each do their own
 # unsynchronised read-modify-write on it (sp-53b02cc4); codex round 5 caught that
 # my round-4 lock covered only one of the six.
@@ -2602,7 +2604,7 @@ print(d.get(sys.argv[1],{}).get('count',0))" "$1"; }
 # because nothing in this script turns errexit on behind them. `page_once` did
 # exactly that for one commit (codex round 2), which is why it now reads its exit
 # code through a `||` list instead of bracketing the call in `set +e`/`set -e`.
-bump_attempt() { python3 "$LEDGER" "$ATTEMPTS" bump-attempt "$1" "$2"; }
+bump_attempt() { python3 "$LEDGER" "$ATTEMPTS" bump-attempt "$1" "$2" "$ATTEMPT_RUN"; }
 # THE LADDER'S RUNNER CHANGE (ASK-3824, rung 2). cap-ladder.py claims this flag
 # when a ticket caps a second time, so its next attempt runs on a different
 # model, not the same one again: a pattern that deadlocks one model deadlocks it

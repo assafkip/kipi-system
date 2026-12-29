@@ -550,13 +550,18 @@ def _mutate(path, fn):
         _drop_lock(fh)
 
 
-def op_bump(d, issue, counter, ts_key, ts, why=None):
+def op_bump(d, issue, counter, ts_key, ts, why=None, run=None):
     e = d.setdefault(issue, {})
+    if run is not None and e.get("charged_run") == run:
+        e["why"] = why
+        return True
     e[counter] = e.get(counter, 0) + 1
     if ts_key:
         e[ts_key] = ts
     if why is not None:
         e["why"] = why
+    if run is not None:
+        e["charged_run"] = run
     return True
 
 
@@ -797,9 +802,12 @@ def _run(path, op, rest, ts):
                 print(issue)
         return 0
 
-    if op == "bump-attempt":              # bump-attempt <issue> <why>
-        issue, why = _args(op, rest, 2)
-        _mutate(path, lambda d: op_bump(d, issue, "count", "last", ts, why))
+    if op == "bump-attempt":              # bump-attempt <issue> <why> [run]
+        if len(rest) not in (2, 3):
+            raise Usage("`bump-attempt` takes <issue> <why> [run], got %r" % (rest,))
+        issue, why = rest[:2]
+        run = rest[2] if len(rest) == 3 else None
+        _mutate(path, lambda d: op_bump(d, issue, "count", "last", ts, why, run))
         return 0
     if op == "bump-conflict":             # bump-conflict <issue>
         (issue,) = _args(op, rest, 1)

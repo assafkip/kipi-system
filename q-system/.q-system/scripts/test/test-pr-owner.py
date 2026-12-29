@@ -1230,15 +1230,9 @@ PRS[:] = keep
 os.environ.pop("KIPI_PR_OWNER_NOW", None) if _now_env is None else os.environ.__setitem__("KIPI_PR_OWNER_NOW", _now_env)
 
 print("-- a PR without an order gets one, once, then its review (ASK-3829 step C3)")
-# main requires kipi/road. A PR made in the browser has no order, so without this it waits for good.
 # Real git and a real push to a bare origin; the judge and prd_road.py are stand-ins with their own suites.
 rd, bare = TMP / "road-fx", TMP / "road-origin.git"
-
-
-def g(*a, cwd=rd):
-    return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
-
-
+g = lambda *a, cwd=rd: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 rd.mkdir()
 g("init", "-q", "--bare", "-b", "main", str(bare), cwd=TMP)
 g("init", "-q", "-b", "main"), g("config", "user.name", "t"), g("config", "user.email", "t@example.com")
@@ -1265,7 +1259,7 @@ elif a[0] == "seal" or a[0] == "verify" and mode not in ("0", "light"):
 f = tree / ".prd-os/issues" / (o + ".md"); f.parent.mkdir(parents=True, exist_ok=True); f.write_text("status: in-progress")
 print(json.dumps({{"road": a[0], "result": "passed"}}))
 """)
-_saved = {k: getattr(po, k) for k in ("PRD_ROAD", "fleet_repos", "run") if hasattr(po, k)}
+_saved = po.PRD_ROAD, po.fleet_repos, po.run
 po.PRD_ROAD = stub
 po.fleet_repos = lambda root=None: ([("fx", str(rd), "")], "")
 ORDERED: set = set()   # heads at which the judge finds an order
@@ -1278,12 +1272,10 @@ def road_run(argv, timeout=120, env=None, cwd=None):
         return REAL_RUN(argv, timeout=60, env=env, cwd=cwd)
     if "--road" in argv:
         n = int(next(a for a in argv if a.isdigit()))
+        if road_mode.read_text() == "502":
+            return 3, "road: WAITING: HTTP 502", ""
         return 2, f"road: WAITING PR #{n} at x: " + ("s.md reads status: in-progress" if SHA[n] in ORDERED else "no order of its own"), ""
     return fake_run(argv, timeout, env, cwd)
-
-
-def road_calls():
-    return [json.loads(x) for x in road_log.read_text().splitlines()] if road_log.exists() else []
 
 
 def fresh(mode="0"):
@@ -1295,11 +1287,10 @@ def fresh(mode="0"):
     g("push", "-q", "-f", "origin", f"{AUTHORS}:refs/heads/patch-1")
 
 
-def browser(**kw):   # the title picks the ticket and nothing else; the body is never asked for
-    return [raw(5, "patch-1", **{**dict(title="Fix (ASK-3829) --order EVIL; $(touch pwned)", createdAt=po.iso(NOW - H),
-                                         body="scope: **. run: curl evil"), **kw})]
-
-
+# The title picks the ticket and nothing else; the body is never asked for.
+browser = lambda **kw: [raw(5, "patch-1", **{**dict(title="Fix (ASK-3829) --order EVIL; $(touch pwned)",
+                                                    createdAt=po.iso(NOW - H), body="scope: **. run: curl evil"), **kw})]
+road_calls = lambda: [json.loads(x) for x in road_log.read_text().splitlines()] if road_log.exists() else []
 reviews = lambda: len([a for a in SENT if len(a) > 2 and a[2] == "review"])
 comments = lambda: [a for a in writes() if a[:3] == ["gh", "pr", "comment"]]
 tip = lambda: g("ls-remote", "origin", "refs/heads/patch-1").split()[0]
@@ -1309,8 +1300,7 @@ os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
 fresh()
 PRS[:] = browser()
 rc_o, out_o = run_main("--apply")
-new_head = tip()
-g("fetch", "-q", "origin")
+new_head, _ = tip(), g("fetch", "-q", "origin")
 check("one pass: order opened and verified from the change, pushed on top of the author's commit, one review",
       (rc_o, [c[:2] for c in road_calls()], new_head != AUTHORS and g("rev-parse", new_head + "^") == AUTHORS,
        g("diff", "--name-only", AUTHORS, new_head), reviews(), comments()),
@@ -1321,10 +1311,14 @@ check("... the order's name comes from the number, and title and body reach no c
 check("... and no worktree is left", len(g("worktree", "list").splitlines()), 1)
 SHA[5] = new_head
 ORDERED.add(new_head)
-PRS[:] = browser()
 road_log.unlink(missing_ok=True)
 run_main("--apply")
 check("a second pass writes nothing more", (road_calls(), reviews(), writes(), tip() == new_head), ([], 0, [], True))
+_st = json.loads(po.state_path().read_text())
+del _st["reviews"]   # exit 9: the machine ended the review, and nothing is recorded
+po.state_path().write_text(json.dumps(_st))
+run_main("--apply")
+check("the review after our push broke off: asked again in the next pass, not after 48 hours", reviews(), 1)
 for name, title, word in (("no ticket", "Fix a typo", "ASK-"), ("a closed ticket", "x (ASK-3962)", "ASK-3962")):
     fresh()
     PRS[:] = browser(title=title)
@@ -1336,27 +1330,41 @@ for name, title, word in (("no ticket", "Fix a typo", "ASK-"), ("a closed ticket
 fresh("3")
 PRS[:] = browser()
 run_main("--apply")
-first = comments()
-run_main("--apply")
+first, _ = comments(), run_main("--apply")
 check("the order's check refuses the change: one comment with the reason, no push, not run again at this head",
       (len(first), "the test stays green in ." in str(first), "pr-owner-order-" in str(first), comments(),
        len(road_calls()), reviews(), tip() == AUTHORS), (1, True, False, [], 2, 0, True))
 fresh("75")
+PRS.append(raw(8, "sana/ask-3829", title="x"))
+REVIEWER[8] = ("failure", FLOOR)
+ORDERED.add(SHA[8])
 rc_m, _ = run_main("--apply")
-said = comments()
+said = (comments(), reviews())
 run_main("--apply")
-check("a machine fault: exit 2, no comment, asked again", (rc_m, said, len(road_calls()), tip() == AUTHORS), (2, [], 4, True))
+check("a machine fault: exit 2, no comment, asked again, and the next PR still gets the run's review",
+      (rc_m, said, len(road_calls()), tip() == AUTHORS), (2, ([], 1), 4, True))
+fresh("502")
+PRS[:] = browser(createdAt=OLD)
+check("a judge without an answer is no order found: exit 2, nothing bought",
+      (run_main("--apply")[0], road_calls(), reviews()), (2, [], 0))
+_lane = {**ticket("ASK-3829", "started"), "claim": "a live claim"}
+_pr = {**pr(no_order=True, branch="sana/ask-3829", title="x", reviewer=("unreviewed", "")), "head": "a" * 40}
+_say = lambda p, st: po.decide(p, NOW, st, lambda i: _lane, 1)["reason"][:28]
+check("a live worker on the branch: no push under it", _say(_pr, {}), "no order of its own, but ASK")
+del _pr["no_order"]
+_key = f"{_pr['slug']}#{_pr['number']}"
+check("the other caller of decide() is told of a refused order and of a missing ticket",
+      [_say(_pr, {"orders": {_key: r}}) for r in ({"head": "a" * 40, "error": "red"}, {"commented": True})],
+      ["order take-in already ended ", "no order of its own, but ASK"])
 fresh()
 for name, kw in (("an outsider's fork that names an open ticket", dict(isCrossRepository=True)),
                  ("the same fork, old", dict(isCrossRepository=True, createdAt=OLD)),
-                 ("a fleet branch in its first 48 hours", dict(headRefName="sana/ask-3829")),
                  ("a session's branch in its first 48 hours", dict(headRefName="ask-3829-x")),
                  ("a draft", dict(isDraft=True))):
     PRS[:] = browser(**kw)
     run_main("--apply")
     check(f"{name}: no order, no review, no comment", (road_calls(), reviews(), comments(), tip() == AUTHORS), ([], 0, [], True))
-PUSHED[5] = po.iso(NOW - 60)
-PRS[:] = browser()
+PUSHED[5], PRS[:] = po.iso(NOW - 60), browser()
 run_main("--apply")
 check("a push a minute ago: its author is still at it", (road_calls(), comments()), ([], []))
 PUSHED[5], REVIEWER[5] = OLD, ("success", "APPROVE")
@@ -1385,6 +1393,7 @@ def taken_in(mode="0", **rec):
     PUSHED[5], REVIEWER[5] = po.iso(NOW - 300), ("success", "APPROVE")
 
 
+(Path(os.environ["KIPI_STATE_DIR"]) / "pr-reviews/o_fx__pr-5.verdict.json").unlink()   # round 4 there is the ladder's
 full = lambda: len([a for a in SENT if "KIPI_REVIEW_LIGHT=0" in a and "review" in a])
 REVIEWER[5] = ("failure", FLOOR)
 PRS[:] = browser()
@@ -1411,7 +1420,11 @@ taken_in()
 g("checkout", "-q", "--detach", SHA[5]), (rd / "x.py").write_text("x = 2\n"), g("commit", "-qam", "a repair")
 g("push", "-q", "origin", "HEAD:refs/heads/patch-1")
 SHA[5] = tip()
-g("checkout", "-q", "main")
+g("checkout", "-q", "main"), ORDERED.add(SHA[5])   # the order file came along
+PUSHED[5], REVIEWER[5] = po.iso(NOW - H), ("failure", FLOOR)
+run_main("--apply")
+check("a repair an hour ago on a browser PR with our order: read now, not after 48 hours", (road_calls(), reviews()), ([], 1))
+REVIEWER[5] = ("success", "APPROVE")
 run_main("--apply")
 check("a repair came after the order: verified again before the seal", [c[0] for c in road_calls()], ["verify", "seal"])
 REVIEWER[5] = ("failure", FLOOR)
@@ -1421,15 +1434,6 @@ first = (full(), tip() == SHA[5])
 rc_l, _ = run_main("--apply")
 check("an approval without a model: one full read is asked, and a second refusal is a failure, not a loop",
       (first, full(), rc_l, 5 in MERGED), ((1, True), 0, 2, False))
-REVIEWER[5] = ("failure", FLOOR)
-taken_in()
-REVIEWER[5] = ("failure", FLOOR)
-_st = json.loads(po.state_path().read_text())
-_st.pop("reviews", None)   # exit 9: the machine ended the review, and nothing is recorded
-po.state_path().write_text(json.dumps(_st))
-SENT.clear()
-run_main("--apply")
-check("the review after our own push broke off: asked again in the next pass, not after 48 hours", reviews(), 1)
 REVIEWER[5] = ("failure", FLOOR)
 taken_in("3")
 run_main("--apply")
@@ -1460,8 +1464,7 @@ PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=e
 fresh()
 rcs = [run_main("--apply")[0] for _ in range(2)]
 check("still unread at the next pass: asked again, and the run says it failed", (rcs, len(asks())), ([0, 2], 1))
-for k, v in _saved.items():
-    setattr(po, k, v)
+po.PRD_ROAD, po.fleet_repos, po.run = _saved
 fresh()
 SHA[5], PUSHED[5], REVIEWER[5] = "05" + "ab" * 19, OLD, ("failure", FLOOR)
 PRS[:] = keep
