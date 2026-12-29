@@ -117,7 +117,7 @@ def local_projects() -> set:
     by_path = {os.path.realpath(r["path"]): r["project"] for r in facts.get("local_repos") or [] if r.get("project")}
     out = set()
     for _name, path, _remote in rows:
-        if Path(path, ".kipi-no-dispatch").exists():
+        if po.pause_file(path, po.slug_for(po.ROOT, path, targets)):
             continue
         proj = by_path.get(os.path.realpath(path))
         # The home row is the checkout running this (a worktree has a different
@@ -468,8 +468,8 @@ def _consumer_for_pr(m, waiter: str = "") -> tuple:
                 return False, NO_ONE + f"{slug} is behind the archive guard, which pr-owner.py does not read (RULE-2026-10-23-B)"
         except RuntimeError as exc:
             raise CannotLook(str(exc)[:160])
-        if Path(path, ".kipi-no-dispatch").exists():
-            return False, NO_ONE + f"{slug} has a .kipi-no-dispatch kill switch, so pr-owner.py skips it"
+        if stop := po.pause_file(path, slug):   # pr-owner.py's own question (PR 1886 round 1)
+            return False, NO_ONE + f"{slug} is paused by the kill switch {stop}, so pr-owner.py skips it"
         try:
             raw = po.gh_json(["pr", "view", str(number), "-R", slug, "--json", po.PR_FIELDS + ",state,commits,files"])
         except (RuntimeError, ValueError) as exc:

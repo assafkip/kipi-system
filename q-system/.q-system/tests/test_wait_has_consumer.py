@@ -108,8 +108,11 @@ def fake_pr(wc, monkeypatch, *, state="OPEN", cross=False, in_fleet=True, killed
     po = wc.pr_owner()
     repo = wc.tmp / "kipi-system"
     repo.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(wc.tmp))   # the home project is paused in its dispatch copy alone
+    copy = wc.tmp / ".local/state/kipi/dispatch/kipi-system"
+    copy.mkdir(parents=True, exist_ok=True)
     if killed:
-        (repo / ".kipi-no-dispatch").write_text("")
+        ((copy if killed == "copy" else repo) / ".kipi-no-dispatch").write_text("")
     rows = [("kipi-system", str(repo), "")] if in_fleet else []
     created = stamp(datetime.now(timezone.utc) - timedelta(hours=age_h))
     head = "a" * 40
@@ -192,6 +195,7 @@ def test_each_refusal_names_its_reason(wc, ident, word):
     ({"cross": True}, "outside"),
     ({"in_fleet": False}, "fleet"),
     ({"killed": True}, "kill switch"),
+    ({"killed": "copy"}, "kill switch"),
     ({"archived": True}, "archive"),
 ])
 def test_a_pr_pr_owner_does_not_own_refuses(wc, monkeypatch, kw, word):
@@ -324,6 +328,12 @@ def test_local_projects_is_the_dispatch_set_minus_kill_switches(wc, monkeypatch)
     mod = load("wait-has-consumer.py", "wait_has_consumer_lp")
     mod._MODS.update({"po": po, "lr": lr})
     assert mod.local_projects() == {"ProjOn"}
+    # The home project is paused in its dispatch copy alone (PR 1886 round 1).
+    monkeypatch.setenv("HOME", str(wc.tmp))
+    monkeypatch.setattr(po, "slug_for", lambda root, path, targets: "o/on")
+    (wc.tmp / ".local/state/kipi/dispatch/on").mkdir(parents=True)
+    (wc.tmp / ".local/state/kipi/dispatch/on/.kipi-no-dispatch").write_text("")
+    assert mod.local_projects() == set()
 
 
 def test_hold_does_not_erase_an_end_that_lands_during_the_check(lm, monkeypatch):
