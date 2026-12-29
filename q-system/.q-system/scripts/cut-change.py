@@ -274,7 +274,7 @@ def apply(repo, head, main, out, slug, number, go, trees):
                 build = shlex.join(["bash", str(HERE / "fleet-run.sh"), "build", "--model", KIMI,
                                     "--dir", str(tree), "--", ask])
                 commit = " && ".join(shlex.join(["git", "-C", str(tree), *a])
-                                     for a in (["add", "-A"], ["commit", "-m", title]))
+                                     for a in (["add", "-A", "--sparse"], ["commit", "-m", title]))
                 held.append({"part": n, "why": str(exc), "next": f"{build} && {commit}, then apply again"})
             except RuntimeError as exc:
                 held.append({"part": n, "why": str(exc), "next": "solve this outside of the part, then apply again"})
