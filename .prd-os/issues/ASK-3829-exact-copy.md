@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-exact-copy
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -48,4 +48,21 @@ Live check: after the merge, the judge from kipi-system's main, read only, on th
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-30T19:42:10Z
+Reason: Round 1 of PR 1952: a lost call has to be no answer (3), so the judge's own samples need the two repository ids, and the files that now decide a green belong in road-files.json
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/spec-merge-gate.py', 'q-system/.q-system/scripts/skeleton_bytes.py', 'q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py', 'python3 q-system/.q-system/scripts/test/test-spec-merge-gate.py']
+- disallowed_files: []
+- run_step: after the merge, the judge from kipi-system's main, read only, on the open sync pull request of the consulting repository and on its last 50 merged ones; road-replay.py in kipi-system shows 0 differ
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/spec-merge-gate.py', 'q-system/.q-system/scripts/skeleton_bytes.py', 'q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py', 'q-system/.q-system/road-files.json', 'q-system/.q-system/scripts/test/test-spec-merge-gate.py', 'q-system/.q-system/scripts/test_review_risk.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py', 'python3 q-system/.q-system/scripts/test/test-spec-merge-gate.py', 'python3 -m pytest -q q-system/.q-system/tests/test_road_repair.py']
+- disallowed_files: []
+- run_step: after the merge, the judge from kipi-system's main, read only, on the open sync pull request of the consulting repository and on its last 50 merged ones; road-replay.py in kipi-system shows 0 differ
