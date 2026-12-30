@@ -118,7 +118,7 @@ def test_a_refused_first_draft_is_held_and_ends_after_three(kind, night):
     text = linear.issue["description"]
     assert dor.redraft_state(text) == (3, True) and text.startswith("Founder text, no section yet.")
     assert why in text.split("**Never written:**")[1]
-    assert "names the files" in text.split("**Next step:**")[1].split("linear-worker.sh")[0]
+    assert "cap-ladder.py" in text.split("**Next step:**")[1]
     assert night(linear, answer) == [] and len(linear.writes) == 4
 
 
