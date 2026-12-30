@@ -370,6 +370,8 @@ def _validate_entry(entry: object, index: int, id_re: re.Pattern = ISSUE_ID_RE) 
             for key in (
                 "new_files",
                 "run_step",
+                "serves",
+                "still_open",
                 "work_order",
                 "work_order_outcome",
                 "readers",
@@ -521,6 +523,9 @@ def _render_spec(
         extra.append("new_files:" + _yaml_list(entry["new_files"]))
     if entry.get("run_step"):
         extra.append(f"run_step: {json.dumps(entry['run_step'])}")
+    for key in ("serves", "still_open"):
+        if entry.get(key):
+            extra.append(f"{key}: {json.dumps(entry[key])}")
     deliverables = entry.get("deliverables") or [entry["title"]]
     include_count = not entry.get("omit_deliverables_count")
     if include_count:
@@ -713,16 +718,98 @@ def _check_value(fields: dict) -> Optional[str]:
     return next((fields[k] for k in ("check", "check that can fail", "acceptance") if k in fields), None)
 
 
-def _ticket_parts(description: str) -> list:
-    """exec_ticket_gate.py's reading, the one the worker and the reopener use. prd-os also ships without a
-    q-system tree; there no ticket is cut into parts."""
+def _ticket_gate():
+    """Load the one finish-list reader, while allowing prd-os to ship without q-system."""
     path = Path(__file__).resolve().parents[3] / "q-system/.q-system/scripts/exec_ticket_gate.py"
     if not path.is_file():
-        return []
+        return None
     spec = importlib.util.spec_from_file_location("kipi_exec_ticket_gate", path)
     gate = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gate)
-    return gate.ticket_parts(description)
+    return gate
+
+
+def _ticket_parts(description: str) -> list:
+    """Use the same part reading as the worker and reopener, never a second parser."""
+    gate = _ticket_gate()
+    return gate.ticket_parts(description) if gate else []
+
+
+def _served(cfg, issue_id, order, payload, data) -> dict:
+    """Bind each Linear order to a finish line so work cannot drift beyond its ticket."""
+    gate = _ticket_gate()
+    if gate is None:
+        return {}
+    description = str(payload.get("description") or "")
+    rows = gate.served_lines(description)
+    if not rows:
+        state = payload.get("state")
+        state_type = state.get("type") if isinstance(state, dict) else None
+        if data is None and state_type not in ("backlog", "unstarted", "started", "triage"):
+            return {}
+        raise LinearDoRError(
+            f"{issue_id}: the ticket does not say when its work is finished. "
+            "Add '## The work is finished when' with its lines; after that only the founder changes them"
+        )
+
+    numbered = gate.finish_list(description)[1] or rows
+    open_rows = [
+        (number, row)
+        for number, row in enumerate(numbered, 1)
+        if not row["struck"] and not row["proven"]
+    ]
+    if data is None:
+        serves = rows[0]["wish"] if len(rows) == 1 else "the whole list"
+        return {"serves": serves}
+
+    wanted = data.get("serves")
+    chosen = None
+    if wanted is None and len(open_rows) == 1:
+        chosen = open_rows[0]
+    elif isinstance(wanted, int) and not isinstance(wanted, bool):
+        if 1 <= wanted <= len(numbered):
+            chosen = (wanted, numbered[wanted - 1])
+    elif isinstance(wanted, str):
+        words = gate._words(wanted).split()
+        matches = [
+            (number, row)
+            for number, row in enumerate(numbered, 1)
+            if words and gate._words(row["wish"]).split()[:len(words)] == words
+        ]
+        if len(matches) == 1:
+            chosen = matches[0]
+
+    if chosen is None or chosen[1]["struck"] or chosen[1]["proven"]:
+        choices = "\n".join(f"{number}. {row['wish']}" for number, row in open_rows)
+        raise LinearDoRError(
+            f"{issue_id}: serves must name one open finish-list line by number or text.\n{choices}"
+        )
+
+    serves = chosen[1]["wish"]
+    result = {"serves": serves}
+    still_open = data.get("still_open")
+    if isinstance(still_open, str) and still_open.strip():
+        result["still_open"] = still_open
+    order = order or issue_id
+    for path in sorted(cfg.issues_dir.glob(f"{issue_id}*.md")):
+        if path.stem == order:
+            continue
+        if path.stem != issue_id and not path.stem.startswith(issue_id + "-"):
+            continue
+        try:
+            front = _parse_frontmatter(path.read_text())[0]
+        except (OSError, ValueError):
+            continue
+        if gate._words(front.get("serves")) != gate._words(serves):
+            continue
+        if "still_open" not in result:
+            raise LinearDoRError(
+                f"{issue_id}: {path.stem} already serves this line; say in still_open what of the line "
+                "is not true yet and the run that showed it. A remark that breaks no line is one ledger row, "
+                "not a change"
+            )
+        break
+    return result
 
 
 def open_part(description: str) -> str:
@@ -1501,7 +1588,7 @@ def _fetch_linear_issue(cfg: Config, issue_id: str) -> dict:
         spec.loader.exec_module(module)
         data = module.graphql(
             "query($id: String!) { issue(id: $id) "
-            "{ identifier title description } }",
+            "{ identifier title description state{type} } }",
             {"id": issue_id},
         )
     except Exception as exc:  # transport, auth, GraphQL — all fatal here
@@ -1550,8 +1637,10 @@ def _split_from_linear(cfg: Config, args: argparse.Namespace) -> int:
         payload = _load_linear_payload(cfg, issue_id, args.linear_json)
         title = str(payload.get("title") or "")
         work_order = getattr(args, "work_order", None)
+        data = None
         if work_order is not None:
             entry = _entry_from_work_order(cfg, issue_id, title, work_order)
+            data = json.loads(Path(work_order).read_text())
         else:
             diff = _git_diff(cfg, getattr(args, "from_diff", None))
             exists = _RepoExists(cfg.repo_root)
@@ -1562,8 +1651,10 @@ def _split_from_linear(cfg: Config, args: argparse.Namespace) -> int:
                 diff=diff,
                 exists=exists,
             )
+        order = order_id(issue_id, getattr(args, "order", None))
+        entry.update(_served(cfg, issue_id, order, payload, data))
         entry = _validate_entry(entry, 0, id_re=LINEAR_ISSUE_ID_RE)
-        entry["id"] = order_id(issue_id, getattr(args, "order", None))
+        entry["id"] = order
     except LinearDoRError as exc:
         sys.stderr.write(f"{exc}\n")
         return 2

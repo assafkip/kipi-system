@@ -2793,6 +2793,11 @@ touches or calls: one git grep -n -P for its shape. One fault is one finding, ho
 many places it has. End its claim with \"Same fault at: path:line, path:line\", or
 with \"One place, searched: <pattern>\". Never put a | into the claim.
 
+Which findings hold the change (ASK-8277): the order in .prd-os/issues names the line it serves
+(serves:). A blocker or a major names what breaks, that line or something that works on main today,
+and the run that shows it. A finding that would only make the change better, wider or safer is a
+minor and never holds it.
+
 Then:
 - **What is sound**: the attacks you tried that the code survived.
 - **VERDICT:** from the findings:

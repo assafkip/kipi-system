@@ -914,6 +914,7 @@ _HEADING = re.compile(r"^\s*#{1,6}\s")
 _FIELD = re.compile(r"^\s*(?:[-*+]\s+)?\*\*[^*]+(?::\*\*|\*\*:|\*\*\s*$)")
 _ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(?:\[(?P<box>[ xX])\]\s*)?(?P<text>\S.*)$")
 _DONE_WHEN = re.compile(r"^[\s#>*+-]*done[ -]when\b[\s*:]*(?P<text>.*)$", re.I)
+_OUTCOME = re.compile(r"^[\s#>*+-]*outcome\b[\s*:]*(?P<text>.*)$", re.I)
 _SEEN = re.compile(r"\bSeen \d{4}-\d\d-\d\d:\s*\S")
 _HIS_WORDS = re.compile(r'\bFounder (\d{4}-\d\d-\d\d):\s*["\u201c]([^"\u201d]+)["\u201d]')
 _STAMP = re.compile(r"\b(?:Seen|Founder) \d{4}-\d\d-\d\d:")
@@ -929,9 +930,16 @@ def _finish_row(text, box=None) -> dict:
     wish = _STAMP.split(text, maxsplit=1)[0]
     seen, his = bool(_SEEN.search(text)), _HIS_WORDS.search(text)
     ticked = box in ("x", "X")
-    return {"key": _words(_LINK.sub(r"\1", wish)), "text": text.strip()[:120], "ticked": ticked,
-            "seen": seen, "struck": wish.lstrip().startswith("~~"), "his": his and his.groups(),
-            "proven": seen and (ticked or box is None)}
+    return {
+        "key": _words(_LINK.sub(r"\1", wish)),
+        "text": text.strip()[:120],
+        "wish": wish.strip(),
+        "ticked": ticked,
+        "seen": seen,
+        "struck": wish.lstrip().startswith("~~"),
+        "his": his and his.groups(),
+        "proven": seen and (ticked or box is None),
+    }
 
 
 def _items_below(lines) -> list:
@@ -966,6 +974,18 @@ def finish_list(text) -> tuple:
 def open_lines(text) -> list:
     own, rows = finish_list(text)
     return [r["text"] for r in rows if not (r["struck"] or r["proven"])] if own else unchecked_items(text)
+
+
+def served_lines(text) -> list:
+    """Rows an order may name, so older Outcome-only tickets still have one finish line."""
+    own, rows = finish_list(text)
+    if not own and not rows:
+        for line in (text or "").splitlines():
+            match = _OUTCOME.match(line)
+            if match and match["text"].strip():
+                rows = [_finish_row(match["text"])]
+                break
+    return [row for row in rows if not row["struck"]]
 
 
 def founder_said(day, words, transcript_path) -> bool:
