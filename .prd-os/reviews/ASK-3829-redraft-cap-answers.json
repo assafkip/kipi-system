@@ -219,7 +219,7 @@
       "disposition": "rejected",
       "finding": "d90456131c56e3e76abc724c1047d347a042493fe14e28253ba7da7d45ef5361",
       "id": "finding-6",
-      "rationale": "The scheduled run exits 0 for every failed cap, on main too. fleet-health-daily.py reads two signals: launchd's exit code says that the job itself broke, the job receipt says that caps failed. This failure is in the receipt: failed=1, asserted by the test for each run, RED by job-effects.json (com.kipi.cap-ladder, red_when_done_below_fraction). Exit 1 here would report the whole ladder as broken after one refused write, while a failed GitHub or RCA step does not. A run with --issue, where a person reads the code, exits 1 on a red row. The return line says so now.",
+      "rationale": "The scheduled run exits 0 for every failed cap, on main too. This failure goes into the job receipt (cap-ladder.py:6121, failed=1), and job_effect_findings (fleet-health-daily.py:3498) files a finding for a RED job. Test of that road with two real --apply runs and the real fleet-health: case_fleet_health_receipts in test_cap_ladder.py. Run by hand for this failure: RED planned=1 done=0 failed=1, 2 runs in a row; with the write taken GREEN. fleet-health also reads launchd's exit code, as the job itself broke: exit 1 would say that of the whole ladder after one refused write.",
       "resolved_at": "2026-12-30T19:41:14Z",
       "review": "afd7a84e70baed824329278edf73f375b3ba25b8",
       "severity": "major"
