@@ -606,29 +606,18 @@ case "$verb:$MODEL" in
     done
     unreachable "every bedrock link refused ($why); the worker holds the ticket"
     ;;
-  ask:bedrock:*)
-    # A question, not a review (ASK-3829): the model gets this text and nothing else, no tree and no
-    # shell, and no reviewer reads the answer. So there is no change whose builder the door could ask for.
+  review:bedrock:*|ask:bedrock:*)
     id="${MODEL#bedrock:}"
-    [ -n "$PROMPT_FILE" ] && [ -f "$PROMPT_FILE" ] || die "ask needs --prompt-file <file>"
-    [ -z "$CONTEXT_DIR$FILES_FROM$ROOT" ] || die "ask takes a question only; a change goes through review"
-    why="$(seat_down ask "$MODEL")" && { echo "fleet-run: $MODEL skipped, $why" >&2; exit 77; }
-    bedrock_env
-    python3 "$HERE/bedrock_review.py" ask --model "$id" --prompt-file "$PROMPT_FILE"; rc=$?
-    seat_says "$MODEL" "$rc" "ask"
-    [ "$rc" = 75 ] && unreachable "$id gave no answer (bedrock_review.py exit 75)"
-    exit "$rc"
-    ;;
-  review:bedrock:*)
-    id="${MODEL#bedrock:}"
-    [ -n "$PROMPT_FILE" ] && [ -f "$PROMPT_FILE" ] || die "review needs --prompt-file <file>"
-    review_door
+    [ -n "$PROMPT_FILE" ] && [ -f "$PROMPT_FILE" ] || die "$verb needs --prompt-file <file>"
+    # A question (ASK-3829) has no change behind it, so there is no builder to ask for and no tree.
+    if [ "$verb" = review ]; then review_door
+    else TREE=""; [ -z "$CONTEXT_DIR$FILES_FROM$ROOT" ] || die "ask takes a question only; a change goes through review"; fi
     why="$(seat_down ask "$MODEL")" && { echo "fleet-run: $MODEL skipped, $why" >&2; exit 77; }
     bedrock_env
     _log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"; mkdir -p "$(dirname "$_log")" 2>/dev/null || _log=/dev/null
     # The review goes to stdout, the seat's own words to the log. When it gave no review they go
     # to the caller too: "exit 75" alone hid a refused request on 2026-12-24 (ASK-7844).
-    { _err="$(python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} ${TREE:+--tree "$TREE"} 2>&1 >&3)"; rc=$?; } 3>&1
+    { _err="$(python3 "$HERE/bedrock_review.py" "$verb" --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} ${TREE:+--tree "$TREE"} 2>&1 >&3)"; rc=$?; } 3>&1
     [ -n "$_err" ] && printf '%s\n' "$_err" >> "$_log"
     seat_says "$MODEL" "$rc" "$(printf '%s\n' "$_err" | grep '^bedrock_review: ' | tail -1)"
     [ "$rc" = 75 ] && { printf '%s\n' "$_err" >&2; unreachable "$id gave no review (bedrock_review.py exit 75)"; }

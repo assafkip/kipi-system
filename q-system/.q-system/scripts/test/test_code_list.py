@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""code_list.py: every function of a repository that says what it does (ASK-3829). No model here.
-
-Run: python3 q-system/.q-system/scripts/test/test_code_list.py
-"""
+"""code_list.py: every function of a repository that says what it does (ASK-3829). No model here."""
 import os
 import shutil
 import subprocess
@@ -23,24 +20,23 @@ def relight(lamp):
     return lamp.on()
 
 
-def silent():
-    return 1
+def silent(): return 1
 '''
 DOORS = """#!/bin/bash
+set -u
+
 # Opens the doors.
 
 # Opens one door
 # and waits.
 open_door() {
-  echo open
-}
+  echo open; }
 quiet() { echo; }
 close_door() { # shuts it again
-  echo shut
-}
+  echo shut; }
 """
-FILES = {"lamps.py": LAMPS, "doors.sh": DOORS, "broken.py": "def (", "tests/test_lamps.py": LAMPS,
-         "output/old.py": LAMPS, "notes.md": "no code"}
+FILES = {"lamps.py": LAMPS, "doors.sh": DOORS, "broken.py": "def (", "tests/lamps.py": LAMPS, "test_lamps.py": LAMPS,
+         "output/old.py": LAMPS, "notes.md": "no code", "tests_on_lamps.py": '"""Looks at lamps."""'}
 GIT = """#!/bin/bash
 echo "$*" >> "$FAKE/gits"
 [ -f "$FAKE/slow" ] && sleep 30
@@ -78,7 +74,7 @@ def main():
         command = [sys.executable, str(S / "code_list.py"), "--repo", str(folder / "repo"), "--ref", "main"]
         out = subprocess.run(command, capture_output=True, text=True, env=env, timeout=60).stdout
         want = ("doors.sh: Opens the doors.\n  open_door: Opens one door and waits.\n  close_door: shuts it again\n"
-                "lamps.py: Looks after the lamps.\n  relight: Lights a lamp that went out.\n")
+                "lamps.py: Looks after the lamps.\n  relight: Lights a lamp that went out.\ntests_on_lamps.py: Looks at lamps.\n")
         check("the list has the functions that say what they do, from git, without tests and output", out == want, out)
         check("one git process reads all files", (folder / "gits").read_text().count("cat-file") == 1)
         (folder / "slow").write_text("")
@@ -89,7 +85,7 @@ def main():
     check("a function is shown with its comment, decorator and line numbers",
           (shown[0], shown[-1]) == ("4: # why this shape", "8:     return lamp.on()"), shown)
     shown = code_list.snippet("doors.sh", "open_door", DOORS).splitlines()
-    check("a shell function too", (shown[0], shown[2]) == ("4: # Opens one door", "6: open_door() {"), shown)
+    check("a shell function too", (shown[0], shown[2]) == ("6: # Opens one door", "8: open_door() {"), shown)
     twice = "class A:\n    def go(self): pass\nclass B:\n    def go(self):\n        'Goes.'\n"
     check("of two with one name, the one that is on the list is shown", "Goes." in code_list.snippet("t.py", "go", twice))
     check("without a function the script itself is shown", code_list.snippet("lamps.py", "", LAMPS).startswith('1: """'))

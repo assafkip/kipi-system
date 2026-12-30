@@ -5,6 +5,8 @@ status: in-progress
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
+  - plugins/kipi-core/skills/improve/SKILL.md
+  - plugins/kipi-core/.claude-plugin/plugin.json
   - q-system/.q-system/scripts/bedrock_review.py
   - q-system/.q-system/scripts/fleet-run.sh
   - q-system/.q-system/scripts/code_list.py
@@ -41,7 +43,7 @@ everywhere and answer each place.
 Outcome: The script code_list.py prints every function of a repository that says what it does, read from git, so a session can search for existing code by what it does and not by its name. The door fleet-run.sh gets the verb ask: one question to Kimi with no tree and no tools. Proven by the test test_code_list.py. This is part 1 of 3 and is usable alone; code_ask.py puts both together in part 2, step 0 of the worker uses it in part 3. Builder: Kimi through fleet-run.sh.
 Readers: searched CAPABILITY-MAP, improve_ground.py, closed box, then already built, code_ask, by what it does; found capability-map-gen.py (lists scripts, not functions), improve_ground.py (compares words with lessons and a short list of named files), ticket_step0.py (the one should-exist decision), bedrock_review.py and fleet-run.sh (the door to Kimi, for builds and reviews of a change only); missing: a question by meaning, answered with file and line
 Writers: none: code_list.py only reads git and prints; the verb ask only prints the answer
-Callers: a session through the plain command; code_ask.py from part 2 on
+Callers: the improve skill, on adopt; a session through the plain command; code_ask.py from part 2 on
 Copies: ~/.local/state/kipi/dispatch/kipi-system, moved by its own job
 Deliberate break: the documented-only filter, a function in code_list.py proven by the script test_code_list.py, lets a function without a description through: the list fills with lines that say nothing
 Live check: after the merge, the live copy prints its own list and answers one question through the verb ask, and nothing is labelled
