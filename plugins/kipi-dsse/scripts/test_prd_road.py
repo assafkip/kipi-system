@@ -187,7 +187,8 @@ def test_an_order_written_before_the_build_still_needs_a_break(tmp_path):
     assert r.returncode == 3 and "stays green" in out["why"], r.stdout + r.stderr
 
 
-def test_a_page_whose_old_version_opened_too_is_verified(tmp_path):
+def test_a_page_whose_old_version_opened_too_is_verified(tmp_path, monkeypatch):
+    monkeypatch.delenv("KIPI_SIZE_CLASSIFIER", raising=False)   # GitHub's verify job names main's copy
     q = Path("q-system/.q-system")
     own = {str(q / n): (DSSE.parents[2] / q / n).read_text()
            for n in ("scripts/change-size.py", "scripts/capability_manifest.py", "scripts/review-tier.py", "work-rules.json")}

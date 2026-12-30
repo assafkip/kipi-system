@@ -784,10 +784,12 @@ PAGE_DOR = """## Definition of Ready
     ("", "it opens, no test", False, 2),
     ("", "`python3 -m pytest -q site/tests/test_a.py`", True, 0),       # the kind decides, not a test that a model added
     (", `site/js/steps.js`", "it opens, no test", True, 2),        # a script beside the page needs its test
+    ("", "`python3 -m pytest -q tests/test_tool.py`", True, "kept"),    # a test that is there guards the page (review of PR 1955)
 ])
 def test_a_page_ticket_gets_no_test(fake_repo, write_config, run_prd_split, monkeypatch, built, more, check, fresh, code):
     script = "q-system/.q-system/scripts/change-size.py"
     monkeypatch.setenv("KIPI_SIZE_CLASSIFIER", str(REPO_ROOT / script))
+    (fake_repo / "tests").mkdir(exist_ok=True); (fake_repo / "tests/test_tool.py").write_text("")
     (fake_repo / script).parent.mkdir(parents=True)
     (fake_repo / script).write_text("--opens" if fresh else "an older copy, that cannot run the check")
     _bootstrap(fake_repo, write_config)
@@ -802,6 +804,9 @@ def test_a_page_ticket_gets_no_test(fake_repo, write_config, run_prd_split, monk
         args += ["--from-diff", "HEAD~1"]
     r = run_prd_split(fake_repo, *args, "--linear-json",
                       _payload(fake_repo, description=PAGE_DOR.format(more=more, check=check)))
+    if code == "kept":
+        assert _listed((fake_repo / ".prd-os/issues/ASK-999.md").read_text(), "required_checks") == [check.strip("`")]
+        return
     assert r.returncode == code, r.stdout + r.stderr
     if code == 0:
         text = (fake_repo / ".prd-os/issues/ASK-999.md").read_text()
