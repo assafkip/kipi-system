@@ -6744,12 +6744,9 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"
         # cap-ladder.py is switched off since 2026-12-25, so this cap needs a next step that runs.
         # Once per ticket: the rewritten ticket gets its attempts back, or the worker would skip it for good.
-        if { [ "$RUN_RESULT" = "order-refused" ] || [ "$RUN_RESULT" = "push-refused" ]; } && python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" order_redrafted >>"$LOG" 2>&1; then
-          HAND_WHY="$ROAD_WHY"; HAND_SAID="the order's check refused the change"
-          # The order stays after a refused push: taking it out is a push too, and the same check refuses that.
-          if [ "$RUN_RESULT" = "push-refused" ]; then HAND_WHY="$PUSH_WHY"; HAND_SAID="a check refused the push"
-          else road_drop_order || say "WARN: $ISSUE keeps its refused order, so the next build is judged by the old text"; fi
-          hand_to_drafter "$ISSUE" "$HAND_WHY" "$HAND_SAID $N3 times." "Why: $HAND_WHY. The commits stay on $BRANCH. Next: linear-dor-drafter.py re-scopes the ticket, now or in its 03:00 run; no action from the founder."
+        if [ "$RUN_RESULT" = "order-refused" ] && python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" order_redrafted >>"$LOG" 2>&1; then
+          road_drop_order || say "WARN: $ISSUE keeps its refused order, so the next build is judged by the old text"
+          hand_to_drafter "$ISSUE" "$ROAD_WHY" "the order's check refused the change $N3 times." "Why: $ROAD_WHY. The commits stay on $BRANCH. Next: linear-dor-drafter.py re-scopes the ticket, now or in its 03:00 run; no action from the founder."
           python3 "$LEDGER" "$ATTEMPTS" refund-attempt "$ISSUE" 0 >>"$LOG" 2>&1 || say "WARN: $ISSUE keeps $N3 attempts, so the worker skips the rewritten ticket"
         fi
       else

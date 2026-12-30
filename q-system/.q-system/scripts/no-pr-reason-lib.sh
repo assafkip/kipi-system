@@ -120,7 +120,7 @@ no_pr_route() {
     *"the cut failed"*)
       printf 'cut-failed\tthe change is over the PR size and the push of its cut failed; the next attempt cuts again, and cap-ladder.py takes the ticket after 3 attempts' ;;
     *"push refused by"*)
-      printf 'push-refused\ta pre-push check refused the push; the commits stay on the branch, the next run tells its builder again, and after 3 attempts linear-worker.sh starts linear-dor-drafter.py for the ticket' ;;
+      printf 'push-refused\ta pre-push check refused the push; the commits stay on the branch, the next run tells its builder again, and cap-ladder.py takes the ticket after 3 attempts' ;;
     *"the push failed"*)
       printf 'push-failed\tthe next run pushes again, and cap-ladder.py takes the ticket after 3 attempts' ;;
     *"opened no PR"*)

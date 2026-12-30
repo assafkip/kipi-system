@@ -84,10 +84,11 @@ def test_a_conflict_round_is_told(world):
 
 
 def test_a_push_that_stays_refused_ends_with_a_reason_and_a_taker(world):
-    for n, charged in (1, 1), (2, 2), (3, 0):   # the drafter's new text gets its attempts back
-        assert (world.work(answers=IN_TREE + BAD), world.count("builds")) == (charged, 2 * n), world.said
+    for n in (1, 2, 3):
+        assert (world.work(answers=IN_TREE + BAD), world.count("builds")) == (n, 2 * n), world.said
         assert "push refused by size-door" in why(world) and "no output" not in why(world)
-    assert (world.git("ls-remote", "origin", road_world.BRANCH), world.count("drafts", "ASK-811")) == ("", 1), world.said
+    assert (world.work(), world.count("builds"), world.git("ls-remote", "origin", road_world.BRANCH)) == (3, 6, ""), world.said
+    assert "cap-ladder.py takes this cap" in world.said
 
 
 def test_a_refused_repair_on_an_open_pr_is_charged_and_not_read_again(world):
