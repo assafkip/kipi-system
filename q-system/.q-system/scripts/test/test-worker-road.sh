@@ -102,7 +102,7 @@ attempts() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get
 pr_asked() { grep -q '^pr create' "$WORK/gh.calls"; }
 STUBBED="KIPI_PRD_ROAD=$WORK/road.py"
 
-run report o/kipi-system "$GOOD"
+run report o/kipi-system "$GOOD" KIPI_ROAD=report
 check "report: the order is kept for the seal, not in the branch, where the merge gate would hold the PR" \
   'grep -q "^status: in-progress" "$S/road/o-kipi-system/ASK-811/order.md" && ! git -C "$O" cat-file -e "$B:.prd-os/issues/ASK-811.md" 2>/dev/null && [ -z "$(git -C "$S/worktrees/ask-811" status --porcelain)" ]'
 check "report: the build is in the branch, verify passed, the worker opens the PR" 'git -C "$O" show "$B:tool.txt" | grep -q built && log "road verify passed" && pr_asked'
@@ -110,10 +110,10 @@ check "the builder is not told to open a PR" '[ -s "$WORK/prompt" ] && ! grep -v
 
 check "the time limit names the first green commit and leaves the PR to step 6" 'grep -q "^first green commit (step 6 says who opens the PR), and do not start" "$WORK/prompt"'
 
-run report-bad o/kipi-system "$BAD"
+run report-bad o/kipi-system "$BAD" KIPI_ROAD=report
 check "report: a refused open is logged and the build goes on" 'log "road open refused" && [ -s "$WORK/prompt" ] && pr_asked && [ ! -f "$WORK/drafter.calls" ]'
 
-run on o/kipi-system "$GOOD" KIPI_ROAD=on
+run on o/kipi-system "$GOOD"   # nothing is set: the fleet runs so
 check "on: the order is in the pushed branch beside the build, verify passed, the worker opens the PR" \
   'git -C "$O" show "$B:.prd-os/issues/ASK-811.md" | grep -q "^status: in-progress" && log "road verify passed" && pr_asked && ! grep -q "title The order of" "$WORK/gh.calls"'
 
@@ -162,6 +162,10 @@ that will outlast the time left. Time spent waiting on background work after you
    on ASK-184). If a check is still running, open the PR FIRST and post the result as a comment.
 OLD
 road_places() { sed -n -e '/^So: commit each finished step/,/^that will outlast/p' -e '/^6\. /,/^7\. /{/^7\. /!p;}' "$WORK/prompt"; }
+modes() { bash -c '. "$1/pr-verdict-lib.sh"; for s in kipi-system o/kipi-system o/chief o/other ""; do printf "%s " "$(road_mode "$s")"; done' _ "$(dirname "$WORKER")"; }
+check "nothing set: kipi-system is on, chief and every other repository off" '[ "$(modes)" = "on on off off off " ]'
+check "set by hand: off, on and report count for kipi-system alone, and a wrong word is no way out" \
+  '[ "$(for m in off on report onn; do KIPI_ROAD=$m modes; done)" = "off off off off off on on off off off report report off off off on on off off off " ]'
 for case in "o/chief on" "o/other on" "o/kipi-system off"; do
   run "off-${case// /-}" "${case% *}" "$GOOD" KIPI_ROAD="${case#* }" "$STUBBED"
   check "KIPI_ROAD=${case#* } on ${case% *}: built, no road call, the prompt from before the road" '[ ! -f "$WORK/road.calls" ] && pr_asked && road_places | cmp -s - "$WORK/old-prompt"'
