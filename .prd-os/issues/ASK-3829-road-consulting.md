@@ -7,9 +7,12 @@ parent_prd: linear:ASK-3829
 allowed_files:
   - q-system/.q-system/scripts/pr-verdict-lib.sh
   - q-system/.q-system/scripts/test/test-worker-road.sh
+  - q-system/.q-system/scripts/pr-owner.py
+  - q-system/.q-system/scripts/test/test-pr-owner.py
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-worker-road.sh
+  - python3 q-system/.q-system/scripts/test/test-pr-owner.py
 required_reviews: []
 work_order: stated
 run_step: "after the merge, road_mode ASK_AI_consultant in the jobs' copy with nothing set answers on"
