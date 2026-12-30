@@ -1556,6 +1556,36 @@ def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
     return out
 
 
+def no_pr_runs(faults=(), runs: int = 4, hours: int = 2, **facts) -> list:
+    """ASK-2 at its attempts cap with no PR, over `runs` ladder runs: (its lines, RCA calls) per run."""
+    import datetime
+    out, at = [], datetime.datetime(2026, 11, 9, 4, 40, tzinfo=datetime.timezone.utc)
+    with tempfile.TemporaryDirectory() as td:
+        env = make_world(Path(td))
+        for i in range(runs):
+            env["CAP_LADDER_NOW"] = (at + datetime.timedelta(hours=hours * i)).isoformat()
+            reset(env)
+            world(env, **{"o/r": [], "compare_fails": i in faults, **facts})
+            while int(ledger_row(env, "ASK-2").get("count") or 0) < 3:
+                led(env, "bump-attempt", "ASK-2", "no PR opened")
+            said = " ".join(l for l in ladder(env, "--apply").splitlines() if "ASK-2:" in l)
+            out.append((said, sum(c[:2] == ["--kind", "rca"] for c in log(env, "fable"))))
+    return out
+
+
+def case_no_pr_goes_on() -> None:
+    """One HTTP 502 left a ticket with no PR at its cap for ever: no head can move there (ASK-3829)."""
+    got = no_pr_runs(faults=(1,), runs=5)
+    check("no PR: after one GitHub fault rungs 1, 2, 3 and finish are all taken",
+          [n for n in (1, 2, 3, 4) if any(f"rung {n} (" in said and "taken" in said for said, _ in got)] == [1, 2, 3, 4])
+    got = no_pr_runs(faults=range(6), runs=7)
+    check("no PR: GitHub away for six runs pays three RCAs, not six", [n for _, n in got] == [1, 1, 1, 0, 0, 0, 1])
+    check("no PR: and the rung is taken when GitHub is back", "rung 1 (rca) taken" in got[6][0])
+    got = [said for said, _ in no_pr_runs(runs=20)]
+    asked = [i for i, said in enumerate(got) if "two unusable decision answers" in said]
+    check(f"no PR: an unusable decision is asked again after 20 h, not each run ({asked})", asked == [6, 16])
+
+
 def case_retry_stamp() -> None:
     res = retry_stamps()
     for name in RETRY_PATHS:
