@@ -202,6 +202,7 @@ def open_order(tree, ticket, *, order=None, state_dir=None, from_diff=None, work
     try:
         loaded = json.loads(_step("load", [*run, "load", order], tree))
         _step("approve", [*run, "approve"], tree)
+        issue_runner.issue_findings.take_over(tree, order, state_dir)
     except Stop:
         if made:
             spec.unlink()   # or the next open skips the split and misses the repaired ticket

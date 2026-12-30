@@ -3768,13 +3768,14 @@ def _import_findings(paths: Paths, state: dict, rounds: list[dict],
     """
     issue_id = state["issue_id"]
     source = "claude-adversarial"   # pr-review-agent.sh records itself as claude-adversarial
-    existing = set()
+    existing, brought = set(), set()   # brought: take_over() made the row from the branch, by its key and with no text
     path = _findings_path(paths, issue_id)
     if path.is_file():
         for raw in path.read_text().splitlines():
             if raw.strip():
                 rec = json.loads(raw)
                 existing.add((rec.get("severity"), rec.get("body"), rec.get("affected_path")))
+                brought.add(rec.get("finding"))
     found, blind = [], 0
     for c in rounds:
         got = _comment_findings(c.get("body") or "")
@@ -3796,7 +3797,7 @@ def _import_findings(paths: Paths, state: dict, rounds: list[dict],
     new = []
     for row in found:
         key = (row["severity"], row["body"], row["affected_path"])
-        if key not in existing:
+        if key not in existing and brought.isdisjoint(issue_findings.finding_keys(row, issue_id)):
             existing.add(key)
             new.append(row)
     if not new:
