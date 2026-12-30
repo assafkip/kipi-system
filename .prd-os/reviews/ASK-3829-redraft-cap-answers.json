@@ -89,6 +89,44 @@
       "severity": "major"
     },
     {
+      "affected_path": "q-system/.q-system/scripts/linear-dor-drafter.py",
+      "disposition": "accepted",
+      "finding": "6fb25d14b499ff2db4eac99c0ac98a61b2a5e54de7f9665ebc51167c7dd2bd89",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The two tests that read the old text ask for cap-ladder.py now; both files are in the order and its checks.",
+            "path": "q-system/.q-system/scripts/linear-dor-drafter.py:1301",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: this is the new text",
+            "path": "q-system/.q-system/scripts/linear-dor-drafter.py:1301",
+            "sha": "42c6b53d013e2f4b7a472cc9aef36fd8dbd06d0a",
+            "text": "\"> **Next step:** cap-ladder.py (com.kipi.cap-ladder, every 2 h) takes this ticket as a cap \""
+          },
+          {
+            "answer": "fixed: asks for the new text",
+            "path": "q-system/.q-system/tests/test_dor_draft_is_an_order.py:121",
+            "sha": "78f36ab67669542ffae546a00f838ee029c3a433",
+            "text": "assert \"cap-ladder.py\" in text.split(\"**Next step:**\")[1]"
+          },
+          {
+            "answer": "fixed: asks for the new text",
+            "path": "q-system/.q-system/tests/test_ticket_parts.py:224",
+            "sha": "fdb88c96ee7942dd5d4e78542b9450f46a908b94",
+            "text": "assert \"**Next step:** cap-ladder.py\" in written"
+          }
+        ],
+        "search": "cap-ladder.py.+Next step|Next step:.. cap-ladder"
+      },
+      "resolved_at": "2026-12-30T19:25:38Z",
+      "review": "09a64721880746da55d3aec9c10fac0dbdb0a4f4",
+      "severity": "minor"
+    },
+    {
       "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
       "disposition": "accepted",
       "finding": "81aac3fa75c729a48f35f95f47baf5ef465dbd2da193705a3402720004c350bb",
