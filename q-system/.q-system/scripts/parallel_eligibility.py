@@ -269,7 +269,8 @@ def dor_files(description: str) -> tuple[list[str] | None, str]:
             paths.append(tok)
     if not paths:
         return None, "DoR Files line names no path"
-    tests = ps._checked_tests(ps._dor_checks(ps._check_value(fields) or ""))
+    run = ps._dor_fields(ps._dor_section(ps.open_part(description)))   # the test this run's order is given
+    tests = ps._checked_tests(ps._dor_checks(ps._check_value(run) or ""))
     return paths + [t for t in tests if t not in paths], ""
 
 

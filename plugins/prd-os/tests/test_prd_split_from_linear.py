@@ -698,3 +698,54 @@ def test_a_changed_branch_takes_no_wide_folder_and_no_explaining_file(fake_repo,
     assert result.returncode == 0, result.stderr
     front = (fake_repo / ".prd-os/issues/ASK-999.md").read_text().split("\n---\n", 1)[0]
     assert _listed(front, "allowed_files") == ["scripts/tool.py", "tests/test_tool.py"]
+
+
+PARTS = """## Definition of Ready
+
+- **Outcome:** `scripts/tool.py` reports all three, in three parts.
+- **Files:** `scripts/tool.py`, `docs/notes.md`, tests/test_a.py, tests/test_tool.py, tests/test_c.py
+- **Check:** `python3 -m pytest -q tests/test_a.py`
+- **Not doing:** Deleting any file.
+- **Parts:**
+{pad}- [x] Part 1: the text output{a}
+{pad}- [{two}] Part 2: the same output lists big files, and `python3 -c 'import json'` reads it{b}
+{pad}- [ ] Part 3: one JSON object, parsed with `python3 -m json.tool`{c}
+
+**Energy:** Deep Focus
+"""
+# The two forms the drafter wrote on 2026-12-30 (ASK-3829), and a part that names no test.
+FORMS = {
+    "own": ("", ". Files: scripts/tool.py, tests/test_{}.py. Check: `python3 -m pytest -q tests/test_{}.py`"),
+    "prose": ("  ", "; its files are scripts/tool.py and tests/test_{}.py; its check is `python3 -m pytest -q "
+              "tests/test_{}.py`, with cases for a big file (code may be taken from `git show abc:scripts/tool.py`)."),
+    "none": ("  ", ""),
+}
+
+
+def _parts(form, two=" "):
+    pad, tail = FORMS[form]
+    return PARTS.format(pad=pad, two=two, **{k: tail.format(n, n) for k, n in (("a", "a"), ("b", "tool"), ("c", "c"))})
+
+
+@pytest.mark.parametrize("built", [False, True], ids=["before the build", "from its diff"])
+@pytest.mark.parametrize("form,check", [("own", "tool"), ("prose", "tool"), ("none", "a")])
+def test_the_order_is_made_from_the_open_part(fake_repo, write_config, run_prd_split, form, check, built):
+    """Part 2 got part 1's test, which "stays green with the change undone", or part 3's, which was not there."""
+    _bootstrap(fake_repo, write_config)
+    (fake_repo / "docs").mkdir()
+    (fake_repo / "docs/notes.md").write_text("notes\n")
+    _git_repo(fake_repo)
+    more = [] if built else ["--from-diff", "HEAD"]
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", *more, "--linear-json",
+                           _payload(fake_repo, description=_parts(form)))
+    assert result.returncode == 0, result.stderr
+    spec = (fake_repo / ".prd-os/issues/ASK-999.md").read_text()
+    front, body = spec.split("\n---\n", 1)
+    wanted = [f"python3 -m pytest -q tests/test_{check}.py"]
+    if built and form == "none":
+        wanted.append("python3 -m pytest -q tests/test_tool.py")   # the diff brings its own test, as before
+    assert _listed(front, "required_checks") == wanted
+    allowed = _listed(front, "allowed_files")
+    assert {"scripts/tool.py", "docs/notes.md", "tests/test_tool.py"} <= set(allowed)
+    assert ("tests/test_c.py" in allowed) is (form == "none" and not built), "a file of a later part only"
+    assert "Part 2: the same output" in body and "all three" not in body

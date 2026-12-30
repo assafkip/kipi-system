@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import importlib.util
 import glob
 import json
 import posixpath
@@ -711,6 +712,43 @@ def _check_value(fields: dict) -> Optional[str]:
     return next((fields[k] for k in ("check", "check that can fail", "acceptance") if k in fields), None)
 
 
+def _ticket_parts(description: str) -> list:
+    """exec_ticket_gate.py's reading, the one the worker and the reopener use. prd-os also ships without a
+    q-system tree; there no ticket is cut into parts."""
+    path = Path(__file__).resolve().parents[3] / "q-system/.q-system/scripts/exec_ticket_gate.py"
+    if not path.is_file():
+        return []
+    spec = importlib.util.spec_from_file_location("kipi_exec_ticket_gate", path)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    return gate.ticket_parts(description)
+
+
+def open_part(description: str) -> str:
+    """The ticket as this run has to read it: its first open part, or all of it when no part is open.
+
+    One Check line serves the whole ticket, so part 2 got part 1's test, which stays green without part 2's
+    change; after its build it got every command in the ticket, also part 3's test (ASK-3829, 2026-12-30)."""
+    section, parts = _dor_section(description), _ticket_parts(description)
+    part = next((label for landed, label in parts if not landed), "")
+    if section is None or not part:
+        return description
+    fields = _dor_fields(section)
+    files, others = _files_value(fields), " ".join(label for _landed, label in parts if label != part)
+    later = [p for p in _stated_paths(files) if p in others and p not in part]
+    if later and not (_UNKNOWN_RE.search(files) or _ITS_TEST_RE.search(files)):
+        files = ", ".join(f"`{p}`" for p in _stated_paths(files) if p not in later)
+    # Its own command stands behind the word; a part that names none is proven by the ticket's.
+    tail = re.split(r"(?i)\bcheck(?::|s:| is| are)", part)
+    own = _dor_checks(tail[-1])
+    own = [c for c in own if _checked_tests([c])] or (own[:1] if len(tail) > 1 else [])
+    check = "\n".join(f"`{c}`" for c in own) or _check_value(fields)
+    lines = ["## Definition of Ready", "- **Outcome:** " + part.replace("`", ""), "- **Files:**\n" + files]
+    lines += [f"- **{label}:**\n{value}" for label, value in (
+        ("Check", check), ("Not doing", fields.get("not doing"))) if value]
+    return "\n".join(lines) + "\n"
+
+
 def dor_files_value(description: str) -> str:
     """What a ticket's Files line says, for every reader of it: triage and the router had their own
     pattern and called a ticket in another form one without files (PR 1834, first read)."""
@@ -1102,8 +1140,10 @@ def _entry_from_dor(
       **Not doing:** -> disallowed_files
       **Check:**     -> required_checks
       **Outcome:**   -> the `## Acceptance` body
+    A ticket cut into parts is read as its open part (open_part).
     """
-    section = _dor_section(description or "")
+    description = open_part(description or "")
+    section = _dor_section(description)
     if diff is not None:
         return _entry_from_diff(issue_id, title, description, diff, exists)
     if section is None:
@@ -1445,8 +1485,6 @@ def _fetch_linear_issue(cfg: Config, issue_id: str) -> dict:
     linear_branch.py rather than carrying its own regex. A missing client is a
     hard error, not a silent fallback.
     """
-    import importlib.util
-
     client_paths = [
         cfg.repo_root / "q-system/.q-system/scripts/linear-sync.py",
         Path(__file__).resolve().parents[3]
