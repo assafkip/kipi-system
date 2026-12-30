@@ -132,6 +132,7 @@ record_finish_run = cap_states.record_finish
 MAX_ATTEMPTS = 3                      # linear-worker.sh MAX_ATTEMPTS
 FLEET_MIN_TICKETS = 3                 # rung 0: distinct tickets on one refusing check
 FLEET_WINDOW_HOURS = 24
+DECISION_AGAIN_HOURS = 20      # no PR, no head that can move: rested()
 RUNG_NAMES = {1: "rca", 2: "runner", 3: "rescope", 4: "finish"}
 CLOSE_RUNG = max(RUNG_NAMES) + 1      # decide: the first rung that can close a PR. Never write the number
 FINISH_TRIES = 3                      # finishes asked for on one branch with no run record, then decide
@@ -4775,9 +4776,9 @@ def try_open(row: dict, state_id: str, slug: str, pr: dict | None, again: bool =
 
 
 def rested(row: dict) -> bool:
-    """20 h since the ladder last acted: how often an unanswered decision, which pays a model, is asked again."""
+    """Time since the ladder last acted: how often a decision without a result, which pays a model, is asked again."""
     try:
-        return (now() - datetime.fromisoformat(str(row.get("last_at")))).total_seconds() >= 20 * 3600
+        return (now() - datetime.fromisoformat(str(row.get("last_at")))).total_seconds() >= DECISION_AGAIN_HOURS * 3600
     except (TypeError, ValueError):
         return True
 
@@ -5103,6 +5104,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                              state_id=("close_interrupted" if was_pending else "decide_due"),
                              decided_head=decide_head, state=state)
         if "retries" in out:
+            if not pr:
+                mark_handled(state, issue, row, sigs)    # rested() counts from here
             row.pop("pending_close", None)
             row.pop("pending_close_head", None)
             failed_post = "could not post its reason" in out
@@ -5162,6 +5165,11 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     body = (f"{issue}, cap ladder rung {r} ({name}). RCA: {rca_path or 'none produced'}. "
             f"Read the RCA comment on {issue} first: its STOP section names the approach that looped.")
     new_pr, kept_pr = "", None
+    if not pr:      # a merge starts a new climb, and no head ends what the old one decided and counted
+        row.pop("pending_close", None)
+        row.pop("pending_close_head", None)
+        for old in ("finish_due", "decide_due", "decide_unusable", "close_interrupted"):
+            try_open(row, old, slug, pr)
     if pr and pr["headRefName"] == branch:
         # THE OPEN PR CONTINUES (ASK-7787). A rung brings an RCA, a runner flag or a new
         # Definition of Ready to the next attempt; its output is a commit on this branch,

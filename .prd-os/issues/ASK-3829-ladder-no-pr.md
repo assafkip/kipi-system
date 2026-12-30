@@ -8,6 +8,7 @@ allowed_files:
   - q-system/.q-system/scripts/cap-ladder.py
   - q-system/.q-system/scripts/test/test_cap_ladder.py
   - q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py
+  - q-system/.q-system/hold-label-consumers.json
 disallowed_files: []
 required_checks:
   - python3 q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py
