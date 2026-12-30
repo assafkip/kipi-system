@@ -1,7 +1,7 @@
 ---
 id: ASK-8277-closes-itself
 title: Work has an end: every ticket and project says when it is finished, and then closes
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-8277
 allowed_files:
@@ -52,4 +52,21 @@ Live check: the hourly job's report on the real board: ASK-3829 with a PR open s
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] Work has an end: every ticket and project says when it is finished, and then closes
+- [x] Work has an end: every ticket and project says when it is finished, and then closes
+
+## Amendments
+
+### 2026-12-30T23:06:54Z
+Reason: the review of part 2 found that a closed ticket of a finished project could open again; its test is in test_linear_connector.py
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/alert-to-linear.py', 'q-system/.q-system/scripts/exec_ticket_gate.py', 'q-system/.q-system/scripts/fleet-health-daily.py', 'q-system/.q-system/scripts/linear-alert-triage.py', 'q-system/.q-system/scripts/linear-not-done-reopen.py', 'q-system/.q-system/scripts/linear-sync.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/spillover-linear-check.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_linear_not_done_reopen.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_exec_ticket_gate.py q-system/.q-system/tests/test_linear_not_done_reopen.py q-system/.q-system/tests/test_ticket_parts.py q-system/.q-system/tests/test_done_refuses_lessons.py']
+- disallowed_files: []
+- run_step: the hourly job's report on the real board: ASK-3829 with a PR open stays, a ticket in In Review with a receipt goes to Done, no other ticket moves
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/alert-to-linear.py', 'q-system/.q-system/scripts/exec_ticket_gate.py', 'q-system/.q-system/scripts/fleet-health-daily.py', 'q-system/.q-system/scripts/linear-alert-triage.py', 'q-system/.q-system/scripts/linear-not-done-reopen.py', 'q-system/.q-system/scripts/linear-sync.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/spillover-linear-check.py', 'q-system/.q-system/tests/test_exec_ticket_gate.py', 'q-system/.q-system/tests/test_linear_connector.py', 'q-system/.q-system/tests/test_linear_not_done_reopen.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_exec_ticket_gate.py q-system/.q-system/tests/test_linear_not_done_reopen.py q-system/.q-system/tests/test_ticket_parts.py q-system/.q-system/tests/test_done_refuses_lessons.py']
+- disallowed_files: []
+- run_step: the hourly job's report on the real board: ASK-3829 with a PR open stays, a ticket in In Review with a receipt goes to Done, no other ticket moves
