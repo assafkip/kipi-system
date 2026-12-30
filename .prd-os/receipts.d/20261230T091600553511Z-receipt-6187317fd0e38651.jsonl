@@ -1,0 +1,1 @@
+{"closed_at": "2026-12-30T09:16:00Z", "commit_sha": "46cdbf7eaa20c9c9025ac991f78b5cee669c7303", "finding_id": "linear-dor", "findings_triaged_at": "2026-12-30T09:15:57Z", "issue_id": "ASK-7915", "prd_id": "linear:ASK-7915", "repeats": {"n": 2, "seconds": 8, "where": "mac", "why": "short"}, "reviewed_at": "2026-12-30T09:15:56Z", "verified_at": "2026-12-30T09:12:23Z"}
