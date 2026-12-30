@@ -768,3 +768,41 @@ def test_a_part_that_says_less_keeps_its_files_and_its_test(fake_repo, write_con
     front = (fake_repo / ".prd-os/issues/ASK-999.md").read_text().split("\n---\n", 1)[0]
     assert _listed(front, "allowed_files") == ["scripts/tool.py", "tests/test_tool.py"]
     assert _listed(front, "required_checks") == [run.format(check)]
+
+
+# ASK-3829: a ticket for page look, content, data or notes asks for no test.
+PAGE_DOR = """## Definition of Ready
+- **Outcome:** the page says what it is about.
+- **Files:** `site/a.html`, `site/a.css`{more}
+- **Check:** {check}
+"""
+
+
+@pytest.mark.parametrize("built", [False, True], ids=["before the build", "from the diff"])
+@pytest.mark.parametrize("more, check, fresh, code", [
+    ("", "it opens, no test", True, 0),
+    ("", "it opens, no test", False, 2),
+    ("", "`python3 -m pytest -q site/tests/test_a.py`", True, 0),       # the kind decides, not a test that a model added
+    (", `site/js/steps.js`", "it opens, no test", True, 2),        # a script beside the page needs its test
+])
+def test_a_page_ticket_gets_no_test(fake_repo, write_config, run_prd_split, monkeypatch, built, more, check, fresh, code):
+    script = "q-system/.q-system/scripts/change-size.py"
+    monkeypatch.setenv("KIPI_SIZE_CLASSIFIER", str(REPO_ROOT / script))
+    (fake_repo / script).parent.mkdir(parents=True)
+    (fake_repo / script).write_text("--opens" if fresh else "an older copy, that cannot run the check")
+    _bootstrap(fake_repo, write_config)
+    git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=fake_repo, check=True)
+    git("init", "-q"); git("add", "-A"); git("commit", "-qm", "base")
+    args = ["--from-linear", "ASK-999"]
+    if built:
+        for rel in ["site/a.html", "site/a.css"] + ["site/js/steps.js"] * bool(more):
+            (fake_repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (fake_repo / rel).write_text("<h1>a</h1>\n")
+        git("add", "-A"); git("commit", "-qm", "page")
+        args += ["--from-diff", "HEAD~1"]
+    r = run_prd_split(fake_repo, *args, "--linear-json",
+                      _payload(fake_repo, description=PAGE_DOR.format(more=more, check=check)))
+    assert r.returncode == code, r.stdout + r.stderr
+    if code == 0:
+        text = (fake_repo / ".prd-os/issues/ASK-999.md").read_text()
+        assert "change-size.py --opens site/a.html site/a.css\n" in text and "pytest" not in text, text

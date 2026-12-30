@@ -272,7 +272,9 @@ def _verify(tree, ticket, *, order=None, state_dir=None) -> dict:
         if any(c < 0 or c in KILLED for c in codes):
             raise Machine(f"a check was killed: {codes}")
         if not any(codes):
-            raise Stop("the test stays green with the change undone, so it does not test the change")
+            # A page is no code: its check says that it opens, and the old page opened too (ASK-3829).
+            if not (result := check_budget.kind_without("test", tree)):
+                raise Stop("the test stays green with the change undone, so it does not test the change")
     elif broke.returncode == 2 and "nothing to take away" in broke.stderr:
         result = "nothing to break"
     else:
@@ -362,7 +364,8 @@ def _runtime_receipt(tree: Path, order: str) -> str:
 
 
 def _review_command(tree, order, pr) -> str:
-    return ("KIPI_REVIEW_LIGHT=0 bash q-system/.q-system/scripts/pr-review-agent.sh "
+    light = "" if check_budget.kind_without("reads", tree) else "KIPI_REVIEW_LIGHT=0 "
+    return (f"{light}bash q-system/.q-system/scripts/pr-review-agent.sh "
             f"{pr} --repo {shlex.quote(str(tree))} --issue {re.match(r'[A-Z]+-[0-9]+', order)[0]} --post")
 
 

@@ -1315,3 +1315,30 @@ def test_without_a_readable_table_everything_steers(cs_kinds, tmp_path, monkeypa
     monkeypatch.setattr(cs_kinds, "WORK_RULES", broken)
     v = _kind(cs_kinds, tmp_path / "r", {"page.html": NEW})
     assert (v["kind"], v["test"], v["reads"]) == ("steer", True, None) and "work-rules" in v["why"], v
+
+
+@pytest.mark.parametrize("files, code, said", [
+    ({"site/a.html": "<link rel=stylesheet href='a.css'><h1>a</h1>", "site/a.css": "a{}"}, 0, "2 of 2"),
+    ({"site/a.html": "<h1>a</h1>", "site/a.png": "\x89PNG"}, 0, "2 of 2"),
+    ({"site/a.html": "<h1>a</h1>", "site/a.css": None}, 0, "1 of 2"),              # named in the ticket, not needed
+    ({"site/a.html": "<div></div>"}, 1, "shows nothing"),
+    ({"site/a.html": None}, 1, "none of them"),
+    ({"site/data/a.json": "{"}, 1, "does not parse"),
+    ({"site/a.html": "<h1>a</h1>", "app/x.py": "x = 1"}, 1, "needs a test"),
+])
+def test_the_page_opens(tmp_path, files, code, said):
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        if text is not None:
+            (tmp_path / rel).write_text(text, encoding="latin-1")
+    r = subprocess.run([sys.executable, str(HERE / "change-size.py"), "--opens", *files], cwd=tmp_path,
+                       capture_output=True, text=True)
+    assert r.returncode == code and said in r.stdout, r.stdout + r.stderr
+
+
+def test_a_script_that_came_into_the_page_later_needs_its_test(cs_kinds, tmp_path):
+    root = _repo(tmp_path, True, {"page.html": NEW}, {"page.html": OLD})
+    git(root, "update-ref", "refs/remotes/origin/main", "main")
+    assert cs_kinds.opens(root, ["page.html"]) == (True, "1 of 1 files")
+    (root / "page.html").write_text(NEW.replace("track();", "send();", 1)); git(root, "commit", "-qam", "script")
+    assert cs_kinds.opens(root, ["page.html"]) == (False, "page.html needs a test: name one in the ticket")

@@ -86,6 +86,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -821,22 +822,97 @@ def _file_kind(rules, path, status, modes, before, raw, skeleton) -> str:
     return "code"
 
 
-def change_kind(root: Path, base: str, head: str = "HEAD") -> dict:
-    """Which kind of change this is, and with it: does it need a test, how many models read it (ASK-3829)."""
+def _kind_answer(classify) -> dict:
     try:
         rules = _work_rules()
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return {"kind": "steer", "test": True, "reads": None, "why": f"work-rules.json cannot be read: {exc!r}"}
-    rows = _git(root, "diff", "--raw", "-z", "--no-renames", f"{base}...{head}").split("\0")
-    changed = {path: row.lstrip(":").split() for row, path in zip(rows[::2], rows[1::2])}
-    before = _head_blobs(root, _git(root, "merge-base", base, head).strip(), list(changed))
-    after, skeleton = _head_blobs(root, head, list(changed)), (root / "instance-registry.json").is_file()
     order = list(rules["kinds"])
-    found = [(order.index(_file_kind(rules, p, row[4], row[:2], before[p], after[p], skeleton)), p)
-             for p, row in changed.items()]
+    found = [(order.index(kind), path) for path, kind in classify(rules)]
     rank, path = min(found, default=(order.index("code"), "no changed file"))
     row = rules["kinds"][order[rank]]
     return {"kind": order[rank], "test": row["test"], "reads": row["reads"], "why": path}
+
+
+def paths_kind(root: Path, paths) -> dict:
+    """The kind of a ticket's files, before the change is there. A file that does not exist yet is
+    judged by its name; a page is a page as long as nothing changed its script."""
+    root, paths = Path(root), list(paths or [])
+    skeleton = (root / "instance-registry.json").is_file()
+    def classify(rules):
+        for path in paths:
+            file = root / path
+            bad = not path or Path(path).is_absolute() or re.search(r"[*?\[]", path) or file.is_dir()
+            raw = b"" if bad or not file.exists() else file.read_bytes()
+            kind = "code" if bad else _file_kind(rules, path, "A" if path.startswith(".prd-os/") else "M",
+                                                  ("100644", "100644"), raw, raw, skeleton)
+            if not bad and not raw and kind == "code" and is_light(path, ""):
+                kind = "page" if path.lower().endswith((".md", ".txt")) else "data"
+            yield path, kind
+    return _kind_answer(classify)
+
+
+class _Page(HTMLParser):
+    skip, show = 0, False
+
+    def handle_starttag(self, tag, attrs):
+        self.skip += tag in ("script", "style", "title")
+        self.show |= tag in ("img", "svg", "video", "canvas")
+
+    def handle_endtag(self, tag):
+        self.skip = max(0, self.skip - (tag in ("script", "style", "title")))
+
+    def handle_data(self, data):
+        self.show |= not self.skip and bool(data.strip())
+
+
+def _changed_code(root: Path) -> str:
+    """The file that makes the branch's own change need a test, "" when none does or git cannot say."""
+    for ref in ("origin/HEAD", "origin/main", "origin/master"):
+        try:
+            verdict = change_kind(root, ref, records=False)
+        except (RuntimeError, OSError, ValueError):
+            continue
+        return verdict["why"] if verdict["test"] and verdict["why"] != "no changed file" else ""
+    return ""
+
+
+def opens(root: Path, paths) -> tuple[bool, str]:
+    """The one check of a ticket without a test. The order was made from the names of the files, so
+    this asks the kind again: a script that came into the page later needs its test after all."""
+    root, paths = Path(root), list(paths or [])
+    existing = [path for path in paths if (root / path).is_file()]
+    contents = {path: (root / path).read_bytes() for path in existing}
+    for path, raw in contents.items():
+        if path.lower().endswith(LIGHT_KINDS) and _broken_data(path, raw, raw.decode("utf-8-sig", errors="replace")):
+            return False, f"{path} does not parse"
+    verdict = paths_kind(root, paths)
+    if verdict["test"]:
+        return False, f"{verdict['why']} needs a test: name one in the ticket"
+    if not existing:
+        return False, "none of them exists"
+    if changed := _changed_code(root):
+        return False, f"{changed} needs a test: name one in the ticket"
+    for path in [p for p in existing if p.lower().endswith((".html", ".htm"))]:
+        page = _Page()
+        page.feed(contents[path].decode("utf-8-sig", errors="replace"))
+        if not page.show:
+            return False, f"{path} shows nothing"
+    return True, f"{len(existing)} of {len(paths)} files"
+
+
+def change_kind(root: Path, base: str, head: str = "HEAD", records: bool = True) -> dict:
+    """Which kind of change this is, and with it: does it need a test, how many models read it (ASK-3829)."""
+    def classify(rules):
+        rows = _git(root, "diff", "--raw", "-z", "--no-renames", f"{base}...{head}").split("\0")
+        changed = {path: row.lstrip(":").split() for row, path in zip(rows[::2], rows[1::2])
+                   if records or not path.startswith(".prd-os/")}
+        before = _head_blobs(root, _git(root, "merge-base", base, head).strip(), list(changed))
+        after = _head_blobs(root, head, list(changed))
+        skeleton = (root / "instance-registry.json").is_file()
+        return [(p, _file_kind(rules, p, row[4], row[:2], before[p], after[p], skeleton))
+                for p, row in changed.items()]
+    return _kind_answer(classify)
 
 
 def lane(root: Path, base: str) -> str:
@@ -1023,6 +1099,7 @@ def shorten(diff_text: str, root: Path) -> tuple[str, list[tuple[int, str]]]:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--base")
+    ap.add_argument("--opens", nargs="+", metavar="FILE")
     ap.add_argument("--repo-root", default=".")
     ap.add_argument("--shorten", metavar="FILE")
     ap.add_argument("--json", action="store_true")
@@ -1033,6 +1110,10 @@ def main(argv=None) -> int:
     ap.add_argument("--pr", metavar="SLUG#N")
     ap.add_argument("--head", metavar="SHA")
     args = ap.parse_args(argv)
+    if args.opens:
+        opened, said = opens(Path(args.repo_root).resolve(), args.opens)
+        print(("opens: " if opened else "does not open: ") + said)
+        return 0 if opened else 1
     if args.shorten:
         target = Path(args.shorten)
         with target.open(encoding="utf-8", errors="surrogateescape", newline="") as fh:

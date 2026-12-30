@@ -5374,6 +5374,7 @@ $WHOLE_FIRST
    **Parts:**, never under 'Not doing'.
    A PR over that gets no review, in any round, old or new: it is cut into parts.
 3. Follow this repo's discipline: reproducer first and observed RED before green, then the real command output.
+   A change of page look, content, data or notes alone needs no reproducer and no test.
 4. Commit on branch $BRANCH with the issue id $ISSUE in the message (the commit-msg gate requires it).
 5. Post progress with: bash $SKEL/kipi linear progress $ISSUE \"<what happened>\" --agent sana --evidence \"<command and its real output>\"
 6. ${PR_STEP:-}
@@ -6002,6 +6003,7 @@ $WHOLE_FIRST
    Keep a new PR under 300 changed lines, tests counted, her commits included.
 3. Reproducer first: observe it RED, then make it green, then paste the real
    command output. A fix with no check that could have caught the bug is a patch.
+   A change of page look, content, data or notes alone needs no reproducer and no test.
 4. Leave your edits in the tree. The worker commits them on $BRANCH, with $ISSUE
    in the message, when you exit (a Codex sandbox cannot write .git).
    A CHANGE IS HOW THIS RUN IS SCORED. Exiting 0 having changed nothing reads as

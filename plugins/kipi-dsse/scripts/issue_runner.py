@@ -3484,6 +3484,7 @@ def cmd_complete_review(paths: Paths, args: argparse.Namespace) -> int:
 REVIEWER_CONTEXT = "kipi/reviewer-approved"
 IMPORT_RULING = ("one review per issue through pr-review-agent.sh, a second round only for a "
                  "blocker or major, delta only")
+NO_READ = "no model read"
 _VERDICT_LINE = re.compile(r"\A## Verdict: (APPROVE(?: WITH NITS)?)[ \t]*$", re.M)
 # The public-repo floor body (pr-verdict-lib.sh review_public_counts_line) has no heading:
 # "[DEGRADED (...). ]Verdict: APPROVE. Findings: N. ...". PR #815 round 1: a real approve
@@ -3543,7 +3544,7 @@ def _linked_approval(repo: str, pr: str, status: dict) -> dict:
     return comment
 
 
-def _approval(repo: str, pr: str, sha: str, depth: int = 0) -> dict:
+def _approval(repo: str, pr: str, sha: str, depth: int = 0, no_read: str | None = None) -> dict:
     """The approval on `sha`: {form, status, comment, url, and where it came from}.
 
     FOUR FORMS (ASK-3829), read off live heads on 2026-12-22. Only the first two link their
@@ -3577,7 +3578,7 @@ def _approval(repo: str, pr: str, sha: str, depth: int = 0) -> dict:
             source = carried.group(1)
         if depth >= _CARRY_DEPTH:
             raise ValueError(f"the approval on {sha[:12]} was carried more than {_CARRY_DEPTH} times")
-        found = _approval(repo, pr, source, depth + 1)
+        found = _approval(repo, pr, source, depth + 1, no_read)
         if (found["status"].get("creator") or {}).get("login") != (newest.get("creator") or {}).get("login"):
             raise ValueError(f"the approval on {sha[:12]} was carried by someone other than the "
                              "reviewer that gave it")
@@ -3586,7 +3587,7 @@ def _approval(repo: str, pr: str, sha: str, depth: int = 0) -> dict:
         if (seat is not None and seat.get("state") == "success"
                 and _COMMENT_URL.search(seat.get("target_url") or "")):
             seat_urls.append(seat["target_url"])
-        return {**found, "form": "carried approval", "carried_from": source,
+        return {**found, "form": NO_READ if found["form"] == NO_READ else "carried approval", "carried_from": source,
                 "carried_seat_urls": seat_urls}
     if said.startswith(_SECOND_SEAT) and not newest.get("target_url"):
         # The first reader's newest linked word. A change of normal risk has no hold: when two readers
@@ -3608,6 +3609,9 @@ def _approval(repo: str, pr: str, sha: str, depth: int = 0) -> dict:
                 "url": held["target_url"], "second_seat_url": seat["target_url"],
                 "second_comment": second}
     if "no model review" in said:
+        if no_read:   # ASK-3829: the kind of the files says so, never the words of the status
+            return {"form": NO_READ, "status": newest, "url": None, "comment": {"user": newest["creator"], "body": (
+                f"Verdict: APPROVE. Findings: 0. No model read: {no_read} gets none (work-rules.json). Status: {said}\n")}}
         raise ValueError(f"the approval on {sha[:12]} is {said!r}. A light lane status opens the "
                          "merge gate; no model review ran, so there is no verdict to import")
     comment = _linked_approval(repo, pr, newest)
@@ -3615,7 +3619,7 @@ def _approval(repo: str, pr: str, sha: str, depth: int = 0) -> dict:
     return {"form": form, "status": newest, "comment": comment, "url": newest["target_url"]}
 
 
-def _read_pr_verdict(repo: str, pr: str, local: str | None) -> tuple[str, dict]:
+def _read_pr_verdict(repo: str, pr: str, local: str | None, no_read: str | None = None) -> tuple[str, dict]:
     """(head, approval) for the approving verdict on the PR's current head; see `_approval`.
 
     Raises ValueError with the refusal reason. The binding is the status, not the comment:
@@ -3627,7 +3631,7 @@ def _read_pr_verdict(repo: str, pr: str, local: str | None) -> tuple[str, dict]:
         raise ValueError(f"{repo}#{pr} head is {head[:12]} but this tree is at "
                          f"{(local or 'no commit')[:12]}. The verdict covers different code; push "
                          "this tree and let pr-review-agent.sh review its head")
-    found = _approval(repo, pr, head)
+    found = _approval(repo, pr, head, no_read=no_read)
     again = _gh_json("pr", "view", pr, "--repo", repo, "--json", "headRefOid")["headRefOid"]
     if again != head:
         raise ValueError(f"{repo}#{pr} head moved during the import ({head[:12]} then {again[:12]})")
@@ -3834,6 +3838,7 @@ def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
         sys.stderr.write("no active issue\n")
         return 2
     repo, pr = args.repo, str(args.pr)
+    no_read = check_budget.kind_without("reads", paths.repo_root)
     try:
         if (refused := _refused_review(repo, pr, paths.repo_root, _git_head_sha(paths.repo_root))):
             rounds = _reviewer_rounds(repo, pr, refused[1], refused[2])
@@ -3856,14 +3861,13 @@ def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
                 "rejected with the reason; then `issue_runner.py triage` has to exit 0. Commit "
                 f"`.prd-os/reviews/{state['issue_id']}-answers.json` with the repair, for a close from another tree.\n")
             return 2
-        head, found = _read_pr_verdict(repo, pr, _git_head_sha(paths.repo_root))
+        head, found = _read_pr_verdict(repo, pr, _git_head_sha(paths.repo_root), no_read)
         status, comment = found["status"], found["comment"]
         # Up to the newest approving comment: a second seat's findings are this import's too.
         # A carried approval's second seat read the new head, so its comment is newer than the
         # ones on the source head (review of PR 1538).
-        upto = max(int(_COMMENT_URL.search(u).group(1))
-                   for u in (found["url"], found.get("second_seat_url"),
-                             *found.get("carried_seat_urls", [])) if u)
+        urls = (found["url"], found.get("second_seat_url"), *found.get("carried_seat_urls", []))
+        upto = max((int(_COMMENT_URL.search(u).group(1)) for u in urls if u), default=sys.maxsize)
         rounds_seen = _reviewer_rounds(repo, pr, comment["user"]["login"], upto)
     except (RuntimeError, ValueError, KeyError, TypeError, IndexError) as exc:
         sys.stderr.write(f"refusing import: {exc}\n")
@@ -3911,16 +3915,17 @@ def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
     # for want of an adversarial pass that the ruling says the fleet reviewer already is.
     body = comment["body"]
     word = _approve_word(body)
+    ruling = IMPORT_RULING if found["form"] != NO_READ else f"{NO_READ}: {no_read} (work-rules.json)"
     verdict = (f"{word} (imported from pr-review-agent.sh on {repo}#{pr} at {head[:12]}; "
                f"counts as the {{kind}} review under the founder ruling 2026-11-14: "
-               f"{IMPORT_RULING!r})")
+               f"{ruling!r})")
     imported = {"source": "pr-review-agent.sh", "repo": repo, "pr": int(pr), "head": head,
                 "form": found["form"],
                 "comment_url": found["url"], "reviewer": comment["user"]["login"],
                 **{k: found[k] for k in ("carried_from", "second_seat_url") if k in found},
                 # 'delta <base>..<sha>' and DEGRADED live only here (ASK-3884); keep them.
                 "status_description": status.get("description"),
-                "ruling": IMPORT_RULING}
+                "ruling": ruling}
     rounds, done = {}, {}
     for k in kinds:
         out = io.StringIO()
