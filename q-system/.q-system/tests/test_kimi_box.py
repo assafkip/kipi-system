@@ -18,6 +18,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 QS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(QS / "scripts"))
 import bedrock_review  # noqa: E402
@@ -402,6 +404,7 @@ class Loop(Base):
             bedrock_review.review_with_tools("m", "review", FakeBox())
 
 
+@pytest.mark.mac_only  # skips on a GitHub runner, so the commit runs it (ASK-7719)
 @unittest.skipUnless(sys.platform == "darwin", "sandbox-exec is macOS only; OpenBox covers the refusal")
 class RealBox(Base):
     def box(self):
