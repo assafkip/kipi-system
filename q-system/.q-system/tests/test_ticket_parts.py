@@ -221,7 +221,7 @@ def test_uncut_redrafts_reach_terminal(tmp_path, monkeypatch):
     written = issue["description"]
     assert dor.TERMINAL_NOTE in written and section in written
     assert f"> **Cause:** {refusal}" in written
-    assert "agent sana (owner:sana)" in written
+    assert "**Next step:** cap-ladder.py" in written
     assert all(dor.NEEDS_PARTS in sent and dor.MAY_NARROW not in sent for sent in calls)
     assert f"> **Never written:** 3 of the 3 drafts, refused by the drafter, last: {NO_PARTS}" in written
     mixed = f"<!-- kipi-dor: redrafts=2 unwritten=1: {NO_PARTS} -->\n{dor.DOR_HEADING}\n- x\n"

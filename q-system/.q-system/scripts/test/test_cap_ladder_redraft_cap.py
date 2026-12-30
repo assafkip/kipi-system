@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -34,9 +35,11 @@ def spent(body: str = "draft 3", said: str = "no test named") -> str:
 
 
 def play(runs: int = 1, desc: str = "", labels=("needs-scope",), state: str = "backlog", fail: str = "",
-         args=("--apply",), **facts) -> list:
+         args=("--apply",), same: bool = False, ends_at: int = 99, **facts) -> list:
     """ASK-2 with no attempts cap, a run every 2 h. After a run that hands a draft back, the drafter
-    writes it and the worker refuses it again. Per run: (lines, drafts, description, Linear writes)."""
+    writes it and the worker refuses it again; `same`: every draft is refused, so the old text comes back;
+    ASK-50, a blocker, is Done from run `ends_at` on.
+    Per run: (lines, drafts, description, Linear writes, failures it reports)."""
     out, drafts = [], 0
     with tempfile.TemporaryDirectory() as td:
         env = C.make_world(Path(td))
@@ -45,7 +48,8 @@ def play(runs: int = 1, desc: str = "", labels=("needs-scope",), state: str = "b
         t = {"state_type": state, "labels": ["owner:sana", *labels], "project": "kipi-system",
              "title": "t", "description": desc or spent()}
         for i in range(runs):
-            board.write_text(json.dumps({"ASK-2": t}))
+            blocker = dict(t, state_type="completed" if i >= ends_at else "backlog", labels=["owner:sana"])
+            board.write_text(json.dumps({"ASK-2": t, "ASK-50": blocker}))
             C.reset(env)
             C.world(env, **{"o/r": [], **facts})
             writes.write_text("")
@@ -60,9 +64,10 @@ def play(runs: int = 1, desc: str = "", labels=("needs-scope",), state: str = "b
             handed = t["description"]
             if D.redraft_state(handed) == (D.REDRAFT_CAP - 1, False):
                 drafts += 1
-                t["description"] = D.rebuild_description(handed, f"draft of run {i}", D.REDRAFT_CAP,
-                                                         terminal=True, cause="no test named")
-            out.append((" ".join(x for x in text.splitlines() if "ASK-2" in x), drafts, handed, did))
+                t["description"] = spent() if same else D.rebuild_description(
+                    handed, f"draft of run {i}", D.REDRAFT_CAP, terminal=True, cause="no test named")
+            out.append((" ".join(x for x in text.splitlines() if "ASK-2" in x), drafts, handed, did,
+                        int((re.findall(r"job-effect: .* failed=(\d+)", text) or ["-1"])[-1])))
     return out
 
 
@@ -87,7 +92,17 @@ def main() -> int:
     check("the spent text is not left on a ticket that has a draft again",
           D.redraft_state(first)[0] == D.REDRAFT_CAP - 1 and "Redraft cap reached" not in first, first)
 
+    got = play(runs=8, same=True, fable={"ASK-2": [C.CLOSE_ANSWER]})
+    check("drafts that are all refused bring the same text back, and the ticket still ends",
+          any(w["op"] == "state" for row in got for w in row[3]), [row[0] for row in got])
+
+    got = play(runs=12, ends_at=10, fable={"ASK-2": [C.RCA + "DECISION: BLOCKED-ON ASK-50\n"]})
+    gave = [i for i, row in enumerate(got) if any(w["op"] == "describe" for w in row[3])]
+    check(f"a hold is not ended by the ladder's own write; its draft comes when the blocker closes ({gave})",
+          gave == [0, 1, 2, 3, 4, 5, 10], [row[0] for row in got[6:]])
+
     got = play(runs=3, fail="describe")
+    check("and each run reports that failure", [row[4] for row in got] == [1, 1, 1], [row[4] for row in got])
     check("a write Linear did not take spends one rung, not one each run",
           sum("rung 1 (" in row[0] and "taken" in row[0] for row in got) == 1
           and not any("rung 2 (" in row[0] and "taken" in row[0] for row in got), [row[0] for row in got])

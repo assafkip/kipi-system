@@ -1521,18 +1521,27 @@ def ledger(op: list) -> bool:
     return True
 
 
-def clear_caps(issue: str) -> None:
+def clear_caps(issue: str, draft: bool = True) -> bool:
+    """False only when a spent ticket did not get its draft: the cap stays and the clear runs again."""
     for op in (["clear-capout", issue], ["clear-flag", issue, "count"],
                ["clear-flag", issue, "stuck_paged"], ["clear-conflict", issue]):
         ledger(op)
-    if issue in SPENT_ISSUES:
+    if draft and issue in SPENT_ISSUES:
         try:
-            old = (ticket(issue) or {}).get("description") or ""
+            old = ticket(issue)["description"]
             new = _drafter().one_more_draft(old)
             if new != old and not lin("describe", issue=issue, text=new):
-                say(f"WARN {issue}: Linear refused one more draft; the same cap returns next run")
+                raise RuntimeError("Linear refused the write")
         except Exception as exc:  # noqa: BLE001 - one ticket must not stop the run
             say(f"WARN {issue}: could not give one more draft ({str(exc)[:120]}); next run retries")
+            return False
+    return True
+
+
+def answered(sigs: list) -> list:
+    """The caps a rung answered, as recorded. A draft that was handed back and refused brings the same text,
+    so the same signature: unmarked it read as a clear that had failed, for ever (PR #1950 round 1)."""
+    return [s + "+given" if s.startswith("redraftcap:") else s for s in sigs]
 
 
 # --- GitHub ---------------------------------------------------------------------
@@ -2370,7 +2379,7 @@ def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: 
             # A HOLD DOES NOT NEED THE PR CLOSED (findings 9, and a BLOCKED-ON
             # at rung decide). The PR and its branch stay as they are.
             pr_open = f" PR #{pr['number']} stays open."
-        clear_caps(issue)
+        clear_caps(issue, draft=False)    # a rewritten description would end the hold as its event
         row["snapshot"] = {"desc_hash": t.get("desc_hash"), "model_fp": model_fp(), "main_sha": main_sha(slug),
                            "branch": branch,
                            "files": sorted(set(branch_files(slug, branch)) | set(PATH_RE.findall(d.get("text") or "")))}
@@ -4855,13 +4864,16 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             return f"{issue}: {wait}, {NO_RUNG}"
         if not ended and not waited_out(row, slug, pr, last_rung.get("rung")):
             note = f"rung {last_rung.get('rung')} answered this cap; the clear is run again"
+            landed = True
             if apply:
-                clear_caps(issue)
-                shown = f"{issue}: {note}; {NO_RUNG}"
+                landed = clear_caps(issue)
+                if landed:
+                    last_rung["sigs"] = answered(last_sigs)
+                shown = f"{issue}: {note}{'' if landed else ' and did not land, the cap stays'}; {NO_RUNG}"
             else:
                 shown = f"[dry] {issue}: {note}; the clear is not run, {NO_RUNG}"
             enter(report, row, "waits_for_rework", issue, pr, slug,
-                  note if apply else shown, wait=True)
+                  note if apply else shown, wait=True, red=not landed)
             return shown
     # The close gate runs before ANY write for decide, including a pending close
     # retry. Scheduled runs report the refusal as a wait, not a spent rung.
@@ -5175,7 +5187,9 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                 enter(report, row, "read_and_capped", issue, pr, slug, out, red=True, decision="RETRY")
             mark_handled(state, issue, row, sigs)
             return out
-    clear_caps(issue)
+    landed = clear_caps(issue)
+    if landed:
+        sigs = answered(sigs)
     # A SUFFIX LANE IS NOT THE WORKER'S (PR #982 round 1, major 2). linear-worker.sh
     # works sana/<id> only and finds its PR with --head sana/<id>, so a requeue
     # would start a fresh attempt beside the successor and leave it orphaned.
@@ -5236,13 +5250,14 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     out = (f"{issue}: rung {r} ({name}) taken on its {why}" + (f", new PR {new_pr}" if new_pr else "")
            + (f", PR #{kept_pr} continues at {head[:10]} (no new PR)" if kept_pr else "")
            + ("" if new_pr or kept_pr else ", no new PR")
+           + ("" if landed else "; the draft was not handed back, the cap stays")
            + gate_line)
     if r == 4:
-        enter(report, row, "finish_due", issue, pr, slug, out)
+        enter(report, row, "finish_due", issue, pr, slug, out, red=not landed)
     elif sparing:
         enter(report, row, "unread_head", issue, pr, slug, out, own_used=0)
     else:
-        enter(report, row, "read_and_capped", issue, pr, slug, out)
+        enter(report, row, "read_and_capped", issue, pr, slug, out, red=not landed)
     return out
 
 
