@@ -383,8 +383,8 @@ ORDER = [".prd-os/issues/ASK-297.md", "a.py"]
 RECEIPT = [*ORDER, ".prd-os/receipts.d/x.jsonl"]
 
 
-def merged(description="", state=("started", "In Review"), files=RECEIPT, open_pr="", done_at="2027-01-02T00:00:00Z"):
-    issue = {**ask297(labels=(("owner:sana", "o1"),)), "description": description, "completedAt": done_at,
+def merged(description="", state=("started", "In Review"), files=RECEIPT, open_pr="", done_at="2027-01-02T00:00:00Z", label="owner:sana"):
+    issue = {**ask297(labels=((label, "o1"),)), "description": description, "completedAt": done_at,
              "state": {"type": state[0], "name": state[1]}}
     if open_pr:
         issue["attachments"]["nodes"].append({"url": PR[:-2] + "21", "createdAt": "2026-11-08T18:00:00.000Z",
@@ -396,6 +396,8 @@ def merged(description="", state=("started", "In Review"), files=RECEIPT, open_p
 @pytest.mark.parametrize("want,kw", [
     ("close", {"files": RECEIPT}), ("close", {"files": ["a.py"]}),   # a repo without orders closes as before
     ("back", {"files": ORDER}), ("stays", {"files": None}),
+    # chief's live_close_gate.py holds it there until its live check passed (ASK-8268, review of PR 1960).
+    ("stays", {"label": "needs-live-check"}), ("stays", {"label": "needs-live-check", "files": ORDER}),
     ("close", {"description": SEEN}), ("back", {"description": LIST}),
     ("stays", {"open_pr": "draft"}), ("stays", {"open_pr": "open", "description": LIST}),
     # A Done set by hand goes back too, but only from the day of the switch on.
@@ -406,6 +408,7 @@ def merged(description="", state=("started", "In Review"), files=RECEIPT, open_p
 def test_after_a_merge_the_proof_decides(want, kw):
     """ASK-3829 went to Done 8 times in 8 days, by merges of one of its many parts."""
     assert merged(**kw) == want
+    assert f'{{completedAt:{{gte:"{mod.SWITCHED}"}}}}' in mod.UNCHECKED_QUERY   # or a Done by hand is never read
 
 
 def test_the_ticket_moves_to_done_once_and_says_nothing(tmp_path):

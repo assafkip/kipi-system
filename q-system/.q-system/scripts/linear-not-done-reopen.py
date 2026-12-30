@@ -144,7 +144,7 @@ LABELLED_QUERY = """query($t:ID!,$s:DateTimeOrDuration!,$a:String){issues(filter
 # reopen reads only these, so the gh file reads stay bounded per run.
 UNCHECKED_QUERY = """query($t:ID!,$s:DateTimeOrDuration!,$a:String){issues(filter:{team:{id:{eq:$t}},
  or:[{state:{name:{eq:"In Review"}},updatedAt:{gt:$s}},{state:{type:{eq:"completed"}},completedAt:{gt:$s},
- or:[{description:{contains:"[ ]"}},{description:{contains:"work is finished when"}}]}]},first:100,after:$a){
+ or:[{description:{contains:"[ ]"}},{description:{contains:"work is finished when"}},{completedAt:{gte:"2026-12-31"}}]}]},first:100,after:$a){
  nodes{identifier} pageInfo{hasNextPage endCursor}}}"""
 ISSUE_QUERY = """query($id:String!){issue(id:$id){id identifier state{type name} completedAt description
  labels{nodes{id name}}
@@ -222,7 +222,13 @@ def merged_urls(issue: dict) -> list:
 
 
 def _switched(issue: dict) -> bool:
-    return (issue.get("state") or {}).get("name") == "In Review" or (issue.get("completedAt") or "") >= SWITCHED
+    """In Review by a merge, or Done since the switch. With needs-live-check chief's live_close_gate.py
+    holds it in In Review for its own live proof and moves it on itself (hold-label-consumers.json)."""
+    state = issue.get("state") or {}
+    if state.get("type") == "completed":
+        return (issue.get("completedAt") or "") >= SWITCHED
+    return state.get("name") == "In Review" and "needs-live-check" not in [
+        n.get("name") for n in ((issue.get("labels") or {}).get("nodes") or [])]
 
 
 def decide(issue: dict, log: dict, acted=None, pr_files=None) -> dict:
