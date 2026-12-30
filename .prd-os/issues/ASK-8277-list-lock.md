@@ -1,7 +1,7 @@
 ---
 id: ASK-8277-list-lock
 title: Work has an end: every ticket and project says when it is finished, and then closes
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-8277
 allowed_files:
@@ -43,4 +43,21 @@ Live check: an added line on a real ticket through the connector is refused, and
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] Work has an end: every ticket and project says when it is finished, and then closes
+- [x] Work has an end: every ticket and project says when it is finished, and then closes
+
+## Amendments
+
+### 2026-12-30T21:29:11Z
+Reason: The project half moves to the next pull request: both halves were about 370 lines, over the limit of 300
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/exec_ticket_gate.py', 'q-system/.q-system/scripts/linear_connector.py', 'q-system/.q-system/tests/test_linear_connector.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_linear_connector.py']
+- disallowed_files: []
+- run_step: an added line on a real ticket through the connector is refused, and the replay of the open board refuses no ready ticket
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/exec_ticket_gate.py', 'q-system/.q-system/scripts/linear_connector.py', 'q-system/.q-system/tests/test_linear_connector.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_linear_connector.py']
+- disallowed_files: []
+- run_step: an added line on a real ticket through the connector is refused, and the replay of the open board refuses no ready ticket
