@@ -8,12 +8,11 @@ import tempfile
 from pathlib import Path
 
 S = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(S))
 FAILS = []
 TEXT = "Light a lamp again when it goes out\n\nNobody notices today."
 CODE = '"""Looks after the lamps."""\n\n\ndef relight(lamp):\n    """Lights a lamp that went out."""\n    return lamp.on()\n'
 DOOR = """#!/bin/bash
-echo call >> "$FAKE/calls"
+echo call >> "$FAKE/calls"; trap 'echo > "$FAKE/ended"; exit 1' TERM
 while [ $# -gt 0 ]; do [ "$1" = --prompt-file ] && cat "$2" > "$FAKE/prompt.$(wc -l < "$FAKE/calls" | tr -d ' ')"; shift; done
 [ -f "$FAKE/slow" ] && sleep 30
 [ -f "$FAKE/down" ] && { echo "bedrock is unreachable"; exit 75; }
@@ -57,25 +56,24 @@ def hit(does="does", line=6, code="return lamp.on()", file="lamps.py"):
 
 
 def main():
-    import code_ask
     with tempfile.TemporaryDirectory() as td:
         w, env = world(td, PICK, hit())
         rc, out = ask(w, env)
         check("code that does it is named with file and line", (rc, out.split("\n")[0]) == (0, "does") and "lamps.py:6" in out, out)
         one, two = ((w / f"prompt.{i}").read_text() for i in (1, 2))
-        check("the list comes first and the question last", 0 < one.find("Lights a lamp that went out") < one.find("Nobody notices today"), one)
-        check("the second question shows the code itself, with line numbers", "6:     return lamp.on()" in two, two)
+        check("the list comes first, the question last, and then the code itself with line numbers",
+              0 < one.find("Lights a lamp that went out") < one.find("Nobody notices today") and "6:     return lamp.on()" in two)
         check("the same text is answered from the saved answer", ask(w, env) == (rc, out) and (w / "calls").read_text() == "call\n" * 2)
-        os.environ["KIPI_STATE_DIR"] = env["KIPI_STATE_DIR"]
-        check("another script reads the saved answer, also when the text ends otherwise",
-              (code_ask.saved(TEXT + "\n") or {}).get("answer") == "does" and code_ask.saved("Another text") is None)
+        check("a ref that is not there gets no saved answer", ask(w, env, "--ref", "gone")[0] == 75)
         ask(w, env, repo=world(td)[0] / "repo")
         check("the same text about another repository is asked again", (w / "calls").read_text().count("call") > 2)
 
         for name, bad in (("a line that says something else", hit(line=5)), ("a line past the end", hit(line=600)),
-                          ("a file that is not there", hit(file="gone.py")), ("an empty proof", hit(code=" "))):
+                          ("a file that is not there", hit(file="gone.py")), ("an empty proof", hit(code=" ")),
+                          ("no hit", {"hits": []})):
             w, env = world(td, PICK, bad)
-            check(f"{name} is dropped", ask(w, env) == (0, "none"), ask(w, env))
+            want = (0, "none") if name == "no hit" else (75, "not checked: no line the model named is real")
+            check(f"{name}: {want[1]}", ask(w, env) == want, ask(w, env))
 
         w, env = world(td, PICK, hit("part"))
         check("a part is called a part, with its place", ask(w, env) == (0, "part\npart lamps.py:6 maybe related, look before you build: nothing"), ask(w, env))
@@ -88,7 +86,8 @@ def main():
             w, env = world(td, PICK, hit())
             (w / flag).write_text("")
             rc, out = ask(w, env, "--seconds", "2")
-            check(f"{name}: not checked, with the reason", rc == 75 and out.startswith("not checked") and words in out, out)
+            check(f"{name}: not checked, with the reason; a slow door may end by itself", rc == 75 and words in out
+                  and out.startswith("not checked") and (w / "ended").exists() == (flag == "slow"), out)
             (w / flag).unlink()
             (w / "calls").unlink()
             check(f"{name}: nothing was saved, the next time asks again", ask(w, env)[1].startswith("does"))

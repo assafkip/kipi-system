@@ -50,7 +50,7 @@ MODEL = "bedrock:us.moonshotai.kimi-k3.1"
 
 
 def _door(prompt, key, deadline):
-    """The model's JSON object that holds a list under `key`. At the deadline the door's whole group ends."""
+    """The model's JSON object that holds a list under `key`. TERM first, so the door can clean up."""
     door = os.environ.get("KIPI_CODE_ASK_DOOR") or str(HERE / "fleet-run.sh")
     with tempfile.NamedTemporaryFile("w") as question:
         print(prompt, file=question, flush=True)
@@ -59,8 +59,11 @@ def _door(prompt, key, deadline):
         try:
             output = process.communicate(timeout=remaining(deadline))[0]
         except TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
+            os.killpg(process.pid, signal.SIGTERM)
+            with suppress(TimeoutExpired):
+                process.communicate(timeout=5)
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
             raise
     if process.returncode:
         raise ValueError((output.strip().splitlines() or ["the door failed"])[-1])
@@ -80,6 +83,8 @@ def _shown_functions(candidates, described):
             path, function = str(candidate.get("file")), str(candidate.get("function") or "")
             if path in described and (not function or function in described[path][1]):
                 shown.append((path, function))
+    if candidates and not shown:
+        raise ValueError("no function the model named is on the list")
     return shown
 
 
@@ -94,6 +99,8 @@ def _checked_hits(named, files, shown):
         if len(clean(proof)) >= 4 and clean(proof) in actual and hit.get("does") in ("does", "part"):
             hits.append({"file": hit["file"], "line": line, "does": hit["does"],
                          "missing": clean(str(hit.get("missing") or ""))})
+    if named and not hits:
+        raise ValueError("no line the model named is real")
     return hits
 
 
@@ -125,12 +132,6 @@ def _read(path):
         return json.loads(path.read_text())
 
 
-def saved(text):
-    """The newest saved answer for this text, about any repository; no model is asked."""
-    paths = sorted(_stem(text).parent.glob(f"{_stem(text).name}-*.json"), key=os.path.getmtime)
-    return _read(paths[-1]) if paths else None
-
-
 def _save(path, result):
     with suppress(OSError):   # a full disk costs a second question, not the answer
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -154,7 +155,7 @@ def answer(repo, ref, text, seconds=180):
             raise ValueError("a test never reaches the model")
         origin = run(["git", "-C", repo, "remote", "get-url", "origin"], capture_output=True, text=True,
                      timeout=remaining(deadline)).stdout.strip() or os.path.realpath(repo)
-        path = Path(f"{_stem(text)}-{hashlib.sha256(origin.encode()).hexdigest()[:12]}.json")
+        path = Path(f"{_stem(text)}-{hashlib.sha256(f'{origin} {ref}'.encode()).hexdigest()[:12]}.json")
         result = _read(path)
         if result is None:
             result = _ask(repo, ref, text.strip()[:4000], deadline)
