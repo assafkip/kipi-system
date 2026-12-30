@@ -891,51 +891,16 @@ def plan_for_repo(root: Path, base: str, head: str = "HEAD") -> dict:
     return plan(changed, declared, code_texts, diff_text, stems, fragments, covers, skeleton)
 
 
-def shorten(diff_text: str, root: Path) -> str:
-    """Over the limit, a reader gets the names of data and texts, not their lines (ASK-3829)."""
-    blocks = re.split(r"(?m)(?=^diff --git )", diff_text)
-    light, total = {}, 0
-    for i, block in enumerate(blocks):
-        if not block.startswith("diff --git "): continue
-        header = block.splitlines(keepends=True)[0]
-        if " b/" not in header: continue
-        path = header.rsplit(" b/", 1)[1].strip().strip('"')
-        try:
-            text = (Path(root) / path).read_text(encoding="utf-8-sig", errors="replace")
-        except OSError:
-            text = None
-        if is_light(path, text):
-            n = len(re.findall(r"\n[+-]", block.partition("\n@@ ")[2]))
-            light[i], total = (header, path, n), total + n
-    if total <= PR_MAX_LINES:
-        return diff_text
-    for i, (header, path, n) in light.items():
-        blocks[i] = f"{header}({path}: {n} changed lines of data or text, not shown; a script checks that data parses)\n"
-    return "".join(blocks)
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--base")
+    ap.add_argument("--base", required=True)
     ap.add_argument("--repo-root", default=".")
-    ap.add_argument("--shorten", metavar="FILE")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--pr-door", action="store_true")
     ap.add_argument("--ledger", metavar="FILE")
     ap.add_argument("--pr", metavar="SLUG#N")
     ap.add_argument("--head", metavar="SHA")
     args = ap.parse_args(argv)
-    if args.shorten:
-        target = Path(args.shorten)
-        with target.open(encoding="utf-8", errors="surrogateescape", newline="") as fh:
-            before = fh.read()
-        after = shorten(before, Path(args.repo_root).resolve())
-        if after != before:
-            with target.open("w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
-                fh.write(after)
-        return 0
-    if not args.base:
-        ap.error("--base is required")
     if args.pr_door:
         root = Path(args.repo_root).resolve()
         verdict = pr_door(root, args.base)

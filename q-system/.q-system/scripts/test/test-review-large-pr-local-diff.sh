@@ -350,18 +350,5 @@ run_reviewer escape "$WORK/esc.out" 22
 grep -q "building it locally" "$WORK/esc.out" || fail "escape-byte refusal: local diff not built"
 ok "escape-byte refusal: local diff built"
 
-# Data and texts over the limit reach the reader as names with line counts (ASK-3829 size-data).
-cp "$SRC_DIR/change-size.py" "$SRC_DIR/capability_manifest.py" "$WORK/skel/q-system/.q-system/scripts/"
-mkdir -p "$WORK/skel/site/data"
-printf 'DATA_MARKER\n%.0s' $(seq 301) > "$WORK/skel/site/data/rows.csv"
-G -C "$WORK/skel" add site; G -C "$WORK/skel" commit -q -m "data"
-git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
-run_reviewer 406 "$WORK/data.out" 23
-[ "$(cat "$WORK/data.out.rc")" = 0 ] || fail "a PR with much data must be reviewed: $(tail -3 "$WORK/data.out")"
-grep -q "DATA_MARKER" "$SEEN/diff" && fail "301 lines of data reached the reader"
-grep -q "site/data/rows.csv: 301 changed lines" "$SEEN/diff" || fail "the data file is not named with its count"
-grep -q "PR_CHANGE_LINE" "$SEEN/diff" || fail "the code left the diff with the data"
-ok "301 lines of data: named with the count, the rest is read"
-
 echo "PASS: $PASS checks"
 
