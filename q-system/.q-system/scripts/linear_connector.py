@@ -141,11 +141,45 @@ def issue_ids(shape, tin):
     return [ref(r) for r in rows or [] if ref(r)]
 
 
+def _patched(text, value):
+    """(`text` after a v4a patch, whether each line it names was found). A hunk is placed by all its
+    old lines, because a finish list is read by its section (ASK-8277). Lines are compared by their
+    words, because Linear hands out `*` and `[a](<b>)` for `-` and `[a](b)`."""
+    def words(ln):
+        return re.findall(r"\w+", ln)
+    lines, start, groups = text.splitlines(), None, []
+    for hunk in re.split(r"(?m)^@@", value if value.startswith("@@") else "@@\n" + value)[1:]:
+        anchor, *rows = hunk.splitlines() or [""]
+        groups += [[" " + anchor.strip(" @")], rows]
+    for rows in groups:
+        rows = [ln for ln in rows if ln[:1] == "+" or ln[1:].strip() and not ln.startswith("***")]
+        old = [words(ln[1:]) for ln in rows if ln[:1] != "+"]
+        full = [i for i in range(start or 0, len(lines)) if lines[i].strip()]
+        spot = next((full[k:] for k in range(len(full) + 1) if [words(lines[i]) for i in full[k:k + len(old)]] == old), None)
+        if spot is None:
+            return "\n".join([text] + [ln[1:] for ln in value.splitlines() if ln[:1] == "+"]), False
+        first = done = spot[0] if old else len(lines) if start is None else start
+        new = []
+        for ln in rows:
+            new += [ln[1:]] if ln[:1] == "+" else lines[done:spot[0] + (ln[:1] != "-")]
+            done = done if ln[:1] == "+" else spot.pop(0) + 1
+        lines[first:done] = new
+        start = first + len(new) if rows else start
+    return "\n".join(lines), True
+
+
+def can_place(current, change):
+    """False when a patch names a line the text does not have, so where it lands is a guess."""
+    text, found = current or "", True
+    for op in change if isinstance(change, list) else []:
+        if (op or {}).get("type") == "patch":
+            found = found and _patched(text, str(op.get("value") or ""))[1]
+        text = edited(text, [op])
+    return found
+
+
 def edited(current, change):
     """The text after an edit: a string replaces it; [{type, value}] applies in order.
-
-    A patch is applied by line, not by position. Every reader here asks which lines the
-    text holds (a Consumer line, an unticked box), never where they stand.
     """
     if change is None:
         return current or ""
@@ -162,13 +196,7 @@ def edited(current, change):
         elif how == "append":
             text += value
         elif how == "patch":
-            lines = text.splitlines()
-            for ln in value.splitlines():
-                if ln.startswith("-") and ln[1:] in lines:
-                    lines.remove(ln[1:])
-                elif ln.startswith("+"):
-                    lines.append(ln[1:])
-            text = "\n".join(lines)
+            text = _patched(text, value)[0]
     return text
 
 
