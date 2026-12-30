@@ -5436,6 +5436,7 @@ $WHOLE_FIRST
       three it is) and STOP. No commit, no PR, and never invent a diff (a doc, an
       RCA) only so a PR can exist:
         printf '%s' \"<commands run and their real output>\" > $TREE/.sana-already-done
+      For each line under \"The work is finished when\" add \"Line N: <what the run showed>\".
       The worker posts it on the issue and moves the issue to Done; this is not a
       failed attempt. If you also leave a diff, the diff wins and the file is ignored.
       Ending with no diff and NO file is the one wrong ending: the worker cannot tell

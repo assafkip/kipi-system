@@ -346,6 +346,7 @@ def test_capture_refuses_a_word_no_tracked_file_carries():
 
 def test_an_already_done_run_proves_the_lines_it_names():
     text = "## The work is finished when\n1. The gate refuses it.\n- [ ] The report prints it.\n"
+    assert "[x] A. Seen d: ok" in gate.land_seen("## The work is finished when\n\n- [ ] A.", "Line 1: ok", "d")
     one = gate.land_seen(text, "Line 1: hook exit 2\nLine 9: none", "2026-12-31")
     assert "1. The gate refuses it. Seen 2026-12-31: hook exit 2\n- [ ] The report" in one
     assert "1 line(s)" in gate.close_refusal(one, [], {}, ran="Line 1: hook exit 2")
@@ -353,6 +354,14 @@ def test_an_already_done_run_proves_the_lines_it_names():
     assert "- [x] The report prints it. Seen 2026-12-31: 24 of 24" in both
     assert gate.close_refusal(both, [], {}) == "" == gate.close_refusal("Why.", [], {}, ran="$ x\nok")
     assert "proof" in gate.close_refusal("Why.", [], {})
+
+
+def test_done_by_hand_reads_the_newest_merge(monkeypatch):
+    prs = [{"url": f"https://github.com/o/r/pull/{n}", "metadata": {"status": "merged", "mergedAt": f"2026-12-{n}"}}
+           for n in range(10, 18)]
+    monkeypatch.setattr(gate, "pr_files", lambda url: [".prd-os/issues/x.md"] if url.endswith("17") else ["a.py"])
+    issue = {"description": "Why.", "attachments": {"nodes": prs}, "team": {"states": {"nodes": []}}}
+    assert "/17 merged with an order" in gate.done_guard({"id": "ASK-1", "state": "completed"}, issue)[0]
 
 
 def test_done_state_needs_a_proof_and_every_writer_of_done_asks_it():

@@ -573,7 +573,8 @@ def close_record(rec: dict, repo_root, ln=None) -> dict:
         if ((issue.get("state") or {}).get("type") or "") in ("completed", "canceled"):
             return {"close": "already-closed", "closed_at": _now_iso()}
         states = ((issue.get("team") or {}).get("states") or {}).get("nodes") or []
-        state_id = next((st["id"] for st in states if st.get("type") == target), None)
+        state_id = (_load_alert_module()._gate().done_state(states, reason) if target == "completed" else
+                    next((st["id"] for st in states if st.get("type") == "canceled"), None))
         if not state_id:
             return {"close": "failed", "detail": f"no {target} state on the team"}
         ln.graphql(COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": (

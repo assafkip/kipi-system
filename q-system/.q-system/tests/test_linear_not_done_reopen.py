@@ -383,12 +383,12 @@ ORDER = [".prd-os/issues/ASK-297.md", "a.py"]
 RECEIPT = [*ORDER, ".prd-os/receipts.d/x.jsonl"]
 
 
-def merged(description="", state=("started", "In Review"), files=RECEIPT, open_pr=False, done_at="2027-01-02T00:00:00Z"):
+def merged(description="", state=("started", "In Review"), files=RECEIPT, open_pr="", done_at="2027-01-02T00:00:00Z"):
     issue = {**ask297(labels=(("owner:sana", "o1"),)), "description": description, "completedAt": done_at,
              "state": {"type": state[0], "name": state[1]}}
     if open_pr:
         issue["attachments"]["nodes"].append({"url": PR[:-2] + "21", "createdAt": "2026-11-08T18:00:00.000Z",
-                                              "metadata": {"status": "open", "branch": "sana/ask-297-b"}})
+                                              "metadata": {"status": open_pr, "branch": "sana/ask-297-b"}})
     d = mod.decide(issue, {}, pr_files={PR: files})
     return "close" if d.get("close") else "back" if d["reopen"] else "stays"
 
@@ -397,7 +397,7 @@ def merged(description="", state=("started", "In Review"), files=RECEIPT, open_p
     ("close", {"files": RECEIPT}), ("close", {"files": ["a.py"]}),   # a repo without orders closes as before
     ("back", {"files": ORDER}), ("stays", {"files": None}),
     ("close", {"description": SEEN}), ("back", {"description": LIST}),
-    ("stays", {"open_pr": True}), ("stays", {"open_pr": True, "description": LIST}),
+    ("stays", {"open_pr": "draft"}), ("stays", {"open_pr": "open", "description": LIST}),
     # A Done set by hand goes back too, but only from the day of the switch on.
     ("back", {"state": ("completed", "Done"), "files": ORDER}), ("back", {"state": ("completed", "Done"), "description": LIST}),
     ("stays", {"state": ("completed", "Done"), "files": ORDER, "done_at": "2026-12-01T00:00:00Z"}),

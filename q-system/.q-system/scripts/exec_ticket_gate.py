@@ -979,6 +979,25 @@ def open_lines(text) -> list:
     return [r["text"] for r in rows if not (r["struck"] or r["proven"])] if own and rows else unchecked_items(text)
 
 
+def land_seen(text, ran, day) -> str:
+    """`text` with each `Line N: <what it saw>` of a run behind line N of its own list. A run that
+    finds the work done opens no PR, so this is how its proof reaches the line."""
+    lines = text.split("\n")
+    top = next((i for i, ln in enumerate(lines) if "the work is finished when" in ln.lower()), 0) + 1
+    for number, saw in re.findall(r"^\s*Line (\d+): *(\S.*)$", ran or "", re.M):
+        own, rows = finish_list("\n".join(lines))
+        row = rows[int(number) - 1] if own and 0 < int(number) <= len(rows) else None
+        if not row or row["struck"] or row["proven"]:
+            continue
+        for first, last in ((i, j) for i in range(top, len(lines)) for j in range(i, min(i + 9, len(lines)))):
+            whole = " ".join(ln.strip() for ln in lines[first:last + 1])
+            if lines[first].strip() and _finish_row((_ITEM.match(whole) or {"text": whole})["text"])["key"] == row["key"]:
+                lines[first] = lines[first].replace("[ ]", "[x]", 1)
+                lines[last] += f" Seen {day}: {saw}"
+                break
+    return "\n".join(lines)
+
+
 def served_lines(text) -> list:
     """Rows an order may name, so older Outcome-only tickets still have one finish line."""
     own, rows = finish_list(text)
@@ -1096,6 +1115,38 @@ def done_refusal(description: str, merged_pr_files: list) -> str:
     return ""
 
 
+def open_prs(attachments) -> list:
+    """A draft is open too (4 on the board, 2026-12-30)."""
+    return [a["url"] for a in attachments if "/pull/" in (a.get("url") or "")
+            and str((a.get("metadata") or {}).get("status")).lower() not in ("merged", "closed")]
+
+
+def close_refusal(text, attachments, files, ran="") -> str:
+    """'' when Done has its proof, else what is missing. A merge is none by itself: ASK-3829 went to
+    Done 8 times in 8 days by merges of one of its parts (ASK-8277). `files`: {PR url: its files}."""
+    own, rows = finish_list(text)
+    left = [r["text"] for r in rows if not (r["struck"] or r["proven"])]
+    if own and left:
+        return f"{len(left)} line(s) of the finish list have no proof, first: {left[0]!r}"
+    if rows and not left or (ran or "").strip():
+        return ""
+    merged = merged_pr_urls(attachments)
+    if open_prs(attachments) or not merged:
+        return f"{open_prs(attachments)[0]} is still open" if open_prs(attachments) else (
+            "no proof: no merged PR, no run's output, and no line with `Seen YYYY-MM-DD: <what>`")
+    url = merged[0]
+    if files.get(url) is None:
+        return f"the files of {url} could not be read"
+    has = {part for part in ("issues/", "receipts.d/") for f in files[url] if f.startswith(".prd-os/" + part)}
+    return f"{url} merged with an order and without its close receipt" if has == {"issues/"} else ""
+
+
+def done_state(states, proof) -> str:
+    """The id of Done, the one place that hands it out, and only for a proof."""
+    done = sorted((s.get("position") or 0, s["id"]) for s in states if s.get("type") == "completed")
+    return done[0][1] if done and (proof or "").strip() else ""
+
+
 # ---------------------------------------------------------------------------
 # Network half of the hook (Done guard only). Fails open on every error: a
 # Linear or GitHub outage must not wedge every ticket update.
@@ -1128,7 +1179,9 @@ def _linear(query, variables):
 
 
 def merged_pr_urls(attachments: list) -> list:
-    return [a["url"] for a in attachments
+    """The newest merge first."""
+    return [a["url"] for a in sorted(attachments, reverse=True, key=lambda a: str(
+                (a.get("metadata") or {}).get("mergedAt") or ""))
             if "/pull/" in (a.get("url") or "")
             and str((a.get("metadata") or {}).get("status") or "").lower() == "merged"]
 
@@ -1170,8 +1223,9 @@ def done_guard(tin: dict, issue: dict | None = None):
     if not _is_done_state(str(tin.get("state")), (issue.get("team") or {}).get("states", {}).get("nodes", [])):
         return "", "not a completed state"
     desc = tin.get("description") if isinstance(tin.get("description"), str) else issue.get("description") or ""
-    urls = merged_pr_urls((issue.get("attachments") or {}).get("nodes") or [])[:5]
-    return done_refusal(desc, [pr_files(u) for u in urls]), f"{len(urls)} merged PR(s)"
+    prs = (issue.get("attachments") or {}).get("nodes") or []
+    files = {u: pr_files(u) for u in merged_pr_urls(prs)[:5]}
+    return done_refusal(desc, list(files.values())) or close_refusal(desc, prs, files), f"{len(files)} merged PR(s)"
 
 
 def _log(row):
