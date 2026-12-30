@@ -121,7 +121,7 @@ touch "$WORK/no-edit"
 git -C "$O" update-ref "$B" "$B~1"; git -C "$S/worktrees/ask-811" reset -q --keep "$(git -C "$O" rev-parse "$B")"
 git -C "$O" rev-parse "$B" | tr -d '\n' > "$WORK/closed"; rm -f "$WORK/gh.calls"; work KIPI_ROAD=on; rm "$WORK/closed"
 check "on: a round that built nothing at a closed PR's head opens no second PR" 'log "closed PR #55 already had head" && ! pr_asked && ! git -C "$O" cat-file -e "$B:.prd-os/issues/ASK-811.md" 2>/dev/null'
-run late o/kipi-system "$GOOD" "$STUBBED" STUB_OPEN=75
+run late o/kipi-system "$GOOD" KIPI_ROAD=report "$STUBBED" STUB_OPEN=75
 check "an open that dies after the split leaves no order to a run that changed nothing" 'log "road open machine" && [ "$(git -C "$R" rev-parse "$B")" = "$(git -C "$R" rev-parse main)" ] && ! pr_asked'
 run idle o/kipi-system "$GOOD" KIPI_ROAD=on; rm "$WORK/no-edit"
 check "a run that changed nothing leaves no order and no PR" 'log "road open passed" && [ "$(git -C "$R" rev-parse "$B")" = "$(git -C "$R" rev-parse main)" ] && ! pr_asked'
