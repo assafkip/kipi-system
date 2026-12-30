@@ -12,6 +12,7 @@ whose removal nothing notices is decoration.
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -341,6 +342,57 @@ def case_a_root_test_with_covers_stays_off(cs):
                                   case_a_root_test_with_covers_stays_off))
 def test_a_test_that_can_read_the_whole_repository(cs, case):
     case(cs)
+
+
+# THE SLOW TESTS THAT SAY WHAT THEY COVER (ASK-3829). Each list is what the test really opened on a
+# GitHub machine (strace and fatrace, 2026-12-30), plus what those scripts name in their code. Beside
+# each test one file it reaches only through another script, which its own text would not give away.
+# NOT here, on purpose: a test that copies or lists the whole repository (test-kipi-update-reach-preflight.sh
+# and its kind), and the cap-ladder tests, whose scripts name half the fleet. They run on every change.
+SCRIPTS = "q-system/.q-system/scripts/"
+DSSE = "plugins/kipi-dsse/scripts/"
+SLOW_TESTS = {
+    DSSE + "test_issue_runner_verifiable_green.py": "plugins/prd-os/templates/issue.md",
+    DSSE + "test_prd_road.py": "plugins/prd-os/scripts/one_job.py",
+    DSSE + "test_ticket_passes.py": "plugins/prd-os/scripts/findings_xref.py",
+    SCRIPTS + "test/test-kipi-update-post-sync-step.sh": "kipi-settings-merge.py",
+    SCRIPTS + "test/test-review-cap-confirm-delta.sh": SCRIPTS + "ci_red.py",
+    SCRIPTS + "test/test-review-delta-round.sh": DSSE + "issue_runner.py",
+    SCRIPTS + "test/test-review-large-pr-local-diff.sh": "plugins/prd-os/scripts/review_discipline.py",
+    SCRIPTS + "test/test-review-reopen-refused.sh": SCRIPTS + "linear_registry.py",
+    SCRIPTS + "test/test-review-round-cap.sh": SCRIPTS + "reviewer-token-lib.sh",
+}
+# A library a script sources, imports, or opens beside itself.
+_USES_RE = re.compile(r"""^\s*(?:\.|source)\s+[^\n#]*?/([\w.-]+\.sh)|^\s*(?:import|from)\s+(\w+)"""
+                      r"""|\w\s*(?:/|,)\s*["']([\w.-]+\.(?:py|sh|json))["']""", re.M)
+
+
+def test_a_slow_test_stays_off_a_change_that_cannot_reach_it(cs):
+    root = Path(__file__).resolve().parents[3]
+    declared, fragments, covers = cs.read_declared(root)
+    code, stems = cs.read_code(root)
+    v = cs.plan([("docs/SECURITY.md", 1)], declared, code, local_stems=stems, fragments=fragments, covers=covers)
+    assert not v["full_suite"] and not set(SLOW_TESTS) & set(v["selected_tests"])
+
+
+@pytest.mark.parametrize("test", SLOW_TESTS)
+def test_a_slow_test_runs_when_what_it_reaches_changes(cs, test):
+    # The hour the lists were measured, PR 1950 gave cap-ladder.py one more script to load. So a covered
+    # script that starts to use a neighbour brings it into the list, or this is red on that same change.
+    # Not asked when the test names the script itself: then the picker's one step out finds the neighbour.
+    root = Path(__file__).resolve().parents[3]
+    declared, _, covers = cs.read_declared(root)
+    covered = lambda path: path == test or any(cs.covers_matches(p, path) for p in covers.get(test, []))
+    assert covered(SLOW_TESTS[test])
+    missing = set()
+    for script in (p for p in covers[test] if p.endswith((".sh", ".py")) and "*" not in p):
+        if cs.mentions(declared[test], script):
+            continue
+        for sourced, module, opened in _USES_RE.findall(cs.executable_text((root / script).read_text())):
+            used = str(Path(script).with_name(sourced or opened or module + ".py"))
+            if (root / used).is_file() and not covered(used):
+                missing.add(f"{script} uses {used}")
+    assert not missing
 
 
 PLIST_SCANNER = "t/test-install-plist.sh"

@@ -1,5 +1,15 @@
 {
  "path": "q-system/.q-system/scripts/test/test-review-round-cap.sh",
  "runner": "bash",
- "timeout_s": 120
+ "timeout_s": 120,
+ "covers": [
+  "q-system/.q-system/scripts/env-failure-lib.sh",
+  "q-system/.q-system/scripts/fleet-run.sh",
+  "q-system/.q-system/scripts/pr-review-agent.sh",
+  "q-system/.q-system/scripts/pr-verdict-lib.sh",
+  "q-system/.q-system/scripts/repo-slug-lib.sh",
+  "q-system/.q-system/scripts/review-lean-lib.sh",
+  "q-system/.q-system/scripts/review-rounds.py",
+  "q-system/.q-system/scripts/reviewer-token-lib.sh"
+ ]
 }
