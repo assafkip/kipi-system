@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-road-consulting
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -45,4 +45,21 @@ Live check: after the merge, road_mode ASK_AI_consultant in the jobs' copy with 
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-30T20:22:31Z
+Reason: Round 1 of consulting PR 1239: pr-owner.py asks a silent road judge again only where a check named verify ended, and consulting's tests are named validate
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/scripts/test/test-worker-road.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-worker-road.sh']
+- disallowed_files: []
+- run_step: after the merge, road_mode ASK_AI_consultant in the jobs' copy with nothing set answers on
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/scripts/test/test-worker-road.sh', 'q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner.py']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-worker-road.sh', 'python3 q-system/.q-system/scripts/test/test-pr-owner.py']
+- disallowed_files: []
+- run_step: after the merge, road_mode ASK_AI_consultant in the jobs' copy with nothing set answers on
