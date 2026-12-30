@@ -24,7 +24,7 @@ UNSOLVED = [
     ("cut by the clock", "clock", "echo half > tool.txt; sleep 90"),
     ("exit 0, nothing touched after the cut", "kimi", "true"),
     ("commits half a file itself, exit 1", "claude", "echo half > tool.txt; git add -A; git commit -qm mine; exit 1"),
-    ("commits the marks itself, exit 0", "claude", "git add -A; git commit -qm mine"),
+    ("commits the marks itself, exit 0", "claude", "rm .sana-conflict-open; git add -A; git commit -qm mine"),
     ("gives the merge up, exit 0", "claude", "git merge --abort"),
     ("the second runner dies", "second", "echo quarter > tool.txt; exit 1"),
     ("the second runner leaves the first one's half file alone", "second", "true"),
@@ -93,6 +93,7 @@ def assert_put_back(world, old):
 def test_no_unsolved_end_reaches_the_pr_and_the_next_round_starts_fresh(world):
     world.work()
     old = move_main(world)
+    (world.repo / ".git/info/exclude").write_text("tool.txt\n")   # tracked, but under an ignore rule: its marks were not seen
     for name, seat, script in UNSOLVED:
         (world.state / LEDGER).unlink(missing_ok=True)   # each end is a first round
         build(world, seat, script)
@@ -101,7 +102,6 @@ def test_no_unsolved_end_reaches_the_pr_and_the_next_round_starts_fresh(world):
             assert_put_back(world, old)
     refs = world.git("for-each-ref", "--format=%(refname)", "refs/kipi/refused/ASK-811").splitlines()
     assert "half" in {world.git("show", f"{ref}:tool.txt") for ref in refs}   # nobody's work is thrown away
-    (world.state / LEDGER).unlink(missing_ok=True)
     build(world, "second", "echo solved built > tool.txt")
     assert_merged(world, old)
 

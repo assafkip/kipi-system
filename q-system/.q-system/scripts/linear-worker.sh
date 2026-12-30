@@ -757,10 +757,10 @@ conflict_open() { git -C "$1" rev-parse -q --verify refs/worktree/kipi-conflict 
 conflict_left() { local f marks main re='^(<{7}|\|{7}|={7}|>{7})( |$)'  # Renames kept marks untracked, so grep called them solved.
   main="$(conflict_open "$TREE")" || return 0
   while IFS= read -r -d '' f; do
-    marks="$(tgit --literal-pathspecs grep --untracked -hE "$re" -- "$f" 2>/dev/null)"
+    marks="$(tgit --literal-pathspecs grep --untracked --no-exclude-standard -hE "$re" -- "$f" 2>/dev/null)"
     marks="$(grep -vxFf <(tgit show "origin/$BRANCH:$f" 2>/dev/null | grep -E "$re" || true) <<<"$marks")"
     marks="$(grep -vxFf <(tgit show "$main:$f" 2>/dev/null | grep -E "$re" || true) <<<"$marks")"
-    [ -z "$marks" ] || printf '%s\n' "$f"; done < <(tgit grep --untracked -lzE "$re" -- 2>/dev/null)
+    [ -z "$marks" ] || printf '%s\n' "$f"; done < <({ tgit grep -lzE "$re"; tgit grep --untracked -lzE "$re"; } 2>/dev/null | sort -zu)  # one search misses tracked files under an ignore rule
   grep . "$TREE/.sana-conflict-open" 2>/dev/null || true; }
 conflict_print() { tree_fingerprint "$TREE"  # HEAD and open paths were missing; half files looked fresh.
   tgit rev-parse HEAD
