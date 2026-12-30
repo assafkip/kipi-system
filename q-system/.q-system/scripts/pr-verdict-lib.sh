@@ -1826,6 +1826,18 @@ try: print(json.load(open(sys.argv[1])).get("verdict",""))
 except Exception: pass' "$f" 2>/dev/null || true
 }
 
+# verdict_or_old_text <record> <pr>: the record's verdict, or for a PR reviewed before the record existed the one in
+# its newest review text (same extractor as the reviewer). Not after risk_demote: there the second reader took the
+# approval back with no verdict, and the first reader's APPROVE on the disk is not one (ASK-3829).
+verdict_or_old_text() {
+  local verdict text; verdict="$(verdict_from_record "$1")"
+  if [ -z "$verdict" ] && ! grep -q '"demoted_at"' "$1" 2>/dev/null; then
+    text="$(review_mds_newest_first "$REVIEWS_DIR" "$TARGET_SLUG" "$2" | head -1)"
+    [ -z "$text" ] || verdict="$(extract_verdict "$text")"
+  fi
+  printf '%s' "$verdict"
+}
+
 # record_carried_head <record> <new head> <old head>: the one writer of the carry fields (ASK-3829).
 # head_sha stays the commit a model read. Two callers move an approval, pr-review-agent.sh and
 # converge.sh, each after GitHub showed it on the new head. An old head the approval does not stand on

@@ -3384,7 +3384,9 @@ road_seal_push() {  # for road_close, in its tree: sets ROAD_RC and ROAD_WHY
   if [ "$ROAD_RC" = 2 ]; then   # a full read is missing, or the state was lost with a push that failed
     case "$ROAD_SAID" in
       *KIPI_REVIEW_LIGHT=0*) KIPI_REVIEW_LIGHT=0 road_carry "$pr" || true ;;
-      *) road_call open; [ "$ROAD_RC" != 0 ] || road_call verify ;;
+      *) road_call open; [ "$ROAD_RC" != 0 ] || road_call verify
+        # Asked again after a failed check, seal said "run verify first" (2) over the refusal (3): no build, no charge, for ever.
+        [ "$ROAD_RC" = 0 ] || return 0 ;;
     esac
     road_call seal --pr "$pr" --repo "$TARGET_SLUG"
   fi
@@ -3817,7 +3819,7 @@ RESTACK
 }
 
 wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, else "<kind>|<why>"
-  local issue="$1" pr="$2" n rounds=0 f rec verdict latest merge reviewed current gate ap approved base confirm
+  local issue="$1" pr="$2" n rounds=0 f rec verdict merge reviewed current gate ap approved base confirm
   if ap="$(approved_head_why "$pr")"; then road_due "$pr" "$issue" || printf '%s' "$ap"; return 0; fi
   ap="$(approved_conflict_why "$pr")" && ! restack_conflicted "$pr" && { printf '%s' "$ap"; return 0; }
   n="$(attempts_for "$issue")"
@@ -3891,11 +3893,7 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   fi
   # The gate's inputs, read the way the issue loop reads them for EXISTING_PR.
   rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
-  verdict="$(verdict_from_record "$rec")"
-  if [ -z "$verdict" ]; then
-    latest="$(review_mds_newest_first "$REVIEWS_DIR" "$TARGET_SLUG" "$pr" | head -1)"
-    [ -n "$latest" ] && verdict="$(extract_verdict "$latest")"
-  fi
+  verdict="$(verdict_or_old_text "$rec" "$pr")"
   merge="$(pr_merge_state "$pr")"
   reviewed="$(approved_head_from_record "$rec")"
   current="$(pr_head_sha "$pr")"
@@ -3987,11 +3985,7 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
     _who worker 'no open PR on %s: a build' "$branch"; return 0
   fi
   rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
-  verdict="$(verdict_from_record "$rec")"
-  if [ -z "$verdict" ]; then
-    out="$(review_mds_newest_first "$REVIEWS_DIR" "$TARGET_SLUG" "$pr" | head -1)"
-    [ -n "$out" ] && verdict="$(extract_verdict "$out")"
-  fi
+  verdict="$(verdict_or_old_text "$rec" "$pr")"
   reviewed="$(approved_head_from_record "$rec")"
   current="$(pr_head_sha "$pr")"
   merge="$(pr_merge_state "$pr")"
@@ -4548,13 +4542,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
   BUILT_SIZE=""
   if [ -n "$EXISTING_PR" ]; then
     if [ "$APPLY" = 1 ] && ! wait_last_verdict "$EXISTING_PR"; then last_verdict_held "$EXISTING_PR"; continue; fi
-    PR_VERDICT="$(verdict_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR")")"
-    if [ -z "$PR_VERDICT" ]; then
-      # Fallback for PRs reviewed before the verdict record existed: extract
-      # from the newest review .md with the SAME extractor the reviewer uses.
-      LATEST_REVIEW="$(review_mds_newest_first "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR" | head -1)"
-      [ -n "$LATEST_REVIEW" ] && PR_VERDICT="$(extract_verdict "$LATEST_REVIEW")"
-    fi
+    PR_VERDICT="$(verdict_or_old_text "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR")" "$EXISTING_PR")"
     # MERGEABILITY IS HALF THE GATE (ASK-212). Read once, through the shared lib,
     # so the worker and the driver cannot drift on what "still merges" means.
     MERGE_STATE="$(pr_merge_state "$EXISTING_PR")"

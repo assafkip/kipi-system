@@ -1,6 +1,7 @@
 """The close comes after the last verdict the head needs (order r4m, ASK-3829). PR 1915 was asked for it too early."""
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -79,3 +80,43 @@ def test_a_worker_killed_while_it_waits_leaves_a_pr_that_the_next_pass_offers(wo
     assert "offers a rework of PR #7" in world.said, world.said
     world.run("converge.sh", "--issue", "ASK-811")
     assert (world.armed, world.closed, world.count("builds")) == (True, True, 1), world.said
+
+
+def approved_with_a_lost_receipt(world):
+    """Approved, its order open, and nothing left of the verify: the close asks it again."""
+    world.work(seal_says="75")
+    shutil.rmtree(world.state / "road")
+
+
+def test_a_lost_receipt_with_a_good_check_closes_without_a_build(world):
+    approved_with_a_lost_receipt(world)
+    assert (world.work(), world.armed, world.closed, world.count("builds")) == (0, True, True, 1), world.said
+
+
+def test_a_failed_order_check_at_an_approved_head_is_built_again_and_merges(world):
+    """The refusal of verify was lost under seal's "run verify first": no build and no charge, every hour again."""
+    approved_with_a_lost_receipt(world)
+    assert (world.work(check_red="", edit="two"), world.armed, world.count("builds")) == (1, False, 2), world.said
+    assert (world.work(check_red=None), world.armed, world.closed, world.count("builds")) == (1, True, True, 2), world.said
+
+
+def test_an_order_check_that_keeps_failing_ends_at_the_attempts_cap(world):
+    approved_with_a_lost_receipt(world)
+    assert [world.work(check_red="", edit=str(n)) for n in range(4)] == [1, 2, 3, 3], world.said
+    assert (world.armed, world.closed, world.count("builds")) == (False, False, 4), world.said
+
+
+@pytest.mark.parametrize("back", ["approve", "refuse"])
+def test_an_approval_taken_back_without_a_verdict_waits_for_the_second_reader(world, back):
+    """The first reader's text with APPROVE is still on the disk."""
+    world.work(second_says="die\ndie\n")
+    world.work()
+    assert "is approved at its head" not in world.said and "verdict is 'APPROVE'" not in world.said, world.said
+    assert (world.armed, world.closed, world.count("builds")) == (False, False, 1), world.said
+    record = world.state / "pr-reviews/o_kipi-system__pr-7.verdict.json"   # cap-ladder.py restores it so for the extra read
+    kept = {k: v for k, v in json.loads(record.read_text()).items() if k not in ("verdict_from", "demoted_at")}
+    record.write_text(json.dumps({**kept, "verdict": "APPROVE"}))
+    (world.top / "second-says").write_text(back + "\n")
+    subprocess.run([str(world.top / "bin/pr-review-agent.sh"), world.head], env=world.env, check=True)
+    world.work(edit="two")
+    assert (world.armed, world.closed, world.count("builds")) == (True, True, 1 if back == "approve" else 2), world.said
