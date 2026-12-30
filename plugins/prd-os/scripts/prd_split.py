@@ -525,7 +525,7 @@ def _render_spec(
         extra.append(f"run_step: {json.dumps(entry['run_step'])}")
     for key in ("serves", "still_open"):
         if entry.get(key):
-            extra.append(f"{key}: {json.dumps(entry[key])}")
+            extra.append(f"{key}: {json.dumps(entry[key], ensure_ascii=False)}")
     deliverables = entry.get("deliverables") or [entry["title"]]
     include_count = not entry.get("omit_deliverables_count")
     if include_count:

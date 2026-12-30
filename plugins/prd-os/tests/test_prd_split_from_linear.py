@@ -459,7 +459,7 @@ if __name__ == "__main__":
 # ---------------------------------------------------------------------------
 
 ONE_LINE = "Why.\n\n* **Done when:** answer() returns 42\n"
-THREE = ("## The work is finished when\n\n1. The answer is 42.\n2. The door is shut. Seen 2026-12-30: it was\n"
+THREE = ("## The work is finished when\n\n1. The answer is 42\u2014always.\n2. The door is shut. Seen 2026-12-30: it was\n"
          "3. ~~A dashboard.~~\n4. The report prints it.\n")
 ORDER = {
     "outcome": "answer() returns 42",
@@ -568,7 +568,7 @@ def test_no_order_without_a_line_it_serves(fake_repo, write_config, run_prd_spli
     # No line named, one that is not on the list, one that is proven, one he dropped.
     for serves in (None, "A dashboard for all", 9, 2, 3):
         refused = _open(fake_repo, run_prd_split, THREE, serves=serves)
-        assert refused.returncode == 2 and "1. The answer is 42." in refused.stderr, serves
+        assert refused.returncode == 2 and "1. The answer is 42" in refused.stderr, serves
         assert "4. The report prints it." in refused.stderr and "The door is shut" not in refused.stderr
     assert _open(fake_repo, run_prd_split, THREE, serves=4).returncode == 0
     assert 'serves: "The report prints it."' in spec.read_text().split("\n---\n", 1)[0]
