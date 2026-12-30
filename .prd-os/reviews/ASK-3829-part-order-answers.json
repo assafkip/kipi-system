@@ -1,0 +1,169 @@
+{
+  "answers": [
+    {
+      "affected_path": "plugins/prd-os/scripts/prd_split.py",
+      "disposition": "accepted",
+      "finding": "0048aadce0187564f5dcb4f392d842f4304098af0e4bbdaa4f8d3137c216cf67",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The Files line stays whole, so nothing is left out. The same ticket through the real open and verify: passed on 1d3faaeef, refused on db490dd13, passed now.",
+            "path": "plugins/prd-os/scripts/prd_split.py:738",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: only reads the field",
+            "path": "plugins/prd-os/scripts/prd_split.py:671",
+            "sha": "ddc85fc5e76136eeaad5e0efda4a9005b83c814a",
+            "text": "def _files_value(fields: dict) -> str:"
+          },
+          {
+            "answer": "fixed: the open part gets the ticket's whole Files value",
+            "path": "plugins/prd-os/scripts/prd_split.py:747",
+            "sha": "ddc85fc5e76136eeaad5e0efda4a9005b83c814a",
+            "text": "(\"Files\", _files_value(fields)), (\"Check\", check), (\"Not doing\", fields.get(\"not doing\"))) if value]"
+          },
+          {
+            "answer": "not the same: asks for the files of the whole ticket",
+            "path": "plugins/prd-os/scripts/prd_split.py:751",
+            "sha": "ddc85fc5e76136eeaad5e0efda4a9005b83c814a",
+            "text": "def dor_files_value(description: str) -> str:"
+          },
+          {
+            "answer": "not the same: the whole ticket, for triage and routing",
+            "path": "plugins/prd-os/scripts/prd_split.py:754",
+            "sha": "ddc85fc5e76136eeaad5e0efda4a9005b83c814a",
+            "text": "return _files_value(_dor_fields(_dor_section(description) or description))"
+          },
+          {
+            "answer": "not the same: reads all files of the text it is given",
+            "path": "plugins/prd-os/scripts/prd_split.py:1156",
+            "sha": "ddc85fc5e76136eeaad5e0efda4a9005b83c814a",
+            "text": "files_value = _files_value(fields)"
+          },
+          {
+            "answer": "not the same: asks for the files of the whole ticket",
+            "path": "q-system/.q-system/scripts/linear-route.py:385",
+            "sha": "74ccd0b61bf948f29bd3c87104d2f0d596547403",
+            "text": "for token in re.split(r\"[\\s,;`]+\", _splitter().dor_files_value(description or \"\")):"
+          },
+          {
+            "answer": "not the same: asks for the files of the whole ticket",
+            "path": "q-system/.q-system/scripts/linear-triage.py:193",
+            "sha": "7d47e4dd6e967dced76b3e230a90cd6ae0aed35e",
+            "text": "if not _load(REPO / \"plugins/prd-os/scripts/prd_split.py\", \"kipi_prd_split\").dor_files_value(desc):"
+          }
+        ],
+        "search": "_files_value\\("
+      },
+      "resolved_at": "2026-12-30T16:05:22Z",
+      "review": "db490dd13e8b2ca88ae1043581c925744a7224bc",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "plugins/prd-os/scripts/prd_split.py",
+      "disposition": "accepted",
+      "finding": "c48001bbc23f64c6a9c26567e0c072c369f2309ca3af594fe39dc6a018d7f948",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Each value is written back indented, so a label inside it is no new field.",
+            "path": "plugins/prd-os/scripts/prd_split.py:746",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: Files, Check and Not doing are written by this one line",
+            "path": "plugins/prd-os/scripts/prd_split.py:746",
+            "sha": "ddc85fc5e76136eeaad5e0efda4a9005b83c814a",
+            "text": "lines += [f\"- **{label}:**\\n\" + textwrap.indent(value, \"  \") for label, value in (   # unindented, `Change: x` is a label"
+          }
+        ],
+        "search": "textwrap\\.indent"
+      },
+      "resolved_at": "2026-12-30T16:05:23Z",
+      "review": "db490dd13e8b2ca88ae1043581c925744a7224bc",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "plugins/prd-os/scripts/prd_split.py",
+      "disposition": "accepted",
+      "finding": "7d3f6f4a580f7cde61d680286843dc4979d8369b76fc0781a5ff105dcaff612f",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Every piece after the word is searched, last first, then the whole part, and only then the ticket's Check.",
+            "path": "plugins/prd-os/scripts/prd_split.py:742",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the next two lines search every piece and then the whole part",
+            "path": "plugins/prd-os/scripts/prd_split.py:741",
+            "sha": "ddc85fc5e76136eeaad5e0efda4a9005b83c814a",
+            "text": "tail = re.split(r\"(?i)\\bcheck(?::|s:| is| are)\", part)"
+          }
+        ],
+        "search": "split\\(r\"\\(\\?i\\)"
+      },
+      "resolved_at": "2026-12-30T16:05:24Z",
+      "review": "db490dd13e8b2ca88ae1043581c925744a7224bc",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "plugins/prd-os/scripts/prd_split.py:738",
+      "disposition": "accepted",
+      "finding": "82a59ebc8b3154279076df865a9a8625938b6e1e7054f8d06e104497c4ee998d",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The Files line stays whole: the lines that read it a second way and left files out are gone. The same ticket passes the real open and verify again.",
+            "path": "plugins/prd-os/scripts/prd_split.py:738",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: nothing is taken out of the fields read here any more",
+            "path": "plugins/prd-os/scripts/prd_split.py:739",
+            "sha": "ddc85fc5e76136eeaad5e0efda4a9005b83c814a",
+            "text": "fields = _dor_fields(section)"
+          },
+          {
+            "answer": "fixed: the open part gets the ticket's whole Files value",
+            "path": "plugins/prd-os/scripts/prd_split.py:747",
+            "sha": "ddc85fc5e76136eeaad5e0efda4a9005b83c814a",
+            "text": "(\"Files\", _files_value(fields)), (\"Check\", check), (\"Not doing\", fields.get(\"not doing\"))) if value]"
+          },
+          {
+            "answer": "not the same: reads the Files of the text it is given, whole",
+            "path": "plugins/prd-os/scripts/prd_split.py:1154",
+            "sha": "ddc85fc5e76136eeaad5e0efda4a9005b83c814a",
+            "text": "fields = _dor_fields(section)"
+          },
+          {
+            "answer": "not the same: reads the paths of the whole ticket and leaves none out for a part",
+            "path": "q-system/.q-system/scripts/dor-files-backfill.py:185",
+            "sha": "7ace3b3140e53dbac47b420e0a1d636949edc4fa",
+            "text": "fields = ps._dor_fields(section)"
+          },
+          {
+            "answer": "not the same: reads the whole ticket's Files",
+            "path": "q-system/.q-system/scripts/parallel_eligibility.py:240",
+            "sha": "5e3c4813faecef6b27c2541e2dbc8905d485a8d6",
+            "text": "fields = ps._dor_fields(section)"
+          }
+        ],
+        "search": "_dor_fields\\(section\\)$|\\(\"Files\", _files_value\\("
+      },
+      "resolved_at": "2026-12-30T16:40:53Z",
+      "review": "db490dd13e8b2ca88ae1043581c925744a7224bc",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-part-order"
+}
