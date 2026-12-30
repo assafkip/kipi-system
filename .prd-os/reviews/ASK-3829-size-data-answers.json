@@ -155,6 +155,26 @@
       "resolved_at": "2026-12-30T07:20:44Z",
       "review": "5ad311adf1629a6e0342d009ddb0e00f78229daf",
       "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/size-push-door.py",
+      "disposition": "accepted",
+      "finding": "79af6e53ae62b6d08d688eb19a8d71e86d54b152fe8024bd68e0c65da05ceceb",
+      "id": "finding-6",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The output is decoded with replacement, so exit 9 stays a find. Red first with a stub that prints a byte that is not UTF-8, then seen with the real gitleaks: a planted token on such a line is refused with file and line. The git calls of the door print shas and ref names, not file text.",
+            "path": "q-system/.q-system/scripts/size-push-door.py:55",
+            "sha": "",
+            "text": ""
+          }
+        ],
+        "search": "cmd, str\\(root\\)\\], capture_output=True, text=True, timeout"
+      },
+      "resolved_at": "2026-12-30T07:30:09Z",
+      "review": "5e4e964f96adcd5ddbcdfb028e81b99deed4a69b",
+      "severity": "major"
     }
   ],
   "order": "ASK-3829-size-data"
