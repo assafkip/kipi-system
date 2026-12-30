@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q q-system/.q-system/tests/test_worker_push_refused.py q-system/.q-system/tests/test_worker_last_verdict.py'",
+  "output": "................................                                         [100%]\n32 passed in 693.04s (0:11:33)\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-30T14:02:07+00:00"
+}

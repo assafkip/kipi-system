@@ -120,6 +120,16 @@ def test_the_build_for_a_refused_close_is_charged_when_nobody_reads_it(world, re
     assert (world.work(check_red="", edit="two"), world.armed, world.count("builds")) == (charged, False, 2), world.said
 
 
+def test_a_red_round_that_nobody_reads_keeps_its_own_reason(world):
+    """Its prompt is built like the one for a refused close, and here the order did close."""
+    world.work()
+    state = json.loads((world.top / "gh.json").read_text())
+    (world.top / "gh.json").write_text(json.dumps({**state, "armed": False, "checks": {"verify": "fail"}, "red_head": world.head}))
+    world.env["KIPI_PR_REVIEWER"] = str(world.top / "bin/true.sh")
+    assert world.work(edit="two") == 1, world.said
+    assert "a required check was red" in json.loads((world.state / "linear-worker-attempts.json").read_text())["ASK-811"]["why"], world.said
+
+
 def test_an_order_check_that_keeps_failing_ends_at_the_attempts_cap(world):
     approved_with_a_lost_receipt(world)
     assert [world.work(check_red="", edit=str(n)) for n in range(4)] == [1, 2, 3, 3], world.said
