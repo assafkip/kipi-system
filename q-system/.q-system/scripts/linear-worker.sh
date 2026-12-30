@@ -3447,7 +3447,9 @@ road_seal_push() {  # for road_close, in its tree: sets ROAD_RC and ROAD_WHY
   if [ "$ROAD_RC" = 2 ]; then   # a full read is missing, or the state was lost with a push that failed
     case "$ROAD_SAID" in
       *KIPI_REVIEW_LIGHT=0*) KIPI_REVIEW_LIGHT=0 road_carry "$pr" || true ;;
-      *) road_call open; [ "$ROAD_RC" != 0 ] || road_call verify ;;
+      *) road_call open; [ "$ROAD_RC" != 0 ] || road_call verify
+        # Asked again after a failed check, seal said "run verify first" (2) over the refusal (3): no build, no charge, for ever.
+        [ "$ROAD_RC" = 0 ] || return 0 ;;
     esac
     road_call seal --pr "$pr" --repo "$TARGET_SLUG"
   fi
@@ -3727,6 +3729,9 @@ review_unreviewed_pr() {
     return 0
   fi
   head="$(pr_head_sha "$pr")"
+  if waits_on_second_reader "$rec" "$head"; then
+    say "$issue: PR #$pr waits for its second reader at ${head:0:8}; no first read is started, cap-ladder.py takes it"; return 0
+  fi
   flag="gate20_review_pr${pr}_$(printf '%s' "${head:-nohead}" | cut -c1-12)"
   python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" "$flag" >/dev/null 2>&1 || crc=$?
   case "$crc" in
@@ -3904,7 +3909,7 @@ RESTACK
 }
 
 wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, else "<kind>|<why>"
-  local issue="$1" pr="$2" n rounds=0 f rec verdict latest merge reviewed current gate ap approved base confirm due
+  local issue="$1" pr="$2" n rounds=0 f rec verdict merge reviewed current gate ap approved base confirm due
   if ap="$(approved_head_why "$pr")"; then due="$(road_due "$pr" "$issue")" || printf '%s' "${due:-$ap}"; return 0; fi
   ap="$(approved_conflict_why "$pr")" && ! restack_conflicted "$pr" && { printf '%s' "$ap"; return 0; }
   n="$(attempts_for "$issue")"
@@ -3978,15 +3983,13 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   fi
   # The gate's inputs, read the way the issue loop reads them for EXISTING_PR.
   rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
-  verdict="$(verdict_from_record "$rec")"
-  if [ -z "$verdict" ]; then
-    latest="$(review_mds_newest_first "$REVIEWS_DIR" "$TARGET_SLUG" "$pr" | head -1)"
-    [ -n "$latest" ] && verdict="$(extract_verdict "$latest")"
-  fi
+  verdict="$(verdict_or_old_text "$rec" "$pr")"
   merge="$(pr_merge_state "$pr")"
   reviewed="$(approved_head_from_record "$rec")"
   current="$(pr_head_sha "$pr")"
   rework_gate "$verdict" "$merge" "$reviewed" "$current" >/dev/null; gate=$?
+  [ "$gate" != 20 ] || ! waits_on_second_reader "$rec" "$current" \
+    || { printf 'unreviewed|its second reader gave no verdict and cap-ladder.py starts it again'; return 0; }
   case "$gate" in
     10) printf 'approved|approved at its head (%s), nothing to rework' "$verdict" ;;
     20) unreviewed_reason "$issue" "$pr" ;;
@@ -4075,11 +4078,7 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
     _who worker 'no open PR on %s: a build' "$branch"; return 0
   fi
   rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
-  verdict="$(verdict_from_record "$rec")"
-  if [ -z "$verdict" ]; then
-    out="$(review_mds_newest_first "$REVIEWS_DIR" "$TARGET_SLUG" "$pr" | head -1)"
-    [ -n "$out" ] && verdict="$(extract_verdict "$out")"
-  fi
+  verdict="$(verdict_or_old_text "$rec" "$pr")"
   reviewed="$(approved_head_from_record "$rec")"
   current="$(pr_head_sha "$pr")"
   merge="$(pr_merge_state "$pr")"
@@ -4149,7 +4148,9 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
       return 0 ;;
   esac
   case "$gate" in
-    20) if [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "gate20_review_pr${pr}_$(printf '%s' "$current" | cut -c1-12)" "" 2>/dev/null)" = "True" ]; then
+    20) if waits_on_second_reader "$rec" "$current"; then
+          _who cap-ladder 'the second reader gave no verdict on PR #%s at its head %s; cap-ladder.py starts it again (com.kipi.cap-ladder, every 2h)' "$pr" "$head"
+        elif [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "gate20_review_pr${pr}_$(printf '%s' "$current" | cut -c1-12)" "" 2>/dev/null)" = "True" ]; then
           _who review-redrive 'PR #%s has no verdict and its one review start at head %s is spent; review-redrive.py re-offers it, a push earns the next start' "$pr" "$head"
         else
           _who reviewer 'PR #%s has no verdict at its head %s: the worker starts its review (gate 20), no build' "$pr" "$head"
@@ -4645,13 +4646,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
   BUILT_SIZE=""
   if [ -n "$EXISTING_PR" ]; then
     if [ "$APPLY" = 1 ] && ! wait_last_verdict "$EXISTING_PR"; then last_verdict_held "$EXISTING_PR"; continue; fi
-    PR_VERDICT="$(verdict_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR")")"
-    if [ -z "$PR_VERDICT" ]; then
-      # Fallback for PRs reviewed before the verdict record existed: extract
-      # from the newest review .md with the SAME extractor the reviewer uses.
-      LATEST_REVIEW="$(review_mds_newest_first "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR" | head -1)"
-      [ -n "$LATEST_REVIEW" ] && PR_VERDICT="$(extract_verdict "$LATEST_REVIEW")"
-    fi
+    PR_VERDICT="$(verdict_or_old_text "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR")" "$EXISTING_PR")"
     # MERGEABILITY IS HALF THE GATE (ASK-212). Read once, through the shared lib,
     # so the worker and the driver cannot drift on what "still merges" means.
     MERGE_STATE="$(pr_merge_state "$EXISTING_PR")"
@@ -6575,6 +6570,10 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       else AUTOMERGE=held; [ "$ROAD_RC" != 3 ] || bump_attempt "$ISSUE" "road close refused: $ROAD_WHY"; fi
     elif [ -n "$ROAD_HELD" ] && [ "$ROAD_REPAIR" = charge ] && [ "$PRIMARY_RC" = 0 ] && [ -z "$RUN_WIP$DISPUTED" ]; then
       bump_attempt "$ISSUE" "review held, a finding has no answer: $ROAD_HELD"
+    # At the review cap the build for a refused close gets no read, so no close asks again and charges it. The
+    # ladder read each new head, it was approved, and the next build came: 11 builds on 3 attempts (ASK-3829).
+    elif [ -n "$ROAD_REFUSED" ] && [ "$FINAL_GATE" = 40 ] && [ "$PRIMARY_RC" = 0 ] && [ "$REVIEW_RC" != 9 ] && [ -z "$RUN_WIP$DISPUTED" ]; then
+      bump_attempt "$ISSUE" "the order did not close and its repair got no read"
     fi
     # NO PAGE HERE, deliberately, and it is the one place in this pass that buys
     # silence: the NEXT scheduled run gates this same PR at 40, spends a drift

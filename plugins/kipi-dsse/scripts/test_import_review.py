@@ -97,6 +97,8 @@ def _import(repo: Path, env: dict):
 
 
 _BUILT: dict = {}   # one built repo per diff, for this process
+# A copy met git's background maintenance: its lock file went away between the listing and the copy (CI, PR 1936).
+os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false")
 
 
 def _built(tmp_path: Path, files: dict) -> Path:
