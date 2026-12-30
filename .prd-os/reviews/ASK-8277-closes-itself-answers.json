@@ -51,6 +51,70 @@
       "resolved_at": "2026-12-30T23:30:47Z",
       "review": "5763b2c71499d473090268c5489ab8d40fd85366",
       "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-not-done-reopen.py",
+      "disposition": "accepted",
+      "finding": "abeb7eb966d7596713c5b8df6f07214be6c42a5f0ee7a168b0f2b81f666f8ffa",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: the guard caught it in verify; the four suites of the order are green again",
+            "path": "q-system/.q-system/scripts/linear-not-done-reopen.py:228",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: it asks for the open state, which the guard does not read as picking Done",
+            "path": "q-system/.q-system/scripts/linear-not-done-reopen.py:230",
+            "sha": "f8e3b0b0dc72f72b5259f477e8aa1dc5eec2fc17",
+            "text": "if state.get(\"type\") != \"completed\":"
+          },
+          {
+            "answer": "not the same: it refuses to resolve a row whose ticket is open, and it hands out no state",
+            "path": "plugins/prd-os/scripts/prd_runner.py:1868",
+            "sha": "2cff06b9a67cdd0fe1a898954b7b03c79d70618e",
+            "text": "if state.get(\"type\") != \"completed\":"
+          }
+        ],
+        "search": "state\\.get\\(\"type\"\\) .= \"completed\""
+      },
+      "resolved_at": "2026-12-30T23:36:26Z",
+      "review": "4cc3238cdc22046093fe82620b581536157ee717",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-not-done-reopen.py",
+      "disposition": "accepted",
+      "finding": "338944ec6161a3668ac34a34c0d1a25d121c2dc7d1107328f8b98e2038f8e8d4",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: a case with Done, the label and an order without receipt stays",
+            "path": "q-system/.q-system/scripts/linear-not-done-reopen.py:229",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: a ticket with the label is left to livegate in every state",
+            "path": "q-system/.q-system/scripts/linear-not-done-reopen.py:228",
+            "sha": "f8e3b0b0dc72f72b5259f477e8aa1dc5eec2fc17",
+            "text": "if \"needs-live-check\" in [n.get(\"name\") for n in ((issue.get(\"labels\") or {}).get(\"nodes\") or [])]:"
+          },
+          {
+            "answer": "not the same: it is reached only without the label",
+            "path": "q-system/.q-system/scripts/linear-not-done-reopen.py:232",
+            "sha": "f8e3b0b0dc72f72b5259f477e8aa1dc5eec2fc17",
+            "text": "return (issue.get(\"completedAt\") or \"\") >= SWITCHED"
+          }
+        ],
+        "search": "if \"needs-live-check\" in \\[|\"\\) or \"\"\\) >= SWITCHED"
+      },
+      "resolved_at": "2026-12-30T23:36:27Z",
+      "review": "4cc3238cdc22046093fe82620b581536157ee717",
+      "severity": "minor"
     }
   ],
   "order": "ASK-8277-closes-itself"
