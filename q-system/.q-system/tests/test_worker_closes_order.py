@@ -57,7 +57,7 @@ def test_a_red_check_after_the_close_is_repaired_and_armed(world):
     assert world.work(edit="repaired\n", no_push="") == 1, world.said
     assert (world.head, world.count("reads")) == (old, 1), world.said
     assert "NOT converged" in world.said
-    assert world.work(no_push=None) == 1, world.said
+    assert world.work(no_push=None) == 2, world.said   # the pushed repair is charged too
     assert world.head != old and world.armed and world.closed
     prompt = (world.top / "prompt-2").read_text()
     assert "A REQUIRED CHECK IS RED" in prompt and "verify" in prompt
@@ -65,16 +65,36 @@ def test_a_red_check_after_the_close_is_repaired_and_armed(world):
     assert world.count("reads") == 2, world.said
 
 
-def test_a_red_check_nobody_can_repair_ends_at_the_attempts_cap(world):
+def test_every_red_round_is_charged_and_the_rounds_end_at_the_cap(world, monkeypatch):
+    """A started ticket, so only the worker's own offer picks it: ci-redrive.py hands one red back once."""
     world.work()
-    old = world.head
+    monkeypatch.setattr(road_world.Linear, "state", {"name": "in progress", "type": "started"})
+    monkeypatch.setattr(road_world.Linear, "attachments", [{"url": "https://github.com/o/kipi-system/pull/7", "metadata": {"status": "open", "branch": road_world.BRANCH}}])
     set_checks(world, {"verify": "fail"})
-    assert [world.work(no_edit="") for _ in range(3)] == [1, 2, 3], world.said
-    assert (world.head, world.count("reads")) == (old, 1), world.said
-    assert "NOT converged" in world.said
-    builds = world.count("builds")
-    assert world.work(no_edit="") == 3, world.said
-    assert world.count("builds") == builds and "cap-ladder.py takes this cap" in world.said
+    old = world.head
+    assert (world.work(no_edit=""), world.head, world.count("builds"), world.count("reads")) == (1, old, 2, 1), world.said
+    # The builder found nothing to repair (main is red, or the test machine died): no second build before main moves.
+    assert (world.work(), world.count("builds")) == (1, 2) and "offered again once main has moved" in world.said, world.said
+    world.git("fetch", "-q", "origin")
+    world.git("push", "-q", "origin", world.git("commit-tree", "origin/main^{tree}", "-p", "origin/main", "-m", "main moves") + ":main")
+    assert (world.work(), world.count("builds"), world.count("reads")) == (2, 3, 1), world.said
+    moved = world.head
+    assert moved != old   # main went in, and that push runs the checks again
+    set_checks(world, {"verify": "pending"})
+    assert (world.work(), world.head, world.count("builds")) == (2, moved, 3), world.said
+    set_checks(world, {"verify": "fail"})
+    assert (world.work(edit="a real repair", no_edit=None), world.count("builds"), world.count("reads")) == (3, 4, 2), world.said
+    assert world.head != moved and world.closed   # pushed and approved again, and still charged
+    assert (world.work(), world.count("builds")) == (3, 4), world.said
+    assert "verify is red there and 3/3 attempts are spent: cap-ladder.py takes it" in world.said
+
+
+def test_converge_never_calls_a_red_head_done(world):
+    world.work()
+    set_checks(world, {"verify": "fail"})
+    (world.top / "no-edit").write_text("")
+    world.run("converge.sh", "--issue", "ASK-811", "--max-rounds", "3")
+    assert "verify is red there -- NOT done" in world.said and "DONE exit-1" not in world.said, world.said
 
 
 def test_a_check_red_on_an_open_order_is_cured_by_the_close(world):

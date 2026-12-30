@@ -6,6 +6,8 @@ priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
   - q-system/.q-system/scripts/linear-worker.sh
+  - q-system/.q-system/scripts/converge.sh
+  - q-system/.q-system/scripts/pr-verdict-lib.sh
   - q-system/.q-system/tests/test_worker_closes_order.py
   - q-system/.q-system/tests/fixtures/one_pr_gh.py
   - q-system/.q-system/scripts/test/test-worker-next-actor.sh

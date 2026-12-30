@@ -51,7 +51,6 @@ if ! { lift pr_armed; lift next_actor; }; then
   MODE=old
   lift capped_rework_why || { bad "the worker has neither next_actor nor capped_rework_why"; exit 1; }
 fi
-[ "$MODE" = old ] || lift required_red || required_red() { :; }
 # shellcheck disable=SC1091
 . "$SCRIPTS/repo-slug-lib.sh"
 # shellcheck disable=SC1091
@@ -113,8 +112,8 @@ else:
     state = {c["issue"]: {"finish": c["finish"]}} if c.get("finish") else {}
     json.dump(state, open(state_path, "w"))
 key = slug.replace("/", "_") + "__pr-" + c.get("pr", "")
-if c.get("pr") and "verdict" in c:
-    json.dump({"pr": c["pr"], "verdict": c["verdict"], "head_sha": c["reviewed"], "usable": True, **c.get("record", {})},
+if c.get("pr") and c.get("verdict"):
+    json.dump({"pr": c["pr"], "verdict": c["verdict"], "head_sha": c["reviewed"], "usable": True},
               open(os.path.join(rev, key + ".verdict.json"), "w"))
 # Round count: the real review prose files of PR #1418, copied under this PR's key.
 for n, f in enumerate(sorted(glob.glob(os.path.join(revfix, "*.md")))[: int(c.get("rounds", 0))]):
