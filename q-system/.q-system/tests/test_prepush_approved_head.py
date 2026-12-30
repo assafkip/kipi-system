@@ -279,18 +279,24 @@ def _answers(row, said):
     return json.dumps({"answers": [{**row, "finding": key, "rationale": said}]})
 
 
-@pytest.mark.parametrize("stale", [True, False])
-def test_answers_alone_pass_onto_an_approved_head_only_when_its_own_are_out_of_date(lane, stale):
+@pytest.mark.parametrize("how", ["stale", "stale, a worker's tree", "fresh", "a minor of this approval", "closed"])
+def test_answers_alone_pass_onto_an_approved_head_only_when_its_own_are_out_of_date(lane, how):
     """PR 1944: approved, its answers were for an older file; seal asked for new ones and this check refused them."""
-    row = OLD | {"disposition": "rejected", "review": lane.approved, "rationale": "it is meant so"}
+    stale = how.startswith("stale")
+    row = OLD | {"disposition": "rejected", "review": lane.approved, "rationale": "it is meant so",
+                 "severity": "minor" if "minor" in how else "major"}
     lane.order([row])
-    if not stale:
-        lane.approved = lane.commit(ANSWERS, _answers(row, "it is meant so"), "the answers the reader saw")
+    if "worker" in how:   # it keeps the order's state in its own folder
+        (lane.tree / ".claude/state/active-issue.json").unlink()
+    if seen := {"fresh": (ANSWERS, _answers(row, "it is meant so")),
+                "closed": (".prd-os/issues/ASK-1-x.md", "---\nstatus: closed\n---\n")}.get(how):
+        lane.approved = lane.commit(*seen, "what the reader saw")
         lane.git("push", "-q", "--no-verify", "origin", "topic")
+    if how == "fresh":
         (lane.tree / ".prd-os/findings/issue/ASK-1-x-findings.jsonl").write_text(json.dumps(row | {"rationale": "other words"}))
     lane.record()
     lane.github()
-    lane.commit(ANSWERS, _answers(row, "it is meant so" if stale else "other words"), "new answers")
+    lane.commit(ANSWERS, _answers(row, "other words" if how == "fresh" else "it is meant so"), "new answers")
     ok, said = lane.push()
     assert ok is stale and ("out of date" in said) is stale, said
 

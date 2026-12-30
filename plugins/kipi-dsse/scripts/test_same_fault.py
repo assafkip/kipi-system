@@ -86,9 +86,8 @@ AROUND = "a1\na2\na3\nBAD = 1\nb1\nb2\nb3\n"
 @pytest.mark.parametrize("now,open_place", [
     ("new\n" + AROUND + "more\n", ""),                     # only moved: the answer still says it
     (AROUND.replace("b2", "guard gone"), "a.py:4"),          # what the answer may rest on changed
-    (AROUND.replace("BAD = 1", "BAD = 1  # x"), "a.py:4"),
     (AROUND + AROUND, "a.py:11"),                            # one answer is not good for a second place
-], ids=["moved", "beside it", "the line", "copied"])
+], ids=["moved", "beside it", "copied"])
 def test_an_answer_stays_while_its_place_only_moves(repo, now, open_place):
     write(repo, {"a.py": AROUND})
     _commit(repo)

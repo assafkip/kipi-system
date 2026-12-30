@@ -5087,7 +5087,7 @@ first green commit (step 6 says who opens the PR)"
   fi
   ROAD_REPAIR=""; ROAD_HELD=""; ROAD_ASKED=""
   # Every round on an open PR, whatever sent it: a conflict round was left out, its answers went out of date, and the
-  # approved PR never closed (ASK-3829). prepush-approved-head.py asks the same at each push.
+  # approved PR never closed (ASK-3829). prepush-approved-head.py asks the same where the tree holds the order's state.
   if [ "$ROAD" = on ] && [ -n "$EXISTING_PR" ]; then
     ROAD_REPAIR=1
     # Only a refusal of the live head can be read. After a held repair the ledger kept in $ROAD_BOX has the findings.

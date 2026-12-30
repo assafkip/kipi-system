@@ -705,8 +705,7 @@ def test_an_answer_reaches_the_close_in_another_tree(tmp_path, rounds):
 @pytest.mark.parametrize("changed", [False, True], ids=["its places are as they were", "a place changed"])
 @pytest.mark.parametrize("kept", [True, False], ids=["same machine", "only the branch"])
 def test_the_next_order_takes_the_answers_of_the_first_one_over(tmp_path, kept, changed):
-    """Closed, then a repair opened -again-2, which asked for every old finding again; the push of those answers was
-    refused, 10 builds (PRs of the rehearsal, 2026-12-30, ASK-3829)."""
+    """Closed, then a repair opened -again-2, which asked for every old finding again: 10 builds, no merge (ASK-3829)."""
     repo, box = _repaired(tmp_path)
     tree, r, _ = _close(repo, None, tmp_path)
     assert r.returncode == 0, r.stdout + r.stderr

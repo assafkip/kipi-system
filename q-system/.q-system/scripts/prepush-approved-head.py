@@ -25,8 +25,9 @@ ALLOWED, each because a new read is needed anyway or is not needed at all:
   - a commit in the push names an open blocker, major or high finding: `Finding: sp-1234abcd`.
 
 A SECOND RULE (ASK-4617). A push waits until each finding in the work order has a committed answer that
-fits the pushed code, whatever the head was told: only the one who repairs can renew it (ASK-3829). On a
-refused head `issue_runner.py import-review` has to have read the refusal's findings into the order first. A tree with no work order (a fleet worker, a restack) is never refused by it.
+fits the pushed code, whatever the head was told: only the one who repairs can renew it (ASK-3829). On a refused
+head `issue_runner.py import-review` has to have read the refusal's findings into the order first. A tree with
+no work order (a fleet worker, which asks by itself, a restack) is never refused by it.
 
 A PUSH IS NEVER REFUSED ON A GUESS. No record, no answer from GitHub, a commit that is not here:
 each one is said on stderr and the push goes through. This saves minutes; it guards no code.
@@ -176,6 +177,21 @@ def _open_finding_ids(root: Path, issue_id: str, at: str = "HEAD") -> list[dict]
     return json.loads(p.stdout)
 
 
+def answers_out_of_date(root: Path, old: str, new: str, changed: set | None) -> str:
+    """The reason an answers-only push goes onto an approved commit, "" when there is none. The answers file names
+    the order: a fleet worker keeps the order's state outside its tree (PR 1946, round 2)."""
+    order = next((m[1] for p in changed or () if (m := re.fullmatch(r"\.prd-os/reviews/(.+)-answers\.json", p))), "")
+    own, spec = f".prd-os/reviews/{order}-answers.json", root / f".prd-os/issues/{order}.md"
+    if not (order and all(p == own or ORDER_RE.match(p) for p in changed) and (root / RUNNER).is_file()
+            and git(root, "rev-parse", "HEAD").strip() == new) \
+            or spec.is_file() and re.search(r"(?m)^status:\s*closed", spec.read_text()):
+        return ""
+    # The close itself rejects a minor that nobody answered.
+    rows = [r["id"] for r in _open_finding_ids(root, order, old)
+            if r["severity"] not in ("minor", "nit") or r["why"] != "no answer yet"]
+    return f"the answers of {', '.join(rows)} are out of date there, so the order cannot close" if rows else ""
+
+
 def work_order(root: Path, new: str) -> dict | None:
     """The order this tree holds for the pushed commit."""
     state_path = root / ".claude/state/active-issue.json"
@@ -188,16 +204,6 @@ def work_order(root: Path, new: str) -> dict | None:
     if not isinstance(state, dict) or not state.get("issue_id"):
         raise Unknown("the work order names no issue")
     return state
-
-
-def answers_out_of_date(root: Path, old: str, new: str, changed: set | None) -> str:
-    """The reason an answers-only push goes onto an approved commit, "" when there is none."""
-    state = work_order(root, new)
-    own = f".prd-os/reviews/{state['issue_id']}-answers.json" if state else ""
-    if own not in (changed or ()) or not all(p == own or ORDER_RE.match(p) for p in changed):
-        return ""
-    rows = _open_finding_ids(root, state["issue_id"], old)
-    return f"the answers of {', '.join(r['id'] for r in rows)} are out of date there, so the order cannot close" if rows else ""
 
 
 def unanswered(root, slug: str, reviews: Path, new: str, old: str) -> tuple[bool, str]:

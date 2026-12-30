@@ -497,10 +497,8 @@ def take_over(repo_root, issue_id: str, state_dir=None) -> None:
             return   # no origin/main to ask; the close still reads the committed answers
         for kept in (_findings_path(repo_root, old), *([Path(state_dir).parent / old / "findings.jsonl"] if state_dir else [])):
             if kept.is_file():
-                path.parent.mkdir(parents=True, exist_ok=True)
                 return _write_all(path, [{**rec, "issue_id": issue_id} for rec in _load(kept)])
         if rows := committed_answers(repo_root, old):   # another machine or a new checkout has the branch alone
-            path.parent.mkdir(parents=True, exist_ok=True)
             where = lambda e: next((a["path"] for a in (e.get("places") or {}).get("answers", []) if not a["sha"]), e["affected_path"])
             return _write_all(path, [{**e, "issue_id": issue_id, "affected_path": where(e), "source": "claude-adversarial",
                                       "out_of_scope": False, "created_at": e.get("resolved_at") or _now_iso(),
@@ -900,7 +898,7 @@ def cmd_unready(args: argparse.Namespace) -> int:
             why = same_fault.unanswered(repo_root, rec, path) if in_scope else None
             if not why and rec.get("review") and any(rec.get(k) != entry.get(k) for k in ("disposition", "rationale", "places")):
                 why = f"its answer is not committed in {answers_path('', args.issue_id)}"
-        out += [{"id": rec.get("id"), "why": why}] if why else []
+        out += [{"id": rec.get("id"), "severity": rec.get("severity"), "why": why}] if why else []
     print(json.dumps(out))
     return 0
 

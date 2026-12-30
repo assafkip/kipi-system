@@ -123,9 +123,8 @@ def _around(root, key, blob):
 
 
 def _open_places(root, found, answers):
-    """The places no answer is good for. A later repair in the same file moves lines, and an answer bound to the
-    whole file went out of date with it: a conflict or a red test left an approved PR that no job could close
-    (10 builds in the rehearsal, ASK-3829). So a place that only moved keeps its answer; one answer serves one place."""
+    """The places no answer is good for. A later repair in the same file made every answer there old, and an approved
+    PR never closed (ASK-3829). So a place that only moved keeps its answer; one answer serves one place."""
     left, moved, opened = [a for a in answers if a.get("sha")], [], []
     for key, (text, sha) in found.items():
         same = next((a for a in left if a.get("path") == key and a["sha"] == sha), None)
