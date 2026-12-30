@@ -132,6 +132,19 @@ def test_a_good_change_is_verified_and_the_tree_is_left_alone(tmp_path):
     assert len(_git(repo, "worktree", "list").splitlines()) == 1
 
 
+def test_a_red_check_leaves_its_commit_for_the_push_check_until_it_passes(tmp_path):
+    repo, payload = _setup(tmp_path, {**CHANGE, "scripts/tool.py": "def answer():\n    return 0\n"})
+    box = tmp_path / "box"; box.mkdir(); left = box / "verify-refused.json"
+    assert _road(repo, "open", payload, box=box)[0].returncode == 0
+    assert _road(repo, "verify", box=box)[0].returncode == 3
+    said = json.loads(left.read_text())
+    assert said["commit"] == _git(repo, "rev-parse", "HEAD").strip() and said["why"]
+    (repo / "scripts/tool.py").write_text(CHANGE["scripts/tool.py"])
+    assert _road(repo, "verify", box=box)[0].returncode == 2 and left.is_file(), "an uncommitted edit answers nothing"
+    _commit(repo, CHANGE)
+    assert _road(repo, "verify", box=box)[0].returncode == 0 and not left.exists()
+
+
 def test_an_order_written_before_the_build_still_needs_a_break(tmp_path):
     repo, payload = _setup(tmp_path, {})
     r, _ = _road(repo, "open", payload)

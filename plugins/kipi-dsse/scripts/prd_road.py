@@ -224,6 +224,20 @@ def _clean_code(tree: Path) -> None:
 
 
 def verify_order(tree, ticket, *, order=None, state_dir=None) -> dict:
+    """A red check leaves its commit behind: prepush-approved-head.py lets a repair onto that commit."""
+    left = Path(state_dir or Path(tree) / ".claude/state") / "verify-refused.json"
+    try:
+        answer = _verify(tree, ticket, order=order, state_dir=state_dir)
+    except Stop as exc:
+        # Only a check that ran and said no. A missing push, a cancelled run or a killed check is no red.
+        if type(exc) is Stop and re.search(r"required_check\(s\) failed|the test stays green", str(exc)):
+            left.write_text(json.dumps({"commit": _git(Path(tree), "rev-parse", "HEAD"), "why": str(exc)}) + "\n")
+        raise
+    left.unlink(missing_ok=True)
+    return answer
+
+
+def _verify(tree, ticket, *, order=None, state_dir=None) -> dict:
     tree, order = Path(tree), order or ticket
     run = _runner(tree, state_dir)
     state = json.loads(_step("status", [*run, "status"], tree))

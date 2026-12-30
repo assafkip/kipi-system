@@ -293,3 +293,44 @@ def test_a_push_that_cannot_wait_goes_through(lane, has_order, rel):
     lane.commit(rel, "one\n", "repair")
     ok, said = lane.push()
     assert ok and (has_order or "findings not checked" in said)
+
+
+# An order's own check is no check of the PR, so the rollup stays green when it is red. On a copy of
+# main the worker built 5 repairs for such a head and all 5 pushes were refused (2026-12-30, ASK-3829).
+
+@pytest.mark.parametrize("box", [".config/kipi/road/acme-widget/ASK-1-x", None], ids=["the worker's box", "the tree"])
+@pytest.mark.parametrize("same", [True, False], ids=["the approved commit", "another commit"])
+def test_a_repair_goes_on_when_the_orders_own_check_was_refused_at_the_approved_commit(lane, box, same):
+    where = lane.tmp / "home" / box if box else lane.tree / ".claude/state"
+    where.mkdir(parents=True)
+    (where / "verify-refused.json").write_text(json.dumps({"commit": lane.approved if same else "b" * 40, "why": "red"}))
+    (lane.tree / ".git/info/exclude").write_text(".claude/\n")
+    lane.commit("app.py", "one\ntwo, repaired\n", "a repair")
+    ok, said = lane.push()
+    assert ok is same, said
+    assert ("order's own check is red" in said) is same
+
+
+@pytest.mark.parametrize("run, goes", [
+    ({}, True), (dict(code="c" * 40), False), (dict(conclusion="cancelled"), False),
+    (dict(status="in_progress", conclusion=None), False), (dict(step="success"), False),
+], ids=["red", "another commit", "cancelled", "still running", "only the setup broke"])
+def test_a_repair_goes_on_when_the_orders_repeats_are_red_on_github(lane, run, goes):
+    scripts = REPO / "plugins/kipi-dsse/scripts"
+    shutil.copytree(scripts, lane.tree / "plugins/kipi-dsse/scripts", ignore=shutil.ignore_patterns("test*", "__pycache__"))
+    (lane.tree / ".git/info/exclude").write_text("plugins/kipi-dsse/\n__pycache__/\n")
+    code = subprocess.run([sys.executable, "-c", "import sys, ticket_passes as t; print(t.code_id(*sys.argv[1:]))",
+                           str(lane.tree), lane.approved], cwd=scripts, capture_output=True, text=True, check=True).stdout.strip()
+    run = dict(code=code, status="completed", conclusion="failure", step="failure") | run
+    row = {"id": 5, "display_title": f"ticket passes {'d' * 40} {run['code']} {'e' * 40} x5", "run_attempt": 1,
+           "event": "workflow_dispatch", "status": run["status"], "conclusion": run["conclusion"]}
+    job = {"id": 6, "name": "pass 1", "conclusion": "failure",
+           "steps": [{"name": "The ticket's checks", "conclusion": run["step"]}]}
+    (lane.tmp / "runs.json").write_text(json.dumps({"total_count": 1, "workflow_runs": [row]}))
+    (lane.tmp / "jobs.json").write_text(json.dumps({"total_count": 1, "jobs": [job]}))
+    (lane.tmp / "bin/gh").write_text(
+        f'#!/bin/sh\ncase "$*" in *"/5/jobs"*) f=jobs ;; *ticket-passes.yml/runs*) f=runs ;; *) f=gh ;; esac\ncat "{lane.tmp}/$f.json"\n')
+    lane.commit("app.py", "one\ntwo, repaired\n", "a repair")
+    ok, said = lane.push()
+    assert ok is goes, said
+    assert ("order's own check is red" in said) is goes
