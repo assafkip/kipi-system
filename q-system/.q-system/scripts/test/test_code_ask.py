@@ -67,10 +67,9 @@ def main():
         check("the second question shows the code itself, with line numbers", "6:     return lamp.on()" in two, two)
         check("the same text is answered from the saved answer", ask(w, env) == (rc, out) and (w / "calls").read_text() == "call\n" * 2)
         os.environ["KIPI_STATE_DIR"] = env["KIPI_STATE_DIR"]
-        other = world(td)[0] / "repo"
         check("another script reads the saved answer, also when the text ends otherwise",
               (code_ask.saved(TEXT + "\n") or {}).get("answer") == "does" and code_ask.saved("Another text") is None)
-        ask(w, env, repo=other)
+        ask(w, env, repo=world(td)[0] / "repo")
         check("the same text about another repository is asked again", (w / "calls").read_text().count("call") > 2)
 
         for name, bad in (("a line that says something else", hit(line=5)), ("a line past the end", hit(line=600)),
@@ -94,6 +93,7 @@ def main():
             (w / "calls").unlink()
             check(f"{name}: nothing was saved, the next time asks again", ask(w, env)[1].startswith("does"))
 
+        check("no text is not checked, never none", ask(w, env, text=" \n") == (75, "not checked: no text to check"))
         w, env = world(td, "no json here")
         check("an answer that is no answer is not checked", ask(w, env)[0] == 75)
         check("a test can never reach the real model",
