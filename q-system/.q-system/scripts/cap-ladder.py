@@ -9,6 +9,7 @@ Every cap in the loop ended in a page and a parked state that nothing read:
     pr-review-agent   3 review rounds, PENDING status, "needs a human decision"
     linear-worker.sh  3 attempts, "Human action needed", skipped every tick
     linear-worker.sh  2 rebase rounds, conflict_paged, "needs a human"
+    linear-dor-drafter 3 redrafts, terminal marker, needs-scope stays on
     review-redrive    one machine attempt per head, then a page, then nothing
 
 Both redrives skip a capout, the worker skips a ticket at 3 attempts, and
@@ -142,6 +143,8 @@ JOB = "cap-ladder.py (com.kipi.cap-ladder, every 2h)"
 LANE_PREFIX = "sana/"
 SYNC_PREFIX = "kipi-sync/"
 UNREAD_REPOS = set()                  # not listed by gh, or left out by a guard that gave no answer
+STEP0_LABEL = "step0:already-built"
+SPENT_ISSUES = set()                  # redrafts spent and no open PR: clear_caps gives one more draft (ASK-3829)
 
 
 def env_path(name: str, default: Path) -> Path:
@@ -611,6 +614,15 @@ def _pr_owner():
     """pr-owner.py, the one reader of the pause file and of the archive guard."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("pr_owner_ladder", str(HERE / "pr-owner.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@functools.lru_cache(maxsize=1)
+def _drafter():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("dor_drafter_ladder", str(HERE / "linear-dor-drafter.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -1282,6 +1294,7 @@ def ticket(issue: str) -> dict | None:
         return {"state_type": (i.get("state") or {}).get("type", ""),
                 "labels": [n["name"] for n in (i.get("labels") or {}).get("nodes") or []],
                 "project": (i.get("project") or {}).get("name") or "", "title": i.get("title") or "",
+                "description": i.get("description") or "",
                 "desc_hash": hashlib.sha256((i.get("description") or "").encode()).hexdigest()[:16],
                 "text": f"{i.get('title') or ''}\n\n{i.get('description') or ''}",
                 "uuid": i.get("id"), "team_id": (i.get("team") or {}).get("id"),
@@ -1307,30 +1320,36 @@ def founder_release(issue: str) -> str:
         return ""
 
 
-def step0_labelled() -> list | None:
-    """Open tickets carrying step0:already-built, as {id, text}; None when
-    Linear cannot be read (the sweep then says so and changes nothing)."""
+def step0_labelled(label: str = STEP0_LABEL) -> list | None:
+    """Open tickets carrying label, as {id, text, description}; None when unread."""
     fixture = os.environ.get("CAP_LADDER_LINEAR_FIXTURE")
     try:
         if fixture:
             rows = (json.loads(Path(fixture).read_text()) or {}).items()
-            return [{"id": k, "text": f"{v.get('title') or ''}\n\n{v.get('description') or ''}"}
-                    for k, v in rows if STEP0_LABEL in (v.get("labels") or [])
+            return [{"id": k, "description": v.get("description") or "", "text": f"{v.get('title') or ''}\n\n{v.get('description') or ''}"}
+                    for k, v in rows if label in (v.get("labels") or [])
                     and v.get("state_type") in OPEN_TYPES]
         out, cur = [], None
         while True:
             d = _sync().graphql(
                 "query($l:String!,$c:String){issues(first:100,after:$c,filter:{labels:{name:{eq:$l}},"
                 "state:{type:{nin:[\"completed\",\"canceled\"]}}}){nodes{identifier title description}"
-                " pageInfo{hasNextPage endCursor}}}", {"l": STEP0_LABEL, "c": cur})["issues"]
-            out += [{"id": n["identifier"], "text": f"{n.get('title') or ''}\n\n{n.get('description') or ''}"}
+                " pageInfo{hasNextPage endCursor}}}", {"l": label, "c": cur})["issues"]
+            out += [{"id": n["identifier"], "description": n.get("description") or "", "text": f"{n.get('title') or ''}\n\n{n.get('description') or ''}"}
                     for n in d["nodes"]]
             if not d["pageInfo"]["hasNextPage"]:
                 return out
             cur = d["pageInfo"]["endCursor"]
     except Exception as exc:  # noqa: BLE001 - the sweep must not stop the ladder
-        say(f"WARN step 0 sweep could not read the {STEP0_LABEL} tickets ({str(exc)[:120]}); next run retries")
+        say(f"WARN could not read the {label} tickets ({str(exc)[:120]}); next run retries")
         return None
+
+
+def spent_tickets() -> dict:
+    """{issue: signature} of the tickets the drafter gave up on. Nobody took them (ASK-3829). The text is in
+    the signature: a new spent draft is a new cap, a clear that did not land is the old one."""
+    return {r["id"]: "redraftcap:" + hashlib.sha256(r["description"].encode()).hexdigest()[:16]
+            for r in step0_labelled("needs-scope") or [] if _drafter().redraft_state(r["description"])[1]}
 
 
 def owned_open(t: dict | None) -> bool:
@@ -1506,6 +1525,14 @@ def clear_caps(issue: str) -> None:
     for op in (["clear-capout", issue], ["clear-flag", issue, "count"],
                ["clear-flag", issue, "stuck_paged"], ["clear-conflict", issue]):
         ledger(op)
+    if issue in SPENT_ISSUES:
+        try:
+            old = (ticket(issue) or {}).get("description") or ""
+            new = _drafter().one_more_draft(old)
+            if new != old and not lin("describe", issue=issue, text=new):
+                say(f"WARN {issue}: Linear refused one more draft; the same cap returns next run")
+        except Exception as exc:  # noqa: BLE001 - one ticket must not stop the run
+            say(f"WARN {issue}: could not give one more draft ({str(exc)[:120]}); next run retries")
 
 
 # --- GitHub ---------------------------------------------------------------------
@@ -3055,9 +3082,6 @@ def rung_zero(issue: str, t: dict, apply: bool) -> dict | None:
     if res["decision"] != "stop":
         return {"kind": "RELEASE", "why": "step 0 no longer stops it"} if step0_capout(entry) else None
     return {"kind": "LABEL", "res": res, "cites": res["cites"]}
-
-
-STEP0_LABEL = "step0:already-built"
 
 
 _STEP0_MOD = None
@@ -4850,7 +4874,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     if apply:
         prune_died(row)     # the normal rung is taken: a died delta key is not retried, so it must not void the hold
     kind = sigs[0].split(":", 1)[0]
-    why = f"{kind} cap ({', '.join(s.split(':', 1)[0] for s in sigs)})"
+    why = f"{'redraft' if kind == 'redraftcap' else kind} cap ({', '.join(s.split(':', 1)[0] for s in sigs)})"
     if r == 1 or step0_capout(read_ledger().get(issue) or {}):
         d0 = rung_zero(issue, t, apply)
         if d0 and d0["kind"] == "RELEASE":
@@ -5320,6 +5344,7 @@ def run_record_verb(argv: list) -> int:
 
 
 def main(argv=None) -> int:
+    SPENT_ISSUES.clear()
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw[:1] == ["finish-record"]:
         return finish_record_verb(raw[1:])
@@ -5408,6 +5433,7 @@ def main(argv=None) -> int:
     project_slug = {t["project"]: t["slug"] for t in tgts if t.get("project")}
     prs_by_issue, slug_by_pr = {}, {}
     listed = [(tg["slug"], pr) for tg in tgts for pr in open_prs(tg["slug"])]
+    named = {issue_of_pr(p.get("headRefName", ""), p.get("title", "")) for _, p in listed}
     # A PROJECT THAT HAS NOT STARTED COSTS NOTHING. Founder, 2026-12-28: "The stuck tickets
     # should be read to work when I start their projects". So a paused project's change is
     # named and nothing else: a cause or a review is spend too. Nothing is recorded, so the
@@ -5525,6 +5551,14 @@ def main(argv=None) -> int:
                     return 5
 
     caps = find_caps(ledger_now, prs_by_issue, slug_by_pr)
+    # Only with no open PR, paused and title-mapped ones too: a PR has its own end, and a
+    # close must never hit a ticket whose PRs are at work (ASK-3829 itself was spent).
+    for issue, sig in spent_tickets().items():
+        if issue in named or args.issue not in (None, issue):
+            continue
+        if project_slug.get((ticket(issue) or {}).get("project", ""), "") not in UNREAD_REPOS:
+            caps.setdefault(issue, []).append(sig)
+            SPENT_ISSUES.add(issue)
     for issue, pr in list(prs_by_issue.items()):
         # A title-mapped PR moves only on a cap of its own; a ticket-only cap
         # climbs with no PR, as it did before title mapping.

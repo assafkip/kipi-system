@@ -243,12 +243,11 @@ REDRAFT_MARKER_RE = re.compile(r"<!--\s*kipi-dor:\s*redrafts=(\d+)(\s+terminal)?
 
 # What goes on the issue when the cap is spent. Deliberately NOT a new escalation
 # tier -- the PRD rejects manufactured tiers (codex finding 5). It is an honest
-# terminal: a written statement that the machine is out of moves, kept reversible
-# by naming the one edit that puts the issue back in the loop.
+# terminal for this job only: cap-ladder.py takes the ticket and buys one draft per rung (ASK-3829).
 TERMINAL_NOTE = f"""> **Redraft cap reached ({REDRAFT_CAP} of {REDRAFT_CAP}). This is an honest terminal, not a queue.**
 >
 > `linear-dor-drafter.py` tried to rewrite this Definition of Ready {REDRAFT_CAP} times and got
-> no version that passed both its own check and the autonomous worker. There is no further machine
+> no version that passed both its own check and the autonomous worker. This job makes no further
 > move here: a {REDRAFT_CAP + 1}th rewrite would produce a spec of the same quality and
 > spend another night's slot. The `needs-scope` label stays ON deliberately, so the
 > picker keeps this out of the loop instead of cycling it.
@@ -257,8 +256,8 @@ TERMINAL_NOTE = f"""> **Redraft cap reached ({REDRAFT_CAP} of {REDRAFT_CAP}). Th
 > asking for. That is a real dead end for this job, recorded here rather than left
 > looking like pending work.
 >
-> To put it back in the loop: delete the `<!-- kipi-dor: ... -->` line above. The
-> counter resets and the next nightly run redrafts it again."""
+> `cap-ladder.py` (com.kipi.cap-ladder, every 2 h) takes this ticket as a cap when it has no open
+> PR. Each rung gives the drafter one more draft; its last rung ends the ticket."""
 
 # THE FILES BULLET IS A MACHINE INPUT, NOT PROSE (ASK-7125). kipi-dispatch.sh asks
 # parallel_eligibility.py whether a second lane may start, and that module's whole
@@ -1299,13 +1298,25 @@ def rebuild_description(desc: str, body: str, count: int,
             cause += f"\n> **Never written:** {refused} of the {REDRAFT_CAP} drafts, refused by the drafter, last: {reason}"
         out += (f"\n{TERMINAL_NOTE}\n>\n"
                 f"> **Cause:** {cause}\n"
-                "> **Next step:** agent sana (owner:sana) answers the last reason in a session: names "
-                "the files and one test command, or writes `- [ ] Part 1: ...` lines that each fit one PR "
-                "into the section above, deletes the kipi-dor line, removes needs-scope. Then "
-                "linear-worker.sh picks it up. No script takes it before that.\n")
+                "> **Next step:** cap-ladder.py (com.kipi.cap-ladder, every 2 h) takes this ticket as a cap "
+                "when it has no open PR. Each rung gives the drafter one more draft; its last rung ends it.\n")
     if after.strip():
         out += f"\n{after.lstrip()}"
     return out
+
+
+def one_more_draft(desc: str) -> str:
+    """A spent ticket with one draft left, for cap-ladder.py. One, not a fresh three: a rung buys one
+    round (ASK-3829). Only this job's mark and its note leave; every other byte stays."""
+    if not redraft_state(desc)[1]:
+        return desc
+    before, _heading, section, after = split_dor_section(desc)
+    match = _marker(desc)
+    at = before.rstrip().rfind("\n") + 1
+    heading = desc[len(before):len(desc) - len(section) - len(after)]
+    section = re.sub(r"(?m)^> \*\*Redraft cap reached \([^\n]*(?:\n>[^\n]*)*(?:\n|$)", "", section, count=1)
+    return (before[:at + match.start()] + f"<!-- kipi-dor: redrafts={REDRAFT_CAP - 1} -->"
+            + before[at + match.end():] + heading + section + after)
 
 
 def needs_scope_label_ids(issue: dict) -> list:
