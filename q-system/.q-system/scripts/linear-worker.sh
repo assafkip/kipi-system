@@ -3468,8 +3468,7 @@ road_seal_push() {  # for road_close, in its tree: sets ROAD_RC and ROAD_WHY
   ROAD_RC=75
   if ! push_branch; then
     ROAD_WHY="the push of the closed order to $BRANCH was refused: $PUSH_WHY"
-    [ "$PUSH_KIND" != build ] || ROAD_RC=3   # the code needs a repair, another run alone changes nothing
-    return 0
+    [ "$PUSH_KIND" != build ] || ROAD_RC=3; return 0   # 3: the code needs a repair, another run alone changes nothing
   fi
   # GitHub's floor posts a red status on every new head and would bury a carry posted before it.
   head="$(git -C "$TREE" rev-parse HEAD)"; end=$((SECONDS + ${KIPI_ROAD_FLOOR_SECONDS:-90}))
@@ -6344,9 +6343,8 @@ $REFUSE_NOTE"
       else
         # NAME THE REASON IN ONE LOG LINE (ASK-3817). The commits stay on
         # $BRANCH, so no cleanup can take them; the next run pushes again.
-        if [ "$PUSH_KIND" = "fault" ]; then push_why="$(printf '%s' "$PUSH_OUT" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-240)"
-        else push_cause="$(push_refusal_cause "$PUSH_OUT" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-240)"; push_why="$PUSH_WHY${push_cause:+: $push_cause}"
-        fi
+        push_why="$PUSH_OUT"; [ "$PUSH_KIND" = "fault" ] || push_why="$PUSH_WHY: $(push_refusal_cause "$PUSH_OUT")"
+        push_why="$(printf '%s' "$push_why" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-280)"
         say "WARN: $ISSUE could not push $BRANCH: ${push_why:-git gave no reason}; commits stay on $BRANCH"
       fi
     fi
@@ -6418,8 +6416,7 @@ Road order: $ROAD_ORDER; mode: $ROAD; last answer: ${ROAD_ANSWER%%:*}}" >/dev/nu
   # No read of the old head after a push that did not arrive: approved there, it would refuse every later push.
   if [ -n "$PUSH_WHY" ] && [ -n "$PR_NUM" ]; then
     ROAD_HELD="${ROAD_HELD:-$PUSH_WHY}"
-    # Those two rounds count themselves, and a fault of the network costs a repair nothing.
-    [ -n "$CONFLICT_ROUND$RED_ROUND" ] || [ "$PUSH_KIND" = fault ] || ROAD_REPAIR=charge
+    [ -n "$CONFLICT_ROUND$RED_ROUND" ] || [ "$PUSH_KIND" = fault ] || ROAD_REPAIR=charge   # those rounds count themselves; a fault costs nothing
   fi
   # "Looked, the cause is not in this change" is what the builder SAYS, never what is left when the known bad
   # ends are taken away: each end nobody had listed cost PR 1934 one more review round (ASK-3829).
