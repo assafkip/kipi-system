@@ -14,6 +14,7 @@ allowed_files:
   - q-system/.q-system/scripts/pr-review-agent.sh
   - q-system/.q-system/scripts/test/test-worker-step0.sh
   - q-system/.q-system/tests/test_linear_connector.py
+  - q-system/.q-system/terminal-states.json
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_linear_connector.py plugins/prd-os/tests/test_prd_split_from_linear.py
