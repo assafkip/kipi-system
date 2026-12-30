@@ -79,6 +79,27 @@ def test_c_an_open_pr_chooses_the_base(w, answer, rc, text):
     assert text in said and (text != "" or "size door" not in said)
 
 
+def data(w, text, leaks):
+    (w.tmp / "bin/gitleaks").write_text(f"#!/bin/sh\necho \"$*\" >> {w.tmp}/leaks.log\nprintf 'caf\\351\\nRuleID: r\\n'\nexit {leaks}\n")
+    (w.tmp / "bin/gitleaks").chmod(0o755)
+    w.git("checkout", "-q", "-B", "data", "main")
+    (w.repo / "site/data").mkdir(parents=True, exist_ok=True)
+    (w.repo / "site/data/rows.json").write_text(text)
+    return lambda rc: w.push("data", 20, base="data", rc=rc)
+
+
+def test_j_a_broken_data_file_is_refused_with_its_name(w):
+    assert "site/data/rows.json does not parse" in data(w, "[1,", 0)(1)
+    assert not w.git("ls-remote", "--heads", "origin", "data")
+
+
+@pytest.mark.parametrize("lines, leaks, rc, asked", [(400, 0, 0, True), (400, 9, 1, True), (400, 1, 0, True), (200, 9, 0, False)])
+def test_k_data_no_model_reads_is_searched_for_secrets(w, lines, leaks, rc, asked):
+    said = data(w, "[" + "1,\n" * lines + "1]\n", leaks)(rc)
+    assert (w.tmp / "leaks.log").exists() == asked
+    assert ("gitleaks found" in said) == (rc == 1) and ("was not searched" in said) == (leaks == 1)
+
+
 def test_d_an_old_big_pr_only_passes_when_it_does_not_grow(w):
     w.push("big", 400, off=True)
     (w.repo / ".prd-os").mkdir()

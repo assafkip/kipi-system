@@ -558,6 +558,8 @@ echo "worked" >> "$W2/worked.txt"
 if [ ! -s "$W2/tree-log.txt" ]; then
   git log --oneline -n 20 > "$W2/tree-log.txt" 2>&1
 fi
+# It settles a conflict by editing only, and leaves the commit to the worker (ASK-3829).
+if grep -qs '^<<<<<<<' f; then echo both > f; fi
 # THE PROMPT ITSELF, same first-writer-wins reasoning (PR #30 review, major 1).
 # WHICH prompt the worker hands the work-phase agent is the whole difference
 # between a drift round and a rework round, and it was previously unobservable
@@ -622,7 +624,8 @@ gh_says 777 DIRTY
 : > "$W2/worked.txt"; : > "$W2/pages.txt"
 run_worker "$S_DIRTY" "$W2/dirty.out"
 
-grep -q worked "$W2/worked.txt" 2>/dev/null \
+# Main goes in clean here, so there is no conflict for a builder (ASK-3829): the start line is the witness.
+grep -q "start ASK-AAA on" "$W2/dirty.out" \
   || fail "SKIPPED A BLOCKED PR: an approved PR that GitHub reports DIRTY was not
       dispatched. The worker said: $(grep -i skip "$W2/dirty.out" | head -1)"
 ok "approved + DIRTY reached the work phase (a rebase round was dispatched)"
@@ -713,14 +716,17 @@ make_repo() {
   mkdir -p "$d"
   git init -q --bare "$d/origin" && git -C "$d/origin" symbolic-ref HEAD refs/heads/main
   git init -q "$d/skel"
+  git -C "$d/skel" config user.email t@t.t; git -C "$d/skel" config user.name t   # the worker merges main here
   G -C "$d/skel" commit -q --allow-empty -m "base commit"
   git -C "$d/skel" branch -M main
   git -C "$d/skel" remote add origin "$d/origin"
   git -C "$d/skel" push -q -u origin main
   G -C "$d/skel" checkout -q -b sana/ask-aaa
+  echo ours > "$d/skel/f"; git -C "$d/skel" add f   # both sides write f, so a conflict round has work
   G -C "$d/skel" commit -q --allow-empty -m "the approved work (ASK-AAA)"
   git -C "$d/skel" push -q -u origin sana/ask-aaa
   G -C "$d/skel" checkout -q main
+  echo theirs > "$d/skel/f"; git -C "$d/skel" add f
   # Drop the LOCAL branch: the PR's head now exists only as origin/sana/ask-aaa,
   # which is exactly the state after a worktree is swept between rounds.
   git -C "$d/skel" update-ref -d refs/heads/sana/ask-aaa

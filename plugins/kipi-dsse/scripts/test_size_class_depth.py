@@ -330,7 +330,7 @@ def test_load_says_when_the_orders_own_files_pass_the_pr_size_limit(tmp_path):
 def test_load_is_silent_on_a_small_order_and_says_when_it_could_not_count(tmp_path, monkeypatch):
     for name in ("small", "blind"):
         (tmp_path / name).mkdir()
-    repo = _sized_repo(tmp_path / "small", {"scripts/tool.py": SMALL_EDIT, "docs/outside.md": "line\n" * 301})
+    repo = _sized_repo(tmp_path / "small", {"scripts/tool.py": SMALL_EDIT, "docs/outside.py": "line\n" * 301})
     r = _issue(repo, "load", "probe-1")
     assert r.returncode == 0 and "size:" not in r.stderr and "size_note" not in json.loads(r.stdout), r.stderr
     monkeypatch.setenv("KIPI_SKEL", str(tmp_path))

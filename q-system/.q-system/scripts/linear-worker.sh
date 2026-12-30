@@ -670,7 +670,7 @@ run_bounded() {  # run_bounded <seconds> <cmd...>
 # "the diff wins" and was charged (ASK-7669 escaped only by assume-unchanged).
 RUNNER_DISPATCH_CLEARED=(.sana-needs-scope .sana-blocked-capability .sana-already-done .sana-dispute.json)
 RUNNER_SENTINEL_EXCLUDES=()
-for _s in "${RUNNER_DISPATCH_CLEARED[@]}" .codex-blocked-capability .linear-claims.json; do
+for _s in "${RUNNER_DISPATCH_CLEARED[@]}" .codex-blocked-capability .linear-claims.json .sana-conflict-open; do
   RUNNER_SENTINEL_EXCLUDES+=(":(exclude)$_s*")
 done
 unset _s
@@ -691,9 +691,11 @@ stage_runner_edits() {
 }
 commit_runner_edits() {
   local tree="$1" issue="$2" subject="$3"
-  [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 1
+  # One gate covers rework and the wall clock; both committed an open conflict (PR #1931).
+  if conflict_open "$tree" >/dev/null && [ -z "${CONFLICT_SETTLE:-}" ]; then return 1; fi
+  [ -n "${CONFLICT_SETTLE:-}" ] || [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 1
   stage_runner_edits "$tree" || { say "WARN: $issue: git add failed in $tree; edits left uncommitted"; return 1; }
-  [ -n "$(git -C "$tree" diff --cached --name-only 2>/dev/null)" ] || return 1
+  [ -n "${CONFLICT_SETTLE:-}" ] || [ -n "$(git -C "$tree" diff --cached --name-only 2>/dev/null)" ] || return 1
   # Captured, then logged: the refusing check's name is the reason converge
   # reports and routes (ASK-7748). Ten refusals on 2026-12-21 reached the ledger
   # as "run exited 0 but opened no PR (no output)", which names no check.
@@ -750,6 +752,59 @@ clear_refused_edits() {
   return 1
 }
 
+tgit() { git -C "$TREE" "$@"; }
+conflict_open() { git -C "$1" rev-parse -q --verify refs/worktree/kipi-conflict 2>/dev/null; }  # MERGE_HEAD died; PR #1931 lost the round.
+conflict_left() { local f marks main re='^(<{7}|\|{7}|={7}|>{7})( |$)'  # Renames kept marks untracked, so grep called them solved.
+  main="$(conflict_open "$TREE")" || return 0
+  while IFS= read -r -d '' f; do
+    marks="$(tgit --literal-pathspecs grep --untracked --no-exclude-standard -hE "$re" -- "$f" 2>/dev/null)"
+    marks="$(grep -vxFf <(tgit show "origin/$BRANCH:$f" 2>/dev/null | grep -E "$re" || true) <<<"$marks")"
+    marks="$(grep -vxFf <(tgit show "$main:$f" 2>/dev/null | grep -E "$re" || true) <<<"$marks")"
+    [ -z "$marks" ] || printf '%s\n' "$f"; done < <({ tgit grep -lzE "$re"; tgit grep --untracked -lzE "$re"; } 2>/dev/null | sort -zu)  # one search misses tracked files under an ignore rule
+  grep . "$TREE/.sana-conflict-open" 2>/dev/null || true; }
+conflict_print() { tree_fingerprint "$TREE"  # HEAD and open paths were missing; half files looked fresh.
+  tgit rev-parse HEAD
+  cat "$TREE/.sana-conflict-open" 2>/dev/null || true; }
+conflict_start() { local main marked open="$TREE/.sana-conflict-open" ref=refs/worktree/kipi-conflict
+  rm -f "$open" && main="$(tgit rev-parse "origin/$DEFAULT_BRANCH")" && tgit update-ref "$ref" "$main" >>"$LOG" 2>&1 || return 1
+  tgit merge -q --no-edit "origin/$DEFAULT_BRANCH" >>"$LOG" 2>&1 && tgit update-ref -d "$ref" >>"$LOG" 2>&1 && return
+  # No merge started: said here, or the closing line blames the push.
+  tgit rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || { tgit update-ref -d "$ref" >>"$LOG" 2>&1; return 1; }
+  marked="$(conflict_left)"
+  tgit -c core.quotePath=false diff --name-only --diff-filter=U|sort -u|grep -vxFf <(printf %s "${marked:+$marked$'\n'}") >"$open" || rm -f "$open"
+  CONFLICT_PRINT="$(conflict_print)"; }
+conflict_put_back() { local why="$1" head base="origin/$BRANCH"  # Early ref deletion stranded failed restores.
+  local keep="refs/kipi/refused/$ISSUE/$(date -u +%Y%m%dT%H%M%SZ)-head" ref=refs/worktree/kipi-conflict g="$(tgit rev-parse --git-path rebase-merge)"
+  clear_refused_edits "$TREE" "$ISSUE" "$why" && head="$(tgit rev-parse HEAD 2>/dev/null)" || return 1
+  tgit merge-base --is-ancestor "$head" "$base" 2>/dev/null || tgit update-ref "$keep" "$head" >>"$LOG" 2>&1 || return 1
+  [ ! -d "$g" ] && [ ! -d "${g%/*}/rebase-apply" ] || tgit rebase --quit >>"$LOG" 2>&1 || return 1
+  tgit merge --quit >>"$LOG" 2>&1 || return 1
+  tgit rev-parse -q --verify "$base" >/dev/null 2>&1 || base="origin/$DEFAULT_BRANCH"
+  tgit checkout -q -B "$BRANCH" "$base" >>"$LOG" 2>&1 && rm -f "$TREE/.sana-conflict-open" && tgit update-ref -d "$ref" >>"$LOG" 2>&1 || return 1; }
+conflict_fresh() { conflict_open "$TREE" >/dev/null || return 0  # The old head comparison rejected solved commits; open paths were missed.
+  [ "$(conflict_print)" = "$CONFLICT_PRINT" ] && return 0
+  conflict_put_back "the previous runner left this conflict round unfinished" && conflict_start; }
+settle_conflict() { local rc="$1" main left head commit_rc=0 t="$TREE" m=.sana-conflict-open x=("${RUNNER_SENTINEL_EXCLUDES[@]}")
+  main="$(conflict_open "$TREE")" || return 0
+  [ -z "$CONFLICT_HELD" ] || return 1  # Re-asking after a failed put-back accepted the half file.
+  if [ "$rc" != "0" ]; then CONFLICT_HELD="the builder exited $rc"
+  elif [ "${RUN_TIMED_OUT:-0}" = "1" ]; then CONFLICT_HELD="the wall clock ended the round"
+  elif [[ ${REFUSED:-}${SEAT_DOWN:-} || -f $t/.sana-needs-scope || -f $t/.sana-blocked-capability || -f $t/.codex-blocked-capability ]]; then
+    CONFLICT_HELD="the builder refused or no runner answered"
+  elif left="$(conflict_left)" && [ -n "$left" ]; then CONFLICT_HELD="conflict marks or undecided paths remain: $left"
+  else
+    if [ -n "$(tgit status --porcelain -- . "${x[@]}" 2>/dev/null)" ] || tgit rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+      CONFLICT_SETTLE=1 commit_runner_edits "$t" "$ISSUE" "conflict resolution, committed by the worker" || commit_rc=$?; fi
+    head="$(tgit rev-parse HEAD 2>/dev/null)"
+    if [ "$commit_rc" != "0" ]; then CONFLICT_HELD="the resolution commit was refused: ${COMMIT_REFUSED_WHY:-git add failed}"
+    elif [ -z "$head" ] || ! tgit merge-base --is-ancestor "$main" "$head" \
+         || ! tgit merge-base --is-ancestor "origin/$BRANCH" "$head" || tgit ls-files --error-unmatch "$m" >/dev/null 2>&1; then
+      CONFLICT_HELD="the head does not contain both parents, or it tracks .sana-conflict-open"
+    else rm -f "$t/$m"
+      tgit update-ref -d refs/worktree/kipi-conflict >>"$LOG" 2>&1 && say "$ISSUE: the conflict with $DEFAULT_BRANCH is solved" && return 0
+      CONFLICT_HELD="the conflict state ref could not be deleted"; fi
+  fi; conflict_put_back "$CONFLICT_HELD"
+  return 1; }
 # tree_fingerprint <tree>: one line that changes when any edit a runner could
 # make changes (tracked diff, status, untracked file bytes), sentinels excluded.
 # The second runner's commit is taken only when this moved across its run, so
@@ -863,6 +918,7 @@ second_seat_run() {
       cmd="$SECOND_RUNNER_FALLBACK"; settings="$(guard_settings_now)"
       SEAT_NAME="Opus, standing in for Codex (unavailable)"; run_prompt="$prompt"
     fi
+    conflict_fresh || return 1
     tree_was="$(tree_fingerprint "$TREE")"; head="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"; moved=""
     : > "$RUN_OUT_FILE" 2>/dev/null || true
     run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $cmd \"\$1\" \${2:+--settings \"\$2\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$run_prompt" "$settings"
@@ -2648,6 +2704,8 @@ write_run_records() {  # the one place a finish run and an open-PR run are recor
       --head-before "${RUN_HEAD_BEFORE:-}" --head-after "${RUN_HEAD_AFTER:-}" >/dev/null 2>>"$LOG" \
       || say "WARN: could not write the run record for PR #$RUN_PR"
   fi
+  # cap-ladder.py climbs only past an ended run, so rounds without a `ran` row held the cap for ever.
+  [ -z "${CONFLICT_ROUND:-}" ] || [ "$outcome" != ran ] || bump_conflict_round "$ISSUE"
 }
 
 # --- conflict-round ledger (ASK-212) ----------------------------------------
@@ -2989,6 +3047,7 @@ record_startup() {
 # purpose: origin/<branch> is exactly what a force-push overwrites, and reading
 # it costs no network call that could fail open.
 tree_holds_pr_head() {
+  conflict_open "$1" >/dev/null && return 1   # a round that did not end left its merge here (ASK-3829)
   # A remote branch that does not exist has nothing to lose, so the invariant
   # ("hold everything origin/<branch> has") is vacuously satisfied. Same
   # reasoning as the start-point fallback below; without this the check would
@@ -3009,6 +3068,10 @@ tree_holds_pr_head() {
 POSITION_REFUSAL=""
 position_tree_on_pr_head() {
   local tree="$1" branch="$2" dirty extra
+  if conflict_open "$tree" >/dev/null; then
+    conflict_put_back "a round that did not end" || { POSITION_REFUSAL="its unfinished conflict round could not be put back (see $LOG)"; return 1; }
+    tree_holds_pr_head "$tree" "$branch" && return 0
+  fi
   POSITION_REFUSAL=""
   # `.linear-claims.json` is EXCLUDED: the claim taken two lines above this call
   # writes that file into the very tree being judged, so counting it as local
@@ -4577,7 +4640,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
   REWORK="$PART_NOTE"; ROAD_REFUSED=""
   # The ticket report reads a planned cut from these words in the PR title.
   PART_TAG="$(sed -n 's/^Write "\(part [0-9]* of [0-9]*\)" in the PR title\.$/\1/p' <<<"$PART_NOTE")"
-  CONFLICT_ROUND=""
+  CONFLICT_ROUND=""; CONFLICT_HELD=""; NO_BUILDER=""; CONFLICT_PRINT=""
   DRIFT_ROUND=""
   RED_ROUND=""
   BUILT_SIZE=""
@@ -4938,7 +5001,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
   HELD_BY="PR #$EXISTING_PR"
   [ -n "$EXISTING_PR" ] || HELD_BY="origin/$BRANCH (a closed PR's head)"
   [ -z "${CUT_TIP:-}" ] || HELD_BY="origin/$BRANCH (the cut join)"
-  if { [ -n "$EXISTING_PR" ] || [ "${NEXT_ACTOR%%|*}" = "worker-resume" ] || [ -n "${CUT_TIP:-}" ]; } \
+  if { [ -n "$EXISTING_PR" ] || [ "${NEXT_ACTOR%%|*}" = "worker-resume" ] || [ -n "${CUT_TIP:-}" ] || conflict_open "$TREE" >/dev/null; } \
      && ! tree_holds_pr_head "$TREE" "$BRANCH"; then
     # The note is said only on the branch that just set it: RECUT_NOTE is a global,
     # and a later issue that only repositioned must not print an earlier bundle (PR #1420 r1).
@@ -5045,8 +5108,10 @@ first green commit (step 6 says who opens the PR)"
   # decline above this line left the budget intact (PR #25 review, finding 2),
   # so the counter and the log line below both describe rounds that really ran.
   if [ -n "$CONFLICT_ROUND" ]; then
-    bump_conflict_round "$ISSUE"
     say "$ISSUE: PR #$EXISTING_PR is '$PR_VERDICT' but $MERGE_STATE -- dispatching rebase round $CONFLICT_ROUND/$MAX_CONFLICT_ROUNDS"
+    conflict_start || { CONFLICT_HELD="origin/$DEFAULT_BRANCH could not be taken in"; say "WARN: $ISSUE: could not take origin/$DEFAULT_BRANCH into $TREE (see $LOG)"; }
+    ROAD_HEAD="$(git -C "$TREE" rev-parse -q --verify "origin/$BRANCH" || printf '%s' "$ROAD_HEAD")"
+    CONFLICT_PATHS="$(git -C "$TREE" status --porcelain | awk '/^(DD|AU|UD|UA|DU|AA|UU) /')"
   fi
   if [ -n "$DRIFT_ROUND" ]; then
     bump_drift_round "$ISSUE"
@@ -5084,30 +5149,25 @@ first green commit (step 6 says who opens the PR)"
   if [ -n "$CONFLICT_ROUND" ]; then
     REWORK="
 
-## THIS IS A REBASE ROUND. THE CONFLICT IS THE ONLY TASK.
+## THIS IS A CONFLICT ROUND. THE CONFLICT IS THE ONLY TASK.
 
 PR #$EXISTING_PR on this branch was already REVIEWED AND APPROVED ('$PR_VERDICT').
-GitHub now reports its merge state as $MERGE_STATE: $DEFAULT_BRANCH moved underneath it and
-it no longer merges. This is round $CONFLICT_ROUND of $MAX_CONFLICT_ROUNDS; at the cap the
-worker stops and pages a human, so do not spend this round on anything else.
+The worker has already merged origin/$DEFAULT_BRANCH into this tree and left the conflict in the files.
+This is round $CONFLICT_ROUND of $MAX_CONFLICT_ROUNDS. The conflicting paths and their states are: ${CONFLICT_PATHS:-}
 
-Do exactly this:
-
-  git fetch origin
-  git rebase origin/$DEFAULT_BRANCH        # or merge origin/$DEFAULT_BRANCH, whichever this repo prefers
-  # resolve the conflicts, keeping BOTH intents: yours and whatever landed on $DEFAULT_BRANCH
-  bash <the tests this PR already ships>   # they must still pass after the rebase
-  git push --force-with-lease origin $BRANCH
+UU or AA: settle every <<<<<<< ======= >>>>>>> block, keeping BOTH intents: yours and whatever landed on $DEFAULT_BRANCH.
+The file .sana-conflict-open in the tree's top folder, when it is there, lists the files git cannot mark: one side deleted it, or it is binary.
+Keep, change or remove each one on purpose, then delete its line. A line that stays means not settled. Edit files only: no merge, rebase, commit or push.
+The worker commits and pushes after you exit, and refuses while a mark or a line is left. Run the tests this PR already ships.
 
 DO NOT redesign, refactor, polish, or 'improve' the approved diff. DO NOT re-open
 the design. Any change beyond what resolving the conflict requires costs the PR
 its approval and starts the review over.
 
-If the conflict cannot be resolved without a real decision (the two sides changed
-the same behaviour on purpose), say so on the issue via progress and STOP:
+If the conflict needs a real decision (the two sides changed the same behaviour on purpose), leave the marks or the line in, say so on the issue via progress, and STOP:
   bash $SKEL/kipi linear progress $ISSUE \"<the conflict and the decision it needs>\" --agent sana
 
-Push to the SAME branch $BRANCH. Do not open a second PR."
+Do not open a second PR."
   elif [ -n "$DRIFT_ROUND" ]; then
     # A DRIFT ROUND IS NOT A REVIEW ROUND EITHER, and for the same reason the
     # rebase round is not: the stored review APPROVED, so it carries no findings
@@ -5456,6 +5516,11 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
     SECOND_RUNNER_LAST_ANSWER=""; SECOND_RUNNER_LAST_RC=0
     SEAT_DOWN=""
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
+    if [ -n "$CONFLICT_ROUND" ] && ! conflict_open "$TREE" >/dev/null; then
+      say "$ISSUE: no conflict with origin/$DEFAULT_BRANCH waits in the files, so no build"
+      : > "$RUN_OUT_FILE"; unset RUN_ELAPSED; RUN_TIMED_OUT=0; NO_BUILDER=1
+      return 0
+    fi
     # A finish runs on the Claude seat with tools. This guard is before both the
     # Bedrock and Codex arms, so no later line can re-pick another runner for it.
     if [ -n "$FINISH_BRANCH" ]; then
@@ -5595,12 +5660,13 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       say "$ISSUE: runner refusal read on a successful exit: $(environmental_reason "$AGENT_OUT")"
       ENV_FAIL="$(environmental_marker "$AGENT_OUT") (the rest of the line is in the worker log, not copied here)"
     else
-      : > "$RUNNER_OK_FILE" 2>/dev/null || true
+      [ -n "$NO_BUILDER" ] || : > "$RUNNER_OK_FILE" 2>/dev/null || true
       python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
-      say "ok $ISSUE"
+      [ -n "$CONFLICT_ROUND" ] || say "ok $ISSUE"
       # Not on a capability refusal: it says so itself below, and with every second runner
       # down this line was the only thing said, once per pass (PR #1550 second seat).
       [ -f "$TREE/.sana-blocked-capability" ] \
+        || [ -n "$CONFLICT_ROUND" ] \
         || python3 "$SYNC" progress "$ISSUE" "Worker run completed. See the branch/PR for the diff." \
              --agent "$AGENT" >/dev/null 2>&1 || true
     fi
@@ -5867,7 +5933,7 @@ print(cbe.validate_recorded_probe(sys.stdin.read()))
       # refusal and opened a PR on abandoned half-work (PR #912 round 2).
       CODEX_HEAD_BEFORE="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"
       say "$ISSUE handing to the second runner before parking (${SECOND_RUNNER_CHAIN% }; one pass, never a loop)"
-      CODEX_PROMPT="You are the SECOND runner on Linear issue $ISSUE.${PART_NOTE:-}
+      CODEX_PROMPT="You are the SECOND runner on Linear issue $ISSUE.${PART_NOTE:-}${CONFLICT_ROUND:+$REWORK}
 
 Sana (Claude Code) already worked this issue in the git worktree $TREE, on branch
 $BRANCH, and stopped. She did NOT judge the spec unworkable -- she judged her own
@@ -5918,7 +5984,9 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
       CODEX_PROMPT="$CODEX_PROMPT$(codex_runner_note "$ISSUE")"
       # Each link is one bounded run and the walk never repeats a link, so the worst case is
       # one short refusal per dead login and one full run (loop-exits.md exit 7).
+      own_cut="${RUN_TIMED_OUT:-0}"
       second_seat_run "$CODEX_PROMPT" "(second runner)"; crc=$?
+      settle_conflict "$crc" || crc=1; RUN_TIMED_OUT="$own_cut"   # the run record pairs it with PRIMARY_RC, or nobody charges this end
       SECOND_RUNNER="$SEAT_NAME"
       # READ CODEX'S PROBE **AFTER** CODEX RAN (codex, PR #77). The first cut
       # read both runners' probe files in one loop up above -- before the
@@ -6176,6 +6244,7 @@ $REFUSE_NOTE"
     [ -n "$CODEX_CONTINUED$STANDIN_WHY" ] || REFUSED="$REFUSE_KIND"
   fi
 
+  settle_conflict "$PRIMARY_RC" || true
   # THE REFUSAL IS FINAL and the rework pass has had its one chance. Keep the
   # runner's edits on a ref rather than leaving them in the reusable tree.
   if [ -n "$COMMIT_REFUSED_FINAL" ]; then
@@ -6236,7 +6305,7 @@ $REFUSE_NOTE"
   # A failed push is SAID, not swallowed. The review still runs (a stale review
   # beats none), but the operator has to be able to tell an approval of the real
   # head from an approval of an old one, and silence cannot carry that.
-  if [ "${AHEAD:-0}" -gt 0 ]; then
+  if [ "${AHEAD:-0}" -gt 0 ] && ! conflict_open "$TREE" >/dev/null; then
     LOCAL_TIP="$(cd "$TREE" && git rev-parse HEAD 2>/dev/null || true)"
     REMOTE_TIP="$(cd "$TREE" && git rev-parse "origin/$BRANCH" 2>/dev/null || true)"
     if [ "$LOCAL_TIP" != "$REMOTE_TIP" ]; then
@@ -6251,6 +6320,10 @@ $REFUSE_NOTE"
     fi
   fi
 
+  if [ -n "$CONFLICT_ROUND" ] && [ "$(git -C "$TREE" rev-parse -q --verify "origin/$BRANCH" 2>/dev/null)" = "$ROAD_HEAD" ]; then
+    CONFLICT_HELD="${CONFLICT_HELD:-the push did not arrive}"
+    ROAD_HELD="$CONFLICT_HELD"
+  elif [ -n "$CONFLICT_ROUND" ]; then CONFLICT_HELD=""; fi
   # The approved head is still the one on GitHub: a second read of it can only cost the approval. Asked of git,
   # which the push moves at once; GitHub's own answer can lag behind a good push (ASK-3829).
   if [ -n "$RED_ROUND" ] && [ "$(git -C "$TREE" rev-parse -q --verify "origin/$BRANCH" 2>/dev/null)" = "$RUN_HEAD_BEFORE" ]; then
@@ -6488,7 +6561,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       [ -z "$RED_LOOKED" ] \
         || python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" "red_still_${RUN_HEAD_BEFORE:0:12}" >/dev/null 2>&1 || true
     fi
-    if [ "$RED_ROUND" != still ] && [ "$FINAL_GATE" = 10 ] && [ "$ROAD" = on ]; then
+    if [ -z "$CONFLICT_HELD" ] && [ "$RED_ROUND" != still ] && [ "$FINAL_GATE" = 10 ] && [ "$ROAD" = on ]; then
       if [ -n "$LAST_OPEN" ]; then AUTOMERGE=held; ROAD_WHY="$LAST_OPEN"
       elif road_close "$PR_NUM"; then
         # The build tree follows the close, or converge.sh keeps it as unpushed work.
@@ -6512,7 +6585,9 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # `continue`-ing: a claim held by a run that already finished wedges this
     # issue for every later run, which is worse than the wrong log line this
     # replaces.
-    if [ "$RED_ROUND" = "still" ]; then
+    if [ -n "$CONFLICT_HELD" ]; then
+      say "$ISSUE NOT converged: PR #$PR_NUM still conflicts with $DEFAULT_BRANCH: $CONFLICT_HELD"
+    elif [ "$RED_ROUND" = "still" ]; then
       say "$ISSUE NOT converged: PR #$PR_NUM is approved, but $ROAD_HELD. At $MAX_ATTEMPTS attempts cap-ladder.py takes it"
     elif [ "$FINAL_GATE" = "40" ]; then
       say "$ISSUE NOT converged: PR #$PR_NUM still reads '$FINAL_VERDICT' recorded at $FINAL_REVIEWED_SHA while the head is $FINAL_CURRENT_SHA -- this round's review wrote no record, so the code at the head is still unreviewed. Re-review next run ($(drift_rounds_for "$ISSUE")/$MAX_DRIFT_ROUNDS drift round(s) spent)."
