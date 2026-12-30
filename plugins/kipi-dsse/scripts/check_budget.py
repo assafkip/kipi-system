@@ -303,6 +303,20 @@ def size_class(repo_root: Path) -> dict:
     return {"class": tier, "reasons": reasons, "base": base}
 
 
+def opens_check(repo_root: Path, paths) -> str | None:
+    """The one check of a ticket whose files need no test (work-rules.json), else None."""
+    try:
+        path, _, problem = _classifier(Path(repo_root))
+        # The repo's own copy runs the check, and it can be older than the one that is asked.
+        if "--opens" not in (Path(repo_root) / CLASSIFIER_RELPATH).read_text():
+            return None
+        if problem or _load(path).paths_kind(Path(repo_root).resolve(), paths)["test"]:
+            return None
+        return "python3 q-system/.q-system/scripts/change-size.py --opens " + " ".join(shlex.quote(str(p)) for p in paths)
+    except Exception:  # noqa: BLE001 -- no answer means that a test is asked for, as ever
+        return None
+
+
 def kind_without(what: str, repo_root: Path) -> str | None:
     """"kind page" when the committed change needs no `reads` or no `test` (work-rules.json), else None."""
     try:

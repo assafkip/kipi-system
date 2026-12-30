@@ -886,6 +886,15 @@ def _check_budget_module():
     return _CHECK_BUDGET
 
 
+def _opens_check(allowed: list[str], exists, named: Optional[str]) -> Optional[str]:
+    """Founder 2026-12-30: a design change of a website needs no test, and its ticket asks for none.
+    A test that is there already and that the ticket names is kept: it guards the page."""
+    if exists and any(exists(t) for t in re.findall(r"[\w./-]+\.(?:py|sh|[cm]?js|tsx?)\b", named or "")):
+        return None
+    module, root = _check_budget_module(), getattr(exists, "root", None)
+    return module.opens_check(root, allowed) if root and hasattr(module, "opens_check") else None
+
+
 def _command_parts(command: str) -> tuple[list[str], Optional[str]]:
     try:
         tokens = shlex.split(command)
@@ -1200,9 +1209,10 @@ def _entry_from_dor(
         _add_allowed(allowed, seen, path)
 
     check_value = _check_value(fields)
-    if check_value is None:
+    opened = _opens_check(allowed, exists, check_value)
+    if check_value is None and not opened:
         raise LinearDoRError(f"{issue_id}: DoR has no '**Check:**' line; name one red-first test command.")
-    checks = _dor_checks(check_value)
+    checks = [opened] if opened else _dor_checks(check_value)
     if not checks:
         raise LinearDoRError(
             f"{issue_id}: DoR '**Check:**' names no command; give one test command in backticks "
@@ -1281,9 +1291,10 @@ def _entry_from_diff(
         if row["status"] == "A" and row["path"] not in new_files:
             new_files.append(row["path"])
 
-    commands = [_as_run_here(c, diff_paths, exists) for c in _backtick_commands(section)]
-    checks = list(commands)
-    for command in _test_checks(rows, commands, exists):
+    opened = _opens_check(allowed, exists, " ".join(_backtick_commands(section)))
+    commands = [] if opened else [_as_run_here(c, diff_paths, exists) for c in _backtick_commands(section)]
+    checks = _lesson_checks(rows, exists) + _rca_checks(rows, exists) + [opened] if opened else list(commands)
+    for command in [] if opened else _test_checks(rows, commands, exists):
         if command not in checks:
             checks.append(command)
     if not checks:
