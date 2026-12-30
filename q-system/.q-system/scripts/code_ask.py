@@ -21,7 +21,7 @@ from code_list import clean, describe_files, format_list, read_files, remaining,
 FIRST_QUESTION = """%(list)s
 
 Above is a list of all scripts of a repository, with their functions and the first line of what each says it does.
-Someone wants to build this new thing:
+This is the new thing to build:
 
   %(text)s
 
@@ -34,7 +34,7 @@ Answer with JSON only: {"new":true,"candidates":[{"file":"..","function":".."}]}
 
 SECOND_QUESTION = """%(code)s
 
-Above is existing code from the repository, each line with its number. Someone wants to build this new thing:
+Above is existing code from the repository, each line with its number. This is the new thing to build:
 
   %(text)s
 
