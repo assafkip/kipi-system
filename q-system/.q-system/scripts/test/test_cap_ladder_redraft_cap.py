@@ -2,7 +2,6 @@
 """cap-ladder.py takes a ticket whose three redrafts are spent, and its last rung ends it (ASK-3829).
 
 The marker text comes from the real linear-dor-drafter.py; the world is test_cap_ladder.py's.
-Run: python3 q-system/.q-system/scripts/test/test_cap_ladder_redraft_cap.py
 """
 from __future__ import annotations
 
@@ -28,10 +27,7 @@ C = load("test_cap_ladder_cases", HERE / "test_cap_ladder.py")
 D = load("dor_drafter", HERE.parent / "linear-dor-drafter.py")
 AT = datetime.datetime(2026, 11, 9, 4, 40, tzinfo=datetime.timezone.utc)
 ASKED = "The founder's own words.\n\n## Definition of Ready\n\nold\n"
-
-
-def spent(body: str = "draft 3", said: str = "no test named") -> str:
-    return D.rebuild_description(ASKED, body, D.REDRAFT_CAP, terminal=True, cause=said)
+SPENT = D.rebuild_description(ASKED, "draft 3", D.REDRAFT_CAP, terminal=True, cause="no test named")
 
 
 def play(runs: int = 1, desc: str = "", labels=("needs-scope",), state: str = "backlog", fail: str = "",
@@ -46,7 +42,7 @@ def play(runs: int = 1, desc: str = "", labels=("needs-scope",), state: str = "b
         env["CAP_LADDER_LINEAR_FAIL"] = fail
         board, writes = Path(env["CAP_LADDER_LINEAR_FIXTURE"]), Path(env["CAP_LADDER_LINEAR_LOG"])
         t = {"state_type": state, "labels": ["owner:sana", *labels], "project": "kipi-system",
-             "title": "t", "description": desc or spent()}
+             "title": "t", "description": desc or SPENT}
         for i in range(runs):
             blocker = dict(t, state_type="completed" if i >= ends_at else "backlog", labels=["owner:sana"])
             board.write_text(json.dumps({"ASK-2": t, "ASK-50": blocker}))
@@ -64,7 +60,7 @@ def play(runs: int = 1, desc: str = "", labels=("needs-scope",), state: str = "b
             handed = t["description"]
             if D.redraft_state(handed) == (D.REDRAFT_CAP - 1, False):
                 drafts += 1
-                t["description"] = spent() if same else D.rebuild_description(
+                t["description"] = SPENT if same else D.rebuild_description(
                     handed, f"draft of run {i}", D.REDRAFT_CAP, terminal=True, cause="no test named")
             out.append((" ".join(x for x in text.splitlines() if "ASK-2" in x), drafts, handed, did,
                         int((re.findall(r"job-effect: .* failed=(\d+)", text) or ["-1"])[-1])))
@@ -87,10 +83,9 @@ def main() -> int:
     check(f"one draft per rung, never three, and none for the ticket it cancels ({got[-1][1]})",
           bool(ends) and got[-1][1] == ends[0] and "Redraft cap reached" in got[-1][2], said[-900:])
     first = got[0][2]
-    check("the rung hands one draft back and keeps the words above and in the section",
+    check("the rung hands one draft back, keeps the words above and in the section, and takes its own note out",
           D.redraft_state(first) == (D.REDRAFT_CAP - 1, False) and first.startswith("The founder's own words.")
-          and "draft 3" in first, first)
-    check("the spent text is not left on a ticket that has a draft again", "**Next step:**" not in first, first)
+          and "draft 3" in first and "**Next step:**" not in first, first)
     held = D.rebuild_description(ASKED, "b", 2, unwritten="no command")
     held = D.one_more_draft(D.rebuild_description(held, "b", 3, terminal=True, unwritten="no Files line"))
     check("the extra draft hears why the last one was refused",

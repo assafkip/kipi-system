@@ -144,7 +144,6 @@ JOB = "cap-ladder.py (com.kipi.cap-ladder, every 2h)"
 LANE_PREFIX = "sana/"
 SYNC_PREFIX = "kipi-sync/"
 UNREAD_REPOS = set()                  # not listed by gh, or left out by a guard that gave no answer
-STEP0_LABEL = "step0:already-built"
 SPENT_ISSUES = set()                  # redrafts spent and no open PR: clear_caps gives one more draft (ASK-3829)
 
 
@@ -1321,8 +1320,9 @@ def founder_release(issue: str) -> str:
         return ""
 
 
-def step0_labelled(label: str = STEP0_LABEL) -> list | None:
+def step0_labelled(label: str = "") -> list | None:
     """Open tickets carrying label, as {id, text, description}; None when unread."""
+    label = label or STEP0_LABEL
     fixture = os.environ.get("CAP_LADDER_LINEAR_FIXTURE")
     try:
         if fixture:
@@ -3092,6 +3092,9 @@ def rung_zero(issue: str, t: dict, apply: bool) -> dict | None:
     if res["decision"] != "stop":
         return {"kind": "RELEASE", "why": "step 0 no longer stops it"} if step0_capout(entry) else None
     return {"kind": "LABEL", "res": res, "cites": res["cites"]}
+
+
+STEP0_LABEL = "step0:already-built"
 
 
 _STEP0_MOD = None
@@ -4885,9 +4888,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             return f"{issue}: {wait}, {NO_RUNG}"
         if not ended and not waited_out(row, slug, pr, last_rung.get("rung")):
             note = f"rung {last_rung.get('rung')} answered this cap; the clear is run again"
-            landed = True
+            landed = not apply or clear_caps(issue)
             if apply:
-                landed = clear_caps(issue)
                 if landed:
                     last_rung["sigs"] = answered(last_sigs)
                 shown = f"{issue}: {note}{'' if landed else ' and did not land, the cap stays'}; {NO_RUNG}"
