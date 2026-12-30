@@ -3641,9 +3641,14 @@ def _refused_review(repo: str, pr: str, root: Path, local: str | None):
     ours = [st for st in statuses if st.get("context") == REVIEWER_CONTEXT]
     if not ours or ours[0].get("state") != "failure":
         return None
-    linked = [s for c in (REVIEWER_CONTEXT, SECOND_SEAT_CONTEXT)
-              if (s := next((x for x in statuses if x.get("context") == c), None))
-              and s.get("state") == "failure" and _COMMENT_URL.search(s.get("target_url") or "")]
+    # A reader started twice posts its recorded refusal again, and that post links no comment (PR 1934): under a
+    # red word the newest post with a link counts, when it is a refusal too.
+    linked = []
+    for context in (REVIEWER_CONTEXT, SECOND_SEAT_CONTEXT):
+        own = [st for st in statuses if st.get("context") == context]
+        read = next((st for st in own if _COMMENT_URL.search(st.get("target_url") or "")), None)
+        if read and own[0].get("state") == "failure" == read.get("state"):
+            linked.append(read)
     if not linked:
         return None
     if local != head and subprocess.run(
