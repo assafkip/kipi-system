@@ -8,7 +8,7 @@
       "places": {
         "answers": [
           {
-            "answer": "fixed: The mark is no longer what is left when the known bad ends are taken away. It is written only when the builder wrote .sana-already-done in a red round and already_done_exit accepted it: head not moved, no edit left, no commit refused. A crash, a refused commit, a refusal file, an unpushed repair and a silent builder leave no mark, the round is charged and the next run builds again until the attempts cap. Test: test_a_red_round_without_an_accepted_statement_is_built_again, five ends, red before the repair; the crash is in test_a_red_check_after_the_close_is_repaired_and_armed.",
+            "answer": "fixed: The mark is no longer what is left when the known bad ends are taken away. It is written only when the builder wrote .sana-already-done in a red round and already_done_exit accepted it: head not moved, no edit left, no commit refused. A crash, a refused commit, a refusal file, an unpushed repair and a silent builder leave no mark, the round is charged and the next run builds again until the attempts cap. Test: test_a_red_round_without_an_accepted_statement_is_built_again and test_a_silent_builder_is_asked_until_the_cap in test_worker_red_round.py, five ends, red before the repair; the crash is in test_a_red_check_after_the_close_is_repaired_and_armed.",
             "path": "q-system/.q-system/scripts/linear-worker.sh:6260",
             "sha": "",
             "text": ""
@@ -96,7 +96,7 @@
       "places": {
         "answers": [
           {
-            "answer": "fixed: The mark is no longer what is left when the known bad ends are taken away. It is written only when the builder wrote .sana-already-done in a red round and already_done_exit accepted it: head not moved, no edit left, no commit refused. A crash, a refused commit, a refusal file, an unpushed repair and a silent builder leave no mark, the round is charged and the next run builds again until the attempts cap. Test: test_a_red_round_without_an_accepted_statement_is_built_again, five ends, red before the repair; the crash is in test_a_red_check_after_the_close_is_repaired_and_armed.",
+            "answer": "fixed: The mark is no longer what is left when the known bad ends are taken away. It is written only when the builder wrote .sana-already-done in a red round and already_done_exit accepted it: head not moved, no edit left, no commit refused. A crash, a refused commit, a refusal file, an unpushed repair and a silent builder leave no mark, the round is charged and the next run builds again until the attempts cap. Test: test_a_red_round_without_an_accepted_statement_is_built_again and test_a_silent_builder_is_asked_until_the_cap in test_worker_red_round.py, five ends, red before the repair; the crash is in test_a_red_check_after_the_close_is_repaired_and_armed.",
             "path": "q-system/.q-system/scripts/linear-worker.sh:6260",
             "sha": "",
             "text": ""
@@ -122,7 +122,7 @@
       "places": {
         "answers": [
           {
-            "answer": "fixed: The mark is no longer what is left when the known bad ends are taken away. It is written only when the builder wrote .sana-already-done in a red round and already_done_exit accepted it: head not moved, no edit left, no commit refused. A crash, a refused commit, a refusal file, an unpushed repair and a silent builder leave no mark, the round is charged and the next run builds again until the attempts cap. Test: test_a_red_round_without_an_accepted_statement_is_built_again, five ends, red before the repair; the crash is in test_a_red_check_after_the_close_is_repaired_and_armed.",
+            "answer": "fixed: The mark is no longer what is left when the known bad ends are taken away. It is written only when the builder wrote .sana-already-done in a red round and already_done_exit accepted it: head not moved, no edit left, no commit refused. A crash, a refused commit, a refusal file, an unpushed repair and a silent builder leave no mark, the round is charged and the next run builds again until the attempts cap. Test: test_a_red_round_without_an_accepted_statement_is_built_again and test_a_silent_builder_is_asked_until_the_cap in test_worker_red_round.py, five ends, red before the repair; the crash is in test_a_red_check_after_the_close_is_repaired_and_armed.",
             "path": "q-system/.q-system/scripts/linear-worker.sh:6483",
             "sha": "",
             "text": ""
