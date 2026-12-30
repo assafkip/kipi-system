@@ -1,0 +1,6 @@
+{
+  "command": "python3 q-system/.q-system/scripts/change-size.py --shorten docs-and-code.diff --repo-root .",
+  "output": "412\tREADME.md\n316\tAUTONOMOUS-SYSTEMS.md\n217\tSETUP.md\n167\tINSTANCE-SETUP.md\n166\tINSTANCES.md\n159\tUPDATE.md\n155\trescued/memory-lifecycle/README.md\n108\tARCHITECTURE.md\n75\tCONTRIBUTE.md\n59\tdocs/SECURITY.md\n54\trescued/README.md\n43\tmemory/MEMORY.md\n22\tlesson-candidates/README.md\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-30T10:04:06+00:00"
+}

@@ -350,5 +350,50 @@ run_reviewer escape "$WORK/esc.out" 22
 grep -q "building it locally" "$WORK/esc.out" || fail "escape-byte refusal: local diff not built"
 ok "escape-byte refusal: local diff built"
 
+# Data and texts over the limit reach every reader as names with line counts (ASK-3829).
+cp "$SRC_DIR/change-size.py" "$SRC_DIR/capability_manifest.py" "$WORK/skel/q-system/.q-system/scripts/"
+mkdir -p "$WORK/skel/site/data" "$WORK/skel/plugins/prd-os/scripts"
+cp "$ROOT/plugins/prd-os/scripts/review_discipline.py" "$WORK/skel/plugins/prd-os/scripts/"  # without it no finding is ever dropped
+printf 'DATA_MARKER\n%.0s' $(seq 301) > "$WORK/skel/site/data/rows.csv"
+G -C "$WORK/skel" add site; G -C "$WORK/skel" commit -q -m "data"
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+named_only() {  # named_only <out> <label>
+  [ "$(cat "$1.rc")" = 0 ] || fail "$2: must be reviewed: $(tail -3 "$1")"
+  grep -q "DATA_MARKER" "$SEEN/diff" && fail "$2: 301 lines of data reached the reader"
+  grep -q "site/data/rows.csv: 301 changed lines, NOT READ" "$SEEN/diff" || fail "$2: the data file is not named"
+  grep -q "1 data or text files (301 lines) are NOT in pr.diff" "$SEEN/prompt" || fail "$2: the prompt does not say it"
+  grep -q "1 data or text files (301 lines) were not read" "$SEEN/comment" || fail "$2: the PR comment does not say it"
+}
+for route in ok 406; do   # a PR number each: a second run at one head reuses the verdict
+  run_reviewer "$route" "$WORK/data-$route.out" "$([ $route = ok ] && echo 23 || echo 24)"; named_only "$WORK/data-$route.out" "gh $route"
+  grep -q "PR_CHANGE_LINE" "$SEEN/diff" || fail "the code left the diff with the data"
+done
+# The codex program gets the prompt in its own call; the stub reads it there.
+printf '#!/usr/bin/env bash\nexec "%s/claude" "$@"\n' "$STUB" > "$STUB/codex"
+RUN_EXTRA="--engine codex" run_reviewer ok "$WORK/data-second.out" 25; named_only "$WORK/data-second.out" "second reader"
+ok "301 lines of data: named with the count for both readers, the code is whole"
+# The next round changes data only.
+printf 'DATA_MARKER\n%.0s' $(seq 301) > "$WORK/skel/site/data/rows.csv"
+printf 'DATA_MARKER2\n%.0s' $(seq 301) > "$WORK/skel/site/data/more.csv"
+G -C "$WORK/skel" add site; G -C "$WORK/skel" commit -q -m "only data"
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+run_reviewer ok "$WORK/only.out" 23
+[ "$(cat "$WORK/only.out.rc")" = 0 ] || fail "a data-only round must be reviewed: $(tail -3 "$WORK/only.out")"
+grep -q "site/data/more.csv: 301 changed lines, NOT READ" "$SEEN/diff" || fail "data-only round: file not named"
+grep -q "DATA_MARKER" "$SEEN/diff" && fail "data-only round: data reached the reader"; ok "a change of one data file alone: reviewed, the file is named"
+echo "ROUND_CODE" >> "$WORK/skel/FILE.txt"; G -C "$WORK/skel" commit -qam "code"
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+run_reviewer ok "$WORK/code.out" 23
+for f in prompt comment; do grep -q "2 data or text files (602 lines)" "$SEEN/$f" || fail "a later round forgot the unread files ($f)"; done
+ok "a later round without data still names the files no round has read"
+# A round of code and data: a major on a line of the named data file is inside the round.
+echo "ROUND_CODE" >> "$WORK/skel/FILE.txt"; printf 'DATA_MARKER3\n%.0s' $(seq 301) > "$WORK/skel/site/data/more.csv"
+G -C "$WORK/skel" commit -qam "both"; git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+sed -i.bak 's/^VERDICT: .*/$ sed -n 5p site\/data\/more.csv\nVERDICT: REQUEST CHANGES/; s/^FINDINGS:$/&\nmajor|wrong row|site\/data\/more.csv:5/' "$STUB/claude"
+run_reviewer ok "$WORK/both.out" 23
+grep -q "verdict: REQUEST CHANGES" "$WORK/both.out" || fail "a major on a named data file was dropped: $(tail -3 "$WORK/both.out")"
+grep -E "SCOPE: dropped|follow-up filing failed|later-round scope:" "$WORK/both.out" && fail "a major on a named data file counted as outside the round"
+ok "a major on a named data file counts"
+
 echo "PASS: $PASS checks"
 
