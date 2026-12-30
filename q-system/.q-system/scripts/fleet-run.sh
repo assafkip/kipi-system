@@ -6,6 +6,7 @@
 #   fleet-run.sh build  --model bedrock:<id> --dir <tree> -- <prompt>
 #   fleet-run.sh review --model bedrock:<id> --prompt-file <f> [--context-dir <d>] [--files-from <f>] [--root <tree>]
 #   fleet-run.sh review --model codex:<primary|secondary> --root <dir> --codex-model <m> -- <prompt>
+#   fleet-run.sh ask    --model bedrock:<id> --prompt-file <f>   (one question: no tree, no tools, never a review)
 #   fleet-run.sh codex-exec [--model codex:<primary|secondary>] -- <codex exec args...>   (the worker's Codex runner)
 #
 # WHY ONE DOOR: the coverage test (tests/test_ticket_route.py) refuses a build or
@@ -605,6 +606,19 @@ case "$verb:$MODEL" in
     done
     unreachable "every bedrock link refused ($why); the worker holds the ticket"
     ;;
+  ask:bedrock:*)
+    # A question, not a review (ASK-3829): the model gets this text and nothing else, no tree and no
+    # shell, and no reviewer reads the answer. So there is no change whose builder the door could ask for.
+    id="${MODEL#bedrock:}"
+    [ -n "$PROMPT_FILE" ] && [ -f "$PROMPT_FILE" ] || die "ask needs --prompt-file <file>"
+    [ -z "$CONTEXT_DIR$FILES_FROM$ROOT" ] || die "ask takes a question only; a change goes through review"
+    why="$(seat_down ask "$MODEL")" && { echo "fleet-run: $MODEL skipped, $why" >&2; exit 77; }
+    bedrock_env
+    python3 "$HERE/bedrock_review.py" ask --model "$id" --prompt-file "$PROMPT_FILE"; rc=$?
+    seat_says "$MODEL" "$rc" "ask"
+    [ "$rc" = 75 ] && unreachable "$id gave no answer (bedrock_review.py exit 75)"
+    exit "$rc"
+    ;;
   review:bedrock:*)
     id="${MODEL#bedrock:}"
     [ -n "$PROMPT_FILE" ] && [ -f "$PROMPT_FILE" ] || die "review needs --prompt-file <file>"
@@ -653,6 +667,6 @@ case "$verb:$MODEL" in
     exec "$CODEX" exec "$@"
     ;;
   *)
-    die "no route for verb '$verb' model '$MODEL' (expected build|review with bedrock:<id> or codex:<acct>, or codex-exec)"
+    die "no route for verb '$verb' model '$MODEL' (expected build|review|ask with bedrock:<id> or codex:<acct>, or codex-exec)"
     ;;
 esac
