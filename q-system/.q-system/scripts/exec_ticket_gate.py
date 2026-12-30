@@ -906,8 +906,7 @@ def plan_merge_close(description: str, merged_pr_files: list) -> str:
 # A text edit was never judged, so any agent could add a line. This is the one
 # reader of the list; other scripts ask it and carry no second copy.
 #
-# LIMIT: it holds the list items, not prose under them, and only edits through the
-# connector. That a quote fits its line, or that a "Seen" is true, is the reviewer's.
+# LIMIT: it holds the lines of the list, and only edits through the connector. That a quote fits its line, or that a "Seen" is true, is the reviewer's.
 # ---------------------------------------------------------------------------
 
 _HEADING = re.compile(r"^\s*#{1,6}\s")
@@ -934,13 +933,30 @@ def _finish_row(text, box=None) -> dict:
             "proven": seen and (ticked or box is None)}
 
 
+def _whole_lines(text) -> list:
+    """The text with each wrapped line joined to the line it goes on from."""
+    out, goes_on = [], False
+    for line in (text or "").splitlines():
+        label, done = _HEADING.match(line), _DONE_WHEN.match(line)
+        starts = label or done or _FIELD.match(line) or _ITEM.match(line)
+        if goes_on and line.strip() and not starts:
+            out[-1] += " " + line.strip()
+            continue
+        out.append(line)
+        goes_on = bool(line.strip()) and not (label or (done and not done["text"].strip()) or (
+            _FIELD.match(line) and line.rstrip().endswith((":", "**"))))
+    return out
+
+
 def _items_below(lines) -> list:
     out = []
     for line in lines:
         if _HEADING.match(line) or _FIELD.match(line):
             break
         out.append(line)
-    return _finish_rows(out)
+    # useless_tickets.py writes its Done when as a paragraph, so prose is a line too.
+    return _finish_rows(out) or [_finish_row(line) for line in out if line.strip()
+                                 and not _PART_LINE.match(line)]
 
 
 def _finish_rows(lines) -> list:
@@ -951,7 +967,7 @@ def _finish_rows(lines) -> list:
 def finish_list(text) -> tuple:
     """(own, rows): the section "The work is finished when", else (False, what an older
     ticket says with Done when and its boxes). Part lines are a build order, never rows."""
-    lines, rows = (text or "").splitlines(), []
+    lines, rows = _whole_lines(text), []
     for i, line in enumerate(lines):
         if "the work is finished when" in line.lower() and (_HEADING.match(line) or _FIELD.match(line)):
             return True, _items_below(lines[i + 1:])
@@ -1007,7 +1023,7 @@ def list_refusal(name, old, new, transcript_path=None) -> str:
         return ""
     return (f"exec-ticket-gate: {name}: only the founder changes the list of when the work is finished, so "
             f"this goes into a fleet ticket, or nowhere: {changed[0]['text']!r}. If he said it in this session, put "
-            f"`Founder YYYY-MM-DD: \"his words\"` behind the line; a line he drops stays, in ~~ ~~ (ASK-8277)")
+            f"`Founder YYYY-MM-DD: \"his words\"` behind the line; a line he drops or rewords stays, in ~~ ~~ (ASK-8277)")
 
 
 def edit_refusal(lc, name, old, change, transcript_path=None) -> str:
