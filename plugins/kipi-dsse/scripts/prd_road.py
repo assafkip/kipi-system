@@ -362,7 +362,8 @@ def _runtime_receipt(tree: Path, order: str) -> str:
 
 
 def _review_command(tree, order, pr) -> str:
-    return ("KIPI_REVIEW_LIGHT=0 bash q-system/.q-system/scripts/pr-review-agent.sh "
+    light = "" if check_budget.kind_without("reads", tree) else "KIPI_REVIEW_LIGHT=0 "
+    return (f"{light}bash q-system/.q-system/scripts/pr-review-agent.sh "
             f"{pr} --repo {shlex.quote(str(tree))} --issue {re.match(r'[A-Z]+-[0-9]+', order)[0]} --post")
 
 

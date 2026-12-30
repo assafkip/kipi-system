@@ -269,6 +269,13 @@ def _classifier(repo_root: Path) -> tuple[Path | None, str | None, dict | None]:
     return path, fallback, None
 
 
+def _load(path: Path):
+    spec = importlib.util.spec_from_file_location("kipi_change_size", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def size_class(repo_root: Path) -> dict:
     """{"class": S|M|L, "reasons": [...], "base": ref} for the repo's diff. Never raises."""
     path, fallback, problem = _classifier(repo_root)
@@ -278,9 +285,7 @@ def size_class(repo_root: Path) -> dict:
     if base is None:
         return _strict("no diff base resolves (tried " + ", ".join(tried) + "), so the strict numbers apply")
     try:
-        spec = importlib.util.spec_from_file_location("kipi_change_size", path)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        mod = _load(path)
         dirty = [p for p in _uncommitted(Path(repo_root)) if mod.is_code(p) or mod.machinery_reason(p)]
         verdict = mod.plan_for_repo(Path(repo_root), base)
         tier, reasons = verdict["tier"], [str(r) for r in verdict["reasons"]]
@@ -296,6 +301,19 @@ def size_class(repo_root: Path) -> dict:
     if fallback:
         reasons = [fallback, *reasons]
     return {"class": tier, "reasons": reasons, "base": base}
+
+
+def kind_without(what: str, repo_root: Path) -> str | None:
+    """"kind page" when the committed change needs no `reads` or no `test` (work-rules.json), else None."""
+    try:
+        path, _, problem = _classifier(Path(repo_root))
+        base = resolve_base(Path(repo_root))[0]
+        if problem or base is None:
+            return None
+        verdict = _load(path).change_kind(Path(repo_root).resolve(), base)
+        return f"kind {verdict['kind']}" if verdict[what] in (0, False) else None
+    except Exception:  # noqa: BLE001 -- no answer is never a licence to skip it
+        return None
 
 
 def tiny_problem(repo_root: Path, own_order=None) -> str | None:
