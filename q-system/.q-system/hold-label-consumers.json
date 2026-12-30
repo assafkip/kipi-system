@@ -12,7 +12,7 @@
     "  `outside_consumer`: code another repo owns (`repo`, `path`, `marker`, `job`, `owner`). Named, not verified here; that repo's own suite owns it. Its label must be in the test's OUTSIDE_ALLOWED, so adding one is a reviewed edit.",
     "  `missing`: no consumer exists yet. It names the ticket that builds one. The set of missing labels may only shrink: the test pins its ceiling.",
     "A person is never a consumer. A row that names one is a missing row.",
-    "`caps`: a consumer that stops is not an exit. Every `*_CAP` constant the consumer's source defines is classified here, both directions, so a new cap fails CI until somebody says whether reaching it strands the ticket. `per_ticket: true` needs an `after_cap` ticket that builds the next consumer, and puts the label in the test's CAP_GAP_CEILING, which may only shrink. `per_ticket: false` needs a `what` (a batch bound strands nothing). PR #666 round 1, major 2: needs-scope read as covered while the drafter keeps the label ON at REDRAFT_CAP.",
+    "`caps`: a consumer that stops is not an exit. Every `*_CAP` constant the consumer's source defines is classified here, both directions, so a new cap fails CI until somebody says whether reaching it strands the ticket. `per_ticket: true` needs an `after_cap`: the `path` of the script that takes the spent ticket and a word it `reads`, or a ticket that builds one, which puts the label in the test's CAP_GAP_CEILING. `per_ticket: false` needs a `what` (a batch bound strands nothing). PR #666 round 1, major 2: needs-scope read as covered while the drafter keeps the label ON at REDRAFT_CAP.",
     "`clocks` (2026-12-22): every duration in the scripts that hold, pick or move a ticket, PR or alert, read from source with its reason and what ends it. A duration with no row fails CI. Lowercase names, names without a unit suffix, timedelta(seconds=...) and raw-seconds comparisons are included. rca-waits-with-no-reason-2026-12-22."
   ],
   "labels": {
@@ -45,10 +45,12 @@
         "caps": {
           "REDRAFT_CAP": {
             "per_ticket": true,
-            "what": "At 3 of 3 the drafter writes TERMINAL_NOTE and keeps needs-scope ON deliberately (linear-dor-drafter.py:1182-1193), so this consumer stops and ready() keeps refusing the ticket.",
+            "what": "At 3 of 3 the drafter writes TERMINAL_NOTE and keeps needs-scope ON deliberately (linear-dor-drafter.py:1182-1193), so this consumer stops; after_cap names the next one.",
             "after_cap": {
-              "ticket": "ASK-4092",
-              "what": "Nothing selects on a capped needs-scope ticket. ASK-4092 builds the next consumer: a different strategy, a recorded reversible close, or an age sweep. Until it lands this label is in CAP_GAP_CEILING, which may only shrink."
+              "path": "q-system/.q-system/scripts/cap-ladder.py",
+              "job": "com.kipi.cap-ladder",
+              "reads": "redraftcap:",
+              "what": "Takes the spent ticket as a cap when it has no open PR: each rung hands the drafter one more draft, the last rung ends the ticket (ASK-3829)."
             }
           },
           "PENDING_CAP": {

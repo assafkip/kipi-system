@@ -67,7 +67,7 @@ OUTSIDE_ALLOWED = frozenset({"needs-live-check"})
 # for the first N attempts. Not intersected with origin/main's copy the way `missing`
 # is -- origin has no `caps` at all, so an intersection would empty the ceiling and the
 # census would go red on its own population.
-CAP_GAP_CEILING = frozenset({"needs-scope"})
+CAP_GAP_CEILING = frozenset()
 
 # A per-ticket bound in a consumer's source, at module level. The name is what the row
 # classifies, so a cap that is renamed or removed fails the registry rather than
@@ -174,7 +174,7 @@ def kipi_case(kipi_text: str, verb: str) -> str:
 
 # --- the checker ----------------------------------------------------------------
 
-def cap_problems(label: str, consumer: dict, src: str) -> tuple:
+def cap_problems(label: str, consumer: dict, src: str, read=lambda rel: None) -> tuple:
     """(problems, strands_the_ticket) for one consumer's caps.
 
     Every `*_CAP` constant the source defines is classified in the row, both
@@ -194,8 +194,15 @@ def cap_problems(label: str, consumer: dict, src: str) -> tuple:
     for name in sorted(set(declared) & in_src):
         c = declared[name] or {}
         if c.get("per_ticket"):
-            ticket = ((c.get("after_cap") or {}).get("ticket") or "")
-            if not re.fullmatch(r"ASK-\d+", ticket):
+            after = c.get("after_cap") or {}
+            ticket = after.get("ticket") or ""
+            # A ticket is no consumer: ASK-4092 stood here for 23 days after it was cancelled (ASK-3829).
+            if after.get("path"):
+                if after.get("reads") and after["reads"] in (read(after["path"]) or ""):
+                    continue
+                out.append(f"{label}: after {name} the row names {after['path']}, which does not hold "
+                           f"{after.get('reads') or 'a word the row says it reads'}")
+            elif not re.fullmatch(r"ASK-\d+", ticket):
                 out.append(f"{label}: {name} strands the ticket and its after_cap names "
                            f"no ticket that builds the next consumer")
             else:
@@ -262,7 +269,7 @@ def problems(registry: dict, refused: dict, templates: dict, read, missing_ceili
             continue
         if f'"{label}"' not in src:
             out.append(f"{label}: {c.get('path')} carries no \"{label}\" literal, so it cannot select on it")
-        cap_out, strands = cap_problems(label, c, src)
+        cap_out, strands = cap_problems(label, c, src, read)
         out.extend(cap_out)
         if strands:
             cap_gaps.add(label)
@@ -540,13 +547,17 @@ def test_a_cap_declared_not_per_ticket_needs_a_reason():
     assert any("not per-ticket" in p for p in run_fixture(registry=reg, files=CAPPED_FILES))
 
 
-def test_the_live_needs_scope_row_owns_its_redraft_cap():
-    """The one real capped consumer: its row says the cap strands the ticket and
-    names the ticket that builds the exit (ASK-4092)."""
-    caps = json.loads(REGISTRY.read_text())["labels"]["needs-scope"]["consumer"]["caps"]
-    assert caps["REDRAFT_CAP"]["per_ticket"] is True
-    assert re.fullmatch(r"ASK-\d+", caps["REDRAFT_CAP"]["after_cap"]["ticket"])
-    assert "needs-scope" in CAP_GAP_CEILING
+def test_a_script_that_takes_a_spent_cap_closes_the_gap_only_when_it_reads_it():
+    after = {"path": "scripts/next.py", "reads": "spent_tickets"}
+    reg = _capped_registry({"REDRAFT_CAP": {"per_ticket": True, "after_cap": after}})
+    assert run_fixture(registry=reg, files=dict(CAPPED_FILES, **{"scripts/next.py": "spent_tickets()\n"})) == []
+    for files in (CAPPED_FILES, dict(CAPPED_FILES, **{"scripts/next.py": "pass\n"})):
+        assert any("scripts/next.py" in p for p in run_fixture(registry=reg, files=files))
+
+
+def test_the_live_needs_scope_row_names_the_script_that_takes_a_spent_ticket():
+    cap = json.loads(REGISTRY.read_text())["labels"]["needs-scope"]["consumer"]["caps"]["REDRAFT_CAP"]
+    assert cap["per_ticket"] is True and cap["after_cap"]["path"].endswith("cap-ladder.py")
 
 
 # --- the suite's own wiring ----------------------------------------------------
