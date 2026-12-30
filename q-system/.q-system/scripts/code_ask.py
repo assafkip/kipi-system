@@ -91,8 +91,7 @@ def _checked_hits(named, files, shown):
             continue
         lines, line, proof = files[hit["file"]].splitlines(), hit.get("line"), str(hit.get("code") or "")
         actual = clean(lines[line - 1]) if type(line) is int and 0 < line <= len(lines) else ""
-        real = len(clean(proof)) >= 4 and clean(proof) in actual
-        if real and hit.get("does") in ("does", "part"):
+        if len(clean(proof)) >= 4 and clean(proof) in actual and hit.get("does") in ("does", "part"):
             hits.append({"file": hit["file"], "line": line, "does": hit["does"],
                          "missing": clean(str(hit.get("missing") or ""))})
     return hits
@@ -103,11 +102,10 @@ def _ask(repo, ref, text, deadline):
     files = read_files(repo, ref, remaining(deadline))
     described = describe_files(files)
     pick = _door(FIRST_QUESTION % {"list": format_list(described), "text": text}, "candidates", deadline)
-    if pick.get("new") is False:
-        return {"answer": "none", "why": "the text changes existing code", "hits": []}
-    shown = _shown_functions(pick["candidates"], described)
+    changes = pick.get("new") is False
+    shown = [] if changes else _shown_functions(pick["candidates"], described)
     if not shown:
-        return {"answer": "none", "why": "", "hits": []}
+        return {"answer": "none", "why": "the text changes existing code" if changes else "", "hits": []}
     code = "\n\n".join(f"FILE {path}, FUNCTION {name or '(script body)'}:\n{snippet(path, name, files[path])}"
                        for path, name in shown)
     named = _door(SECOND_QUESTION % {"code": code, "text": text}, "hits", deadline)["hits"]
@@ -150,6 +148,8 @@ def answer(repo, ref, text, seconds=180):
     """The saved answer or a new one. Every failure is "not checked", with its reason, and is not saved."""
     try:
         deadline = time.monotonic() + seconds
+        if not text.strip():
+            raise ValueError("no text to check")
         if _in_a_test() and not os.environ.get("KIPI_CODE_ASK_DOOR"):
             raise ValueError("a test never reaches the model")
         origin = run(["git", "-C", repo, "remote", "get-url", "origin"], capture_output=True, text=True,

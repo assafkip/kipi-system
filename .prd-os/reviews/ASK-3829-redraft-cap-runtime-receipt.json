@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 q-system/.q-system/scripts/test/test_cap_ladder_redraft_cap.py'",
+  "output": "test_cap_ladder_redraft_cap.py\n  ok   a ticket with its redrafts spent takes rungs 1 to 4\n  ok   its last rung ends it, once (runs [6])\n  ok   one draft per rung, never three, and none for the ticket it cancels (6)\n  ok   the rung hands one draft back, keeps the words above and in the section, and takes its own note out\n  ok   the extra draft hears why the last one was refused\n  ok   drafts that are all refused bring the same text back, and the ticket still ends\n  ok   a hold is not ended by the ladder's own write; its draft comes when the blocker closes ([0, 1, 2, 3, 4, 5, 10])\n  ok   and each run reports that failure\n  ok   a write Linear did not take spends one rung, not one each run\n  ok   a ticket with an open PR is not taken: that PR has its own end\n  ok   nor while GitHub does not say if a PR is open\n  ok   a ticket with drafts left is the drafter's\n  ok   without needs-scope nothing holds it\n  ok   a Done ticket is not taken\n  ok   a dry run names the rung and writes nothing\n\nPASS: 0 failed\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-30T22:47:29+00:00"
+}
