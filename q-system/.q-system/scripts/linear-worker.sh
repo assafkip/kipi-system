@@ -727,6 +727,12 @@ push_branch() {
   fi
   return "$rc"
 }
+# A waiting refusal must reach the next first build, not the build after it (ASK-3829).
+hook_refuses_waiting_commit() {
+  [ "$(git -C "$TREE" rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)" -gt 0 ] || return 1
+  [ "$(git -C "$TREE" rev-parse HEAD 2>/dev/null)" != "$(git -C "$TREE" rev-parse -q --verify "origin/$BRANCH" 2>/dev/null)" ] || return 1
+  ! push_branch --dry-run && [ "$PUSH_KIND" = "build" ]
+}
 # clear_refused_edits <tree> <issue> <reason>: after the final refusal, the
 # runner's uncommitted edits must not be left in the reusable worktree. The
 # rework pass has already had its one chance, so the edits are kept on a ref and
@@ -5609,6 +5615,14 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   }
   # Per issue: a refusal on the previous ticket must not name this one's stop.
   COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""; COMMIT_REFUSED_FINAL=""; REFUSED_EDITS_REF=""; PUSH_OUT=""; PUSH_WHY=""; PUSH_KIND=""
+  PUSH_NOTE=""; PUSH_TOLD=""
+  if [ -z "$CONFLICT_ROUND" ] && hook_refuses_waiting_commit; then
+    PUSH_TOLD="$PUSH_WHY"
+    PUSH_NOTE=$'\n\n'"$(refusal_rework_note "$PUSH_OUT" push)"
+    PROMPT="$PROMPT$PUSH_NOTE"
+    say "$ISSUE: the first build is told what refused the last push: $PUSH_WHY"
+  fi
+  PUSH_OUT=""; PUSH_WHY=""; PUSH_KIND=""
   RUN_RECORD_ID="$(python3 -c 'import uuid;print(uuid.uuid4())' 2>/dev/null)"
   [ -n "$RUN_RECORD_ID" ] || RUN_RECORD_ID="run-$$-$(date +%s)"
   RUN_STARTED=1
@@ -5632,11 +5646,11 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   if [ "$PRIMARY_RC" = 0 ] && [ "${RUN_TIMED_OUT:-0}" != 1 ] && [ -z "$COMMIT_REFUSED_WHY$SEAT_DOWN" ] \
      && [ -z "$(ls "${RUNNER_DISPATCH_CLEARED[@]/#/$TREE/}" 2>/dev/null)" ] && ! is_environmental "$(cat "$RUN_OUT_FILE" 2>/dev/null)"; then
     if { [ -z "$CONFLICT_ROUND" ] || settle_conflict "$PRIMARY_RC"; } \
-       && [ "$(git -C "$TREE" rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)" -gt 0 ] \
-       && [ "$(git -C "$TREE" rev-parse HEAD 2>/dev/null)" != "$(git -C "$TREE" rev-parse -q --verify "origin/$BRANCH" 2>/dev/null)" ] \
-       && ! push_branch --dry-run && [ "$PUSH_KIND" = "build" ]; then
+       && hook_refuses_waiting_commit && [ "$PUSH_WHY" != "$PUSH_TOLD" ]; then
       say "$ISSUE: $PUSH_WHY; one rework pass with what it said (ASK-3829)"
-      PROMPT="$PROMPT"$'\n\n'"$(refusal_rework_note "$PUSH_OUT" push)"
+      PROMPT="${PROMPT/"$PUSH_NOTE"/}"
+      PUSH_NOTE=$'\n\n'"$(refusal_rework_note "$PUSH_OUT" push)"
+      PROMPT="$PROMPT$PUSH_NOTE"
       # The conflict is settled above; with CONFLICT_ROUND set primary_run finds none open and builds nothing.
       HELD_ROUND="$CONFLICT_ROUND"; CONFLICT_ROUND=""; flush_run_tokens "$EXISTING_PR"; primary_run; PRIMARY_RC=$?
       CONFLICT_ROUND="$HELD_ROUND"
