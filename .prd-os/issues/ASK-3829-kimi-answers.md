@@ -47,3 +47,18 @@ Live check: from the jobs' copy, the next refused review that Kimi repairs has i
 
 <!-- Check each box when it ships. -->
 - [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-30T17:54:16Z
+Reason: reopened from 84663a604ed2: main taken in at 1655bb53f settled a conflict in linear-worker.sh after the close
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/bedrock_review.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_kimi_box.py', 'q-system/.q-system/tests/test_worker_answers_findings.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_kimi_box.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_worker_answers_findings.py']
+- disallowed_files: []
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/bedrock_review.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_kimi_box.py', 'q-system/.q-system/tests/test_worker_answers_findings.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_kimi_box.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_worker_answers_findings.py']
+- disallowed_files: []
