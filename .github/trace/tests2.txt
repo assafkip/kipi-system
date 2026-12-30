@@ -1,14 +1,3 @@
-q-system/.q-system/scripts/test/test-review-large-pr-local-diff.sh
-q-system/.q-system/tests/test_cap_states.py
 q-system/.q-system/tests/test_worker_conflict_round.py
 q-system/.q-system/tests/test_worker_answers_findings.py
 q-system/.q-system/scripts/test/test-worker-env-halt-bounds.sh
-test-kipi-update-preserve-integration.sh
-q-system/.q-system/scripts/test/test-worker-road.sh
-q-system/.q-system/scripts/test/test-worker-wip-liveness.sh
-q-system/.q-system/tests/test_road_repair.py
-q-system/.q-system/tests/test_review_cap_state_walk.py
-q-system/.q-system/scripts/test/test-worker-sentinel-symlink-security.sh
-q-system/.q-system/tests/test_kipi_update_shipped_blobs.py
-q-system/.q-system/tests/test_claude_login_failover_census.py
-q-system/.q-system/tests/test_disk_janitor_reclaim.py

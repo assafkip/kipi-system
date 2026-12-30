@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [0,1,2,3,4,5,6,7,8,9,10,11,12,13]
+        n: [0,1,2]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -24,11 +24,13 @@ jobs:
       - name: Trace
         run: |
           git checkout -q -B main
+          touch /tmp/t2.json && chmod 666 /tmp/t2.json && sudo git config --system trace2.eventTarget /tmp/t2.json
           for py in python3 /usr/bin/python3; do
             d=$($py -c 'import site,sys;print([p for p in site.getsitepackages() if __import__("os").path.isdir(p)][0])')
             sudo cp .github/trace/kipi_audit.py "$d/" && echo 'import kipi_audit' | sudo tee "$d/kipi_audit.pth"
           done
           awk 'NR-1=='"$N" .github/trace/tests2.txt | while read -r t; do python3 .github/trace/fa.py "$t" "$RUNNER_TEMP/out" </dev/null; done
+          python3 .github/trace/gitcalls.py /tmp/t2.json
         env:
           CI: true
           PYTHONDONTWRITEBYTECODE: '1'
