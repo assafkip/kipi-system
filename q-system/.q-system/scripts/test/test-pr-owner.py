@@ -1163,25 +1163,51 @@ _saved_graphql, _saved_live_claim = _ls.graphql, _ls.live_claim
 _lane_started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 60 * H))
 
 
-def _started_ticket(query, variables=None):
+_lane_state = ("In Progress", "started")
+
+
+def _lane_ticket(query, variables=None):
     ident = variables["id"]
     return {"issue": {"id": "uuid-" + ident, "identifier": ident, "startedAt": _lane_started,
-                      "state": {"name": "In Progress", "type": "started"}}}
+                      "state": {"name": _lane_state[0], "type": _lane_state[1]}}}
+
+
+def _lane_pr():
+    return pr(number=7915, branch="sana/ask-7444", title="x (ASK-7444)",
+              ci="red", ci_names=["validate=FAILURE"], reviewer=("unreviewed", FLOOR))
 
 
 def _old_lane_decision():
-    lane_pr = pr(number=7915, branch="sana/ask-7444", title="x (ASK-7444)",
-                 ci="red", ci_names=["validate=FAILURE"], reviewer=("unreviewed", FLOOR))
-    return act_of(lane_pr, {"ASK-7444": REAL_READ_TICKET("ASK-7444")})
+    return act_of(_lane_pr(), {"ASK-7444": REAL_READ_TICKET("ASK-7444")})
 
 
-_ls.graphql = _started_ticket
+_ls.graphql = _lane_ticket
 _marker = _lane_dirs / "ASK-7444.json"
 _claim = _lane_worktrees / "ask-7444" / ".linear-claims.json"
 _marker.write_text("{torn")
 d = _old_lane_decision()
 check("a torn lane marker holds the PR and its reason names the unreadable marker",
       (d["action"], "lane marker" in d["reason"], "unreadable" in d["reason"]), ("wait", True, True))
+# PRs #1635 and #1706 had live markers but non-started Linear states. Exercise
+# each gate independently: a synthetic claim reaches decide() even if the real
+# reader is broken, and the real reader is asserted before decide() can hide it.
+for _state_name, _state_type in (("Backlog", "backlog"), ("Todo", "unstarted"),
+                                 ("Triage", "triage"), ("Done", "completed")):
+    _lane_state = (_state_name, _state_type)
+    _claim_text = REAL_READ_TICKET("ASK-7444")["claim"]
+    check(f"read_ticket reads an unreadable lane marker on a {_state_name} ticket",
+          ("lane marker" in _claim_text, "unreadable" in _claim_text), (True, True))
+    _claimed = ticket("ASK-7444", _state_type, started_h=60, claim="its lane marker is unreadable")
+    d = act_of(_lane_pr(), {"ASK-7444": _claimed})
+    check(f"a lane claim holds the red decision on a {_state_name} ticket",
+          (d["action"], "lane marker" in d["reason"]), ("wait", True))
+    check(f"in_live_lane sees a claim on a {_state_name} ticket",
+          po.in_live_lane(_lane_pr(), _claimed, NOW), True)
+_lane_state = ("In Progress", "started")
+check("the 24h no-record window remains started-only",
+      [po.in_live_lane(_lane_pr(), ticket("ASK-7444", state, started_h=2), NOW)
+       for state in ("started", "backlog", "unstarted", "triage", "completed")],
+      [True, False, False, False, False])
 _marker.write_text(json.dumps({"agent": "session", "until": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + H))}))
 check("a lane marker with a future expiry holds the PR", _old_lane_decision()["action"], "wait")
 _marker.write_text("{}")
@@ -1431,6 +1457,11 @@ check("a live worker on the branch: no push under it", _say(_pr, {}), "no order 
 _ok = {**_pr, "no_order": False, "reviewer": ("approved", "APPROVE")}
 check("... and none for its close", _say(_ok, {"orders": {f"{_pr['slug']}#{_pr['number']}": {"order": "O", "head": "a" * 40}}}),
       "O is ready to close, but ASK")
+_done_lane = {**ticket("ASK-3829", "completed", started_h=60), "claim": "its lane marker is unreadable"}
+_done_say = lambda: po.decide(_ok, NOW,
+    {"orders": {f"{_pr['slug']}#{_pr['number']}": {"order": "O", "head": "a" * 40}}},
+    lambda i: _done_lane, 1)
+check("a live lane on a Done ticket also holds the order-closing push", _done_say()["action"], "wait")
 del _pr["no_order"]
 _key = f"{_pr['slug']}#{_pr['number']}"
 check("the other caller of decide() is told of a refused order and of a missing ticket",
