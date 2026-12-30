@@ -7,6 +7,9 @@ THE ROAD (ASK-3829). Five questions: the PR brings its own order; the order read
 with verified_at, reviewed_at and findings_triaged_at; every changed file is inside the allowed files; only records
 changed after the receipt's commit. Not proven is WAITING: 0 GREEN, 2 WAITING, 3 WAITING (GitHub/judge gave no answer).
 
+A project PR with no order of its own is GREEN when every change is copied from one merged kipi-system commit,
+overwrites no project edit and deletes nothing kipi-system still has. If that cannot be told, the normal rule holds.
+
 Run from (or with --dir) a checkout of the PR's repo; gh resolves the repo there.
 Exit 0: allowed (silent). Exit 2: refused, one line on stdout naming the spec.
 Exit 3: could not tell (a gh read failed). Every caller treats non-zero as no merge.
@@ -403,6 +406,32 @@ def road(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str]:
     against, the default branch or, for road-replay.py, the commit main stood at when the PR was merged."""
     return judge_at_head(n, cwd, main)[:2]
 
+def exact_copy(hub, now) -> tuple[str, str]:
+    """(the kipi-system commit whose files this PR copies or "", why that could not be told or "").
+
+    skeleton_bytes.py owns the answer, for the reviewer's lane too. Without this every sync PR of kipi-update.sh
+    waited in a project with "no order of its own" (sp-472c13e9). The updater's merge of settings.json is no copy."""
+    try:
+        sb = runpy.run_path(os.path.join(os.path.dirname(__file__), "skeleton_bytes.py"))
+        root, git = sb["SKELETON"], sb["git"]
+        url = git(root, "remote", "get-url", "origin").strip().rstrip("/").removesuffix(".git")
+        slug = "/".join(re.split(r"[/:]", url)[-2:])
+        # In kipi-system a revert has the bytes of an older commit and would pass. Ids, because a name can change.
+        ids = [int(hub.ask("api", f"repos/{r}", "--jq", ".id")) for r in ("{owner}/{repo}", slug)]
+        if ids[0] == ids[1]: return "", ""
+        # GitHub's runner checks out one commit, and the answer needs what main ever held.
+        if git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+            git(root, "fetch", "-q", "--unshallow", "--filter=blob:none", "origin",
+                "+refs/heads/main:refs/remotes/origin/main")
+        # Without this ref skeleton_bytes.py reads HEAD, which nobody may have merged.
+        git(root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}")
+        def entries(i):
+            return {p: " ".join(pair[i]) for p, pair in now[0].items() if pair[i]}
+        at_base = {p: " ".join(entry) for p, entry in hub.tree(hub.main).items()}
+        return sb["copy_of"](entries(0), entries(1), at_base, root)[0], ""
+    except Exception as exc:
+        return "", f"whether it is an exact copy could not be told: {exc}"
+
 def judge_at_head(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str, str]:
     """road(), and the head it judged. "" when GitHub did not name one."""
     head = ""
@@ -419,7 +448,11 @@ def judge_at_head(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str, str]:
         if not now[0]:
             reasons.append("no change against main, so there is nothing to judge")
         if code and not good and not reasons:
+            commit, unknown = exact_copy(hub, now)
+            if commit:
+                return 0, f"road: GREEN PR #{n} at {head[:8]}: exact copy of kipi-system {commit[:12]}", head
             reasons.append("no order of its own" + (" (closed by another PR: %s)" % ", ".join(other) if other else ""))
+            if unknown: reasons.append(unknown)
         decode = runner["_decode_bypass_check"]
         code = [p for p in code if not own_gate(hub, p, now[0][p], good, decode)]
         reasons += judge_files(hub, code, good, now, runner["_match"])

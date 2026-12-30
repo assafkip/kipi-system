@@ -271,7 +271,7 @@ def test_the_road_judge_does_not_take_the_updaters_merge_as_a_copy(repos, tmp_pa
     assert rc == 2 and "exact copy" not in line, line
 
 
-@pytest.mark.parametrize("fault", ["kipi-system itself", "no id", "no history", "no main"])
+@pytest.mark.parametrize("fault", ["kipi-system itself", "no id", "empty id", "no history", "no main"])
 def test_the_road_judge_that_cannot_tell_is_not_green(repos, tmp_path, fault):
     """In kipi-system a revert has the bytes of an older commit, so there this rule would pass it."""
     sk, inst, base = repos
@@ -280,6 +280,8 @@ def test_the_road_judge_that_cannot_tell_is_not_green(repos, tmp_path, fault):
         road.ids["{owner}/{repo}"] = "1"
     elif fault == "no id":
         del road.ids["o/kipi"]
+    elif fault == "empty id":
+        road.ids["{owner}/{repo}"] = ""
     elif fault == "no history":
         (tmp_path / "remote/o/kipi.git").unlink()
     else:
