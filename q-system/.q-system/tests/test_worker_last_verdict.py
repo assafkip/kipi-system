@@ -82,6 +82,16 @@ def test_a_worker_killed_while_it_waits_leaves_a_pr_that_the_next_pass_offers(wo
     assert (world.armed, world.closed, world.count("builds")) == (True, True, 1), world.said
 
 
+def test_a_refusal_posted_again_without_its_link_is_still_repaired(world):
+    """PR 1934: the second reader, started twice, posted its recorded refusal again and that post links no comment."""
+    world.work(second_says="refuse\n")
+    for context, link in (("codex", "90"), ("reviewer", ""), ("codex", "")):   # its read, risk_demote, the second start
+        subprocess.run([str(world.top / "bin/gh"), "api", "-X", "POST", f"repos/o/kipi-system/statuses/{world.head}", "-f", "state=failure",
+                        "-f", f"context=kipi/{context}-approved", "-f", "description=REQUEST CHANGES",
+                        *(["-f", f"target_url=https://github.com/o/kipi-system/pull/7#issuecomment-{link}"] if link else [])], env=world.env, check=True)
+    assert (world.work(edit="two"), world.armed, world.closed, world.count("builds")) == (0, True, True, 2), world.said
+
+
 def approved_with_a_lost_receipt(world):
     """Approved, its order open, and nothing left of the verify: the close asks it again."""
     world.work(seal_says="75")

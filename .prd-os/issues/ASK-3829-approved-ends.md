@@ -9,6 +9,8 @@ allowed_files:
   - q-system/.q-system/scripts/pr-verdict-lib.sh
   - q-system/.q-system/tests/test_worker_last_verdict.py
   - q-system/.q-system/tests/fixtures/road_world.py
+  - plugins/kipi-dsse/scripts/issue_runner.py
+  - plugins/kipi-dsse/.claude-plugin/plugin.json
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_worker_last_verdict.py
