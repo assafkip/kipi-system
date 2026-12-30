@@ -868,6 +868,22 @@ automerge_disarm() {
 # commit" would be a guess in the never-merge direction's favour.
 _sha_norm() { printf '%s' "${1:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]'; }
 
+# required_red <pr>: the required checks that are red now, or nothing. ci_red.py ($SCRIPT_DIR is the caller's) owns
+# what counts as CI. What cannot be read is not red: a build costs more than one more wait (ASK-3829).
+required_red() {
+  # shellcheck disable=SC2086  # KIPI_GH_REPO_ARGS is a word list by design
+  gh pr checks "$1" $KIPI_GH_REPO_ARGS --required --json name,bucket 2>/dev/null |
+    python3 -c 'import importlib.util, json, sys
+try:
+    spec = importlib.util.spec_from_file_location("ci_red", sys.argv[1])
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    rows = json.load(sys.stdin)
+    names = [r["name"] for r in rows if mod.any_ci_red({r["name"]: r["bucket"]})]
+    if names: print(",".join(names))
+except Exception:
+    pass' "$SCRIPT_DIR/ci_red.py" 2>/dev/null || true
+}
+
 # rework_gate <verdict> [merge-state] [reviewed-head-sha] [current-head-sha] [ignored]
 # The deterministic slice of the severity floor: whether another rework round
 # is allowed to start. Exit codes, not prose:
