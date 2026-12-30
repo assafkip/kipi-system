@@ -1556,6 +1556,62 @@ def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
     return out
 
 
+def no_pr_runs(faults=(), runs: int = 4, linear_away=(), merge_at: int = 99, no_ledger=(), **facts) -> list:
+    """ASK-2 at its attempts cap with no PR, a run every 2 h: (its lines, model calls, failures it reports) per run."""
+    import datetime
+    out, at = [], datetime.datetime(2026, 11, 9, 4, 40, tzinfo=datetime.timezone.utc)
+    with tempfile.TemporaryDirectory() as td:
+        env = make_world(Path(td))
+        for i in range(runs):
+            env["CAP_LADDER_NOW"] = (at + datetime.timedelta(hours=2 * i)).isoformat()
+            env["CAP_LADDER_LINEAR_FAIL"] = "state" if i in linear_away else ""
+            reset(env)
+            merged = [{"number": 9, "title": "x (ASK-2)", "headRefName": "sana/ask-2", "baseRefName": "main",
+                       "mergedAt": (at + datetime.timedelta(hours=2 * merge_at - 1)).isoformat()}]
+            world(env, **{"o/r": [], "compare_fails": i in faults, "merged": {"o/r": merged if i >= merge_at else []}, **facts})
+            if int(ledger_row(env, "ASK-2").get("count") or 0) < 3:
+                for _ in range(3):
+                    led(env, "bump-attempt", "ASK-2", "no PR opened")
+                # The ledger stamps real seconds: on a fast machine two caps got one stamp and read as one cap.
+                book = Path(env["CAP_LADDER_ATTEMPTS"])
+                rows = json.loads(book.read_text())
+                rows["ASK-2"]["last"] = env["CAP_LADDER_NOW"]
+                book.write_text(json.dumps(rows))
+            lock = Path(env["CAP_LADDER_ATTEMPTS"] + ".lock")
+            lock.touch()
+            lock.chmod(0 if i in no_ledger else 0o644)
+            text = ladder(env, "--apply")
+            out.append((" ".join(l for l in text.splitlines() if "ASK-2:" in l), len(log(env, "fable")),
+                        int((re.findall(r"job-effect: .* failed=(\d+)", text) or ["-1"])[-1])))
+    return out
+
+
+def case_no_pr_goes_on() -> None:
+    """One HTTP 502 left a ticket with no PR at its cap for ever: no head can move there (ASK-3829)."""
+    got = no_pr_runs(faults=(1,), runs=5)
+    check("no PR: after one GitHub fault rungs 1, 2, 3 and finish are all taken",
+          [n for n in (1, 2, 3, 4) if any(f"rung {n} (" in row[0] and "taken" in row[0] for row in got)] == [1, 2, 3, 4])
+    got = no_pr_runs(faults=range(6), runs=9)
+    check("no PR: GitHub away for six runs pays three RCAs, not six", [row[1] for row in got] == [1, 1, 1, 0, 0, 0, 1, 1, 1])
+    check("no PR: and the rung is taken when GitHub is back", "rung 1 (rca) taken" in got[6][0])
+    check("no PR: a run after the fault reports no failure", [row[2] for row in got] == [1] * 6 + [0] * 3)
+    got = [row[0] for row in no_pr_runs(runs=20)]
+    asked = [i for i, said in enumerate(got) if "two unusable decision answers" in said]
+    check(f"no PR: an unusable decision is asked again after 20 h, not each run ({asked})", asked == [6, 16])
+    got = no_pr_runs(runs=11, linear_away=range(6, 10), fable={"ASK-2": [CLOSE_ANSWER]})
+    check("no PR: a CLOSE Linear did not take is kept, tried each run and pays one model",
+          [row[1] for row in got[6:]] == [1, 0, 0, 0, 0] and "CLOSE (" in got[10][0] and got[10][2] == 0)
+    got = no_pr_runs(runs=12, merge_at=6)
+    check("no PR: after a merge the second climb reports no failure", "rung 4 (finish) taken" in got[11][0]
+          and [row[2] for row in got] == [0] * 12)
+    got = no_pr_runs(runs=14, linear_away=(6,), merge_at=7, fable={"ASK-2": [CLOSE_ANSWER]})
+    check("no PR: a CLOSE of the climb before a merge is dropped, decide is asked again",
+          "rung 1 (rca) taken" in got[7][0] and "CLOSE (" in got[13][0] and got[13][1] == 1)
+    got = no_pr_runs(runs=18, no_ledger=range(6, 18), fable={"ASK-2": [CLOSE_ANSWER]})
+    check("no PR: a decision that could not be applied is paid once in 20 h",
+          "could not record its reason flag" in got[6][0] and [i for i in range(6, 18) if got[i][1]] == [6, 16])
+
+
 def case_retry_stamp() -> None:
     res = retry_stamps()
     for name in RETRY_PATHS:
