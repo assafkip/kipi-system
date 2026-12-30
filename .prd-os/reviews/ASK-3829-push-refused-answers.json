@@ -42,7 +42,7 @@
           {
             "answer": "fixed: an unfinished tree of an open PR is not cut",
             "path": "q-system/.q-system/scripts/linear-worker.sh:6368",
-            "sha": "bcb163c38cd71f8a2690211e2bc6b45ca18ab402",
+            "sha": "ab522e2d9320f9ed4eccfd3b6e542293115b1461",
             "text": "elif { [ -z \"$PR_NUM\" ] || [ \"$PUSH_KIND$RUN_WIP\" = size ]; } && [ \"${AHEAD:-0}\" -gt 0 ] \\"
           }
         ],
@@ -68,7 +68,7 @@
           {
             "answer": "fixed: the first fault at one head on GitHub is free; conflict and red rounds count themselves",
             "path": "q-system/.q-system/scripts/linear-worker.sh:6418",
-            "sha": "bcb163c38cd71f8a2690211e2bc6b45ca18ab402",
+            "sha": "ab522e2d9320f9ed4eccfd3b6e542293115b1461",
             "text": "[ -n \"$CONFLICT_ROUND$RED_ROUND\" ] || { [ \"$PUSH_KIND\" = fault ] \\"
           }
         ],
@@ -146,7 +146,7 @@
           {
             "answer": "fixed: a fault that is there again at the same head is counted, a rejection by GitHub and a fatal: alike",
             "path": "q-system/.q-system/scripts/linear-worker.sh:6418",
-            "sha": "bcb163c38cd71f8a2690211e2bc6b45ca18ab402",
+            "sha": "ab522e2d9320f9ed4eccfd3b6e542293115b1461",
             "text": "[ -n \"$CONFLICT_ROUND$RED_ROUND\" ] || { [ \"$PUSH_KIND\" = fault ] \\"
           }
         ],
