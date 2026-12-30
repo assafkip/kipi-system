@@ -1300,7 +1300,8 @@ def test_a_deleted_page_a_link_and_a_synced_file_are_not_a_page(cs_kinds, tmp_pa
     (root / ".prd-os/issues/ASK-1.md").write_text(ORDER.replace("true", "false")); git(root, "commit", "-qam", "edit")
     assert cs_kinds.change_kind(root, "HEAD~1")["kind"] == "code"
     # A row that this change adds is its own; a row that is gone or rewritten was somebody's receipt.
-    for how, text, want in (("e", "one\ntwo\nthree\n", "page"), ("f", "one\n", "code"), ("g", "one\n2\n", "code")):
+    for how, text, want in (("e", "one\ntwo\nthree\n", "page"), ("f", "one\n", "code"), ("g", "one\n2\n", "code"),
+                            ("h", "one\nmine\ntwo\n", "page"), ("i", "two\none\n", "code")):   # h: main taken in
         root = _repo(tmp_path / how, True, {".prd-os/receipts.jsonl": "one\ntwo\n"})
         (root / ".prd-os/receipts.jsonl").write_text(text); (root / "x.css").write_text("a{}")
         git(root, "add", "-A"); git(root, "commit", "-qm", "rows")

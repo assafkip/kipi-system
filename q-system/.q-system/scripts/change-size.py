@@ -794,7 +794,8 @@ def _file_kind(rules, path, status, modes, before, raw, skeleton) -> str:
     if parts[0] == ".prd-os" and len(parts) > 1 and parts[1] in PAPERS:
         # A model reads an order that registers a command for CI, and any change to what is there
         # already: it can be another change's record (review of PR 1951).
-        added = status == "A" or parts[1] == "receipts.jsonl" and raw and raw.startswith(before or b"")
+        rows = iter((raw or b"").splitlines())   # git puts this branch's row before the new ones of main
+        added = status == "A" or parts[1] == "receipts.jsonl" and all(r in rows for r in (before or b"").splitlines())
         gates = re.findall(r"(?m)^[ \t]*bypass_check[ \t]*:(.*)$", text or "")
         return "papers" if added and all(g.strip() in ("", "~", "null", "''", '""') for g in gates) else "code"
     if not skeleton and is_synced(path):
