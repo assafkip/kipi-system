@@ -960,7 +960,7 @@ def in_live_lane(pr, ticket, now) -> bool:
     """A push of ours would cross a lane's or a worker's own next push, as for update-branch (ASK-3829)."""
     # A written claim is authoritative in every Linear state, including Done:
     # the state cannot make a live or unreadable lane record safe to overwrite.
-    # Only the no-record 24h guess is specific to a started ticket.
+    # The no-record 24h guess is gated on a started ticket.
     return bool(ticket) and session_branch(pr["branch"]) and bool(
         ticket.get("claim") or (ticket["state_type"] == "started"
                                 and now - (ticket.get("started") or 0) < ticket["lane_hours"] * 3600))
@@ -1059,7 +1059,7 @@ def read_ticket(ident: str):
     st = node.get("state") or {}
     ticket_id = node.get("identifier") or ident
     # Lane records outlive Linear state transitions; an unreadable one must hold
-    # a Backlog, Todo, Triage or Done ticket too, not only a started one.
+    # a Backlog, Todo, Triage or Done ticket as well as a started one.
     claim = ls.live_claim(str(worker_state_dir() / "worktrees"), ticket_id) or ls.lane_marker(ticket_id)
     return {"id": node.get("identifier") or ident, "state_type": st.get("type") or "",
             "state_name": st.get("name") or "", "started": iso_s((node.get("startedAt") or "")[:19] + "Z"),
