@@ -54,31 +54,31 @@
           {
             "answer": "fixed: it returns False when the draft was not handed back, and draft=False leaves the description alone",
             "path": "q-system/.q-system/scripts/cap-ladder.py:1525",
-            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
             "text": "def clear_caps(issue: str, draft: bool = True) -> bool:"
           },
           {
-            "answer": "not the same: the ticket is canceled before this call, no draft is owed and nothing waits on it",
+            "answer": "fixed: a ticket it cancelled keeps its description and its cause",
             "path": "q-system/.q-system/scripts/cap-ladder.py:2363",
-            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
-            "text": "clear_caps(issue)"
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
+            "text": "clear_caps(issue, draft=False)"
           },
           {
             "answer": "fixed: a hold leaves the description alone, the draft comes when the blocker closes",
             "path": "q-system/.q-system/scripts/cap-ladder.py:2383",
-            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
             "text": "clear_caps(issue, draft=False)    # a rewritten description would end the hold as its event"
           },
           {
             "answer": "fixed: a repeat that does not land says so and is red",
-            "path": "q-system/.q-system/scripts/cap-ladder.py:4890",
-            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
-            "text": "landed = clear_caps(issue)"
+            "path": "q-system/.q-system/scripts/cap-ladder.py:4891",
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
+            "text": "landed = not apply or clear_caps(issue)"
           },
           {
             "answer": "fixed: a rung whose draft did not land says the cap stays, is red and counts as failed",
-            "path": "q-system/.q-system/scripts/cap-ladder.py:5228",
-            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5230",
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
             "text": "landed = clear_caps(issue)"
           }
         ],
@@ -142,31 +142,31 @@
           {
             "answer": "fixed: it returns False when the draft was not handed back, and draft=False leaves the description alone",
             "path": "q-system/.q-system/scripts/cap-ladder.py:1525",
-            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
             "text": "def clear_caps(issue: str, draft: bool = True) -> bool:"
           },
           {
-            "answer": "not the same: the ticket is canceled before this call, no draft is owed and nothing waits on it",
+            "answer": "fixed: a ticket it cancelled keeps its description and its cause",
             "path": "q-system/.q-system/scripts/cap-ladder.py:2363",
-            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
-            "text": "clear_caps(issue)"
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
+            "text": "clear_caps(issue, draft=False)"
           },
           {
             "answer": "fixed: a hold leaves the description alone, the draft comes when the blocker closes",
             "path": "q-system/.q-system/scripts/cap-ladder.py:2383",
-            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
             "text": "clear_caps(issue, draft=False)    # a rewritten description would end the hold as its event"
           },
           {
             "answer": "fixed: a repeat that does not land says so and is red",
-            "path": "q-system/.q-system/scripts/cap-ladder.py:4890",
-            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
-            "text": "landed = clear_caps(issue)"
+            "path": "q-system/.q-system/scripts/cap-ladder.py:4891",
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
+            "text": "landed = not apply or clear_caps(issue)"
           },
           {
             "answer": "fixed: a rung whose draft did not land says the cap stays, is red and counts as failed",
-            "path": "q-system/.q-system/scripts/cap-ladder.py:5228",
-            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5230",
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
             "text": "landed = clear_caps(issue)"
           }
         ],
@@ -213,6 +213,66 @@
       "resolved_at": "2026-12-30T19:24:38Z",
       "review": "09a64721880746da55d3aec9c10fac0dbdb0a4f4",
       "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "rejected",
+      "finding": "d90456131c56e3e76abc724c1047d347a042493fe14e28253ba7da7d45ef5361",
+      "id": "finding-6",
+      "rationale": "The scheduled run exits 0 for every failed cap, on main too. fleet-health-daily.py reads two signals: launchd's exit code says that the job itself broke, the job receipt says that caps failed. This failure is in the receipt: failed=1, asserted by the test for each run, RED by job-effects.json (com.kipi.cap-ladder, red_when_done_below_fraction). Exit 1 here would report the whole ladder as broken after one refused write, while a failed GitHub or RCA step does not. A run with --issue, where a person reads the code, exits 1 on a red row. The return line says so now.",
+      "resolved_at": "2026-12-30T19:41:14Z",
+      "review": "afd7a84e70baed824329278edf73f375b3ba25b8",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "eec51c3612e991530f2f129aafb314364e28a09badd004ad3ce0635c508cbe54",
+      "id": "finding-8",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: CLOSE leaves the description alone. Red first: 6 drafts for 6 rungs instead of 7, and the note stays on the cancelled ticket.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:2363",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: it returns False when the draft was not handed back, and draft=False leaves the description alone",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:1525",
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
+            "text": "def clear_caps(issue: str, draft: bool = True) -> bool:"
+          },
+          {
+            "answer": "fixed: a ticket it cancelled keeps its description and its cause",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:2363",
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
+            "text": "clear_caps(issue, draft=False)"
+          },
+          {
+            "answer": "fixed: a hold leaves the description alone, the draft comes when the blocker closes",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:2383",
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
+            "text": "clear_caps(issue, draft=False)    # a rewritten description would end the hold as its event"
+          },
+          {
+            "answer": "fixed: a repeat that does not land says so and is red",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:4891",
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
+            "text": "landed = not apply or clear_caps(issue)"
+          },
+          {
+            "answer": "fixed: a rung whose draft did not land says the cap stays, is red and counts as failed",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5230",
+            "sha": "a351eaa7ab8b7aa58b7c878df884559e313064ab",
+            "text": "landed = clear_caps(issue)"
+          }
+        ],
+        "search": "clear_caps\\("
+      },
+      "resolved_at": "2026-12-30T19:41:14Z",
+      "review": "afd7a84e70baed824329278edf73f375b3ba25b8",
+      "severity": "minor"
     }
   ],
   "order": "ASK-3829-redraft-cap"

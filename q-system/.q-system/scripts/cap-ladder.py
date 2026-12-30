@@ -6124,7 +6124,7 @@ def main(argv=None) -> int:
     say(f"run complete: {len(caps) - len(dead)} capped, {done} climbed, "
         f"{sum(1 for r in state.values() if r.get('held'))} held, "
         f"{moot} ask{'' if moot == 1 else 's'} resolved as moot{'' if args.apply else ' (dry)'}")
-    return 0      # with failed caps too: fleet-health-daily.py reads the receipt above, not this code (ASK-7791)
+    return 0      # the job ran; a failed cap is failed=N in the receipt above, fleet-health-daily.py reads both (ASK-7791)
 
 
 if __name__ == "__main__":
