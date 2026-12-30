@@ -147,18 +147,19 @@ def test_a_refused_push_of_the_closed_order_goes_to_the_builder(world):
     assert "zz does not parse" in (world.top / "prompt-2").read_text() and world.armed, world.said
 
 
+def note(text):
+    lib = str(road_world.SCRIPTS / "no-pr-reason-lib.sh")
+    return subprocess.run(["bash", "-c", '. "$1"; push_refused_why "$2"; echo; refusal_rework_note "$2" push', "_", lib,
+                           text + "error: failed to push some refs to 'o'\n"], capture_output=True, text=True).stdout
+
+
 def test_the_note_is_cut_and_holds_no_control_characters():
-    text = "banner\n" * 90 + "size door: \x1b[31ma.csv does not parse (b), so it is not pushed: " + "x" * 900 + "\nerror: failed to push some refs to 'o'\n"
-    said = subprocess.run(["bash", "-c", '. "$1"; push_refused_why "$2"; echo; refusal_rework_note "$2" push', "_",
-                           str(road_world.SCRIPTS / "no-pr-reason-lib.sh"), text], capture_output=True, text=True).stdout
+    said = note("banner\n" * 90 + "size door: \x1b[31ma.csv does not parse (b), so it is not pushed: " + "x" * 900 + "\n")
     assert said.startswith("push refused by size-door\n") and "a.csv does not parse" in said
     assert "\x1b" not in said and "x" * 300 not in said and "banner" not in said
 
 
 def test_the_note_names_what_the_capability_gate_found():
-    gate = (road_world.SCRIPTS / "capability-gate.py").read_text()
-    assert 'print(f"  RED: {first}")' in gate, "the gate prints its findings in another form now"
-    text = "  note\n  RED: engine zz.py has no caller\n" + "      | tail\n" * 8 + "capability pre-push: REFUSED 04c9 (gate exit 1).\nerror: failed to push some refs to 'o'\n"
-    said = subprocess.run(["bash", "-c", '. "$1"; refusal_rework_note "$2" push', "_", str(road_world.SCRIPTS / "no-pr-reason-lib.sh"), text],
-                          capture_output=True, text=True).stdout
+    assert 'print(f"  RED: {first}")' in (road_world.SCRIPTS / "capability-gate.py").read_text(), "the gate prints another form now"
+    said = note("  RED: engine zz.py has no caller\n" + "      | tail\n" * 8 + "capability pre-push: REFUSED 04c9 (gate exit 1).\n")
     assert "RED: engine zz.py has no caller" in said and said.count("| tail") == 8, said
