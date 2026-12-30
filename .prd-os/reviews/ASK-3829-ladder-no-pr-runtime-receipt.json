@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py'",
+  "output": "test_cap_ladder_retry_stamp.py\n  ok   retry (no PR, open fails): the run's report carries a red RETRY row\n  ok   retry (no PR, open fails): the run stamps last_at and handled, rung unspent\n  ok   retry (no PR, open fails): the next run retries with no clock in the way\n  ok   mutant control: an unmutated copy is green on the same setup\n  ok   mutant (no PR, open fails): dropping that one stamp turns its case red\n  ok   no PR: after one GitHub fault rungs 1, 2, 3 and finish are all taken\n  ok   no PR: GitHub away for six runs pays three RCAs, not six\n  ok   no PR: and the rung is taken when GitHub is back\n  ok   no PR: a run after the fault reports no failure\n  ok   no PR: an unusable decision is asked again after 20 h, not each run ([6, 16])\n  ok   no PR: a CLOSE Linear did not take is kept, tried each run and pays one model\n  ok   no PR: after a merge the second climb reports no failure\n  ok   no PR: a CLOSE of the climb before a merge is dropped, decide is asked again\n  ok   no PR: a decision that could not be applied is paid once in 20 h\n\nPASS: 0 failed\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-30T19:03:08+00:00"
+}

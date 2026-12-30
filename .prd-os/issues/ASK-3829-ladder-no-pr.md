@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-ladder-no-pr
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -45,4 +45,36 @@ Live check: cap-ladder's report holds no row without a PR that says it used its 
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-30T11:33:41Z
+Reason: Reading on showed no hold between runs: GitHub is asked before a model is paid, and a decision after 20 hours
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py']
+- disallowed_files: []
+- run_step: cap-ladder's report holds no row without a PR that says it used its tries at this head
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py']
+- disallowed_files: []
+- run_step: cap-ladder's report holds no row without a PR that says it used its tries at this head
+
+### 2026-12-30T12:08:12Z
+Reason: The 20 hours need a row in the table of clocks, hold-label-consumers.json (test_hold_label_consumers.py was red on GitHub)
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py']
+- disallowed_files: []
+- run_step: cap-ladder's report holds no row without a PR that says it used its tries at this head
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py', 'q-system/.q-system/hold-label-consumers.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py']
+- disallowed_files: []
+- run_step: cap-ladder's report holds no row without a PR that says it used its tries at this head
