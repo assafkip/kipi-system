@@ -689,8 +689,9 @@ def is_light(path: str, text: str | None = None) -> bool:
     if len(parts) < 3 and lower.endswith((".json", ".xml", ".txt")) and parts[0] != "data":
         return False
     for word in re.split(r"[^a-z0-9]+", lower):
-        word = word[:-3] + "y" if word.endswith("ies") else word[:-1] if len(word) > 3 and word.endswith("s") else word
-        if word in STEERS: return False
+        ends = {word, word.removesuffix("s"), word.removesuffix("es"), re.sub("ies$", "y", word)}
+        if ends & STEERS:
+            return False
     if text is None or not lower.endswith((".html", ".svg")):
         return not lower.endswith((".html", ".svg"))
     flags = re.IGNORECASE | re.DOTALL

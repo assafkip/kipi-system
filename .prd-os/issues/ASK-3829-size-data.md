@@ -9,9 +9,13 @@ allowed_files:
   - q-system/.q-system/scripts/size-push-door.py
   - q-system/.q-system/scripts/test_change_size.py
   - q-system/.q-system/scripts/test_size_push_door.py
+  - q-system/.q-system/scripts/pr-review-agent.sh
+  - q-system/.q-system/tests/test_cut_change.py
+  - plugins/kipi-dsse/scripts/test_size_class_depth.py
+  - plugins/kipi-dsse/.claude-plugin/plugin.json
 disallowed_files: []
 required_checks:
-  - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_change_size.py q-system/.q-system/scripts/test_size_push_door.py
+  - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_change_size.py q-system/.q-system/scripts/test_size_push_door.py q-system/.q-system/tests/test_cut_change.py
 required_reviews: []
 work_order: stated
 new_files: []

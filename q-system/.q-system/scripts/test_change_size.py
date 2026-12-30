@@ -1086,7 +1086,7 @@ def test_the_real_import_counts_its_code_and_not_its_data(cs, tmp_path):
     "web/app/tsconfig.json", "web/app/vercel.json", "app/lib/theme.config.json", "app/lib/client-registry.json",
     "db/migrations/001.csv", "app/billable.json", "requirements/dev/requirements.txt", "firebase.json",
     "web/.hidden/x.json", "tests/fixtures/rows.csv", "app/tests/rows.json", "gtm/voice/dna.md", "a/b/allowlist.txt",
-    "a/b/policies.json", "app/x.py", "app/x.js", "a/b/x.yml", "A/B/Settings.JSON"])
+    "a/b/policies.json", "a/b/kb-switches.json", "app/x.py", "app/x.js", "a/b/x.yml", "A/B/Settings.JSON"])
 def test_what_steers_a_machine_or_an_agent_still_counts(cs, path):
     assert not cs.pr_uncounted(path, True, "")
 

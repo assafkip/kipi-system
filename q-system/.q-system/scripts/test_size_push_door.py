@@ -93,11 +93,11 @@ def test_j_a_broken_data_file_is_refused_with_its_name(w):
     assert not w.git("ls-remote", "--heads", "origin", "data")
 
 
-@pytest.mark.parametrize("lines, leaks, rc, asked", [(400, 0, 0, True), (400, 1, 1, True), (400, 2, 0, True), (200, 1, 0, False)])
+@pytest.mark.parametrize("lines, leaks, rc, asked", [(400, 0, 0, True), (400, 9, 1, True), (400, 1, 0, True), (200, 9, 0, False)])
 def test_k_data_no_model_reads_is_searched_for_secrets(w, lines, leaks, rc, asked):
     said = data(w, "[" + "1,\n" * lines + "1]\n", leaks)(rc)
     assert (w.tmp / "leaks.log").exists() == asked
-    assert ("gitleaks found" in said) == (rc == 1) and ("was not searched" in said) == (leaks == 2)
+    assert ("gitleaks found" in said) == (rc == 1) and ("was not searched" in said) == (leaks == 1)
 
 
 def test_d_an_old_big_pr_only_passes_when_it_does_not_grow(w):

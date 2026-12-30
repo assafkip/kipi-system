@@ -104,7 +104,7 @@ def test_a_call_through_an_import_that_is_not_new_is_seen(rig):
 
 def test_a_part_has_the_size_that_is_left_of_it_on_main(rig):
     landed = lines("a", 200) + "one\ntwo\nthree\n"
-    rig.change({"README.md": landed + lines("z", 120)}, main={"README.md": landed})
+    rig.change({"rules.md": landed + lines("z", 120)}, main={"rules.md": landed})
     assert rig.cut("plan")[0] == 0 and rig.plan["parts"][0]["lines"] == 120
 
 

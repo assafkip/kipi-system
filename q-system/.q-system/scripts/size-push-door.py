@@ -47,13 +47,19 @@ def open_pr_base(url: str, branch: str) -> str | None:
 
 def leaks(root: str, base: str, sha: str) -> int:
     config = Path.home() / ".gitleaks.toml"
-    cmd = ["gitleaks", "git", "--redact", "--no-banner", f"--log-opts={base}..{sha}"]
-    if config.exists(): cmd.append(f"--config={config}")
+    # 9 is a find. gitleaks ends with 1 on a broken config too, and that is no secret.
+    cmd = ["gitleaks", "git", "--redact", "--no-banner", "-v", "--exit-code=9", f"--log-opts={base}..{sha}"]
+    if config.exists():
+        cmd.append(f"--config={config}")
     try:
-        return subprocess.run([*cmd, str(root)], capture_output=True, text=True, timeout=60).returncode
+        r = subprocess.run([*cmd, str(root)], capture_output=True, text=True, timeout=60)
+        if r.returncode == 9:
+            say("\n".join(line for line in r.stdout.splitlines() if line.startswith(("RuleID", "File", "Line", "Commit"))))
+        return r.returncode
     except (OSError, subprocess.SubprocessError) as exc:
         say(f"{base}..{sha} was not searched for secrets ({type(exc).__name__}: {exc})")
         return 0
+
 
 def say(text: str) -> None:
     print(f"size door: {text}", file=sys.stderr)
@@ -83,13 +89,14 @@ def hook(remote: str, url: str) -> int:
             counts = sorted((size["lines"], base) for base, size in sized.items())
             size = sized[default]
             if size["broken"]:
-                for path in size["broken"]: say(f"{path} does not parse ({branch}), so it is not pushed: repair the file")
+                for path in size["broken"]:
+                    say(f"{path} does not parse ({branch}), so it is not pushed: repair the file")
                 refused = 1
                 continue
             if sum(n for _, n in size["unread"]) > counter.PR_MAX_LINES:
                 rc = leaks(root, default, sha)
-                if rc == 1:
-                    say(f"gitleaks found a secret in {branch}, so it is not pushed: gitleaks git -v shows where")
+                if rc == 9:
+                    say(f"gitleaks found a secret in {branch}, so it is not pushed. The places stand above")
                     refused = 1
                     continue
                 if rc:
