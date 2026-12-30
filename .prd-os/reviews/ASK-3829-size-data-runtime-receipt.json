@@ -1,0 +1,6 @@
+{
+  "command": "python3 q-system/.q-system/scripts/change-size.py --base origin/main --pr-door",
+  "output": "fits\t274\t-\tq-system/.q-system/scripts/change-size.py (115), q-system/.q-system/scripts/test_change_size.py (92), q-system/.q-system/scripts/size-push-door.py (37), q-system/.q-system/scripts/test_size_push_door.py (21), q-system/.q-system/tests/test_cut_change.py (3)\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-30T07:42:03+00:00"
+}

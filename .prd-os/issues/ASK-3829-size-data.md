@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-size-data
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -50,3 +50,35 @@ Live check: the jobs' copy of change-size.py counts the branch coconut-labs of A
 
 <!-- Check each box when it ships. -->
 - [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-30T07:00:43Z
+Reason: 310 lines with the reviewer part, so that part moves to its own change
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/size-push-door.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test_change_size.py', 'q-system/.q-system/scripts/test_size_push_door.py', 'q-system/.q-system/scripts/test/test-review-large-pr-local-diff.sh']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_change_size.py q-system/.q-system/scripts/test_size_push_door.py', 'bash q-system/.q-system/scripts/test/test-review-large-pr-local-diff.sh']
+- disallowed_files: []
+- run_step: the jobs' copy of change-size.py counts the branch coconut-labs of ASK-8258 at under 5,000 lines instead of 21,650, and names no data file
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/size-push-door.py', 'q-system/.q-system/scripts/test_change_size.py', 'q-system/.q-system/scripts/test_size_push_door.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_change_size.py q-system/.q-system/scripts/test_size_push_door.py']
+- disallowed_files: []
+- run_step: the jobs' copy of change-size.py counts the branch coconut-labs of ASK-8258 at under 5,000 lines instead of 21,650, and names no data file
+
+### 2026-12-30T07:19:20Z
+Reason: round 1: two fixtures and the reviewer's note belong to the change
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/size-push-door.py', 'q-system/.q-system/scripts/test_change_size.py', 'q-system/.q-system/scripts/test_size_push_door.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_change_size.py q-system/.q-system/scripts/test_size_push_door.py']
+- disallowed_files: []
+- run_step: the jobs' copy of change-size.py counts the branch coconut-labs of ASK-8258 at under 5,000 lines instead of 21,650, and names no data file
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/size-push-door.py', 'q-system/.q-system/scripts/test_change_size.py', 'q-system/.q-system/scripts/test_size_push_door.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/tests/test_cut_change.py', 'plugins/kipi-dsse/scripts/test_size_class_depth.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_change_size.py q-system/.q-system/scripts/test_size_push_door.py q-system/.q-system/tests/test_cut_change.py']
+- disallowed_files: []
+- run_step: the jobs' copy of change-size.py counts the branch coconut-labs of ASK-8258 at under 5,000 lines instead of 21,650, and names no data file
