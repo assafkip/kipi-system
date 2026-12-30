@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-part-order
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -47,4 +47,21 @@ Live check: the saved real drafts realg.1, realg.2 and realb.1 are read as each 
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-30T16:05:05Z
+Reason: second read of PR 1948: the Files line stays whole
+
+Before:
+- allowed_files: ['plugins/prd-os/scripts/prd_split.py', 'q-system/.q-system/scripts/parallel_eligibility.py', 'plugins/prd-os/tests/test_prd_split_from_linear.py', 'q-system/.q-system/tests/test_parallel_eligibility.py', 'plugins/prd-os/.claude-plugin/plugin.json']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider plugins/prd-os/tests/test_prd_split_from_linear.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_parallel_eligibility.py']
+- disallowed_files: []
+- run_step: the saved real drafts realg.1, realg.2 and realb.1 are read as each of their three parts, and each part gets its own test
+
+After:
+- allowed_files: ['plugins/prd-os/scripts/prd_split.py', 'q-system/.q-system/scripts/parallel_eligibility.py', 'plugins/prd-os/tests/test_prd_split_from_linear.py', 'q-system/.q-system/tests/test_parallel_eligibility.py', 'plugins/prd-os/.claude-plugin/plugin.json']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider plugins/prd-os/tests/test_prd_split_from_linear.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_parallel_eligibility.py']
+- disallowed_files: []
+- run_step: the saved real drafts realg.1, realg.2 and realb.1 are read as each of their three parts, and each part gets its own test
