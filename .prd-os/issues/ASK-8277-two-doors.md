@@ -1,7 +1,7 @@
 ---
 id: ASK-8277-two-doors
 title: Work has an end: every ticket and project says when it is finished, and then closes
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-8277
 allowed_files:
@@ -52,4 +52,21 @@ Live check: the worker's dry run on the real board picks ready tickets and names
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] Work has an end: every ticket and project says when it is finished, and then closes
+- [x] Work has an end: every ticket and project says when it is finished, and then closes
+
+## Amendments
+
+### 2026-12-30T22:49:41Z
+Reason: the worker's new exit is registered in terminal-states.json (CI)
+
+Before:
+- allowed_files: ['plugins/prd-os/.claude-plugin/plugin.json', 'plugins/prd-os/scripts/prd_split.py', 'plugins/prd-os/tests/test_prd_split_from_linear.py', 'q-system/.q-system/scripts/exec_ticket_gate.py', 'q-system/.q-system/scripts/linear_connector.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-worker-step0.sh', 'q-system/.q-system/tests/test_linear_connector.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_linear_connector.py plugins/prd-os/tests/test_prd_split_from_linear.py', 'bash q-system/.q-system/scripts/test/test-worker-step0.sh']
+- disallowed_files: []
+- run_step: the worker's dry run on the real board picks ready tickets and names the ones without a list; a second order for a served line of a real ticket is refused
+
+After:
+- allowed_files: ['plugins/prd-os/.claude-plugin/plugin.json', 'plugins/prd-os/scripts/prd_split.py', 'plugins/prd-os/tests/test_prd_split_from_linear.py', 'q-system/.q-system/scripts/exec_ticket_gate.py', 'q-system/.q-system/scripts/linear_connector.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-worker-step0.sh', 'q-system/.q-system/tests/test_linear_connector.py', 'q-system/.q-system/terminal-states.json']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_linear_connector.py plugins/prd-os/tests/test_prd_split_from_linear.py', 'bash q-system/.q-system/scripts/test/test-worker-step0.sh']
+- disallowed_files: []
+- run_step: the worker's dry run on the real board picks ready tickets and names the ones without a list; a second order for a served line of a real ticket is refused
