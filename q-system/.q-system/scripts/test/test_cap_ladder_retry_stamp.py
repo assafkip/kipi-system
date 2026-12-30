@@ -25,6 +25,7 @@ def main() -> int:
         print(f"FAIL: no {cases.LADDER}")
         return 1
     cases.case_retry_stamp()
+    cases.case_no_pr_goes_on()
     print(f"\n{'FAIL' if cases.FAILS else 'PASS'}: {len(cases.FAILS)} failed")
     return 1 if cases.FAILS else 0
 

@@ -132,6 +132,7 @@ record_finish_run = cap_states.record_finish
 MAX_ATTEMPTS = 3                      # linear-worker.sh MAX_ATTEMPTS
 FLEET_MIN_TICKETS = 3                 # rung 0: distinct tickets on one refusing check
 FLEET_WINDOW_HOURS = 24
+DECISION_AGAIN_HOURS = 20      # no PR, no head that can move: rested()
 RUNG_NAMES = {1: "rca", 2: "runner", 3: "rescope", 4: "finish"}
 CLOSE_RUNG = max(RUNG_NAMES) + 1      # decide: the first rung that can close a PR. Never write the number
 FINISH_TRIES = 3                      # finishes asked for on one branch with no run record, then decide
@@ -4762,6 +4763,26 @@ def cause_given(row: dict, pr: dict | None) -> bool:
                for e in row.get("history") or [])
 
 
+def try_open(row: dict, state_id: str, slug: str, pr: dict | None, again: bool = True) -> bool:
+    """cap_states.tries_left, and a way on with no PR. The tries count per head and a new head opens them
+    again; with no PR none can come, so one HTTP 502 left such a ticket at its cap for ever (ASK-3829).
+    There the count starts anew when `again` holds: kept used up, each later success read as a failure."""
+    if cap_states.tries_left(row, state_id, slug, pr):
+        return True
+    if pr or not again:
+        return False
+    row["states"].pop(cap_states._key(slug, pr, "", state_id), None)
+    return True
+
+
+def rested(row: dict) -> bool:
+    """Time since the ladder last acted: how often a decision without a result, which pays a model, is asked again."""
+    try:
+        return (now() - datetime.fromisoformat(str(row.get("last_at")))).total_seconds() >= DECISION_AGAIN_HOURS * 3600
+    except (TypeError, ValueError):
+        return True
+
+
 def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: dict,
           apply: bool, tgts: list, report: list, force_rung: int = 0) -> str:
     row = state.get(issue)
@@ -4867,7 +4888,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                 out = f"[dry] {issue}: rung 0 would label it {STEP0_LABEL}, already built: {', '.join(d0['cites'])}; {NO_RUNG}"
                 enter(report, row, "already_built", issue, pr, slug, out, wait=True)
                 return out
-            if not cap_states.tries_left(row, "already_built", slug, pr):
+            if not try_open(row, "already_built", slug, pr):
                 out = f"{issue}: step 0 used its tries at this head; the PR stays open, {NO_RUNG}"
                 enter(report, row, "already_built", issue, pr, slug, out, red=True)
                 return out
@@ -4980,10 +5001,18 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         return out
     if gate:
         say(f"{issue}: rung {r}: {gate}")
+    opened = None
     if r < 4 and not cap_states.tries_left(row, "read_and_capped", slug, pr):
         out = f"{issue}: the capped rungs used their tries at this head; the PR stays open, {NO_RUNG}"
-        enter(report, row, "read_and_capped", issue, pr, slug, out, red=True)
-        return out
+        if not pr:
+            # Rungs 1 to 3 share this count when there is no PR. GitHub is asked first, before the RCA is paid.
+            lane = f"{LANE_PREFIX}{issue.lower()}"
+            opened = open_from_branch(slug, lane, t.get("title") or issue,
+                                      f"{issue}, cap ladder rung {r} ({name}). Read the RCA comment on {issue} first.")
+            out = f"{issue}: GitHub opened no PR from {lane} again; the cap stays, the next run asks it, {NO_RUNG}"
+        if not try_open(row, "read_and_capped", slug, pr, bool(opened and opened[0])):
+            enter(report, row, "read_and_capped", issue, pr, slug, out, red=True)
+            return out
 
     if act >= CLOSE_RUNG:
         # A CLOSE THAT FAILED IS RETRIED AS DECIDED (PR #903 round 1, Codex P2).
@@ -5005,7 +5034,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         d = pending
         if d:
             saved_head = str(row.get("pending_close_head") or "")
-            if not saved_head or saved_head != head_live:
+            if saved_head != head_live or pr and not saved_head:
                 row.pop("pending_close", None)
                 row.pop("pending_close_head", None)
                 state[issue] = row
@@ -5013,12 +5042,12 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                 was_pending = False
         if not d:
             if ((row.get("decision") or {}).get("kind") == "NONE"
-                    and not cap_states.tries_left(row, "decide_unusable", slug, pr)):
+                    and not try_open(row, "decide_unusable", slug, pr, rested(row))):
                 out = (f"{issue}: the unusable decision used its tries at this head; "
                        f"the PR stays open, {NO_RUNG}")
                 enter(report, row, "decide_unusable", issue, pr, slug, out, red=True)
                 return out
-            if not cap_states.tries_left(row, "decide_due", slug, pr):
+            if not try_open(row, "decide_due", slug, pr, rested(row)):
                 out = f"{issue}: decide used its tries at this head; the PR stays open, {NO_RUNG}"
                 enter(report, row, "decide_due", issue, pr, slug, out, red=True)
                 return out
@@ -5030,13 +5059,15 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                 d["decided_head"] = decide_head
         else:
             decide_head = str(row.get("pending_close_head") or "")
-            if not cap_states.tries_left(row, "close_interrupted", slug, pr):
+            if not try_open(row, "close_interrupted", slug, pr):
                 out = (f"{issue}: the interrupted close used its tries at this head; "
                        f"the PR stays open, {NO_RUNG}")
                 enter(report, row, "close_interrupted", issue, pr, slug, out, red=True)
                 return out
         if d is None:
             note = "capped with no decision record: Fable produced no RCA; retried next run"
+            if not pr:
+                mark_handled(state, issue, row, sigs)    # rested() counts from here
             enter(report, row, "decide_due", issue, pr, slug, note, red=True, decision=None)
             return f"{issue}: rung {r}: no decision record (RED in the report); the cap stays"
         if d.get("kind") == "NONE":
@@ -5073,11 +5104,13 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                              state_id=("close_interrupted" if was_pending else "decide_due"),
                              decided_head=decide_head, state=state)
         if "retries" in out:
+            if not pr:
+                mark_handled(state, issue, row, sigs)    # rested() counts from here
             row.pop("pending_close", None)
             row.pop("pending_close_head", None)
             failed_post = "could not post its reason" in out
             failed_cancel = "posted its reason but the cancel failed" in out
-            if d.get("kind") == "CLOSE" and decide_head and (failed_post or failed_cancel):
+            if d.get("kind") == "CLOSE" and (decide_head or not pr) and (failed_post or failed_cancel):
                 row["pending_close"] = d
                 row["pending_close_head"] = decide_head
             state[issue] = row
@@ -5132,6 +5165,11 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     body = (f"{issue}, cap ladder rung {r} ({name}). RCA: {rca_path or 'none produced'}. "
             f"Read the RCA comment on {issue} first: its STOP section names the approach that looped.")
     new_pr, kept_pr = "", None
+    if not pr:      # a merge starts a new climb, and no head ends what the old one decided and counted
+        row.pop("pending_close", None)
+        row.pop("pending_close_head", None)
+        for old in ("finish_due", "decide_due", "decide_unusable", "close_interrupted"):
+            try_open(row, old, slug, pr)
     if pr and pr["headRefName"] == branch:
         # THE OPEN PR CONTINUES (ASK-7787). A rung brings an RCA, a runner flag or a new
         # Definition of Ready to the next attempt; its output is a commit on this branch,
@@ -5142,7 +5180,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         kept_pr = int(pr["number"])
         raise_one_round(slug, kept_pr)
     else:
-        ok, new_pr = open_from_branch(slug, branch, t.get("title") or issue, body)
+        ok, new_pr = opened or open_from_branch(slug, branch, t.get("title") or issue, body)
         if not ok:
             out = f"{issue}: rung {r} could not open a PR from {branch}; the cap stays, the next run retries"
             if r == 4:
