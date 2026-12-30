@@ -5989,8 +5989,9 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
       CODEX_PROMPT="$CODEX_PROMPT$(codex_runner_note "$ISSUE")"
       # Each link is one bounded run and the walk never repeats a link, so the worst case is
       # one short refusal per dead login and one full run (loop-exits.md exit 7).
+      own_cut="${RUN_TIMED_OUT:-0}"
       second_seat_run "$CODEX_PROMPT" "(second runner)"; crc=$?
-      settle_conflict "$crc" || crc=1
+      settle_conflict "$crc" || crc=1; RUN_TIMED_OUT="$own_cut"   # the run record pairs it with PRIMARY_RC, or nobody charges this end
       SECOND_RUNNER="$SEAT_NAME"
       # READ CODEX'S PROBE **AFTER** CODEX RAN (codex, PR #77). The first cut
       # read both runners' probe files in one loop up above -- before the

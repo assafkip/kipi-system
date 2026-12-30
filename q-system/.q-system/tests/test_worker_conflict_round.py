@@ -66,8 +66,9 @@ def build(world, seat, script):
     runner.chmod(0o755)
     kept = dict(world.env)
     world.env.update({"claude": {"KIPI_ROUTE_SEAT": "claude"}, "clock": {"KIPI_WORKER_TIMEOUT": "20"},
-                      "second": {"KIPI_CODEX_RUNNER": str(runner)}}.get(seat, {}))
-    world.work(no_edit="", answers='cd "$TREE"\n' + ("echo half > tool.txt; echo no tool > .sana-blocked-capability" if seat == "second" else script))
+                      "second": {"KIPI_CODEX_RUNNER": str(runner)},
+                      "second, cut": {"KIPI_CODEX_RUNNER": str(runner), "KIPI_WORKER_TIMEOUT": "12"}}.get(seat, {}))
+    world.work(no_edit="", answers='cd "$TREE"\n' + ("echo half > tool.txt; echo no tool > .sana-blocked-capability" if seat.startswith("second") else script))
     world.env = kept
 
 
@@ -138,8 +139,8 @@ def test_the_cap_counts_ended_rounds_only_so_the_ladder_can_take_it(world):
     old = move_main(world)
     build(world, "kimi", "exit 1")
     assert "conflict_rounds" not in (world.state / LEDGER).read_text(), world.said
-    for _ in range(2):
-        build(world, "kimi", "true")
+    for seat, script in (("kimi", "true"), ("second, cut", "echo quarter > tool.txt; sleep 60")):
+        build(world, seat, script)
         assert cap_states.run_ended("o/kipi-system", 7, old, None, next(world.top.rglob("runs.jsonl")))   # else the ladder waits for ever
     build(world, "kimi", "true")
     assert "cap-ladder.py takes this cap" in world.said and world.head == old, world.said
