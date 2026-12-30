@@ -80,7 +80,7 @@ def test_c_an_open_pr_chooses_the_base(w, answer, rc, text):
 
 
 def data(w, text, leaks):
-    (w.tmp / "bin/gitleaks").write_text(f"#!/bin/sh\necho \"$*\" >> {w.tmp}/leaks.log\nexit {leaks}\n")
+    (w.tmp / "bin/gitleaks").write_text(f"#!/bin/sh\necho \"$*\" >> {w.tmp}/leaks.log\nprintf 'caf\\351\\nRuleID: r\\n'\nexit {leaks}\n")
     (w.tmp / "bin/gitleaks").chmod(0o755)
     w.git("checkout", "-q", "-B", "data", "main")
     (w.repo / "site/data").mkdir(parents=True, exist_ok=True)

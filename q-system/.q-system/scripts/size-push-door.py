@@ -52,7 +52,7 @@ def leaks(root: str, base: str, sha: str) -> int:
     if config.exists():
         cmd.append(f"--config={config}")
     try:
-        r = subprocess.run([*cmd, str(root)], capture_output=True, text=True, timeout=60)
+        r = subprocess.run([*cmd, str(root)], capture_output=True, text=True, errors="replace", timeout=60)
         if r.returncode == 9:
             say("\n".join(line for line in r.stdout.splitlines() if line.startswith(("RuleID", "File", "Line", "Commit"))))
         return r.returncode
