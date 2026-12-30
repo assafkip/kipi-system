@@ -38,7 +38,7 @@ everywhere and answer each place.
 
 Outcome: An approved head whose order check is red can be repaired. The push check refused the repair, and the order cannot close without it, so the change stayed for ever: measured on a copy of main f1229e135 with the real push check, 5 repairs and 5 refused pushes. 1. prd_road.py verify writes the commit and the reason down next to the order's state when the order's own check fails there, and takes it away when the same order passes. 2. The push check lets a repair go on when that record names the approved commit, or when GitHub shows a finished red run of ticket-passes.yml on that commit's code. 3. A run of another commit, a cancelled run and one still running do not count; a push of minors is still refused. The new head gets a new read, as for any red test. Searched on origin/main: approved head, order red, check red, verify-refused, refused commit, red_run; found: prepush-approved-head.py owns the refusal and reads only the checks of the PR, ticket_passes.py red_run finds a red run, prd_road.py verify is the one door to the order's check, the attempts ledger keeps the reason without a commit. Missing: the commit of the refusal, and the question at the push.
 Readers: prepush-approved-head.py at each push onto an approved head
-Writers: prd_road.py verify, the one writer of verify-refused.json
+Writers: prd_road.py verify, the one writer of kipi-order-red in the git folder
 Callers: lefthook.yml pre-push, linear-worker.sh road_call verify
 Copies: the jobs' copy ~/.local/state/kipi/dispatch/kipi-system, moved by its own job
 Deliberate break: The push check does not ask for the order's red; the push of a repair onto such a head has to be refused in the test.

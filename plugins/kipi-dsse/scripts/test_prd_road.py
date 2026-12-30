@@ -132,17 +132,33 @@ def test_a_good_change_is_verified_and_the_tree_is_left_alone(tmp_path):
     assert len(_git(repo, "worktree", "list").splitlines()) == 1
 
 
-def test_a_red_check_leaves_its_commit_for_the_push_check_until_it_passes(tmp_path):
+def test_a_red_check_leaves_its_commit_for_the_push_check_until_that_commit_passes(tmp_path):
     repo, payload = _setup(tmp_path, {**CHANGE, "scripts/tool.py": "def answer():\n    return 0\n"})
-    box = tmp_path / "box"; box.mkdir(); left = box / "verify-refused.json"
+    box, left = tmp_path / "box", repo / ".git/kipi-order-red"; box.mkdir()
+    head = lambda: _git(repo, "rev-parse", "HEAD").strip()
+    red = lambda: sorted(p.name for p in left.glob("*"))
     assert _road(repo, "open", payload, box=box)[0].returncode == 0
-    assert _road(repo, "verify", box=box)[0].returncode == 3
-    said = json.loads(left.read_text())
-    assert said["commit"] == _git(repo, "rev-parse", "HEAD").strip() and said["why"]
+    assert _road(repo, "verify", box=box)[0].returncode == 3 and red() == [approved := head()]
     (repo / "scripts/tool.py").write_text(CHANGE["scripts/tool.py"])
-    assert _road(repo, "verify", box=box)[0].returncode == 2 and left.is_file(), "an uncommitted edit answers nothing"
+    assert _road(repo, "verify", box=box)[0].returncode == 2 and red() == [approved], "an uncommitted edit answers nothing"
     _commit(repo, CHANGE)
-    assert _road(repo, "verify", box=box)[0].returncode == 0 and not left.exists()
+    (left / head()).write_text("red before")
+    # The repair is verified before its push: its own mark goes, the approved commit's stays.
+    assert _road(repo, "verify", box=box)[0].returncode == 0 and red() == [approved]
+
+
+@pytest.mark.parametrize("exc, kept", [
+    (prd_road.Stop("verify: verify refused: green 1 of 2 runs: a check that fails some of the time is not a green."), True),
+    (prd_road.Stop("verify: verify refused before running anything: a check already failed on this code"), False),
+    (prd_road.Stop("verify: verify refused: the passes on GitHub are not a proof: 0 of 5 passes are green"), False),
+    (prd_road.Stop("verify: verify refused: commit 1 is not pushed, so GitHub cannot run the 5 passes."), False),
+    (prd_road.Machine("verify: check FAILED (rc=137)"), False)], ids=["repeats", "red there", "cancelled", "not pushed", "killed"])
+def test_only_the_orders_own_no_is_kept(tmp_path, monkeypatch, exc, kept):
+    repo, _ = _setup(tmp_path, CHANGE)
+    def no(*a, **k): raise exc
+    monkeypatch.setattr(prd_road, "_verify", no)
+    with pytest.raises(prd_road.Stop): prd_road.verify_order(repo, "ASK-999")
+    assert (repo / ".git/kipi-order-red" / _git(repo, "rev-parse", "HEAD").strip()).is_file() is kept
 
 
 def test_an_order_written_before_the_build_still_needs_a_break(tmp_path):

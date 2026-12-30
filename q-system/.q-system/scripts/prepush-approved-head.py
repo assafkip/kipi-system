@@ -230,15 +230,9 @@ def order_red(root: Path, slug: str, approved: str) -> str:
     """The order's check is no check of the PR, so the rollup stays green when it fails. The order then
     cannot close and the PR cannot merge: a worker built 5 repairs and all 5 pushes were refused here (ASK-3829)."""
     why = "the work order's own check is red on the approved commit"
-    home = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".config/kipi")
-    # prd_road.py verify writes it next to the order's state: a worker's box, or the tree of a run by hand.
-    for box in [root / ".claude/state", *(home / "road" / slug.replace("/", "-")).glob("*")]:
-        try:
-            left = json.loads((box / "verify-refused.json").read_text())
-        except (OSError, ValueError):
-            continue
-        if isinstance(left, dict) and left.get("commit") == approved:
-            return why
+    # prd_road.py verify leaves one file per refused commit in the git folder all worktrees share.
+    if (Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()) / "kipi-order-red" / approved).is_file():
+        return why
     folder = (root / RUNNER).parent
     if not (folder / "ticket_passes.py").is_file():
         return ""

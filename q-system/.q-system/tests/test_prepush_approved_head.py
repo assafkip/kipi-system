@@ -298,13 +298,11 @@ def test_a_push_that_cannot_wait_goes_through(lane, has_order, rel):
 # An order's own check is no check of the PR, so the rollup stays green when it is red. On a copy of
 # main the worker built 5 repairs for such a head and all 5 pushes were refused (2026-12-30, ASK-3829).
 
-@pytest.mark.parametrize("box", [".config/kipi/road/acme-widget/ASK-1-x", None], ids=["the worker's box", "the tree"])
 @pytest.mark.parametrize("same", [True, False], ids=["the approved commit", "another commit"])
-def test_a_repair_goes_on_when_the_orders_own_check_was_refused_at_the_approved_commit(lane, box, same):
-    where = lane.tmp / "home" / box if box else lane.tree / ".claude/state"
-    where.mkdir(parents=True)
-    (where / "verify-refused.json").write_text(json.dumps({"commit": lane.approved if same else "b" * 40, "why": "red"}))
-    (lane.tree / ".git/info/exclude").write_text(".claude/\n")
+def test_a_repair_goes_on_when_the_orders_own_check_was_refused_at_the_approved_commit(lane, same):
+    left = lane.tree / ".git/kipi-order-red" / (lane.approved if same else "b" * 40)
+    left.parent.mkdir()
+    left.write_text("red")
     lane.commit("app.py", "one\ntwo, repaired\n", "a repair")
     ok, said = lane.push()
     assert ok is same, said
