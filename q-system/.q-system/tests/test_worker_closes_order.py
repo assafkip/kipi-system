@@ -42,6 +42,21 @@ def branch_orders(world):
                             "--", ".prd-os/issues/*.md").splitlines())
 
 
+def test_an_open_order_says_who_closes_it_and_stops_at_the_cap(world):
+    assert [world.work(seal_says="75") for _ in range(3)] == [0, 0, 0], world.said
+    assert "its order ASK-811 is still open: the worker closes it, offered once an hour" in world.said
+    assert "waits on GitHub" not in world.said
+    mark = world.state / "road/o-kipi-system/offered-7"
+    mark.unlink()
+    path = world.state / "linear-worker-attempts.json"
+    ledger = json.loads(path.read_text())
+    ledger["ASK-811"]["count"] = 3
+    path.write_text(json.dumps(ledger))
+    assert world.work() == 3, world.said
+    assert not mark.exists() and world.count("builds") == 1
+    assert "its order ASK-811 is still open and 3/3 attempts are spent: cap-ladder.py takes it" in world.said
+
+
 def test_a_machine_fault_holds_the_arm_and_costs_nothing(world):
     assert [world.work(seal_says="75"), world.work(seal_says="75"), world.work(seal_says="2 2"), world.work(seal_says="75")] == [0] * 4, world.said
     assert (world.armed, world.closed, world.count("builds")) == (False, False, 1), world.said

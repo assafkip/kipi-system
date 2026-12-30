@@ -1431,6 +1431,11 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   # else. Swallowing it would silently grandfather the blind spot it announces.
   GATE_NOTE="$(rework_gate "$VERDICT" "" "$REVIEWED_SHA" "$SHA")"; GATE=$?
   [ -n "$GATE_NOTE" ] && say "$GATE_NOTE"
+  # "GitHub lands it" was paged over a red required check. Not done: the next round asks the worker again, and an
+  # unmoved head ends at exit-5 below (ASK-3829).
+  if [ "$GATE" = "10" ] && RED="$(required_red "$PR")" && [ -n "$RED" ]; then
+    GATE=red; say "round $ROUND: PR #$PR is '$VERDICT' at its head, but $RED is red there -- NOT done"
+  fi
   if [ "$GATE" = "10" ]; then
     # NOBODY IS WAITING (ASK-222; PR #33 review, finding 2, one layer out from
     # where it was filed). This line and the page under it are the SECOND reporter

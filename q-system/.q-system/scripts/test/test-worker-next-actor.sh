@@ -77,6 +77,7 @@ case "$*" in
   *"pr view"*headRefOid*)       cat "$W/head" ;;
   *"pr view"*autoMergeRequest*) cat "$W/armed" ;;
   *"pr view"*mergeStateStatus*) cat "$W/merge" ;;
+  *"pr checks"*)              cat "$W/checks" ;;
   *"api repos/"*"/branches/"*)  [ -f "$W/no_branch" ] && { echo "gh: Branch not found (HTTP 404)" >&2; exit 1; }
                                 cat "$W/branch" ;;
   *"api repos/"*"/commits/"*)   cat "$W/remote_head" ;;
@@ -98,6 +99,7 @@ branch = c.get("pr_branch") or ("sana/" + c["issue"].lower())
 put("branch", branch); put("open_pr", c.get("pr", "")); put("head", c.get("head", ""))
 put("merge", c.get("merge", "")); put("remote_head", c.get("remote_head", c.get("head", "")))
 put("armed", "true" if c.get("armed") else "false")
+put("checks", json.dumps(c.get("checks", [])))
 put("closed.json", json.dumps(c.get("closed", [])))
 for flag in ("gh_fail", "no_branch"):
     if c.get(flag): put(flag, "1")
@@ -177,7 +179,7 @@ if [ "$MODE" = new ]; then
     bad "next_actor runs before the dry pick line" "call=${CALL:-none} dry=${DRY:-none}"
   fi
   BLOCK="$(awk '/^  NEXT_ACTOR="\$\(next_actor/ {on=1} on {print} on && /^  esac$/ {exit}' "$WORKER")"
-  grep -qxF '    worker|worker-resume|reviewer|handoff) ;;' <<<"$BLOCK" \
+  grep -qxF '    worker|worker-resume|worker-red|reviewer|handoff) ;;' <<<"$BLOCK" \
     && grep -q 'continue ;;' <<<"$BLOCK" \
     && ok "only worker and reviewer pass; every other actor is said and skipped" \
     || bad "the call site passes only worker and reviewer" "$BLOCK"
