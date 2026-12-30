@@ -11,6 +11,7 @@ allowed_files:
   - q-system/.q-system/tests/fixtures/road_world.py
   - q-system/.q-system/tests/fixtures/one_pr_gh.py
   - plugins/kipi-dsse/scripts/issue_runner.py
+  - plugins/kipi-dsse/scripts/test_import_review.py
   - plugins/kipi-dsse/.claude-plugin/plugin.json
 disallowed_files: []
 required_checks:
