@@ -5099,10 +5099,12 @@ first green commit (step 6 says who opens the PR)"
     fi
   fi
   ROAD_REPAIR=""; ROAD_HELD=""; ROAD_ASKED=""
-  if [ "$ROAD" = on ] && [ -n "$EXISTING_PR" ] && [ -z "$CONFLICT_ROUND$DRIFT_ROUND" ]; then
+  # Every round on an open PR, whatever sent it: a conflict round was left out, its answers went out of date, and the
+  # approved PR never closed (ASK-3829). prepush-approved-head.py asks the same where the tree holds the order's state.
+  if [ "$ROAD" = on ] && [ -n "$EXISTING_PR" ]; then
     ROAD_REPAIR=1
     # Only a refusal of the live head can be read. After a held repair the ledger kept in $ROAD_BOX has the findings.
-    if [ -z "${ROAD_REFUSED:-}" ] \
+    if [ -z "${ROAD_REFUSED:-}$CONFLICT_ROUND$DRIFT_ROUND" ] \
        && [ "$(approved_head_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR")")" = "$(pr_head_sha "$EXISTING_PR")" ]; then
       road_call findings --pr "$EXISTING_PR" --repo "$TARGET_SLUG"
     else road_call findings; fi
@@ -5529,7 +5531,7 @@ You are finishing PR #$EXISTING_PR on its own branch $BRANCH. Same ticket, same 
     SECOND_RUNNER_LAST_ANSWER=""; SECOND_RUNNER_LAST_RC=0
     SEAT_DOWN=""
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
-    if [ -n "$CONFLICT_ROUND" ] && ! conflict_open "$TREE" >/dev/null; then
+    if [ -n "$CONFLICT_ROUND" ] && [ -z "$ANSWERING" ] && ! conflict_open "$TREE" >/dev/null; then
       say "$ISSUE: no conflict with origin/$DEFAULT_BRANCH waits in the files, so no build"
       : > "$RUN_OUT_FILE"; unset RUN_ELAPSED; RUN_TIMED_OUT=0; NO_BUILDER=1
       return 0
@@ -5610,17 +5612,18 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   RUN_RECORD_ID="$(python3 -c 'import uuid;print(uuid.uuid4())' 2>/dev/null)"
   [ -n "$RUN_RECORD_ID" ] || RUN_RECORD_ID="run-$$-$(date +%s)"
   RUN_STARTED=1
-  primary_run; PRIMARY_RC=$?
+  ANSWERING=""; primary_run; PRIMARY_RC=$?
   # ONE MORE TRY FOR AN ANSWER THAT WAS LEFT OUT, not a loop. Not after a run that stopped for another reason.
   # `accepted` needs a committed repair, and only the Claude seat commits: every other builder first answers here.
   if [ -n "$ROAD_REPAIR" ] && [ "$PRIMARY_RC" = 0 ] && [ "${RUN_TIMED_OUT:-0}" != 1 ] && [ -z "$COMMIT_REFUSED_WHY$SEAT_DOWN" ] \
      && [ -z "$(ls "${RUNNER_DISPATCH_CLEARED[@]/#/$TREE/}" 2>/dev/null)" ] && ! is_environmental "$(cat "$RUN_OUT_FILE" 2>/dev/null)"; then
     BUILD_PROMPT="${PROMPT/"$ROAD_ASKED"/}"; ANSWER_TRIES="answer the review, one more try"; [ -z "$RUN_TOKENS_SID" ] || ANSWER_TRIES="one more try"
+    settle_conflict "$PRIMARY_RC" || ANSWER_TRIES=""   # an answer needs the solved conflict as a commit
     while [ -n "$ANSWER_TRIES" ]; do
       road_answers; [ "$ROAD_RC" = 3 ] && [ "$PRIMARY_RC" = 0 ] || break
       say "$ISSUE: ${ANSWER_TRIES%%,*}, a finding has no answer: $ROAD_WHY"
       PROMPT="$BUILD_PROMPT"$'\n\nYOUR EDITS ARE COMMITTED. ONLY ANSWERS ARE MISSING.'"$(road_findings_note)"
-      flush_run_tokens "$EXISTING_PR"; primary_run; PRIMARY_RC=$?
+      flush_run_tokens "$EXISTING_PR"; ANSWERING=1; primary_run; PRIMARY_RC=$?
       case "$ANSWER_TRIES" in *", "*) ANSWER_TRIES="${ANSWER_TRIES#*, }" ;; *) ANSWER_TRIES="" ;; esac
     done
   fi

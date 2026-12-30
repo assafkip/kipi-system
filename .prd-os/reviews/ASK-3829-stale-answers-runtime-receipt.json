@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q -p no:cacheprovider plugins/kipi-dsse/scripts/test_same_fault.py'",
+  "output": ".................................................................        [100%]\n65 passed in 15.98s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-30T15:06:56+00:00"
+}

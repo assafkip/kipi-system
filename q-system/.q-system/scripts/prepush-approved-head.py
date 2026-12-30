@@ -20,11 +20,14 @@ ALLOWED, each because a new read is needed anyway or is not needed at all:
   - the push settles a conflict with main, or GitHub reports one or has not said yet,
   - a test is red, or another reviewer refused the commit,
   - the work order's own check is red at the approved commit (order_red below),
+  - only the answers file changes, and the approved commit's own answers are out of date: the order
+    could not close and could not be repaired either (PR 1944),
   - a commit in the push names an open blocker, major or high finding: `Finding: sp-1234abcd`.
 
-A SECOND RULE (ASK-4617). A repair pushed onto a head the reviewer refused waits until
-`issue_runner.py import-review` has read the refusal's findings into the work order and each one
-has a committed answer. A tree with no work order (a fleet worker, a restack) is never refused by it.
+A SECOND RULE (ASK-4617). A push waits until each finding in the work order has a committed answer that
+fits the pushed code, whatever the head was told: only the one who repairs can renew it (ASK-3829). On a refused
+head `issue_runner.py import-review` has to have read the refusal's findings into the order first. A tree with
+no work order (a fleet worker, which asks by itself, a restack) is never refused by it.
 
 A PUSH IS NEVER REFUSED ON A GUESS. No record, no answer from GitHub, a commit that is not here:
 each one is said on stderr and the push goes through. This saves minutes; it guards no code.
@@ -164,9 +167,9 @@ def pr_state(slug: str, number: int) -> dict:
         raise Unknown(f"GitHub gave no answer for PR {number}: {type(e).__name__}") from e
 
 
-def _open_finding_ids(root: Path, issue_id: str) -> list[dict]:
+def _open_finding_ids(root: Path, issue_id: str, at: str = "HEAD") -> list[dict]:
     """Asked of the ledger's own command: a second copy of its path rule would fail open."""
-    p = subprocess.run([sys.executable, str((root / RUNNER).with_name("issue_findings.py")), "unready", issue_id],
+    p = subprocess.run([sys.executable, str((root / RUNNER).with_name("issue_findings.py")), "unready", issue_id, "--at", at],
                        cwd=root, capture_output=True, text=True,
                        env={**os.environ, "CLAUDE_PROJECT_DIR": str(root)})
     if p.returncode != 0:
@@ -174,29 +177,50 @@ def _open_finding_ids(root: Path, issue_id: str) -> list[dict]:
     return json.loads(p.stdout)
 
 
-def unanswered(root, slug: str, reviews: Path, new: str, old: str) -> tuple[bool, str]:
-    """(goes through, reason). A refused head's findings are read and answered before the repair is
-    pushed (ASK-4617)."""
-    if not slug:
-        return True, ""
-    numbers = approved_records(reviews, slug, old, REFUSES)
-    if not numbers:
-        return True, ""
-    number = numbers[-1]
-    where = f"PR {number} was refused at {old[:12]}"
+def answers_out_of_date(root: Path, old: str, new: str, changed: set | None) -> str:
+    """The reason an answers-only push goes onto an approved commit, "" when there is none. The answers file names
+    the order: a fleet worker keeps the order's state outside its tree (PR 1946, round 2)."""
+    order = next((m[1] for p in changed or () if (m := re.fullmatch(r"\.prd-os/reviews/(.+)-answers\.json", p))), "")
+    own, spec = f".prd-os/reviews/{order}-answers.json", root / f".prd-os/issues/{order}.md"
+    if not (order and all(p == own or ORDER_RE.match(p) for p in changed) and (root / RUNNER).is_file()
+            and git(root, "rev-parse", "HEAD").strip() == new) \
+            or spec.is_file() and re.search(r"(?m)^status:\s*closed", spec.read_text()):
+        return ""
+    # The close itself rejects a minor that nobody answered.
+    rows = [r["id"] for r in _open_finding_ids(root, order, old)
+            if r["severity"] not in ("minor", "nit") or r["why"] != "no answer yet"]
+    return f"the answers of {', '.join(rows)} are out of date there, so the order cannot close" if rows else ""
+
+
+def work_order(root: Path, new: str) -> dict | None:
+    """The order this tree holds for the pushed commit."""
     state_path = root / ".claude/state/active-issue.json"
     if not (state_path.is_file() and (root / RUNNER).is_file()) or git(root, "rev-parse", "HEAD").strip() != new:
-        return True, f"{where}; findings not checked, this tree has no work order for the pushed commit"
+        return None
     try:
         state = json.loads(state_path.read_text())
     except (OSError, ValueError) as e:
         raise Unknown(f"cannot read the work order: {e}") from e
     if not isinstance(state, dict) or not state.get("issue_id"):
         raise Unknown("the work order names no issue")
+    return state
+
+
+def unanswered(root, slug: str, reviews: Path, new: str, old: str) -> tuple[bool, str]:
+    """(goes through, reason). A finding is answered, for the code that is pushed, before the repair is
+    pushed (ASK-4617)."""
+    if not slug:
+        return True, ""
+    numbers = approved_records(reviews, slug, old, REFUSES)
+    number = numbers[-1] if numbers else None
+    where = f"PR {number} was refused at {old[:12]}" if numbers else f"{new[:12]} goes onto {old[:12]}"
+    state = work_order(root, new)
+    if state is None:
+        return True, f"{where}; findings not checked, this tree has no work order for the pushed commit" if numbers else ""
     changed = changed_paths(root, "origin/main", old, new)
     if changed is not None and all(ORDER_RE.match(p) or VERSION_RE.match(p) for p in changed):
         return True, ""
-    if state.get("refused_head") != old:
+    if numbers and state.get("refused_head") != old:
         waits = _load("approved_waits")
         pr = pr_state(slug, number)
         rollup = pr.get("statusCheckRollup") or []
@@ -261,8 +285,10 @@ def judge(root, slug: str, reviews: Path, branch: str, new: str, old: str) -> tu
         refused = any(waits.is_reviewer_slot(c.get("context") or c.get("name") or "") and
                       (c.get("state") or c.get("conclusion") or "").upper() in ("FAILURE", "ERROR") for c in rollup)
         base = "origin/main"
-        why = decide(changed_paths(root, base, old, new), (pr.get("mergeable") or "").upper(),
-                     waits.ci_word(rollup), refused, named_grave_finding(root, old, new, base)) or order_red(root, slug, old)
+        changed = changed_paths(root, base, old, new)
+        why = (decide(changed, (pr.get("mergeable") or "").upper(), waits.ci_word(rollup), refused,
+                      named_grave_finding(root, old, new, base))
+               or order_red(root, slug, old) or answers_out_of_date(root, old, new, changed))
         if not why:
             return False, f"PR {number} is approved at {old[:12]}; minors go into the next change or a follow-up on the same ticket."
         return True, f"PR {number} is approved at {old[:12]}, and the push goes through: {why}."
