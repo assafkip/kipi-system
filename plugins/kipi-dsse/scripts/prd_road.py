@@ -496,7 +496,8 @@ def tiny_order(tree, ticket, *, pr, repo, order=None, linear_json=None) -> dict:
     if not (held and state.get("receipts", {}).get("verified") and issue_runner._verified_tree_drift(paths, state) == []
             and not _git(tree, "diff", "--name-only", state["verified_tree"], "HEAD", "--", ".", ":!.prd-os")):
         # Said before the long work: a light approval, which this size gets by itself, closes nothing (PR 1846).
-        print(f"a model has to read the commit that holds the order; when this is done, run: {step}", flush=True)
+        who = "the review" if check_budget.kind_without("reads", tree) else "a model"
+        print(f"{who} has to read the commit that holds the order; when this is done, run: {step}", flush=True)
         if not held: open_order(tree, ticket, order=order, from_diff=base, linear_json=linear_json)
         verify_order(tree, ticket, order=order)
     committed = _git(tree, "show", f"HEAD:{rel}") if _git(tree, "ls-tree", "HEAD", "--", rel) else None
