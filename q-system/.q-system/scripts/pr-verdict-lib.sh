@@ -1826,6 +1826,12 @@ try: print(json.load(open(sys.argv[1])).get("verdict",""))
 except Exception: pass' "$f" 2>/dev/null || true
 }
 
+# waits_on_second_reader <record> <head>: true when the approval of this head was taken back with no verdict. The
+# ladder restores it and starts the second reader; a new first read would cost a round and lose that record.
+waits_on_second_reader() {
+  [ -z "$(verdict_from_record "$1")" ] && grep -q '"demoted_at"' "$1" 2>/dev/null && [ -n "$2" ] && [ "$(head_sha_from_record "$1")" = "$2" ]
+}
+
 # verdict_or_old_text <record> <pr>: the record's verdict, or for a PR reviewed before the record existed the one in
 # its newest review text (same extractor as the reviewer). Not after risk_demote: there the second reader took the
 # approval back with no verdict, and the first reader's APPROVE on the disk is not one (ASK-3829).

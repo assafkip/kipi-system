@@ -110,11 +110,14 @@ def test_a_failed_order_check_at_an_approved_head_is_built_again_and_merges(worl
     assert (world.work(check_red=None), world.armed, world.closed, world.count("builds")) == (1, True, True, 2), world.said
 
 
-def test_the_build_for_a_refused_close_is_charged_when_nobody_reads_it(world):
-    """At the review cap the new head gets no read, so the close is not asked again in that run."""
+@pytest.mark.parametrize("reviewer_exit, charged", [(0, 1), (9, 0)])
+def test_the_build_for_a_refused_close_is_charged_when_nobody_reads_it(world, reviewer_exit, charged):
+    """At the review cap the new head gets no read, so the close is not asked again in that run. Exit 9 is the machine's fault."""
     approved_with_a_lost_receipt(world)
-    world.env["KIPI_PR_REVIEWER"] = str(world.top / "bin/true.sh")
-    assert (world.work(check_red="", edit="two"), world.armed, world.count("builds")) == (1, False, 2), world.said
+    world.env["KIPI_PR_REVIEWER"] = f"{world.top}/bin/unread.sh"
+    (world.top / "bin/unread.sh").write_text(f"#!/bin/bash\nexit {reviewer_exit}\n")
+    (world.top / "bin/unread.sh").chmod(0o755)
+    assert (world.work(check_red="", edit="two"), world.armed, world.count("builds")) == (charged, False, 2), world.said
 
 
 def test_an_order_check_that_keeps_failing_ends_at_the_attempts_cap(world):
@@ -129,7 +132,8 @@ def test_an_approval_taken_back_without_a_verdict_waits_for_the_second_reader(wo
     world.work(second_says="die\ndie\n")
     world.work()
     assert "is approved at its head" not in world.said and "verdict is 'APPROVE'" not in world.said, world.said
-    assert (world.armed, world.closed, world.count("builds")) == (False, False, 1), world.said
+    assert (world.armed, world.closed, world.count("builds"), world.count("reads")) == (False, False, 1, 1), world.said
+    assert "next actor ASK-811: cap-ladder" in world.said, world.said
     record = world.state / "pr-reviews/o_kipi-system__pr-7.verdict.json"   # cap-ladder.py restores it so for the extra read
     kept = {k: v for k, v in json.loads(record.read_text()).items() if k not in ("verdict_from", "demoted_at")}
     record.write_text(json.dumps({**kept, "verdict": "APPROVE"}))

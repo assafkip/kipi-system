@@ -3642,6 +3642,9 @@ review_unreviewed_pr() {
     return 0
   fi
   head="$(pr_head_sha "$pr")"
+  if waits_on_second_reader "$rec" "$head"; then
+    say "$issue: PR #$pr waits for its second reader at ${head:0:8}; no first read is started, cap-ladder.py takes it"; return 0
+  fi
   flag="gate20_review_pr${pr}_$(printf '%s' "${head:-nohead}" | cut -c1-12)"
   python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" "$flag" >/dev/null 2>&1 || crc=$?
   case "$crc" in
@@ -3898,6 +3901,8 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   reviewed="$(approved_head_from_record "$rec")"
   current="$(pr_head_sha "$pr")"
   rework_gate "$verdict" "$merge" "$reviewed" "$current" >/dev/null; gate=$?
+  [ "$gate" != 20 ] || ! waits_on_second_reader "$rec" "$current" \
+    || { printf 'unreviewed|its second reader gave no verdict and cap-ladder.py starts it again'; return 0; }
   case "$gate" in
     10) printf 'approved|approved at its head (%s), nothing to rework' "$verdict" ;;
     20) unreviewed_reason "$issue" "$pr" ;;
@@ -4047,7 +4052,9 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
       return 0 ;;
   esac
   case "$gate" in
-    20) if [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "gate20_review_pr${pr}_$(printf '%s' "$current" | cut -c1-12)" "" 2>/dev/null)" = "True" ]; then
+    20) if waits_on_second_reader "$rec" "$current"; then
+          _who cap-ladder 'the second reader gave no verdict on PR #%s at its head %s; cap-ladder.py starts it again (com.kipi.cap-ladder, every 2h)' "$pr" "$head"
+        elif [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "gate20_review_pr${pr}_$(printf '%s' "$current" | cut -c1-12)" "" 2>/dev/null)" = "True" ]; then
           _who review-redrive 'PR #%s has no verdict and its one review start at head %s is spent; review-redrive.py re-offers it, a push earns the next start' "$pr" "$head"
         else
           _who reviewer 'PR #%s has no verdict at its head %s: the worker starts its review (gate 20), no build' "$pr" "$head"
@@ -6432,7 +6439,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       bump_attempt "$ISSUE" "review held, a finding has no answer: $ROAD_HELD"
     # At the review cap the build for a refused close gets no read, so no close asks again and charges it. The
     # ladder read each new head, it was approved, and the next build came: 11 builds on 3 attempts (ASK-3829).
-    elif [ -n "$ROAD_REFUSED" ] && [ "$FINAL_GATE" = 40 ] && [ "$PRIMARY_RC" = 0 ] && [ -z "$RUN_WIP$DISPUTED" ]; then
+    elif [ -n "$ROAD_REFUSED" ] && [ "$FINAL_GATE" = 40 ] && [ "$PRIMARY_RC" = 0 ] && [ "$REVIEW_RC" != 9 ] && [ -z "$RUN_WIP$DISPUTED" ]; then
       bump_attempt "$ISSUE" "the order did not close and its repair got no read"
     fi
     # NO PAGE HERE, deliberately, and it is the one place in this pass that buys
