@@ -1120,10 +1120,52 @@ def test_a_broken_data_file_is_named(cs, tmp_path, name, body):
     assert v["answer"] == "broken-data" and f"site/data/{name}" in v["why"]
 
 
+def _diff(root):
+    return subprocess.run(["git", "-C", str(root), "diff", "main...feat"], capture_output=True, text=True).stdout
+
+
+def _shortened(root, tmp_path):
+    out = tmp_path / "pr.diff"
+    out.write_text(_diff(root))
+    r = subprocess.run([sys.executable, Path(__file__).with_name("change-size.py"), "--shorten", str(out), "--repo-root", str(root)],
+                       capture_output=True, text=True, check=True)
+    return out.read_text(), [tuple(row.split("\t")) for row in r.stdout.splitlines()]
+
+
+def test_a_reader_of_the_real_import_gets_all_code_and_only_the_names_of_the_data(cs, tmp_path):
+    rows = {p: int(n) for p, n in (row.rsplit(":", 1) for row in COCONUT.split())}
+    root = _repo(tmp_path / "r", False, {p: _filler(p, n) for p, n in rows.items()})
+    text, named = _shortened(root, tmp_path)
+    light = {p: n for p, n in rows.items() if cs.is_light(p, "")}
+    assert dict((p, int(n)) for n, p in named) == light and len(light) == 55
+    blocks = dict((b.split("\n")[0].rsplit(" b/", 1)[1], b) for b in ("\n" + text).split("\ndiff --git ")[1:])
+    assert set(blocks) == set(rows)
+    for path, n in rows.items():
+        assert blocks[path].count("\n+") == (0 if path in light else n + 1), path
+        assert (f"{path}: {n} changed lines, NOT READ" in blocks[path]) == (path in light)
+
+
+def test_a_reader_still_gets_small_data_steering_files_and_a_renamed_rule(cs, tmp_path):
+    root = _repo(tmp_path / "small", True, {"site/data/x.csv": "1\n" * 300})
+    assert _shortened(root, tmp_path) == (_diff(root), [])
+    root = _repo(tmp_path / "r", True, {"site/data/x.csv": "1\n" * 301, "docs/rules/tone.md": "r\n" * 400},
+                 {"CLAUDE.md": "c\n" * 400, "old.html": "h\n" * 400,
+                  "app.html": "<script>\n" + "go();\n" * 400 + "</script>\n"})
+    git(root, "mv", "CLAUDE.md", "site/note.md")
+    git(root, "rm", "-q", "old.html", "app.html")
+    (root / "site/note.md").write_text("c\n" * 400 + "new order\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "more")
+    text, named = _shortened(root, tmp_path)
+    assert sorted(named) == [("301", "site/data/x.csv"), ("400", "old.html")]
+    assert text.count("\n+r") == 400 and "+new order" in text and text.count("\n-go();") == 400
+
+
 @pytest.mark.parametrize("base", ["no-such-ref", ""])
 def test_pr_door_says_unknown_when_it_cannot_count(cs, tmp_path, base):
     v = cs.pr_door(_repo(tmp_path, True, {"app/tool.py": "x = 1\n" * 400}), base)
     assert v["answer"] == "unknown" and "could not count" in v["why"]
+    assert cs.main(["--pr-door", "--base", base, "--repo-root", str(tmp_path)]) == 0
 
 
 @pytest.mark.parametrize("how", ["squash", "merge", "copy"])
