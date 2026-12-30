@@ -1,0 +1,139 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/spec-merge-gate.py",
+      "disposition": "accepted",
+      "finding": "0321b7bc2f698d64404d7bb00445da9865a63269e0e8bd2b0a0e44d79889816c",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: exact_copy raises what fails, so judge_at_head answers 3, which is retried and asked again; the samples in road-files.json answer the two repository ids; the test asks for 3 on a lost id, a lost fetch and a missing main",
+            "path": "q-system/.q-system/scripts/spec-merge-gate.py:432",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: it no longer catches a failure as an answer, and its caller turns it into no answer",
+            "path": "q-system/.q-system/scripts/spec-merge-gate.py:409",
+            "sha": "d7cc3d6e018f36f12fb1301c6f0b8dd8cb1abb37",
+            "text": "def exact_copy(hub, now) -> str:"
+          },
+          {
+            "answer": "fixed: it no longer catches a failure as an answer, and its caller turns it into no answer",
+            "path": "q-system/.q-system/scripts/spec-merge-gate.py:450",
+            "sha": "d7cc3d6e018f36f12fb1301c6f0b8dd8cb1abb37",
+            "text": "if commit := exact_copy(hub, now):"
+          }
+        ],
+        "search": "could not be told: \\{exc\\}|exact_copy\\(hub, now\\)"
+      },
+      "resolved_at": "2026-12-30T19:51:23Z",
+      "review": "fd9d5d2dbb70354398c218bc2a23c9b450ea855b",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/spec-merge-gate.py",
+      "disposition": "accepted",
+      "finding": "2f68826c33823f1c580ecb948adfe35dd1069995e020dd217c716da9f096e21d",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: skeleton_bytes.py, kipi-update-shipped-blobs.py and their test are in road-files.json, from which review-tier.py builds its road_judge class; test_review_risk.py asks it",
+            "path": "q-system/.q-system/scripts/spec-merge-gate.py:415",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the file it loads is in road-files.json now",
+            "path": "q-system/.q-system/scripts/skeleton_bytes.py:81",
+            "sha": "3d471c84e3c992ff807ffc29d04827a8b86cf3d8",
+            "text": "src = os.path.join(SKELETON, \"kipi-update-shipped-blobs.py\")"
+          },
+          {
+            "answer": "fixed: the file it loads is in road-files.json now",
+            "path": "q-system/.q-system/scripts/spec-merge-gate.py:416",
+            "sha": "d7cc3d6e018f36f12fb1301c6f0b8dd8cb1abb37",
+            "text": "sb = runpy.run_path(os.path.join(os.path.dirname(__file__), \"skeleton_bytes.py\"))"
+          }
+        ],
+        "search": "dirname\\(__file__\\), \"skeleton_bytes\\.py\"|SKELETON, \"kipi-update-shipped-blobs\\.py\""
+      },
+      "resolved_at": "2026-12-30T19:51:25Z",
+      "review": "fd9d5d2dbb70354398c218bc2a23c9b450ea855b",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/spec-merge-gate.py",
+      "disposition": "accepted",
+      "finding": "bf48cc50b7ca47beaa6d5727f6edacc4dce8e3824dd4396ea15fe3d1d15fd005",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: exact_copy raises what fails, so judge_at_head answers 3, which is retried and asked again; the samples in road-files.json answer the two repository ids; the test asks for 3 on a lost id, a lost fetch and a missing main",
+            "path": "q-system/.q-system/scripts/spec-merge-gate.py:432",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: it no longer catches a failure as an answer, and its caller turns it into no answer",
+            "path": "q-system/.q-system/scripts/spec-merge-gate.py:409",
+            "sha": "d7cc3d6e018f36f12fb1301c6f0b8dd8cb1abb37",
+            "text": "def exact_copy(hub, now) -> str:"
+          },
+          {
+            "answer": "fixed: it no longer catches a failure as an answer, and its caller turns it into no answer",
+            "path": "q-system/.q-system/scripts/spec-merge-gate.py:450",
+            "sha": "d7cc3d6e018f36f12fb1301c6f0b8dd8cb1abb37",
+            "text": "if commit := exact_copy(hub, now):"
+          }
+        ],
+        "search": "could not be told: \\{exc\\}|exact_copy\\(hub, now\\)"
+      },
+      "resolved_at": "2026-12-30T19:51:24Z",
+      "review": "fd9d5d2dbb70354398c218bc2a23c9b450ea855b",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/spec-merge-gate.py",
+      "disposition": "accepted",
+      "finding": "8eb973c82b41220384787242783e6a5f75e18e037a1ba5a970651c2dda55d1b1",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: skeleton_bytes.py, kipi-update-shipped-blobs.py and their test are in road-files.json, from which review-tier.py builds its road_judge class; test_review_risk.py asks it. Line 166 that the review names loads nothing",
+            "path": "q-system/.q-system/scripts/spec-merge-gate.py:166",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: every file the judge loads for this rule is in road-files.json now",
+            "path": "q-system/.q-system/scripts/skeleton_bytes.py:81",
+            "sha": "3d471c84e3c992ff807ffc29d04827a8b86cf3d8",
+            "text": "src = os.path.join(SKELETON, \"kipi-update-shipped-blobs.py\")"
+          },
+          {
+            "answer": "fixed: every file the judge loads for this rule is in road-files.json now",
+            "path": "q-system/.q-system/scripts/spec-merge-gate.py:169",
+            "sha": "d7cc3d6e018f36f12fb1301c6f0b8dd8cb1abb37",
+            "text": "if sid in in_diff and sid not in named and status == \"open\" and (prd_only or in_diff[sid] == \"added\"):"
+          },
+          {
+            "answer": "fixed: every file the judge loads for this rule is in road-files.json now",
+            "path": "q-system/.q-system/scripts/spec-merge-gate.py:416",
+            "sha": "d7cc3d6e018f36f12fb1301c6f0b8dd8cb1abb37",
+            "text": "sb = runpy.run_path(os.path.join(os.path.dirname(__file__), \"skeleton_bytes.py\"))"
+          }
+        ],
+        "search": "sid not in named and status == \"open\"|dirname\\(__file__\\), \"skeleton_bytes\\.py\"|SKELETON, \"kipi-update-shipped-blobs\\.py\""
+      },
+      "resolved_at": "2026-12-30T19:51:26Z",
+      "review": "fd9d5d2dbb70354398c218bc2a23c9b450ea855b",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-exact-copy"
+}
