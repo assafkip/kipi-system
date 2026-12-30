@@ -458,6 +458,9 @@ if __name__ == "__main__":
 # the work order, and a ticket built from its diff (ASK-3829)
 # ---------------------------------------------------------------------------
 
+ONE_LINE = "Why.\n\n* **Done when:** answer() returns 42\n"
+THREE = ("## The work is finished when\n\n1. The answer is 42.\n2. The door is shut. Seen 2026-12-30: it was\n"
+         "3. ~~A dashboard.~~\n4. The report prints it.\n")
 ORDER = {
     "outcome": "answer() returns 42",
     "files": ["scripts/tool.py", "tests/test_tool.py"],
@@ -506,7 +509,7 @@ def test_a_work_order_becomes_the_spec(fake_repo, write_config, run_prd_split):
     (fake_repo / "scripts").mkdir()
     (fake_repo / "scripts/tool.py").write_text("x = 0\n")
     result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json",
-                           _payload(fake_repo, description="prose only"),
+                           _payload(fake_repo, description=ONE_LINE),
                            "--work-order", _order(fake_repo))
     assert result.returncode == 0, result.stderr
     spec = (fake_repo / ".prd-os/issues/ASK-999.md").read_text()
@@ -532,7 +535,7 @@ def test_a_work_order_missing_a_field_is_refused_by_its_name(
 ):
     _bootstrap(fake_repo, write_config)
     result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json",
-                           _payload(fake_repo, description="prose only"),
+                           _payload(fake_repo, description=ONE_LINE),
                            "--work-order", _order(fake_repo, **{field: None}))
     assert result.returncode == 2
     assert f"missing field: {field}" in result.stderr
@@ -544,10 +547,65 @@ def test_a_work_order_naming_a_file_that_is_not_there_is_refused(
 ):
     _bootstrap(fake_repo, write_config)
     result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json",
-                           _payload(fake_repo, description="prose only"),
+                           _payload(fake_repo, description=ONE_LINE),
                            "--work-order", _order(fake_repo))
     assert result.returncode == 2
     assert "scripts/tool.py" in result.stderr and "new_files" in result.stderr
+
+
+def _open(repo, run, description, name="ASK-999", **order):
+    return run(repo, "--from-linear", "ASK-999", "--order", name, "--linear-json",
+               _payload(repo, description=description), "--work-order", _order(repo, **order))
+
+
+def test_no_order_without_a_line_it_serves(fake_repo, write_config, run_prd_split):
+    _bootstrap(fake_repo, write_config)
+    (fake_repo / "scripts").mkdir()
+    (fake_repo / "scripts/tool.py").write_text("x = 0\n")
+    spec = fake_repo / ".prd-os/issues/ASK-999.md"
+    refused = _open(fake_repo, run_prd_split, "prose only")
+    assert refused.returncode == 2 and "The work is finished when" in refused.stderr and not spec.exists()
+    # No line named, one that is not on the list, one that is proven, one he dropped.
+    for serves in (None, "A dashboard for all", 9, 2, 3):
+        refused = _open(fake_repo, run_prd_split, THREE, serves=serves)
+        assert refused.returncode == 2 and "1. The answer is 42." in refused.stderr, serves
+        assert "4. The report prints it." in refused.stderr and "The door is shut" not in refused.stderr
+    assert _open(fake_repo, run_prd_split, THREE, serves=4).returncode == 0
+    assert 'serves: "The report prints it."' in spec.read_text().split("\n---\n", 1)[0]
+    assert _run_issue_runner(fake_repo, "load", "ASK-999").returncode == 0
+
+
+def test_a_second_order_for_a_line_says_what_is_still_not_true(fake_repo, write_config, run_prd_split):
+    """PR 1808 repaired two remarks after its line was built; PR 1935 a fault that had stopped two
+    tickets. The first has nothing to write here, the second names the run."""
+    _bootstrap(fake_repo, write_config)
+    (fake_repo / "scripts").mkdir()
+    (fake_repo / "scripts/tool.py").write_text("x = 0\n")
+    assert _open(fake_repo, run_prd_split, THREE, serves="the answer is 42").returncode == 0
+    again = _open(fake_repo, run_prd_split, THREE, "ASK-999-minors", serves=1)
+    assert again.returncode == 2 and "still_open" in again.stderr and "ASK-999" in again.stderr
+    ran = "tool.py printed 41 on 2026-12-30, so the report stopped"
+    assert _open(fake_repo, run_prd_split, THREE, "ASK-999-repair", serves=1, still_open=ran).returncode == 0
+    assert f"still_open: {json.dumps(ran)}" in (fake_repo / ".prd-os/issues/ASK-999-repair.md").read_text()
+    assert _open(fake_repo, run_prd_split, THREE, "ASK-999-report", serves=4).returncode == 0
+
+
+def test_an_order_from_a_diff_names_the_list_and_needs_one_on_an_open_ticket(
+        fake_repo, write_config, run_prd_split):
+    _bootstrap(fake_repo, write_config)
+    _git_repo(fake_repo)
+
+    def split(description, name, state):
+        path = Path(_payload(fake_repo, description=description))
+        path.write_text(json.dumps({**json.loads(path.read_text()), "state": {"type": state}}))
+        return run_prd_split(fake_repo, "--from-linear", "ASK-999", "--order", name, "--linear-json", str(path))
+    assert split("prose only", "ASK-999-a", "started").returncode == 2
+    # A job that runs on a closed ticket (the daily lessons, ASK-2736) goes on.
+    assert split("prose only", "ASK-999-b", "completed").returncode == 0
+    assert split(THREE, "ASK-999-c", "started").returncode == 0
+    assert 'serves: "the whole list"' in (fake_repo / ".prd-os/issues/ASK-999-c.md").read_text()
+    assert split(ONE_LINE, "ASK-999-d", "started").returncode == 0
+    assert 'serves: "answer() returns 42"' in (fake_repo / ".prd-os/issues/ASK-999-d.md").read_text()
 
 
 def test_a_ticket_with_no_order_is_built_from_its_diff(fake_repo, write_config, run_prd_split):

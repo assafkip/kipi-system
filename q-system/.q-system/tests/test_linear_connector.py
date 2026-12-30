@@ -139,6 +139,8 @@ CARD = "Repo: x\n\n## The work is finished when\n\n- [ ] P0: the gate.\n- [ ] P1
 OLD = ("## Definition of Ready\n* **Outcome:** it works\n* Done when: the run exits 0\n* **Parts:**\n"
        "  - [ ] Part 1: one\n")
 OUTCOME = "## Definition of Ready\n* **Outcome:** it works\n"
+PROJECTS = {"p-open": ("started", CARD), "p-done": ("completed", CARD), "p-bare": ("started", "words"),
+            "p-none": ("started", "## The work is finished when\n\nNo finish line known.")}
 WORDS = "work needs to have an end state"
 
 
@@ -155,6 +157,10 @@ def linear(monkeypatch):
             if i != OTHER_TEAM_DONE:
                 raise RuntimeError("Entity not found")
             return {"workflowState": {"type": "completed"}}
+        if "projectStatus(" in query:
+            return {"projectStatus": {"type": i}}
+        if "project(" in query:
+            return {"project": {"name": i, "content": PROJECTS[i][1], "status": {"type": PROJECTS[i][0]}}}
         kind, desc = issues[i]
         return {"issue": {"identifier": i, "title": "Fix x.py", "state": {"type": kind}, "description": desc,
                           "team": {"states": {"nodes": STATES}}, "attachments": {"nodes": []}}}
@@ -278,6 +284,30 @@ def test_an_own_list_without_boxes_holds_a_ticket_open(linear):
     seen = OWN.replace("a list.", "a list. Seen 2026-12-30: 24 of 24").replace(
         "locked.", "locked. Seen 2026-12-30: the hook refused it")
     assert linear("UpdateIssue", one("own", state=done, description=seen)) == ""
+
+
+def test_a_project_has_the_same_lock_and_completes_on_proof(linear):
+    def edit(ident, **kw):
+        return linear("UpdateProject", {"project": {"id": ident}, **kw})
+    more = [{"type": "replace", "value": CARD + "- [ ] A dashboard.\n"}]
+    assert "fleet ticket" in edit("p-open", content=more)
+    assert edit("p-open", name="New name") == "" == edit("p-bare", content=more)
+    for ident in ("p-open", "p-none", "p-bare"):
+        assert "cannot be completed" in edit(ident, status={"id": "completed"})
+    assert edit("p-open", status={"id": "canceled"}) == ""
+    seen = CARD.replace("[ ]", "[x]").replace("gate.", "gate. Seen 2026-12-30: ran").replace(
+        "/2)).", "/2)). Seen 2026-12-30: signed in")
+    assert edit("p-open", status={"id": "completed"}, content=[{"type": "replace", "value": seen}]) == ""
+    assert "The work is finished when" in linear("CreateProject", {"name": "n", "content": "words"})
+    assert linear("CreateProject", {"name": "n", "content": CARD}) == ""
+
+
+def test_nothing_is_added_to_a_finished_project(linear):
+    new = {"title": "Fix x.py", "description": GOOD}
+    assert "is finished" in linear("CreateIssue", {**new, "project": {"id": "p-done"}})
+    assert "is finished" in linear("UpdateIssue", one("open", project={"id": "p-done"}))
+    assert linear("CreateIssue", {**new, "project": {"id": "p-open"}}) == ""
+    assert linear("UpdateIssue", one("open", project=None)) == ""
 
 
 def test_an_automation_that_could_file_tickets_is_refused(linear):
