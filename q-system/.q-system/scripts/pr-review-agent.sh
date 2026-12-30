@@ -2319,17 +2319,9 @@ except Exception: print("0")' "$SAME_HEAD_REC" 2>/dev/null || echo 0)"
 fi
 
 # LIGHT LANE (ASK-6245). Founder 2026-12-02: "File it, don't do a full review on a tiny
-# change." Consulting PR #742 (one function, one test, two config rows) waited ~10 min for
-# a full model review on top of a 9-min commit hook and 10-13 min of CI.
-# THE THRESHOLD IS NOT A NEW NUMBER. Light means BOTH, read from the whole PR (base...head),
-# never the delta: change-size.py says tier S (at most 20 changed lines of app code and no
-# escalator: the fleet's one definition of small, the same one that sizes CI), AND
-# review-tier.py finds no EXPLICIT trigger (a loop-critical script, settings wiring, a
-# required check, a data path, a single-writer chokepoint, a scar comment). Its "unknown is
-# not safe" catch-all is not a trigger here: it would make every code change full-review and
-# the lane would carry docs only. The light check is that size test plus CI green on the
-# head; the status says "light lane" so nobody reads it as a model's read.
-# KIPI_REVIEW_LIGHT=0 turns the lane off.
+# change." change-size.py --lane says from the whole PR, never the delta, if a model reads it: size,
+# risk and kind (work-rules.json). With CI green on the head that is the check; the status says
+# "light lane" so nobody reads it as a model's read. KIPI_REVIEW_LIGHT=0 turns the lane off.
 LIGHT_NOTE=""
 light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it is (runs in $(), so it cannot set vars)
   [ "${KIPI_REVIEW_LIGHT:-1}" = "0" ] && { echo "KIPI_REVIEW_LIGHT=0"; return; }
@@ -2360,23 +2352,12 @@ light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it 
   # round spent, on every later push too. The count and not CAP_CONFIRM: a ladder raise passes
   # the cap too. And 3 and not MAX_ROUNDS: the raise lifts that one above the count.
   [ "$PRIOR_ROUNDS" -lt 3 ] || { echo "$PRIOR_ROUNDS model rounds already used; past the cap only a model read approves"; return; }
-  local bn base sz rt
+  local bn base sz
   bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
   base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${bn:-main}^{commit}" 2>/dev/null || true)"
   [ -n "$base" ] || { echo "no origin/${bn:-main} in the review tree to size the PR against"; return; }
-  sz="$(python3 "$SCRIPT_DIR/change-size.py" --base "$base" --repo-root "$REVIEW_ROOT" --json 2>/dev/null \
-        | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["tier"], d["app_lines"], "; ".join(d["reasons"])[:120])' 2>/dev/null || true)"
-  case "$sz" in
-    "S "*) ;;
-    "") echo "change-size.py could not size the PR"; return ;;
-    *) echo "size tier ${sz%% *} (${sz#* })"; return ;;
-  esac
-  git -C "$REVIEW_ROOT" diff "$base...HEAD" > "$PR_CONTEXT_DIR/light.diff" 2>/dev/null \
-    || { echo "could not read the PR diff for review-tier.py"; return; }
-  rt="$(python3 "$SCRIPT_DIR/review-tier.py" --diff-file "$PR_CONTEXT_DIR/light.diff" --root "$REVIEW_ROOT" --json 2>/dev/null \
-        | python3 -c 'import json,sys; d=json.load(sys.stdin); print("ok" if d.get("explicit") is False else "x " + (d["reasons"] or ["?"])[0][:120])' 2>/dev/null || true)"
-  [ "$rt" = "ok" ] || { echo "review-tier.py: ${rt#x }"; return; }
-  local rest="${sz#S }"; echo "LIGHT:size S (${rest%% *} app lines), no explicit review-tier trigger"
+  sz="$(python3 "$SCRIPT_DIR/change-size.py" --base "$base" --repo-root "$REVIEW_ROOT" --lane 2>/dev/null || true)"
+  echo "${sz:-change-size.py could not size the PR}"
 }
 # no_ci_here -> 0 when neither the base branch nor this head has a workflow file. Any git or gh
 # failure is "not known", so the lane keeps waiting. Real scar (ASK-7945): a sync carry in an

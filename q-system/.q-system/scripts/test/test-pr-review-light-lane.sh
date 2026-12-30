@@ -37,6 +37,7 @@ for f in pr-review-agent.sh pr-verdict-lib.sh repo-slug-lib.sh env-failure-lib.s
   cp "$SRC/$f" "$W/skel/q-system/.q-system/scripts/" || { echo "FAIL: missing $f"; exit 1; }
 done
 cp "$ROOT/kipi-update-shipped-blobs.py" "$W/skel/"
+cp "$ROOT/q-system/.q-system/work-rules.json" "$W/skel/q-system/.q-system/"
 git init -q "$W/skel"; G -C "$W/skel" add -A; G -C "$W/skel" commit -q -m control
 AGENT="$W/skel/q-system/.q-system/scripts/pr-review-agent.sh"
 
@@ -126,6 +127,19 @@ if ! light_status "$T" >/dev/null && grep -q 'full review: not light (size tier'
   ok "large diff: full review, no light status"
 else
   bad "a 60-line diff took the light lane:
+$(grep -E 'light|full review' "$T/run.out" | head -5)"
+fi
+
+# --- 2b. a page change with its order in the branch: no model read (ASK-3829) ------
+mk_target page site/a.html 60 >/dev/null
+T="$W/page"; mkdir -p "$T/.prd-os/issues"
+printf -- '---\nid: ASK-1\nrequired_checks:\n  - true\n---\n' > "$T/.prd-os/issues/ASK-1.md"
+G -C "$T" add -A; G -C "$T" commit -q -m "Order opened (ASK-1)"
+run page "$GREEN"
+if light_status "$T" | grep -q 'kind page' && [ ! -f "$T/model-ran" ]; then
+  ok "page change with its order: light, no model read"
+else
+  bad "a page change with its order did not go light:
 $(grep -E 'light|full review' "$T/run.out" | head -5)"
 fi
 
