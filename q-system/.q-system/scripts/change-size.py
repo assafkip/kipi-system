@@ -892,16 +892,53 @@ def plan_for_repo(root: Path, base: str, head: str = "HEAD") -> dict:
     return plan(changed, declared, code_texts, diff_text, stems, fragments, covers, skeleton)
 
 
+def shorten(diff_text: str, root: Path) -> tuple[str, list[tuple[int, str]]]:
+    """Over the limit a reader gets the names of data and texts, not their lines (ASK-3829)."""
+    blocks, light = re.split(r"(?m)^(?=diff --git )", diff_text), {}
+    for i, block in enumerate(blocks):
+        header, meta = block.partition("\n")[0], block.partition("\n@@ ")[0]
+        if not header.startswith("diff --git ") or " b/" not in header:
+            continue
+        path = header.rsplit(" b/", 1)[1]
+        moved = re.search(r"(?m)^rename from (.+)$", meta)
+        try:
+            text = "" if "\ndeleted file mode" in meta else (Path(root) / path).read_text("utf-8-sig", "replace")
+        except OSError:
+            text = None
+        # A renamed file has to be light under both names: a rule moved to a text is still shown.
+        if is_light(path, text) and (not moved or is_light(moved[1], text)):
+            light[i] = (len(re.findall(r"\n[+-]", block.partition("\n@@ ")[2])), path)
+    if sum(n for n, _ in light.values()) <= PR_MAX_LINES:
+        return diff_text, []
+    for i, (n, path) in light.items():
+        blocks[i] = f"{blocks[i].partition(chr(10))[0]}\n({path}: {n} changed lines, NOT READ: data, text or page look)\n"
+    return "".join(blocks), sorted(light.values(), reverse=True)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--base", required=True)
+    ap.add_argument("--base")
     ap.add_argument("--repo-root", default=".")
+    ap.add_argument("--shorten", metavar="FILE")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--pr-door", action="store_true")
     ap.add_argument("--ledger", metavar="FILE")
     ap.add_argument("--pr", metavar="SLUG#N")
     ap.add_argument("--head", metavar="SHA")
     args = ap.parse_args(argv)
+    if args.shorten:
+        target = Path(args.shorten)
+        with target.open(encoding="utf-8", errors="surrogateescape", newline="") as fh:
+            before = fh.read()
+        after, named = shorten(before, Path(args.repo_root).resolve())
+        if after != before:
+            with target.open("w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+                fh.write(after)
+        for n, path in named:
+            print(f"{n}\t{path}")
+        return 0
+    if not args.base:
+        ap.error("--base is required")
     if args.pr_door:
         root = Path(args.repo_root).resolve()
         verdict = pr_door(root, args.base)

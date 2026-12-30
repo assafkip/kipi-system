@@ -363,11 +363,13 @@ named_only() {  # named_only <out> <label>
   grep -q "1 data or text files (301 lines) are NOT in pr.diff" "$SEEN/prompt" || fail "$2: the prompt does not say it"
   grep -q "1 data or text files (301 lines) were not read" "$SEEN/comment" || fail "$2: the PR comment does not say it"
 }
-for route in ok 406; do
-  run_reviewer "$route" "$WORK/data-$route.out" 23; named_only "$WORK/data-$route.out" "gh $route"
+for route in ok 406; do   # a PR number each: a second run at one head reuses the verdict
+  run_reviewer "$route" "$WORK/data-$route.out" "$([ $route = ok ] && echo 23 || echo 24)"; named_only "$WORK/data-$route.out" "gh $route"
   grep -q "PR_CHANGE_LINE" "$SEEN/diff" || fail "the code left the diff with the data"
 done
-RUN_EXTRA="--engine codex" run_reviewer ok "$WORK/data-second.out" 23; named_only "$WORK/data-second.out" "second reader"
+# The codex program gets the prompt in its own call; the stub reads it there.
+printf '#!/usr/bin/env bash\nexec "%s/claude" "$@"\n' "$STUB" > "$STUB/codex"
+RUN_EXTRA="--engine codex" run_reviewer ok "$WORK/data-second.out" 25; named_only "$WORK/data-second.out" "second reader"
 ok "301 lines of data: named with the count for both readers, the code is whole"
 # The next round changes data only.
 printf 'DATA_MARKER\n%.0s' $(seq 301) > "$WORK/skel/site/data/rows.csv"
