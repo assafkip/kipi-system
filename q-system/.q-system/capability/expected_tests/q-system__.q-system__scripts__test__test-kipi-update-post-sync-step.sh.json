@@ -3,6 +3,8 @@
  "runner": "bash",
  "timeout_s": 600,
  "covers": [
+  ".mcp.json",
+  "instance-registry.json",
   "kipi-settings-merge.py",
   "kipi-update-deletion-guard.py",
   "kipi-update-preserve-scan.py",
