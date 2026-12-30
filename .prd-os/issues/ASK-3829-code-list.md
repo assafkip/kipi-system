@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-code-list
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -51,4 +51,21 @@ Live check: after the merge, the live copy prints its own list and answers one q
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-30T22:40:52Z
+Reason: the wiring check wants a real caller in this PR: the improve skill searches the functions on adopt
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/bedrock_review.py', 'q-system/.q-system/scripts/fleet-run.sh', 'q-system/.q-system/scripts/code_list.py', 'q-system/.q-system/scripts/test/test_code_list.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_code_list.py.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_code_list.py']
+- disallowed_files: []
+- run_step: after the merge, the live copy prints its own list and answers one question through the verb ask, and nothing is labelled
+
+After:
+- allowed_files: ['plugins/kipi-core/skills/improve/SKILL.md', 'plugins/kipi-core/.claude-plugin/plugin.json', 'q-system/.q-system/scripts/bedrock_review.py', 'q-system/.q-system/scripts/fleet-run.sh', 'q-system/.q-system/scripts/code_list.py', 'q-system/.q-system/scripts/test/test_code_list.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_code_list.py.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_code_list.py']
+- disallowed_files: []
+- run_step: after the merge, the live copy prints its own list and answers one question through the verb ask, and nothing is labelled
