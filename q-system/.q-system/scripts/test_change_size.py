@@ -1016,7 +1016,8 @@ def test_pr_size_skips_uncounted_deleted_and_moved_files(cs, tmp_path):
                  {"old.txt": "o\n" * 500, "gone.txt": "g\n" * 500})
     git(root, "mv", "old.txt", "moved.txt")
     git(root, "rm", "-q", "gone.txt")
-    assert cs.pr_size(root, "main") == {"lines": 1, "limit": 300, "files": [["keep.txt", 1]]}
+    v = cs.pr_size(root, "main")
+    assert (v["lines"], v["limit"], v["files"]) == (1, 300, [["keep.txt", 1]])
     with (root / "moved.txt").open("a") as fh:
         fh.write("one\ntwo\nthree\n")
     git(root, "commit", "-qam", "edit moved")
@@ -1028,6 +1029,93 @@ def test_pr_size_skips_uncounted_deleted_and_moved_files(cs, tmp_path):
 def test_pr_size_q_system_depends_on_the_registry(cs, tmp_path, skeleton, want):
     root = _repo(tmp_path, skeleton, {"q-system/own.py": "x = 1\n" * 10})
     assert cs.pr_size(root, "main")["lines"] == want
+
+
+# ASK-3829 size-data: the real path list of ASK-8258 with its line counts, 21,650 lines, no contents.
+COCONUT = """
+labs/data/lab3.records.json:1292 labs/tests/check_browser.py:953 labs/data/course.json:881
+labs/data/lab2.records.json:862 labs/data/lab4.records.json:850 labs/data/lab3.answers.json:833
+labs/data/lab5.records.json:797 labs/data/lab1.records.json:756 labs/data/lab5.answers.json:555
+labs/tests/check_data.py:550 labs/app/css/app.css:524 labs/data/lab2.answers.json:498 labs/data/lab13.records.json:408
+labs/data/lab1.answers.json:362 labs/data/lab7.records.json:356 labs/app/js/steps.js:353
+labs/data/lab11.records.json:340 labs/data/lab6.records.json:339 labs/data/lab12.records.json:334
+labs/data/lab9.records.json:318 labs/data/lab14.records.json:314 labs/BUILD-SPEC.md:312
+labs/data/lab8.records.json:309 labs/app/js/engine.js:305 labs/data/lab10.records.json:301
+labs/data/lab16.records.json:298 labs/data/lab15.records.json:295 labs/data/lesson-diamond.json:285
+labs/data/lab4.answers.json:284 q-system/output/plans/threat-intel-labs-course-2026-12-30.md:267
+labs/data/lesson-pivot.json:248 labs/data/lesson-actor.json:236 labs/data/lesson-scam.json:234
+labs/data/lesson-ai.json:228 labs/data/lesson-chain.json:221 labs/data/lesson-supply.json:218
+labs/data/lesson-malware.json:214 labs/data/lesson-pain.json:209 labs/data/lesson-crowd.json:203
+labs/data/lesson-cluster.json:202 labs/data/lesson-record.json:199 labs/data/lesson-verify.json:197
+labs/data/lesson-compete.json:192 labs/data/lesson-label.json:180 labs/app/js/evidence.js:176
+labs/data/lesson-report.json:175 labs/app/js/board.js:159
+q-system/output/research/coconut-technique-origins-2026-12-29.md:154
+q-system/output/plans/threat-intel-labs-ryan-review-2026-12-30.md:153 labs/app/js/finish.js:140
+labs/app/js/picture.js:136 labs/app/js/store.js:115 labs/app/js/main.js:112 labs/app/js/lab.js:112
+labs/app/js/lesson.js:110 labs/README.md:108 labs/data/lab14.answers.json:105 labs/data/lab10.answers.json:105
+labs/app/js/home.js:105 labs/app/js/walk.js:103 labs/SOURCES.md:103 labs/data/lab16.answers.json:99
+labs/app/js/dom.js:95 labs/data/lab9.answers.json:89 q-system/output/plans/coconut-full-class-2026-12-29.md:88
+labs/data/lab7.answers.json:88 labs/data/lab15.answers.json:87 labs/data/lab11.answers.json:87
+labs/data/lab13.answers.json:81 labs/data/lab12.answers.json:81 labs/data/lab6.answers.json:77
+q-system/output/research/threat-intel-labs-sources-2026-12-29.md:75 labs/data/lab8.answers.json:72
+labs/app/js/brief.js:64 labs/release.py:60 labs/tests/run.py:52 labs/app/index.html:42
+q-system/output/plans/threat-intel-labs-ryan-review-2-2026-12-29.md:37 labs/app/js/display.js:33
+q-system/output/research/threat-intel-labs-founder-methods-2026-12-29.md:31 labs/app/img/coconut.svg:29
+"""
+
+
+def _filler(path, n):
+    return "[\n" + "1,\n" * (n - 2) + "1]\n" if path.endswith(".json") else "x = 1\n" * n
+
+
+def test_the_real_import_counts_its_code_and_not_its_data(cs, tmp_path):
+    rows = {p: int(n) for p, n in (row.rsplit(":", 1) for row in COCONUT.split())}
+    assert sum(rows.values()) == 21650
+    v = cs.pr_size(_repo(tmp_path, False, {p: _filler(p, n) for p, n in rows.items()}), "main")
+    assert v["lines"] == 4538 and v["broken"] == []
+    assert v["lines"] + sum(n for _, n in v["unread"]) == 21650
+    assert not [p for p, _ in v["files"] if p.startswith("labs/data/")]
+
+
+@pytest.mark.parametrize("path", [
+    ".claude/rules/x.md", ".github/x.json", "plugins/p/data/x.json", "q-system/x.md", "CLAUDE.md", "docs/AGENTS.md",
+    "site/SKILL.md", "bots/amber/notes.md", "docs/rules/tone.md", "docs/commands/go.md", "app/prompts/system.txt",
+    "app/lib/system-prompt.md", "app/lib/settings.json", "app/lib/manifest.json", "web/app/package.json",
+    "web/app/tsconfig.json", "web/app/vercel.json", "app/lib/theme.config.json", "app/lib/client-registry.json",
+    "db/migrations/001.csv", "app/billable.json", "requirements/dev/requirements.txt", "firebase.json",
+    "web/.hidden/x.json", "tests/fixtures/rows.csv", "app/tests/rows.json", "gtm/voice/dna.md", "a/b/allowlist.txt",
+    "a/b/policies.json", "app/x.py", "app/x.js", "a/b/x.yml", "A/B/Settings.JSON"])
+def test_what_steers_a_machine_or_an_agent_still_counts(cs, path):
+    assert not cs.pr_uncounted(path, True, "")
+
+
+def test_data_texts_and_page_look_do_not_count_new_or_changed(cs, tmp_path):
+    kinds = {f"site/data/x{end}": "1\n" * 400 for end in (".json", ".jsonl", ".csv", ".tsv", ".ndjson")}
+    kinds["site/data/x.json"] = "[" + "1,\n" * 399 + "1]\n"
+    kinds.update({f"site/look/x{end}": "<a>\n" + "b\n" * 398 + "</a>\n" for end in (
+        ".xml", ".svg", ".md", ".txt", ".css", ".html")})
+    root = _repo(tmp_path, True, {**kinds, "app/x.py": "x = 1\n" * 120})
+    v = cs.pr_size(root, "main")
+    assert (v["lines"], v["files"], len(v["unread"]), v["broken"]) == (120, [["app/x.py", 120]], len(kinds), [])
+    (root / "site/look/x.md").write_text("changed\n" * 500)
+    git(root, "commit", "-qam", "change")
+    assert cs.pr_size(root, "feat~1")["lines"] == 0
+
+
+@pytest.mark.parametrize("body", ["<script>\n" + "go();\n" * 90 + "</script>\n", "<p onclick='" + "go();" * 90 + "'>\n"])
+@pytest.mark.parametrize("end", ["html", "svg"])
+def test_a_page_or_picture_with_its_own_script_counts(cs, body, end):
+    assert not cs.pr_uncounted(f"site/look/x.{end}", True, body)
+    assert cs.pr_uncounted(f"site/look/x.{end}", True, "<script src='main.js'></script>\n" + "<p>\n" * 400)
+    assert not cs.pr_uncounted(f"site/look/x.{end}", True)  # text not known: it counts
+
+
+@pytest.mark.parametrize("name, body", [("x.json", "{"), ("x.jsonl", "{}\n{"), ("x.csv", 'a,"b\n'), ("x.xml", "<a>")])
+def test_a_broken_data_file_is_named(cs, tmp_path, name, body):
+    root = _repo(tmp_path, True, {f"site/data/{name}": body, f"site/evidence/{name}": body, f"site/tests/{name}": body})
+    assert cs.pr_size(root, "main")["broken"] == [f"site/data/{name}"]
+    v = cs.pr_door(root, "main")
+    assert v["answer"] == "broken-data" and f"site/data/{name}" in v["why"]
 
 
 @pytest.mark.parametrize("base", ["no-such-ref", ""])
