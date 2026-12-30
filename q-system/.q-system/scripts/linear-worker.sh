@@ -3542,10 +3542,13 @@ already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
     say "$issue: the run added no commit to the resumed branch, and origin/$DEFAULT_BRANCH has a later merge for this ticket ($merged); its claim is read as a no-diff answer"
     ahead=0
   fi
+  # An approved PR is always ahead of main. In its red round only a moved head is this run's diff (ASK-3829).
+  if [ -n "${RED_ROUND:-}" ]; then [ "$(git -C "$tree" rev-parse HEAD 2>/dev/null)" = "$RUN_HEAD_BEFORE" ]; ahead=$?; fi
   if [ "${ahead:-0}" != "0" ] || [ -n "$dirty" ]; then
     say "$issue: .sana-already-done ignored, the run left a diff (${ahead:-0} commit(s) ahead, $(printf '%s' "$dirty" | grep -c .) uncommitted path(s)); the diff wins"
     return 1
   fi
+  [ -z "${RED_ROUND:-}" ] || return 0   # accepted: it holds the next build, and never closes the ticket of an open PR
   ef="$(mktemp "$STATE_DIR/already-done.XXXXXX")" || return 1
   printf '%s' "$why" > "$ef"
   # A LEARNED-LESSON TICKET NEVER CLOSES HERE (ASK-7734). Whether a test holds a
@@ -4654,7 +4657,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
       # Red CI gets the approved diff repaired before the close or arm can skip it again; the review has no finding to answer (ASK-3829).
       if [ "${NEXT_ACTOR%%|*}" = "worker-red" ]; then
         RED_ROUND=1
-        ROAD_REFUSED=$'\n\n## A REQUIRED CHECK IS RED\n'"${NEXT_ACTOR#*|}"$'\nThis is the whole task; the review approved this change, so it has no finding to answer.\nRead the log with `gh pr checks '"$EXISTING_PR"$'` and `gh run view --log-failed`; repair the cause and nothing else.\nWhen the cause is not in this change, change nothing and write on the issue what you saw.'
+        ROAD_REFUSED=$'\n\n## A REQUIRED CHECK IS RED\n'"${NEXT_ACTOR#*|}"$'\nThis is the whole task; the review approved this change, so it has no finding to answer.\nRead the log with `gh pr checks '"$EXISTING_PR"$'` and `gh run view --log-failed`; repair the cause and nothing else.\nWhen the cause is not in this change, change nothing, and write the commands you ran and their real output on the issue and to .sana-already-done in the top folder of your tree. In this round that file closes nothing: it holds the next build until main has moved.'
       else
       # ARM BEFORE THE SKIP (PR #33 review round 3, finding 1 -- major). This
       # branch is the population the issue is named for: approved, clean, pinned
@@ -5786,7 +5789,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     fi
   fi
   DISPUTED=""
-  if [ -n "$ALREADY_DONE_WHY" ] && [ -n "$EXISTING_PR" ] && DISPUTED="$(dispute_why "$ISSUE" "$EXISTING_PR" "$TREE" "$ALREADY_DONE_WHY")"; then
+  if [ -z "$RED_ROUND" ] && [ -n "$ALREADY_DONE_WHY" ] && [ -n "$EXISTING_PR" ] && DISPUTED="$(dispute_why "$ISSUE" "$EXISTING_PR" "$TREE" "$ALREADY_DONE_WHY")"; then
     say "$ISSUE: $DISPUTED"
     ALREADY_DONE_WHY=""
   else
@@ -6308,6 +6311,13 @@ Road order: $ROAD_ORDER; mode: $ROAD; last answer: ${ROAD_ANSWER%%:*}}" >/dev/nu
       [ -n "$PR_NUM" ] && say "$ISSUE: opened PR #$PR_NUM"
     fi
   fi
+  # "Looked, the cause is not in this change" is what the builder SAYS, never what is left when the known bad
+  # ends are taken away: each end nobody had listed cost PR 1934 one more review round (ASK-3829).
+  RED_LOOKED=""
+  if [ -n "$RED_ROUND" ]; then
+    [ -z "$ALREADY_DONE_WHY" ] || ! already_done_exit "$ISSUE" "$TREE" "$ALREADY_DONE_WHY" || RED_LOOKED=1
+    ALREADY_DONE_WHY=""
+  fi
   # A PR IS A DIFF, so a done claim beside it is ignored (ASK-7448): the PR goes
   # through review like any other, and the issue is not moved to Done.
   if [ -n "$PR_NUM" ] && [ -n "$ALREADY_DONE_WHY" ]; then
@@ -6476,11 +6486,11 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     FINAL_GATE_NOTE="$(rework_gate "$FINAL_VERDICT" "" "$FINAL_REVIEWED_SHA" "$FINAL_CURRENT_SHA")"; FINAL_GATE=$?
     [ -n "$FINAL_GATE_NOTE" ] && say "$FINAL_GATE_NOTE"
     # EVERY red round is charged, a pushed repair too, or a check that stays red starts builds for ever: an
-    # approval clears no attempt. The other ends of a run charge themselves (ASK-3829).
-    if [ -n "$RED_ROUND" ] && [ "$PRIMARY_RC" = 0 ] && [ -z "$RUN_WIP$DISPUTED$REFUSED" ]; then
+    # approval clears no attempt. A builder that failed was charged where it failed (ASK-3829).
+    if [ -n "$RED_ROUND" ] && [ "$PRIMARY_RC" = 0 ]; then
       bump_attempt "$ISSUE" "${ROAD_HELD:-a required check was red and this round pushed a repair}"
-      # Only here, after a builder that ended well: a crashed one has not looked, and an unpushed repair is not "nothing".
-      [ "$(git -C "$TREE" rev-parse HEAD 2>/dev/null)" != "$RUN_HEAD_BEFORE" ] \
+      # No statement, no mark: the next run builds again, and the attempts cap ends it.
+      [ -z "$RED_LOOKED" ] \
         || python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" "red_still_${RUN_HEAD_BEFORE:0:12}" >/dev/null 2>&1 || true
     fi
     if [ "$RED_ROUND" != still ] && [ "$FINAL_GATE" = 10 ] && [ "$ROAD" = on ]; then

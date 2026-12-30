@@ -1,4 +1,5 @@
 """A seal that does not come through holds the arm, and the runs after it bring the PR home (ASK-3829)."""
+import io
 import json
 import subprocess
 import sys
@@ -50,6 +51,39 @@ def set_checks(world, checks, red_head=""):
     (world.top / "gh.json").write_text(json.dumps(pr))
 
 
+LOOKED = 'echo "verify fails on main too: gh run view 1" > "$TREE/.sana-already-done"\n'
+
+
+def marks(world):
+    ledger = json.loads((world.state / "linear-worker-attempts.json").read_text())["ASK-811"]
+    return [k for k in ledger if k.startswith(("red_still_", "disputed_"))]
+
+
+@pytest.mark.parametrize("ends", [
+    {"no_edit": ""},                                                    # no change and no word why
+    {"edit": "repaired\n", "hook_says_no": ""},                         # the hooks refuse the commit of the repair
+    {"edit": "repaired\n", "hook_says_no": "", "answers": LOOKED},      # and a statement beside that repair
+    {"edit": "repaired\n", "no_push": "", "answers": LOOKED},           # a statement beside an unpushed repair
+    {"no_edit": "", "answers": LOOKED + 'echo no > "$TREE/.sana-needs-scope"\n'},
+], ids=["silent", "refused_commit", "refused_commit_and_statement", "unpushed_and_statement", "refusal_and_statement"])
+def test_a_red_round_without_an_accepted_statement_is_built_again(world, ends):
+    """Round 3 of PR 1934: every end nobody had listed was marked "found nothing to change"."""
+    world.work()
+    old = world.head
+    set_checks(world, {"verify": "fail"}, old)
+    hook = Path(world.git("rev-parse", "--absolute-git-dir")) / "hooks/pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f'#!/bin/sh\n[ ! -f "{world.top}/hook-says-no" ] || {{ echo "refused by the case"; exit 1; }}\n')
+    hook.chmod(0o755)
+    assert (world.work(**ends), world.head, world.count("reads"), marks(world)) == (1, old, 1, []), world.said
+    builds = world.count("builds")
+    assert (world.work(), marks(world)) == (2, []) and world.count("builds") > builds, world.said
+    if len(ends) == 1:   # every end is charged alike; one of them is walked to the cap that ends it
+        assert (world.work(), marks(world)) == (3, []), world.said
+        builds = world.count("builds")
+        assert (world.work(), world.count("builds")) == (3, builds), world.said
+
+
 def test_a_red_check_after_the_close_is_repaired_and_armed(world):
     world.work()
     old = world.head
@@ -72,8 +106,17 @@ def test_every_red_round_is_charged_and_the_rounds_end_at_the_cap(world, monkeyp
     monkeypatch.setattr(road_world.Linear, "state", {"name": "in progress", "type": "started"})
     monkeypatch.setattr(road_world.Linear, "attachments", [{"url": "https://github.com/o/kipi-system/pull/7", "metadata": {"status": "open", "branch": road_world.BRANCH}}])
     set_checks(world, {"verify": "fail"})
-    old = world.head
-    assert (world.work(no_edit=""), world.head, world.count("builds"), world.count("reads")) == (1, old, 2, 1), world.said
+    old, sent, answer = world.head, [], road_world.Linear.do_POST
+
+    def listen(self):
+        sent.append(self.rfile.read(int(self.headers["Content-Length"])))
+        self.rfile = io.BytesIO(sent[-1])
+        answer(self)
+    monkeypatch.setattr(road_world.Linear, "do_POST", listen)
+    assert (world.work(no_edit="", answers=LOOKED), world.head, world.count("builds"), world.count("reads")) == (1, old, 2, 1), world.said
+    assert marks(world) == [f"red_still_{old[:12]}"], world.said
+    assert ".sana-already-done" in (world.top / "prompt-2").read_text().split("A REQUIRED CHECK IS RED")[1].split("\n\n")[0]
+    assert sent and not [b for b in sent if b"verify fails on main too" in b]   # no dispute, and the ticket is not closed
     # The builder found nothing to repair (main is red, or the test machine died): no second build before main moves.
     assert (world.work(), world.count("builds")) == (1, 2) and "offered again once main has moved" in world.said, world.said
     world.git("fetch", "-q", "origin")
