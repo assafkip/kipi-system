@@ -63,6 +63,7 @@ TARGET_SLUG="assafkip/kipi-system"; TARGET_REPO="$WORK/repo"   # one real repo p
 REVIEW_MAX_ROUNDS=3; MAX_ATTEMPTS=3; MAX_CONFLICT_ROUNDS=2; MAX_DRIFT_ROUNDS=2
 CODEX_OUTAGE_MAX_AGE=86400; KIPI_GH_REPO_ARGS=""; LOG="$WORK/worker.log"
 say() { echo "$*"; }
+road_open_order() { :; }   # no row carries an open order; test_worker_red_round.py runs the one that does
 export KIPI_LANES_DIR="$WORK/lanes" GH_WORLD="$WORK/world"
 
 STUBS="$WORK/bin"; mkdir -p "$STUBS"

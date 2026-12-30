@@ -7,6 +7,7 @@ parent_prd: linear:ASK-3829
 allowed_files:
   - q-system/.q-system/scripts/pr-verdict-lib.sh
   - q-system/.q-system/scripts/test/test-worker-road.sh
+  - q-system/.q-system/scripts/test/test-worker-next-actor.sh
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-worker-road.sh
