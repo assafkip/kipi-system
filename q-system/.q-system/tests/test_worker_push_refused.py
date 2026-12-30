@@ -17,7 +17,7 @@ from test_worker_answers_findings import ANSWER  # noqa: E402
 from test_worker_conflict_round import move_main  # noqa: E402
 
 GOOD, BAD = "printf 'a,b\\n1,2\\n' > data.csv\n", """printf 'a,b\\n"1"x,%s\\n' "$BUILD" > data.csv\n"""
-RIGHT = "mkdir -p .github/workflows; printf 'on: push\\n%s' > .github/workflows/zz.yml\n"
+RIGHT = "printf 'on: push\\n%sjobs:\\n  a:\\n    runs-on: ubuntu-latest\\n    steps:\\n      - run: true\\n' > .github/workflows/zz.yml\n"
 IN_TREE = 'cd "$TREE"\n'
 ANSWERED = ANSWER + "answer finding-1\n" + IN_TREE
 
@@ -84,8 +84,8 @@ def test_a_conflict_round_is_told(world):
 
 
 def test_a_push_that_stays_refused_ends_with_a_reason_and_a_taker(world):
-    for n in (1, 2, 3):
-        assert (world.work(answers=IN_TREE + BAD), world.count("builds")) == (n, 2 * n), world.said
+    for n, charged in (1, 1), (2, 2), (3, 0):   # the drafter's new text gets its attempts back
+        assert (world.work(answers=IN_TREE + BAD), world.count("builds")) == (charged, 2 * n), world.said
         assert "push refused by size-door" in why(world) and "no output" not in why(world)
     assert (world.git("ls-remote", "origin", road_world.BRANCH), world.count("drafts", "ASK-811")) == ("", 1), world.said
 

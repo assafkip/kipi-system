@@ -65,7 +65,7 @@ def main():
         return answer({"nameWithOwner": "o/kipi-system", "defaultBranchRef": {"name": "main"}, "visibility": "PRIVATE"})
     elif A[0] == "api" and parts[-3:-2] in (["branches"], ["commits"]) and "/".join(parts[-2:]) == STATE["branch"]:
         head = git("rev-parse", "--verify", "--quiet", "refs/heads/" + STATE["branch"])
-        return answer({"name": STATE["branch"], "sha": head}) if head else 1
+        return answer({"name": STATE["branch"], "sha": head}) if head else print("gh: Branch not found (HTTP 404)", file=sys.stderr) or 1
     elif A[0] == "api" and "/git/matching-refs/" in path:
         return answer([{"ref": "refs/heads/" + STATE["branch"]}])
     elif not STATE.get("opened", True):

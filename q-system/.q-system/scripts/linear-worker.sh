@@ -716,6 +716,17 @@ commit_runner_edits() {
   return 2
 }
 
+# Three pushes of the worker swallowed what a hook said, so no builder heard it (ASK-3829). They all go through here.
+push_branch() {
+  local rc=0
+  PUSH_OUT="$(git -C "$TREE" push "$@" -u origin "HEAD:refs/heads/$BRANCH" </dev/null 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then PUSH_WHY=""; PUSH_KIND=""
+  else
+    PUSH_WHY="$(push_refused_why "$PUSH_OUT")"; PUSH_KIND="$(push_refused_kind "$PUSH_OUT")"
+    [ -z "$PUSH_OUT" ] || printf '%s\n' "$PUSH_OUT" >>"$LOG"
+  fi
+  return "$rc"
+}
 # clear_refused_edits <tree> <issue> <reason>: after the final refusal, the
 # runner's uncommitted edits must not be left in the reusable worktree. The
 # rework pass has already had its one chance, so the edits are kept on a ref and
@@ -3455,8 +3466,10 @@ road_seal_push() {  # for road_close, in its tree: sets ROAD_RC and ROAD_WHY
   fi
   [ "$ROAD_RC" = 0 ] || return 0
   ROAD_RC=75
-  if ! git -C "$TREE" push -q origin "HEAD:refs/heads/$BRANCH" >>"$LOG" 2>&1; then
-    ROAD_WHY="the push of the closed order to $BRANCH was refused"; return 0
+  if ! push_branch; then
+    ROAD_WHY="the push of the closed order to $BRANCH was refused: $PUSH_WHY"
+    [ "$PUSH_KIND" != build ] || ROAD_RC=3   # the code needs a repair, another run alone changes nothing
+    return 0
   fi
   # GitHub's floor posts a red status on every new head and would bury a carry posted before it.
   head="$(git -C "$TREE" rev-parse HEAD)"; end=$((SECONDS + ${KIPI_ROAD_FLOOR_SECONDS:-90}))
@@ -3989,7 +4002,7 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   current="$(pr_head_sha "$pr")"
   rework_gate "$verdict" "$merge" "$reviewed" "$current" >/dev/null; gate=$?
   [ "$gate" != 20 ] || ! waits_on_second_reader "$rec" "$current" \
-    || { printf 'unreviewed|its second reader gave no verdict and cap-ladder.py starts it again'; return 0; }
+    || { printf 'unreviewed|its second reader gave no verdict and cap-ladder.py takes it'; return 0; }
   case "$gate" in
     10) printf 'approved|approved at its head (%s), nothing to rework' "$verdict" ;;
     20) unreviewed_reason "$issue" "$pr" ;;
@@ -4149,7 +4162,7 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
   esac
   case "$gate" in
     20) if waits_on_second_reader "$rec" "$current"; then
-          _who cap-ladder 'the second reader gave no verdict on PR #%s at its head %s; cap-ladder.py starts it again (com.kipi.cap-ladder, every 2h)' "$pr" "$head"
+          _who cap-ladder 'the second reader gave no verdict on PR #%s at its head %s; cap-ladder.py takes it (com.kipi.cap-ladder, every 2h)' "$pr" "$head"
         elif [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "gate20_review_pr${pr}_$(printf '%s' "$current" | cut -c1-12)" "" 2>/dev/null)" = "True" ]; then
           _who review-redrive 'PR #%s has no verdict and its one review start at head %s is spent; review-redrive.py re-offers it, a push earns the next start' "$pr" "$head"
         else
@@ -4637,7 +4650,7 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
 print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", [])
             if i.get("id") == sys.argv[1]), ""))
 ' "$ISSUE" 2>/dev/null)"
-  REWORK="$PART_NOTE"; ROAD_REFUSED=""
+  REWORK="$PART_NOTE"; ROAD_REFUSED=""; PUSH_OUT=""; PUSH_WHY=""; PUSH_KIND=""
   # The ticket report reads a planned cut from these words in the PR title.
   PART_TAG="$(sed -n 's/^Write "\(part [0-9]* of [0-9]*\)" in the PR title\.$/\1/p' <<<"$PART_NOTE")"
   CONFLICT_ROUND=""; CONFLICT_HELD=""; NO_BUILDER=""; CONFLICT_PRINT=""
@@ -4747,6 +4760,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
       continue
       elif [ "$ROAD_RC" != 3 ]; then continue; fi
       ROAD_REFUSED=$'\n\n## THE PRD OS ORDER REFUSED TO CLOSE\nThis goes before the review: repair the code so that the order can close. Refusal: '"$ROAD_WHY"
+      [ "$PUSH_KIND" != "build" ] || ROAD_REFUSED="$ROAD_REFUSED"$'\n\n'"$(refusal_rework_note "$PUSH_OUT" push)"
       fi
     fi
     # Below gate 10, and never at it (a refused order comes by here): a second read refused as too big must
@@ -5593,7 +5607,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     fi
   }
   # Per issue: a refusal on the previous ticket must not name this one's stop.
-  COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""; COMMIT_REFUSED_FINAL=""; REFUSED_EDITS_REF=""
+  COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""; COMMIT_REFUSED_FINAL=""; REFUSED_EDITS_REF=""; PUSH_OUT=""; PUSH_WHY=""; PUSH_KIND=""
   RUN_RECORD_ID="$(python3 -c 'import uuid;print(uuid.uuid4())' 2>/dev/null)"
   [ -n "$RUN_RECORD_ID" ] || RUN_RECORD_ID="run-$$-$(date +%s)"
   RUN_STARTED=1
@@ -5610,6 +5624,22 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       flush_run_tokens "$EXISTING_PR"; primary_run; PRIMARY_RC=$?
       case "$ANSWER_TRIES" in *", "*) ANSWER_TRIES="${ANSWER_TRIES#*, }" ;; *) ANSWER_TRIES="" ;; esac
     done
+  fi
+  # THE HOOKS OF THE PUSH ARE ASKED WHILE THE BUILDER CAN STILL ANSWER, once (ASK-3829). A dry run calls every
+  # pre-push hook and pushes nothing. Asked only at step 5, the same change was built 3 times and never told.
+  if [ "$PRIMARY_RC" = 0 ] && [ "${RUN_TIMED_OUT:-0}" != 1 ] && [ -z "$COMMIT_REFUSED_WHY$SEAT_DOWN" ] \
+     && [ -z "$(ls "${RUNNER_DISPATCH_CLEARED[@]/#/$TREE/}" 2>/dev/null)" ] && ! is_environmental "$(cat "$RUN_OUT_FILE" 2>/dev/null)"; then
+    if { [ -z "$CONFLICT_ROUND" ] || settle_conflict "$PRIMARY_RC"; } \
+       && [ "$(git -C "$TREE" rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)" -gt 0 ] \
+       && [ "$(git -C "$TREE" rev-parse HEAD 2>/dev/null)" != "$(git -C "$TREE" rev-parse -q --verify "origin/$BRANCH" 2>/dev/null)" ] \
+       && ! push_branch --dry-run && [ "$PUSH_KIND" = "build" ]; then
+      say "$ISSUE: $PUSH_WHY; one rework pass with what it said (ASK-3829)"
+      PROMPT="$PROMPT"$'\n\n'"$(refusal_rework_note "$PUSH_OUT" push)"
+      # The conflict is settled above; with CONFLICT_ROUND set primary_run finds none open and builds nothing.
+      HELD_ROUND="$CONFLICT_ROUND"; CONFLICT_ROUND=""; flush_run_tokens "$EXISTING_PR"; primary_run; PRIMARY_RC=$?
+      CONFLICT_ROUND="$HELD_ROUND"
+    fi
+    PUSH_WHY=""; PUSH_KIND=""   # only the real push gives this run its reason
   fi
   # A refused commit is final only after the one rework pass above. A WIP commit
   # refused by the wall clock below is deliberately not cleaned: its edits are
@@ -6309,25 +6339,27 @@ $REFUSE_NOTE"
     LOCAL_TIP="$(cd "$TREE" && git rev-parse HEAD 2>/dev/null || true)"
     REMOTE_TIP="$(cd "$TREE" && git rev-parse "origin/$BRANCH" 2>/dev/null || true)"
     if [ "$LOCAL_TIP" != "$REMOTE_TIP" ]; then
-      if push_out="$(cd "$TREE" && git push -u origin "$BRANCH" 2>&1)"; then
+      if push_branch; then
         say "$ISSUE: pushed $BRANCH to origin ($LOCAL_TIP) -- the reviewer reads the remote, not the worktree"
       else
         # NAME THE REASON IN ONE LOG LINE (ASK-3817). The commits stay on
         # $BRANCH, so no cleanup can take them; the next run pushes again.
-        push_why="$(printf '%s' "$push_out" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-240)"
+        if [ "$PUSH_KIND" = "fault" ]; then push_why="$(printf '%s' "$PUSH_OUT" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-240)"
+        else push_cause="$(push_refusal_cause "$PUSH_OUT" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-240)"; push_why="$PUSH_WHY${push_cause:+: $push_cause}"
+        fi
         say "WARN: $ISSUE could not push $BRANCH: ${push_why:-git gave no reason}; commits stay on $BRANCH"
       fi
     fi
   fi
 
   if [ -n "$CONFLICT_ROUND" ] && [ "$(git -C "$TREE" rev-parse -q --verify "origin/$BRANCH" 2>/dev/null)" = "$ROAD_HEAD" ]; then
-    CONFLICT_HELD="${CONFLICT_HELD:-the push did not arrive}"
+    CONFLICT_HELD="${CONFLICT_HELD:-${PUSH_WHY:-the push did not arrive}}"
     ROAD_HELD="$CONFLICT_HELD"
   elif [ -n "$CONFLICT_ROUND" ]; then CONFLICT_HELD=""; fi
   # The approved head is still the one on GitHub: a second read of it can only cost the approval. Asked of git,
   # which the push moves at once; GitHub's own answer can lag behind a good push (ASK-3829).
   if [ -n "$RED_ROUND" ] && [ "$(git -C "$TREE" rev-parse -q --verify "origin/$BRANCH" 2>/dev/null)" = "$RUN_HEAD_BEFORE" ]; then
-    RED_ROUND=still; ROAD_HELD="a required check is red and this round pushed no change"
+    RED_ROUND=still; ROAD_HELD="a required check is red and this round pushed no change${PUSH_WHY:+; $PUSH_WHY}"
   fi
   [ -z "$ROAD_GO" ] || { road_call verify; [ "$ROAD" = on ] || road_order_out; }
 
@@ -6354,6 +6386,8 @@ $REFUSE_NOTE"
     else CLOSED_HEAD_WHY="no PR opened: the order's check gave no answer, see the road verify line"; CLOSED_HEAD_FAULT=1
     fi
     say "$ISSUE: $CLOSED_HEAD_WHY"
+  elif [ -z "$PR_NUM" ] && [ -n "$PUSH_WHY" ] && [ "$PUSH_KIND" != "fault" ]; then
+    CLOSED_HEAD_WHY="no PR opened: $PUSH_WHY"; say "$ISSUE: $CLOSED_HEAD_WHY"
   elif [ -z "$PR_NUM" ]; then
     if [ "${AHEAD:-0}" -gt 0 ] && ! CLOSED_WHY="$(closed_head_why "$BRANCH")"; then
       say "$ISSUE: no PR opened: ${CLOSED_WHY:-the closed-head check gave no answer}. The work stays on $BRANCH; the next worker run pushes again and opens a PR only at a head no closed PR had"
@@ -6379,6 +6413,13 @@ Road order: $ROAD_ORDER; mode: $ROAD; last answer: ${ROAD_ANSWER%%:*}}" >/dev/nu
       [ -n "$PR_NUM" ] && say "$ISSUE: opened PR #$PR_NUM"
     fi
   fi
+  if [ "$PUSH_KIND" = "size" ] && [ -n "$PR_NUM" ]; then
+    if cut_too_big "$ISSUE" "$BRANCH" "$(git -C "$TREE" rev-parse HEAD 2>>"$LOG")" "$PUSH_WHY" "$PR_NUM"; then
+      PR_NUM=""; CONFLICT_ROUND=""; RED_ROUND=""; ROAD_REPAIR=""; ROAD_HELD=""; REFUSED="scope"; [ -n "$LABEL_LOST" ] || REFUSE_LABEL="needs-scope"
+    fi
+  fi
+  # No read of the old head after a push that did not arrive: approved there, it would refuse every later push.
+  if [ -n "$PUSH_WHY" ] && [ -n "$PR_NUM" ]; then ROAD_HELD="${ROAD_HELD:-$PUSH_WHY}"; ROAD_REPAIR=charge; fi
   # "Looked, the cause is not in this change" is what the builder SAYS, never what is left when the known bad
   # ends are taken away: each end nobody had listed cost PR 1934 one more review round (ASK-3829).
   RED_LOOKED=""
@@ -6569,10 +6610,10 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
         arm_automerge "$PR_NUM" "$TREE"
       else AUTOMERGE=held; [ "$ROAD_RC" != 3 ] || bump_attempt "$ISSUE" "road close refused: $ROAD_WHY"; fi
     elif [ -n "$ROAD_HELD" ] && [ "$ROAD_REPAIR" = charge ] && [ "$PRIMARY_RC" = 0 ] && [ -z "$RUN_WIP$DISPUTED" ]; then
-      bump_attempt "$ISSUE" "review held, a finding has no answer: $ROAD_HELD"
+      bump_attempt "$ISSUE" "review held, ${PUSH_WHY:-a finding has no answer: $ROAD_HELD}"
     # At the review cap the build for a refused close gets no read, so no close asks again and charges it. The
     # ladder read each new head, it was approved, and the next build came: 11 builds on 3 attempts (ASK-3829).
-    elif [ -n "$ROAD_REFUSED" ] && [ "$FINAL_GATE" = 40 ] && [ "$PRIMARY_RC" = 0 ] && [ "$REVIEW_RC" != 9 ] && [ -z "$RUN_WIP$DISPUTED" ]; then
+    elif [ -n "$ROAD_REFUSED" ] && [ "$FINAL_GATE" = 40 ] && [ "$PRIMARY_RC" = 0 ] && [ "$REVIEW_RC" != 9 ] && [ -z "$RUN_WIP$DISPUTED" ] && [ -z "$RED_ROUND" ]; then
       bump_attempt "$ISSUE" "the order did not close and its repair got no read"
     fi
     # NO PAGE HERE, deliberately, and it is the one place in this pass that buys
@@ -6700,15 +6741,18 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       if [ -n "$COMMIT_REFUSED_WHY" ]; then RUN_RESULT="commit-refused"; elif [ -n "$CUT_FAILED" ]; then RUN_RESULT="cut-failed"; elif [ -n "$CLOSED_HEAD_WHY" ]; then RUN_RESULT="$(no_pr_route "$CLOSED_HEAD_WHY" | cut -f1)"; else RUN_RESULT="no-diff"; fi
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
-      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}}"
+      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH${PUSH_WHY:+: }${PUSH_WHY:- (no output)}}}}"
       N3="$(attempts_for "$ISSUE")"
       if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"
         # cap-ladder.py is switched off since 2026-12-25, so this cap needs a next step that runs.
         # Once per ticket: the rewritten ticket gets its attempts back, or the worker would skip it for good.
-        if [ "$RUN_RESULT" = "order-refused" ] && python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" order_redrafted >>"$LOG" 2>&1; then
-          road_drop_order || say "WARN: $ISSUE keeps its refused order, so the next build is judged by the old text"
-          hand_to_drafter "$ISSUE" "$ROAD_WHY" "the order's check refused the change $N3 times." "Why: $ROAD_WHY. The commits stay on $BRANCH. Next: linear-dor-drafter.py re-scopes the ticket, now or in its 03:00 run; no action from the founder."
+        if { [ "$RUN_RESULT" = "order-refused" ] || [ "$RUN_RESULT" = "push-refused" ]; } && python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" order_redrafted >>"$LOG" 2>&1; then
+          HAND_WHY="$ROAD_WHY"; HAND_SAID="the order's check refused the change"
+          # The order stays after a refused push: taking it out is a push too, and the same check refuses that.
+          if [ "$RUN_RESULT" = "push-refused" ]; then HAND_WHY="$PUSH_WHY"; HAND_SAID="a check refused the push"
+          else road_drop_order || say "WARN: $ISSUE keeps its refused order, so the next build is judged by the old text"; fi
+          hand_to_drafter "$ISSUE" "$HAND_WHY" "$HAND_SAID $N3 times." "Why: $HAND_WHY. The commits stay on $BRANCH. Next: linear-dor-drafter.py re-scopes the ticket, now or in its 03:00 run; no action from the founder."
           python3 "$LEDGER" "$ATTEMPTS" refund-attempt "$ISSUE" 0 >>"$LOG" 2>&1 || say "WARN: $ISSUE keeps $N3 attempts, so the worker skips the rewritten ticket"
         fi
       else
