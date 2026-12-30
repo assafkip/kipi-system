@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-stale-answers
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -56,4 +56,21 @@ Live check: the answers of PR 1944, commit 12135ef05, refused on 2026-12-30, are
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-30T13:50:21Z
+Reason: Round 1: the import of a review must know the rows taken over from the branch (issue_runner.py), and the commit hook bumps the plugin version
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/prepush-approved-head.py', 'plugins/kipi-dsse/scripts/issue_findings.py', 'plugins/kipi-dsse/scripts/same_fault.py', 'plugins/kipi-dsse/scripts/prd_road.py', 'q-system/.q-system/tests/test_prepush_approved_head.py', 'q-system/.q-system/tests/test_worker_answers_findings.py', 'plugins/kipi-dsse/scripts/test_same_fault.py', 'plugins/kipi-dsse/scripts/test_prd_road.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider plugins/kipi-dsse/scripts/test_same_fault.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_prepush_approved_head.py', 'python3 -m pytest -q -p no:cacheprovider plugins/kipi-dsse/scripts/test_prd_road.py -k takes_the_answers', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_worker_answers_findings.py -k conflict_after_the_close']
+- disallowed_files: []
+- run_step: the answers of PR 1944, commit 12135ef05, refused on 2026-12-30, are pushed through the hook
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/prepush-approved-head.py', 'plugins/kipi-dsse/scripts/issue_findings.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json', 'plugins/kipi-dsse/scripts/same_fault.py', 'plugins/kipi-dsse/scripts/prd_road.py', 'q-system/.q-system/tests/test_prepush_approved_head.py', 'q-system/.q-system/tests/test_worker_answers_findings.py', 'plugins/kipi-dsse/scripts/test_same_fault.py', 'plugins/kipi-dsse/scripts/test_prd_road.py']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider plugins/kipi-dsse/scripts/test_same_fault.py', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_prepush_approved_head.py', 'python3 -m pytest -q -p no:cacheprovider plugins/kipi-dsse/scripts/test_prd_road.py -k takes_the_answers', 'python3 -m pytest -q -p no:cacheprovider plugins/kipi-dsse/scripts/test_prd_road.py -k new_checkout', 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_worker_answers_findings.py -k conflict_after_the_close']
+- disallowed_files: []
+- run_step: the answers of PR 1944, commit 12135ef05, refused on 2026-12-30, are pushed through the hook
