@@ -91,6 +91,9 @@ extract_codex_builder() {
 
 SANA_SRC="$(extract_sana_builder "$WORKER")"
 CODEX_SRC="$(extract_codex_builder "$WORKER")"
+# The text both prompts share (ASK-3829). The worker sets it once per ticket, before
+# either prompt, so the Codex render gets it from there and never from a copy here.
+WHOLE_SRC="$(awk '/^  WHOLE_FIRST="/ { p = 1 } p { print } p && /[^\\]"$/ { exit }' "$WORKER")"
 
 # 1. SELF-TEST FOR THE EXTRACTION. An awk that matched nothing evals to nothing,
 # stderr is empty, and every stderr assertion below passes on a test that ran no
@@ -149,7 +152,8 @@ render fresh    "$SANA_SRC"
 render rework   "$SANA_SRC" EXISTING_PR=77
 render rebase   "$SANA_SRC" EXISTING_PR=77 CONFLICT_ROUND=1
 render rereview "$SANA_SRC" EXISTING_PR=77 DRIFT_ROUND=1
-render codex    "$CODEX_SRC"
+render codex    "$WHOLE_SRC
+$CODEX_SRC"
 
 # 2. NOTHING ON STDERR, per branch. This is the `one: No such file` line.
 for name in fresh rework rebase rereview codex; do
@@ -167,13 +171,28 @@ has() {  # has <name> <literal> <label>
 }
 has rework   "## THIS IS A REWORK, NOT A FRESH START" "rework prompt carries the rework section"
 has rework   "Push to the SAME branch sana/ask-test. Do not open a second PR." "rework section reaches its last line"
-has rebase   "## THIS IS A REBASE ROUND. THE CONFLICT IS THE ONLY TASK." "rebase prompt carries the rebase section"
+has rebase   "## THIS IS A CONFLICT ROUND. THE CONFLICT IS THE ONLY TASK." "conflict prompt carries the conflict section"
 has rereview "## THIS IS A RE-REVIEW ROUND." "re-review prompt carries the re-review section"
 if grep -qF "## THIS IS A RE" "$WORK/fresh.prompt"; then
   bad "fresh prompt carries no round section" "a fresh start rendered a rework/rebase/re-review header"
 else
   ok "fresh prompt carries no round section"
 fi
+
+# 3b. EVERY RUNNER LOOKS AT THE WHOLE BEFORE IT BUILDS (RULE-2026-12-29-WHOLE-FIRST).
+# PR #1921 built a 45 minute wait beside three scripts that owned the step: the lessons
+# were in the sana agent file, which no fleet run reads. Kimi, Ergo and the Claude seat
+# get the first prompt, Codex gets either one. Once each: a second copy drifts.
+for name in fresh rework rebase rereview codex; do
+  flat="$(tr -s ' \n' ' ' < "$WORK/$name.prompt")"; lost=""
+  for said in "RULE-2026-12-29-WHOLE-FIRST" "already owns this step" "Search origin/main twice" \
+              "extend that owner" "One step, one owner" "hardest real case first" \
+              "Second break of the same kind" "Write both searches"; do
+    [ "$(grep -oF -- "$said" <<< "$flat" | wc -l | tr -d ' ')" = 1 ] || lost="$lost [$said]"
+  done
+  if [ -z "$lost" ]; then ok "$name prompt carries each whole-first lesson once"
+  else bad "$name prompt carries each whole-first lesson once" "missing or doubled:$lost"; fi
+done
 
 # 4. THE REPLY TEMPLATE REACHES SANA VERBATIM, quotes included.
 has rework '"<one line per finding: fixed + the test that now covers it, or answered + the file:line>"' \

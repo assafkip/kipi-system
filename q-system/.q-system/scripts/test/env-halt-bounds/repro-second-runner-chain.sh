@@ -74,6 +74,7 @@ case "\$m" in
   up) echo "codex work" > codex-did-this.txt; echo "Done."; exit 0 ;;
   credits) echo "ERROR: Your workspace is out of credits. Add credits to continue."; exit 1 ;;
   crash) echo "thread 'main' panicked"; exit 101 ;;
+  scope) printf '%s' "the owner is other.sh" > .sana-needs-scope; exit 1 ;;
   slow) echo "half done" > half-done.txt; sleep 300 ;;
 esac
 cat "$WORK/codex-transcript.txt"; exit 1
@@ -244,6 +245,7 @@ start scenario opus-refuses      down  down  refuse
 start scenario opus-crash        down  down  crash
 # The cap ladder's rung 2 runs the whole ticket on Codex: same chain, no charge.
 start scenario ladder-codex-down down  down  up '{"ASK-811": {"ladder_runner_codex": true}}'
+start scenario ladder-codex-scope scope up  up '{"ASK-811": {"ladder_runner_codex": true}}'
 start scenario ladder-all-down   down  down  down '{"ASK-811": {"ladder_runner_codex": true}}'
 start scenario ladder-opus-crash down  down  crash '{"ASK-811": {"ladder_runner_codex": true}}'
 start bedrock_scenario ladder-opus-refuse-sana down down refuse-sana down down claude '{"ASK-811": {"ladder_runner_codex": true}}'

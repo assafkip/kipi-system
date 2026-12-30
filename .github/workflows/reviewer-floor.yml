@@ -29,6 +29,8 @@ jobs:
   # the real reviewer. The job is the mechanism, the posted STATUS is the slot.
   reviewer-floor:
     runs-on: ubuntu-latest
+    # 14 s is the slowest normal run (ASK-3829).
+    timeout-minutes: 10
     steps:
       # CHECK OUT THE BASE, NOT THE PR (Codex major, PR #96).
       #
@@ -45,6 +47,7 @@ jobs:
       # gets INSPECTED and posted to -- that is the sha argument below, which is
       # data, not code.
       - uses: actions/checkout@v6
+        timeout-minutes: 3
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           # Only the floor script is needed; no history is read.

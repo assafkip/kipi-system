@@ -492,14 +492,14 @@ def committed_answers(repo_root, issue_id: str) -> dict:
     return {a["finding"]: a for a in rows if a["review"] in ours and keys.count(a["finding"]) == 1}
 
 
-def take_answers(repo_root, issue_id: str) -> None:
+def take_answers(repo_root, issue_id: str, pending_only: bool = False) -> None:
     """A close in another tree has only what is committed. It wins over the ledger's own answer,
     because it is the one the reviewer read (ASK-3829)."""
     committed, path = committed_answers(repo_root, issue_id), _findings_path(repo_root, issue_id)
     records, fields = _load(path), ("disposition", "review", "resolved_at", *ANSWER_FIELDS)
     for n, rec in enumerate(records):
         entry = committed.get(finding_key(rec))   # not by id: each tree numbers its own rows
-        if entry is None or entry.get("disposition") == "pending":
+        if entry is None or entry.get("disposition") == "pending" or pending_only and rec.get("disposition") != "pending":
             continue
         answered = {**{k: v for k, v in rec.items() if k not in (*fields, "after_approval")},
                     **{k: entry[k] for k in fields if k in entry}}

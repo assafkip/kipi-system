@@ -35,6 +35,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # EVERY CHECKOUT HAS ITS OWN LIMIT (ASK-3829): 3 minutes, where 12 seconds is the slowest
+  # normal one. A hung fetch held its machine 24 minutes; now it fails here, by name.
   plan:
     runs-on: ubuntu-latest
     permissions:
@@ -45,6 +47,7 @@ jobs:
       parts: ${{ steps.gate.outputs.parts }}
     steps:
       - uses: actions/checkout@v6
+        timeout-minutes: 3
         with:
           fetch-depth: 0
       - name: Set up Python
@@ -82,6 +85,7 @@ jobs:
     steps:
       - &checkout
         uses: actions/checkout@v6
+        timeout-minutes: 3
         with:
           # Same reason as validate.yml: the updater-sequence test probes real
           # commit ancestry, and a shallow clone reads every commit unreachable.
@@ -224,6 +228,9 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@v6
+        # Longer than the others: this job files the red night's issue, and a hung fetch
+        # has come back after 9 and 11.6 minutes. Cut at 3, the night would file nothing.
+        timeout-minutes: 15
         with:
           fetch-depth: 0
 
@@ -274,6 +281,7 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@v6
+        timeout-minutes: 3
 
       - name: Close resolved issues and report a near-limit night
         env:

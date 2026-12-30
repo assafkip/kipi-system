@@ -4,6 +4,7 @@
 Code lives in $ONE_PR/origin.git, the PR and the commit statuses in $ONE_PR/gh.json. As on GitHub, a head
 nobody judged carries the reviewer-floor red. A file named no-status refuses every new status. Every call is logged; an unknown one exits 1 and is logged too.
 """
+import fcntl
 import json
 import os
 import subprocess
@@ -12,6 +13,9 @@ from pathlib import Path
 
 D, A = Path(os.environ["ONE_PR"]), sys.argv[1:]
 CTX, FLOOR = "kipi/reviewer-approved", "no reviewer verdict at this head (floor: absent is not approved)"
+# One call at a time: a call reads the whole file and writes it back, and one beside it took a second reader's approval away.
+LOCK = (D / "gh.lock").open("w")
+fcntl.flock(LOCK, fcntl.LOCK_EX)
 STATE = json.loads((D / "gh.json").read_text())
 
 
@@ -24,7 +28,7 @@ def answer(value):
     if not ask:
         print(json.dumps(value))
         return 0
-    return subprocess.run(["jq", "-r", ask], input=json.dumps(value), text=True).returncode
+    return subprocess.run(["jq", "-rc", ask], input=json.dumps(value), text=True).returncode
 
 
 def git(*args):
@@ -41,8 +45,9 @@ def judged(sha):
 
 def pr():
     head = git("rev-parse", "--verify", "--quiet", "refs/heads/" + STATE["branch"])
+    dirty = subprocess.run(["git", "-C", str(D / "origin.git"), "merge-tree", "--write-tree", "main", STATE["branch"]], capture_output=True).returncode == 1
     return {"number": 7, "title": STATE["title"], "body": "", "state": "OPEN", "headRefName": STATE["branch"], "baseRefName": "main",
-            "headRefOid": head, "mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED", "isDraft": False, "labels": [], "comments": [],
+            "headRefOid": head, "mergeable": "MERGEABLE", "mergeStateStatus": "DIRTY" if dirty else "BLOCKED", "isDraft": False, "labels": [], "comments": [],
             "autoMergeRequest": {"mergeMethod": "SQUASH"} if STATE.get("armed") else None,
             "url": "https://github.com/o/kipi-system/pull/7",
             "statusCheckRollup": [{"context": s["context"], "state": s["state"].upper()} for s in judged(head)[:1]]}
@@ -67,6 +72,12 @@ def main():
         STATE["armed"] = "--disable-auto" not in A
     elif A[:2] == ["pr", "view"]:
         return answer(pr())
+    elif A[:2] == ["pr", "checks"]:
+        head = pr()["headRefOid"]
+        checks = STATE.get("checks", {"validate": "pass"})
+        if STATE.get("red_head") and STATE["red_head"] != head:
+            checks = {"validate": "pass"}
+        return answer([*({"name": n, "bucket": b} for n, b in checks.items()), {"name": CTX, "bucket": "pass"}])
     elif A[:2] == ["pr", "list"]:
         mine = opt("--head", default=STATE["branch"]) == STATE["branch"] and opt("--state", default="open") in ("open", "all")
         return answer([pr()] if mine else [])
@@ -79,7 +90,7 @@ def main():
         row = dict(a.split("=", 1) for f, a in zip(A, A[1:]) if f == "-f")
         STATE["statuses"].setdefault(parts[-1], []).insert(0, {"creator": {"login": "bot"}, **row})
     elif A[0] == "api" and "/issues/comments/" in path:   # the verdict comment that an approving status links
-        return answer({"id": 1, "user": {"login": "bot"}, "body": "## Verdict: APPROVE", "created_at": "2026-12-29T00:00:00Z",
+        return answer({"id": int(parts[-1]), "user": {"login": "bot"}, "body": "## Verdict: APPROVE", "created_at": "2026-12-29T00:00:00Z",
                        "html_url": pr()["url"] + "#issuecomment-1", "issue_url": "https://api.github.com/repos/o/kipi-system/issues/7"})
     elif A[0] == "api" and path.endswith("/pulls/7/files"):
         rows = [r.split("\t") for r in git("diff", "--name-status", "--no-renames", f"main...{pr()['headRefOid']}").splitlines()]
@@ -88,7 +99,7 @@ def main():
         rows = [r.split() for r in git("rev-list", "--parents", "--reverse", f"main..{pr()['headRefOid']}").splitlines()]
         return answer([{"sha": r[0], "parents": [{"sha": x} for x in r[1:]]} for r in rows])
     elif A[0] == "api" and path.endswith("/issues/7/comments"):
-        return answer([])
+        return answer([{"id": int(f.name[8:]), "user": {"login": "bot"}, "body": f.read_text()} for f in sorted(D.glob("comment-*"))])
     elif A[0] == "api" and "/contents/" in path:
         ref, name = opt_ref(), path.split("/contents/")[1]
         if git("cat-file", "-t", f"{ref}:{name}") == "blob":

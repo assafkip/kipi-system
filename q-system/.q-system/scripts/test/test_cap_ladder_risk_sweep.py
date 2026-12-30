@@ -14,7 +14,7 @@ from it; the sweep keys on the gating status not being success while the record 
 Pinned:
   E1  1428 shape: held, seat answered with a refusal -> one --gate-only --post run, no model flag
   E2  1427 shape: no-verdict demotion, seat dead after 1 start -> approval restored, one run
-  E3  1427 shape with 2 dead starts -> nothing restored, nothing run (the two-start rule)
+  E3  2 dead starts -> another model reads; unrun reads retry to 12, then cap
   E4  a live seat at the head -> nothing run
   E5  dry run -> a [dry] line, no record written, no run
   E6  gating status already success -> nothing
@@ -57,7 +57,9 @@ def world(td: str) -> Path:
                                "d=os.path.dirname(__file__)\n"
                                "open(os.path.join(d,'calls.jsonl'),'a').write(json.dumps(sys.argv[1:])+'\\n')\n"
                                "n=os.path.join(d,'names')\n"
-                               "sys.argv[1:3]==['gh','pr'] and 'diff' in sys.argv and os.path.exists(n) and print(open(n).read())\n")
+                               "sys.argv[1:3]==['gh','pr'] and 'diff' in sys.argv and os.path.exists(n) and print(open(n).read())\n"
+                               "a=os.path.join(d,'act.py')\n"
+                               "'codex' in sys.argv and os.path.exists(a) and exec(open(a).read())\n")
     (t / "reviews/codex").mkdir(parents=True)
     (t / "seat/assafkip").mkdir(parents=True)
     return t
@@ -144,16 +146,92 @@ def case_1427(starts: int) -> None:
             r = runs(t)
             check("E2: then one gate-only run starts the seat's second start",
                   len(r) == 1 and "--gate-only" in r[0], (out, calls(t)))
-        else:
-            check("E3: 2 dead starts: nothing restored, nothing run",
-                  now == prim and not runs(t), (out, now, calls(t)))
+
+
+def case_dead_twice() -> None:
+    """2026-12-29: "cap-ladder.py takes this PR" was on the status and the sweep skipped it."""
+    pr, old = fx("pr-1427.gh.json"), fx("pr-1427.second.json")
+    prim = dict(fx("pr-1427.primary.json"), usable_round=1)          # no review cap: the rungs did not see it
+    head, name = pr["headRefOid"], f"{KEY}__pr-1427.verdict.json"
+    seat = dict(old, head_sha=head, usable=True, reviewed_by="claude-opus-5")
+    no = dict(prim, verdict="REQUEST CHANGES", carry_second_seat="claude")   # what risk_demote writes
+    for what, writes, verdict, capped in (
+            ("it approves", {f"codex/{name}": dict(seat, verdict="APPROVE")}, "APPROVE", False),
+            ("it refuses", {f"codex/{name}": dict(seat, verdict="REQUEST CHANGES"), name: no}, "REQUEST CHANGES", False),
+            ("it dies", {}, "", True)):
+        with tempfile.TemporaryDirectory() as td:
+            t = world(td)
+            put(t, name, prim)
+            put(t, f"codex/{name}", old)
+            stamp(t, 1427, head, dead_pid(), 2)
+            (t / "act.py").write_text("".join(
+                f"open({str(t / 'reviews' / k)!r},'w').write({json.dumps(v)!r})\n" for k, v in writes.items()))
+            m = load()
+            before = m.review_sigs(SLUG, 1427, t / "reviews", head)
+            dry = sweep(m, pr, False)
+            quiet = not runs(t) and rec(t, name) == prim
+            out = sweep(m, pr, True)
+            r, now = runs(t), rec(t, name)
+            check(f"E3: died twice, {what}: a dry run says it and spends nothing", quiet and "[dry]" in str(dry), dry)
+            check(f"E3: died twice, {what}: one more read, by the codex engine's seat",
+                  len(r) == 1 and "codex" in r[0] and "--gate-only" not in r[0], (out, r))
+            check(f"E3: died twice, {what}: the record says {verdict!r}", now.get("verdict") == verdict, (out, now))
+            sigs = m.review_sigs(SLUG, 1427, t / "reviews", head)
+            check(f"E3: died twice, {what}: capped for climb() is {capped}, and was not before",
+                  before == [] and sigs == ([f"reviewcap:{SLUG}#1427"] if capped else []), (before, sigs))
+            if capped:
+                check(f"E3: {what}: the gate no longer reads as waiting on GitHub", not m.waits_on_github(SLUG, pr))
+                took = {"slug": SLUG, "history": [{"rung": 1, "head": head, "pr": 1427}]}
+                check(f"E3: {what}: after rung 1 the next step is finish, for no worker run serves an approval",
+                      m._no_mover_after_rung("ASK-7759", dict(pr, number=1427, headRefName="sana/ask-7759"), took, sigs, SLUG)
+                      and not m._no_mover_after_rung("ASK-7759", dict(pr, number=1428, headRefName="sana/ask-7759"),
+                                                     took, sigs, SLUG))
+                sweep(m, pr, True)
+                put(t, name, dict(prim, head_sha="b" * 40))         # a repair moved the head, and both starts died there
+                stamp(t, 1427, "b" * 40, dead_pid(), 2)
+                sweep(m, dict(pr, headRefOid="b" * 40), True)
+                check(f"E3: {what}: no second extra read, at this head or the next", len(runs(t)) == 1, runs(t))
+                check(f"E3: {what}: the next head is capped at once",
+                      m.review_sigs(SLUG, 1427, t / "reviews", "b" * 40) == [f"reviewcap:{SLUG}#1427"])
+
+
+def case_unrun_read() -> None:
+    pr, name = fx("pr-1427.gh.json"), f"{KEY}__pr-1427.verdict.json"
+    prim, head = dict(fx("pr-1427.primary.json"), usable_round=1), pr["headRefOid"]
+    seat = dict(fx("pr-1427.second.json"), head_sha=head, reviewed_by="claude-opus-5")
+    with tempfile.TemporaryDirectory() as td:
+        t = world(td)
+        put(t, name, prim); stamp(t, 1427, head, dead_pid(), 2)
+        (t / "act.py").write_text(
+            f"if not os.path.exists({str(t / 'once')!r}):\n"
+            f" open({str(t / 'once')!r},'w').write('')\n sys.exit(9)\n"
+            f"open({str(t / 'reviews' / 'codex' / name)!r},'w').write({json.dumps(dict(seat, verdict='APPROVE'))!r})\n")
+        m = load(); out = sweep(m, pr, True)
+        check("E3: exit 9 did not run the reader: restore the record, no cap, say so",
+              rec(t, name) == prim and len(runs(t)) == 1
+              and m.review_sigs(SLUG, 1427, t / "reviews", head) == [] and "did not run" in out[-1]
+              and "died too" not in out[-1], (out, rec(t, name)))
+        sweep(m, pr, True)
+        check("E3: the next sweep starts the handed-back read, whose APPROVE stands",
+              len(runs(t)) == 2 and rec(t, name).get("verdict") == "APPROVE", runs(t))
+    with tempfile.TemporaryDirectory() as td:
+        t = world(td)
+        put(t, name, prim); stamp(t, 1427, head, dead_pid(), 2)
+        (t / "act.py").write_text("sys.exit(9)\n")
+        m = load()
+        for _ in range(12): sweep(m, pr, True)
+        check("E3: twelve machine failures still made twelve starts", len(runs(t)) == 12, runs(t))
+        sweep(m, pr, True)
+        check("E3: start 13 does not run; review_sigs caps the PR",
+              len(runs(t)) == 12 and m.review_sigs(SLUG, 1427, t / "reviews", head)
+              == [f"reviewcap:{SLUG}#1427"], (runs(t), rec(t, name)))
 
 
 def case_answered_demoted() -> None:
     with tempfile.TemporaryDirectory() as td:
         t = world(td)
         pr = fx("pr-1427.gh.json")
-        prim = fx("pr-1427.primary.json")
+        prim = dict(fx("pr-1427.primary.json"), usable_round=1)
         put(t, f"{KEY}__pr-1427.verdict.json", prim)
         put(t, f"codex/{KEY}__pr-1427.verdict.json",
             dict(fx("pr-1427.second.json"), head_sha=prim["head_sha"], verdict="APPROVE",
@@ -162,13 +240,15 @@ def case_answered_demoted() -> None:
         out = sweep(load(), pr, True)
         check("E8: demoted after the seat answered at the head (same model): nothing restored, nothing run",
               rec(t, f"{KEY}__pr-1427.verdict.json") == prim and not runs(t), (out, calls(t)))
+        check("E8: and it is a cap, so climb() takes it",
+              load().review_sigs(SLUG, 1427, t / "reviews", pr["headRefOid"]) == [f"reviewcap:{SLUG}#1427"])
 
 
 def case_answered_unusable() -> None:
     with tempfile.TemporaryDirectory() as td:
         t = world(td)
         pr = fx("pr-1427.gh.json")
-        prim = fx("pr-1427.primary.json")
+        prim = dict(fx("pr-1427.primary.json"), usable_round=1)
         put(t, f"{KEY}__pr-1427.verdict.json", prim)
         put(t, f"codex/{KEY}__pr-1427.verdict.json",
             dict(fx("pr-1427.second.json"), head_sha=prim["head_sha"], verdict="REQUEST CHANGES", usable=False))
@@ -176,6 +256,8 @@ def case_answered_unusable() -> None:
         out = sweep(load(), pr, True)
         check("E12: demoted after the seat answered UNUSABLY at the head: nothing restored, nothing run",
               rec(t, f"{KEY}__pr-1427.verdict.json") == prim and not runs(t), (out, calls(t)))
+        check("E12: and it is a cap, so climb() takes it",
+              load().review_sigs(SLUG, 1427, t / "reviews", pr["headRefOid"]) == [f"reviewcap:{SLUG}#1427"])
 
 
 def case_child_is_marked() -> None:
@@ -195,7 +277,7 @@ def case_1861() -> None:
             ("the same, both starts spent", {}, 2, True),
             ("it refused", {"verdict": "REQUEST CHANGES"}, 1, False),
             ("the primary's own model", {"reviewed_by": fx("pr-1861.primary.json")["reviewed_by"]}, 1, False),
-            ("its approval is of another head", {"head_sha": "0" * 40}, 2, False),
+            ("its approval is of another head", {"head_sha": "0" * 40}, 2, None),     # died twice here: the extra read
             ("its record is not usable", {"usable": False}, 1, False)):
         with tempfile.TemporaryDirectory() as td:
             t = world(td)
@@ -211,8 +293,11 @@ def case_1861() -> None:
             now, r = rec(t, f"{KEY}__pr-1861.verdict.json"), runs(t)
             ok = (now.get("verdict") == "APPROVE" and "verdict_from" not in now
                   and len(r) == 1 and "--gate-only" in r[0]) if restored else (now == prim and not r)
+            if restored is None:
+                ok = len(r) == 1 and "codex" in r[0] and not now.get("verdict") and now.get("verdict_from") == "second-seat"
             check(f"E10: 1861, demoted with no verdict, {name}: "
-                  + ("restored, one gate-only run" if restored else "left as it is"), ok, (out, now, calls(t)))
+                  + ("restored, one gate-only run" if restored else "one extra read, not restored" if restored is None
+                     else "left as it is"), ok, (out, now, calls(t)))
 
 
 def case_live_seat() -> None:
@@ -298,7 +383,8 @@ def main() -> int:
     print("test_cap_ladder_risk_sweep.py")
     case_1428()
     case_1427(1)
-    case_1427(2)
+    case_dead_twice()
+    case_unrun_read()
     case_answered_demoted()
     case_answered_unusable()
     case_live_seat()

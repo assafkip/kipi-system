@@ -52,6 +52,9 @@ def _block(lines, marker):
 def prompts():
     drafter = _load("linear_dor_drafter_small_rule", DRAFTER)
     lines = WORKER.read_text().splitlines()
+    # Both worker prompts take the same-fault line from this one text (ASK-3829). A prompt that
+    # stops taking it keeps the bare name here, and test_prompt_carries_rule goes red.
+    whole = _block(lines, ' WHOLE_FIRST="')
     return {
         "drafter": drafter.PROMPT.format(
             files_rule=drafter.FILES_RULE, size_rule=drafter.SIZE_RULE,
@@ -60,8 +63,8 @@ def prompts():
             attempt=1, cap=2, files_rule=drafter.FILES_RULE,
             size_rule=drafter.SIZE_RULE, project="p", title="t",
             old_dor="o", reason="r", route=drafter.MAY_NARROW),
-        "worker": _block(lines, 'PROMPT="You are Sana, the kipi Systems Engineer'),
-        "second runner": _block(lines, 'CODEX_PROMPT="You are the SECOND runner'),
+        "worker": _block(lines, 'PROMPT="You are Sana, the kipi Systems Engineer').replace("$WHOLE_FIRST", whole),
+        "second runner": _block(lines, 'CODEX_PROMPT="You are the SECOND runner').replace("$WHOLE_FIRST", whole),
         "rework": _block(lines, "## THIS IS A REWORK, NOT A FRESH START"),
     }
 def problems(text, limit, size=True):

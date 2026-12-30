@@ -868,6 +868,22 @@ automerge_disarm() {
 # commit" would be a guess in the never-merge direction's favour.
 _sha_norm() { printf '%s' "${1:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]'; }
 
+# required_red <pr>: the required checks that are red now, or nothing. ci_red.py ($SCRIPT_DIR is the caller's) owns
+# what counts as CI. What cannot be read is not red: a build costs more than one more wait (ASK-3829).
+required_red() {
+  # shellcheck disable=SC2086  # KIPI_GH_REPO_ARGS is a word list by design
+  gh pr checks "$1" $KIPI_GH_REPO_ARGS --required --json name,bucket 2>/dev/null |
+    python3 -c 'import importlib.util, json, sys
+try:
+    spec = importlib.util.spec_from_file_location("ci_red", sys.argv[1])
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    rows = json.load(sys.stdin)
+    names = [r["name"] for r in rows if mod.any_ci_red({r["name"]: r["bucket"]})]
+    if names: print(",".join(names))
+except Exception:
+    pass' "$SCRIPT_DIR/ci_red.py" 2>/dev/null || true
+}
+
 # rework_gate <verdict> [merge-state] [reviewed-head-sha] [current-head-sha] [ignored]
 # The deterministic slice of the severity floor: whether another rework round
 # is allowed to start. Exit codes, not prose:
@@ -1824,6 +1840,24 @@ verdict_from_record() {
   python3 -c 'import json,sys
 try: print(json.load(open(sys.argv[1])).get("verdict",""))
 except Exception: pass' "$f" 2>/dev/null || true
+}
+
+# waits_on_second_reader <record> <head>: true when the approval of this head was taken back with no verdict. The
+# ladder restores it and starts the second reader; a new first read would cost a round and lose that record.
+waits_on_second_reader() {
+  [ -z "$(verdict_from_record "$1")" ] && grep -q '"demoted_at"' "$1" 2>/dev/null && [ -n "$2" ] && [ "$(head_sha_from_record "$1")" = "$2" ]
+}
+
+# verdict_or_old_text <record> <pr>: the record's verdict, or for a PR reviewed before the record existed the one in
+# its newest review text (same extractor as the reviewer). Not after risk_demote: there the second reader took the
+# approval back with no verdict, and the first reader's APPROVE on the disk is not one (ASK-3829).
+verdict_or_old_text() {
+  local verdict text; verdict="$(verdict_from_record "$1")"
+  if [ -z "$verdict" ] && ! grep -q '"demoted_at"' "$1" 2>/dev/null; then
+    text="$(review_mds_newest_first "$REVIEWS_DIR" "$TARGET_SLUG" "$2" | head -1)"
+    [ -z "$text" ] || verdict="$(extract_verdict "$text")"
+  fi
+  printf '%s' "$verdict"
 }
 
 # record_carried_head <record> <new head> <old head>: the one writer of the carry fields (ASK-3829).

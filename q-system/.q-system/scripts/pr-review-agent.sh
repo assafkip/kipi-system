@@ -2450,7 +2450,7 @@ size_door() {
 
 agent sana cuts it now. For each part: a new branch from main, \`git checkout ${HEAD_SHA:-} -- <the files of that part>\`, its tests in the same part, its own PR under the limit, and each part works when it lands alone. Close this PR when the last part is open; its branch stays.
 
-Not counted: .prd-os records, lock, generated and vendored files, deleted or moved files."
+Not counted: data, texts and page look that steer nothing, .prd-os records, lock, generated and vendored files, deleted or moved files."
       command rm -rf -- "$PR_CONTEXT_DIR"
       exit "$REVIEW_REFUSED" ;;
     *) echo "  WARN: size door: $why; the review goes on" ;;

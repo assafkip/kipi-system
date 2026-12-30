@@ -75,8 +75,8 @@
         "REFUSE_LABEL=\"needs-scope\"",
         "cut_refused_pr \"$ISSUE\" \"$BRANCH\" \"$EXISTING_PR\"; then continue"
       ],
-      "sites": 4,
-      "what": "Sana refused the spec as unexecutable. The worker writes .sana-needs-scope, labels the issue needs-scope, and the picker stops offering it. A change built over the PR limit takes the same road (cut_too_big, ASK-4617).",
+      "sites": 5,
+      "what": "Sana refused the spec as unexecutable. The worker writes .sana-needs-scope, labels the issue needs-scope, and the picker stops offering it. The second runner's scope refusal takes the same road (ASK-3829). A change built over the PR limit takes the same road (cut_too_big, ASK-4617).",
       "consumer": "linear-dor-drafter.py -- selects on the needs-scope label, rewrites the DoR, drops the label so the picker offers it again",
       "consumer_test": "q-system/.q-system/scripts/test/test-linear-dor-drafter-redrive.sh",
       "liveness_check": {
@@ -503,6 +503,28 @@
       "consumer": "com.kipi.dispatch -- the next worker run asks again; a needs-scope ticket comes back once linear-dor-drafter.py wrote its plan.",
       "liveness_check": {"kind": "launchd", "label": "com.kipi.dispatch", "run_evidence": "~/.config/kipi/dispatch-lastbeat", "max_age_s": 3600},
       "reentry": {"path": "kipi-dispatch.sh", "marker": "DISPATCH_ARGV=(./kipi converge --issue", "why": "The ticket is in Backlog, so the next dispatch launch selects it again."}
+    },
+    {
+      "id": "road-refusal-unread",
+      "source": "linear-worker",
+      "class": "infra-retry",
+      "marker": "could not be read into the order",
+      "sites": 1,
+      "what": "A repair run could not read the refusing review of its PR into the order (prd_road.py findings gave no valid answer). No model is called, no attempt is charged, the claim is released and the ticket goes back to Backlog with the reason.",
+      "consumer": "com.kipi.dispatch -- the next worker run reads the review again. converge.sh ends that round with exit 9 and names the reason, because the worker sets env_halt.",
+      "liveness_check": {"kind": "launchd", "label": "com.kipi.dispatch", "run_evidence": "~/.config/kipi/dispatch-lastbeat", "max_age_s": 3600},
+      "reentry": {"path": "kipi-dispatch.sh", "marker": "DISPATCH_ARGV=(./kipi converge --issue", "why": "The ticket is in Backlog, so the next dispatch launch selects it again."}
+    },
+    {
+      "id": "last-verdict-open",
+      "source": "linear-worker",
+      "class": "infra-retry",
+      "marker": "last_verdict_held \"$EXISTING_PR\"",
+      "sites": 1,
+      "what": "The first reader approved the PR and the second reader gave no verdict before the deadline of wait_last_verdict, or none is running after its restarts. No build, no close, no attempt charged.",
+      "consumer": "com.kipi.dispatch -- the next worker run waits for the verdict again and then closes or repairs; the pass offers an approved PR whose order is open once an hour (road_due).",
+      "liveness_check": {"kind": "launchd", "label": "com.kipi.dispatch", "run_evidence": "~/.config/kipi/dispatch-lastbeat", "max_age_s": 3600},
+      "reentry": {"path": "kipi-dispatch.sh", "marker": "DISPATCH_ARGV=(./kipi converge --issue", "why": "road_due keeps the PR in the offer, so a later dispatch launch selects its ticket again."}
     },
     {
       "id": "next-part-not-started",

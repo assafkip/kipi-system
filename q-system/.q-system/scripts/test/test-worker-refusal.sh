@@ -79,7 +79,7 @@ def issue(ident):
 # out so the ONLY way to reach ASK-807 is for the two continuations before it to
 # have spent no budget. 805 sits between them and must NOT spend one: it is the
 # empty-commit case, which parks.
-BOARD = [issue("ASK-801"), issue("ASK-802"), issue("ASK-803"), issue("ASK-804"),
+BOARD = [issue("ASK-799"), issue("ASK-800"), issue("ASK-801"), issue("ASK-802"), issue("ASK-803"), issue("ASK-804"),
          issue("ASK-805"), issue("ASK-806"), issue("ASK-807")]
 
 class H(BaseHTTPRequestHandler):
@@ -160,6 +160,11 @@ fi
 # single continuation can never take DONE to the cap and the budget assertion
 # would pass on a worker that spends nothing.
 if grep -q 'ASK-806' <<<"$*"; then
+  printf '%s' "Edit(.claude/rules/**) refused by the Claude Code sensitive-path guard" > .sana-blocked-capability
+fi
+# ASK-799 and ASK-800 block on capability too. Their second runners then write the other two
+# files: the work already holds, and the SPEC is wrong.
+if grep -q 'ASK-799\|ASK-800' <<<"$*"; then
   printf '%s' "Edit(.claude/rules/**) refused by the Claude Code sensitive-path guard" > .sana-blocked-capability
 fi
 # ASK-807 has no stub behaviour at all. It is the MARKER: it exists only so that
@@ -243,6 +248,22 @@ fi
 # worked, which is precisely what the commit bar exists to prevent.
 if grep -q 'ASK-805' <<<"\$*"; then
   git commit --quiet --allow-empty -m "ASK-805 Codex committed nothing at all" >/dev/null 2>&1
+  exit 0
+fi
+# ASK-800: the spec is wrong, said in the scope file and with an error exit, the hardest shape:
+# the exit code alone reads as "this runner is down" (PR #1926 round 1).
+if grep -q 'ASK-800' <<<"\$*"; then
+  printf '%s' "the step is owned by other.sh, outside the Files" > .sana-needs-scope
+  exit 1
+fi
+# ASK-799: PART_NOTE orders this file when a part already holds on main.
+if grep -q 'ASK-799' <<<"\$*"; then
+  printf '%s' "part 1 is on main as abc1234" > .sana-already-done
+  exit 0
+fi
+# ASK-803: token-guard.py tells every blocked run to write THIS file, the second runner too.
+if grep -q 'ASK-803' <<<"\$*"; then
+  printf '%s' "the token guard stopped the second runner" > .sana-blocked-capability
   exit 0
 fi
 # Every other blocked issue: Codex is refused too, so the park still happens.
@@ -516,6 +537,28 @@ else
       "the Codex refusal text never reached the log or the Linear note"
 fi
 
+# --- 8a. THE SECOND RUNNER FINDS THE SPEC WRONG (ASK-3829) -------------------
+# The file was read before the hand-over and never after it, so the ticket was parked with "The
+# Definition of Ready is sound" and the drafter never got it.
+S800="$(grep 'ASK-800' <<<"$ALL_WRITTEN")"
+if grep -q "INVOKE ASK-800" <<<"$CODEX_CALLS" && grep -q "ASK-800 \(labelled needs-scope\|REFUSED but the needs-scope label\)" <<<"$S800" \
+   && ! grep -q "blocked:capability" <<<"$S800"; then
+  ok "a scope refusal of the second runner is labelled needs-scope"
+else
+  bad "a scope refusal of the second runner is labelled needs-scope" "$(tail -4 <<<"$S800")"
+fi
+if grep -q "Codex REFUSED it as unexecutable: the step is owned by other.sh, outside the Files" <<<"$S800"; then ok "...with its reason, and no other runner is asked"
+else bad "...with its reason, and no other runner is asked" "no refusal by Codex with that reason"; fi
+if grep -q '> .*/\.sana-needs-scope' "$WORK/codex-prompts.log"; then ok "...and its prompt names the file"
+else bad "...and its prompt names the file" "no .sana-needs-scope in the second runner's prompt"; fi
+
+if grep -q "ASK-799 Codex REFUSED it as unexecutable: it says the work already holds: part 1 is on main as abc1234" <<<"$ALL_WRITTEN"; then
+  ok "an already-done answer of the second runner keeps its evidence"
+else bad "an already-done answer of the second runner keeps its evidence" "$(grep 'ASK-799 Codex' <<<"$ALL_WRITTEN")"; fi
+if grep -q "ASK-803 Codex is ALSO not equipped: the token guard stopped the second runner" <<<"$ALL_WRITTEN"; then
+  ok "a capability refusal in the first runner's file keeps its reason"
+else bad "a capability refusal in the first runner's file keeps its reason" "$(grep 'ASK-803 Codex' <<<"$ALL_WRITTEN")"; fi
+
 # --- 8b. NEGATIVE SELF-TEST for case 8 --------------------------------------
 # Case 8's central assertion is an ABSENCE (no blocked:capability for ASK-804),
 # and an absence passes for free when the issue was never processed at all.
@@ -752,7 +795,7 @@ PATH="$STUB2:$PATH" \
    KIPI_CODEX_RUNNER="bash $WORK/fake-codex.sh" \
    KIPI_NOTIFY="/usr/bin/true" \
    TEST_PR_MARKER="$WORK/pr-stale-none" \
-   bash "$WORKER" --apply --limit 1 > "$WORK/run-stale.out" 2>&1
+   bash "$WORKER" --apply --limit 1 --issue "ASK-801" > "$WORK/run-stale.out" 2>&1
 STALE_OUT="$(cat "$WORK/run-stale.out")
 $(cat "$STATE2/linear-worker.log" 2>/dev/null)"
 
