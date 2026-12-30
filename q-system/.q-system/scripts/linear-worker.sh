@@ -6331,9 +6331,7 @@ $REFUSE_NOTE"
   # and the local tip differs from what the remote already has. A MISSING
   # origin/$BRANCH reads as "differs", which is correct -- nothing is there yet.
   #
-  # A failed push is SAID, not swallowed. The review still runs (a stale review
-  # beats none), but the operator has to be able to tell an approval of the real
-  # head from an approval of an old one, and silence cannot carry that.
+  # A failed push is SAID, not swallowed, and the old head of an open PR is not read again (ASK-3829).
   if [ "${AHEAD:-0}" -gt 0 ] && ! conflict_open "$TREE" >/dev/null; then
     LOCAL_TIP="$(cd "$TREE" && git rev-parse HEAD 2>/dev/null || true)"
     REMOTE_TIP="$(cd "$TREE" && git rev-parse "origin/$BRANCH" 2>/dev/null || true)"
@@ -6416,7 +6414,9 @@ Road order: $ROAD_ORDER; mode: $ROAD; last answer: ${ROAD_ANSWER%%:*}}" >/dev/nu
   # No read of the old head after a push that did not arrive: approved there, it would refuse every later push.
   if [ -n "$PUSH_WHY" ] && [ -n "$PR_NUM" ]; then
     ROAD_HELD="${ROAD_HELD:-$PUSH_WHY}"
-    [ -n "$CONFLICT_ROUND$RED_ROUND" ] || [ "$PUSH_KIND" = fault ] || ROAD_REPAIR=charge   # those rounds count themselves; a fault costs nothing
+    # Those rounds count themselves. A fault is free once per head on GitHub; free for ever, a lasting one built without end.
+    [ -n "$CONFLICT_ROUND$RED_ROUND" ] || { [ "$PUSH_KIND" = fault ] \
+      && python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" "push_fault_${REMOTE_TIP:0:12}" >>"$LOG" 2>&1; } || ROAD_REPAIR=charge
   fi
   # "Looked, the cause is not in this change" is what the builder SAYS, never what is left when the known bad
   # ends are taken away: each end nobody had listed cost PR 1934 one more review round (ASK-3829).

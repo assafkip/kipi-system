@@ -132,10 +132,10 @@ def test_a_fault_of_the_network_starts_no_build(world):
     assert "the push failed" in why(world) and "no output" not in why(world) and "push refused by" not in world.said
 
 
-def test_a_fault_of_the_network_on_an_open_pr_costs_no_attempt(world):
+def test_the_first_fault_on_an_open_pr_is_free_and_a_lasting_one_is_counted(world):
     old = refused_once(world)
-    assert (world.work(edit="two", answers=ANSWERED, no_push=""), world.head, world.count("reads")) == (0, old, 1), world.said
-    assert (world.work(no_push=None), world.head != old, world.count("reads")) == (0, True, 2), world.said
+    assert (world.work(edit="two", answers=ANSWERED, no_push=""), world.work(), world.head, world.count("reads")) == (0, 1, old, 1), world.said
+    assert (world.work(no_push=None), world.head != old, world.count("reads")) == (1, True, 2), world.said
 
 
 def test_a_refused_push_of_the_closed_order_goes_to_the_builder(world):
