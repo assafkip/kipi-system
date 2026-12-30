@@ -84,13 +84,17 @@ def main() -> int:
           [n for n in (1, 2, 3, 4) if f"rung {n} (" in said] == [1, 2, 3, 4], said[-900:])
     ends = [i for i, row in enumerate(got) if any(w["op"] == "state" and w["type"] == "canceled" for w in row[3])]
     check(f"its last rung ends it, once (runs {ends})", len(ends) == 1, got[-1][0])
-    check(f"one draft per rung, never three ({got[-1][1]})", bool(ends) and got[ends[0] - 1][1] == ends[0], said[-900:])
+    check(f"one draft per rung, never three, and none for the ticket it cancels ({got[-1][1]})",
+          bool(ends) and got[-1][1] == ends[0] and "Redraft cap reached" in got[-1][2], said[-900:])
     first = got[0][2]
     check("the rung hands one draft back and keeps the words above and in the section",
           D.redraft_state(first) == (D.REDRAFT_CAP - 1, False) and first.startswith("The founder's own words.")
           and "draft 3" in first, first)
-    check("the spent text is not left on a ticket that has a draft again",
-          D.redraft_state(first)[0] == D.REDRAFT_CAP - 1 and "Redraft cap reached" not in first, first)
+    check("the spent text is not left on a ticket that has a draft again", "**Next step:**" not in first, first)
+    held = D.rebuild_description(ASKED, "b", 2, unwritten="no command")
+    held = D.one_more_draft(D.rebuild_description(held, "b", 3, terminal=True, unwritten="no Files line"))
+    check("the extra draft hears why the last one was refused",
+          D.redraft_state(held) == (2, False) and D._marker(held).group(4) == "no Files line", held)
 
     got = play(runs=8, same=True, fable={"ASK-2": [C.CLOSE_ANSWER]})
     check("drafts that are all refused bring the same text back, and the ticket still ends",
@@ -112,7 +116,7 @@ def main() -> int:
     got = play(runs=2, **{"o/r": [pr]})
     check("a ticket with an open PR is not taken: that PR has its own end", quiet(got), [row[0] for row in got])
     got = play(runs=2, **{"o/r": "down"})
-    check("nor while GitHub does not say if a PR is open", quiet(got), [row[0] for row in got])
+    check("nor while GitHub does not say if a PR is open", quiet(got) and not got[0][0], [row[0] for row in got])
     check("a ticket with drafts left is the drafter's", quiet(play(desc=D.rebuild_description(ASKED, "b", 2))))
     check("without needs-scope nothing holds it", quiet(play(labels=())))
     check("a Done ticket is not taken", quiet(play(state="completed")))

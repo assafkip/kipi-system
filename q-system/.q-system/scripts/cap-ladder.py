@@ -2360,7 +2360,7 @@ def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: 
                       f"Branch {pr['headRefName']} is kept. RCA: {rca_ref}. EVIDENCE: {evidence}",
             state_id=state_id, issue=issue, row=row, rung_no=r, decided_head=decided_head)
         ledger(["clear-flag", issue, CLOSE_FLAG])
-        clear_caps(issue)
+        clear_caps(issue, draft=False)
         if unclosed:
             return (f"{issue}: CLOSE (Canceled, RCA {rca_ref}); {PR_UNCLOSED} #{pr['number']}. pr-owner.py "
                     f"owns it next: it closes a canceled ticket's PR, but merges one already approved and green")
@@ -6122,7 +6122,7 @@ def main(argv=None) -> int:
     say(f"run complete: {len(caps) - len(dead)} capped, {done} climbed, "
         f"{sum(1 for r in state.values() if r.get('held'))} held, "
         f"{moot} ask{'' if moot == 1 else 's'} resolved as moot{'' if args.apply else ' (dry)'}")
-    return 0
+    return 0      # with failed caps too: fleet-health-daily.py reads the receipt above, not this code (ASK-7791)
 
 
 if __name__ == "__main__":

@@ -1314,8 +1314,10 @@ def one_more_draft(desc: str) -> str:
     match = _marker(desc)
     at = before.rstrip().rfind("\n") + 1
     heading = desc[len(before):len(desc) - len(section) - len(after)]
+    why = re.search(r"(?m)^> \*\*Never written:\*\* (\d+) of .*? last: (.+)$", section)     # the next draft hears it
+    why = f" unwritten={min(int(why[1]), REDRAFT_CAP - 1)}: {why[2].strip()}" if why else ""
     section = re.sub(r"(?m)^> \*\*Redraft cap reached \([^\n]*(?:\n>[^\n]*)*(?:\n|$)", "", section, count=1)
-    return (before[:at + match.start()] + f"<!-- kipi-dor: redrafts={REDRAFT_CAP - 1} -->"
+    return (before[:at + match.start()] + f"<!-- kipi-dor: redrafts={REDRAFT_CAP - 1}{why} -->"
             + before[at + match.end():] + heading + section + after)
 
 
