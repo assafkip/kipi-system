@@ -16,7 +16,7 @@
           {
             "answer": "fixed: the only writer of the mark, now inside the condition that the builder ended well",
             "path": "q-system/.q-system/scripts/linear-worker.sh:6484",
-            "sha": "289703357e2cee847c252f7bdb6fb046c87b204a",
+            "sha": "32e4bc4dcfe05f933702e551ec7dd8602ece8c3c",
             "text": "|| python3 \"$LEDGER\" \"$ATTEMPTS\" claim-flag \"$ISSUE\" \"red_still_${RUN_HEAD_BEFORE:0:12}\" >/dev/null 2>&1 || true"
           }
         ],
@@ -42,19 +42,19 @@
           {
             "answer": "fixed: road_due asks required_red and offers a red approved PR below the attempts cap, and names cap-ladder.py at the cap",
             "path": "q-system/.q-system/scripts/linear-worker.sh:3842",
-            "sha": "289703357e2cee847c252f7bdb6fb046c87b204a",
+            "sha": "32e4bc4dcfe05f933702e551ec7dd8602ece8c3c",
             "text": "if ap=\"$(approved_head_why \"$pr\")\"; then due=\"$(road_due \"$pr\" \"$issue\")\" || printf '%s' \"${due:-$ap}\"; return 0; fi"
           },
           {
             "answer": "not the same: the pick already asks approved_waits.ci_word and keeps a PR whose CI is red (PR 1384)",
             "path": "q-system/.q-system/scripts/linear-worker.sh:4272",
-            "sha": "289703357e2cee847c252f7bdb6fb046c87b204a",
+            "sha": "32e4bc4dcfe05f933702e551ec7dd8602ece8c3c",
             "text": "approved_head_why \"$w_pr\" >/dev/null || continue"
           },
           {
             "answer": "not the same: it only stops the close of an approved PR under a completed ticket; no worker round runs for a completed ticket",
             "path": "q-system/.q-system/scripts/linear-worker.sh:4301",
-            "sha": "289703357e2cee847c252f7bdb6fb046c87b204a",
+            "sha": "32e4bc4dcfe05f933702e551ec7dd8602ece8c3c",
             "text": "w_ap=\"$(approved_head_why \"$w_pr\" || approved_conflict_why \"$w_pr\")\" && w_why=\"$w_ap\""
           },
           {
@@ -104,7 +104,7 @@
           {
             "answer": "fixed: the only writer of the mark, now inside the condition that the builder ended well",
             "path": "q-system/.q-system/scripts/linear-worker.sh:6484",
-            "sha": "289703357e2cee847c252f7bdb6fb046c87b204a",
+            "sha": "32e4bc4dcfe05f933702e551ec7dd8602ece8c3c",
             "text": "|| python3 \"$LEDGER\" \"$ATTEMPTS\" claim-flag \"$ISSUE\" \"red_still_${RUN_HEAD_BEFORE:0:12}\" >/dev/null 2>&1 || true"
           }
         ],
