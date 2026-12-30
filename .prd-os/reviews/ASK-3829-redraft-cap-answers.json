@@ -225,6 +225,62 @@
       "severity": "major"
     },
     {
+      "affected_path": "q-system/.q-system/scripts/linear-dor-drafter.py",
+      "disposition": "accepted",
+      "finding": "fbd06520dfe2f84d993bdde3361f8fbc5e61f1a377ead4bf3edabfa70b92c605",
+      "id": "finding-7",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The last refusal goes from the note into the mark, where the drafter's prompt reads it. Red first: the extra draft hears why the last one was refused.",
+            "path": "q-system/.q-system/scripts/linear-dor-drafter.py:1317",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: it writes the note",
+            "path": "q-system/.q-system/scripts/linear-dor-drafter.py:247",
+            "sha": "c42a850861ff85d3815941194e661049fd41f975",
+            "text": "TERMINAL_NOTE = f\"\"\"> **Redraft cap reached ({REDRAFT_CAP} of {REDRAFT_CAP}). This is an honest terminal, not a queue.**"
+          },
+          {
+            "answer": "fixed: the reason is read out of the note, two lines above, before the note is taken out",
+            "path": "q-system/.q-system/scripts/linear-dor-drafter.py:1319",
+            "sha": "c42a850861ff85d3815941194e661049fd41f975",
+            "text": "section = re.sub(r\"(?m)^> \\*\\*Redraft cap reached \\([^\\n]*(?:\\n>[^\\n]*)*(?:\\n|$)\", \"\", section, count=1)"
+          },
+          {
+            "answer": "not the same: a test that reads the note",
+            "path": "q-system/.q-system/scripts/test/test-linear-dor-drafter-redrive.sh:824",
+            "sha": "41be53d690813076ca6980c7adf28531c26ea26b",
+            "text": "if grep -q 'Redraft cap reached' <<<\"$DESC17\"; then"
+          },
+          {
+            "answer": "not the same: a test that reads the note",
+            "path": "q-system/.q-system/scripts/test/test_cap_ladder_redraft_cap.py:84",
+            "sha": "7419d7d984d96b0ffbb20f0f11f6260b8913bba3",
+            "text": "bool(ends) and got[-1][1] == ends[0] and \"Redraft cap reached\" in got[-1][2], said[-900:])"
+          },
+          {
+            "answer": "not the same: a stored diff of an old PR",
+            "path": "q-system/.q-system/scripts/test/fixtures/review-tier/pr-53.diff:132",
+            "sha": "c0271e252a0bd6936c4da790f73a48e65eaa1c2a",
+            "text": "+TERMINAL_NOTE = f\"\"\"> **Redraft cap reached ({REDRAFT_CAP} of {REDRAFT_CAP}). This is an honest terminal, not a queue.**"
+          },
+          {
+            "answer": "not the same: a stored diff of an old PR",
+            "path": "q-system/.q-system/scripts/test/fixtures/review-tier/pr-53.diff:1765",
+            "sha": "c0271e252a0bd6936c4da790f73a48e65eaa1c2a",
+            "text": "+if printf '%s' \"$DESC17\" | grep -q 'Redraft cap reached'; then"
+          }
+        ],
+        "search": "Redraft cap reached"
+      },
+      "resolved_at": "2026-12-30T19:42:58Z",
+      "review": "afd7a84e70baed824329278edf73f375b3ba25b8",
+      "severity": "minor"
+    },
+    {
       "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
       "disposition": "accepted",
       "finding": "eec51c3612e991530f2f129aafb314364e28a09badd004ad3ce0635c508cbe54",
