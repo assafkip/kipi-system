@@ -775,7 +775,8 @@ _DOC_FILE = re.compile(
 
 
 def unchecked_items(description: str) -> list:
-    return [m.group(1).strip()[:120] for m in _UNCHECKED.finditer(description or "")]
+    return [m.group(1).strip()[:120] for m in _UNCHECKED.finditer(description or "")
+            if not m.group(1).startswith("~~")]   # a line he dropped (ASK-8277)
 
 
 # ASK-4617: a DoR part line is the ticket's build order, one PR per part.
@@ -897,18 +898,11 @@ def plan_merge_close(description: str, merged_pr_files: list) -> str:
             f"item(s) are unchecked, first: {left[0]!r}")
 
 
-# ---------------------------------------------------------------------------
-# The finish list and its lock (ASK-8277).
-#
-# Founder, 2026-12-30: "work needs to have an end state", and what comes on top
-# "should either not happen or move to the fleet". Measured that day: 24 of 24
-# Linear projects never completed, 144 PRs on one ticket with a plan of 29 steps.
-# A text edit was never judged, so any agent could add a line. This is the one
-# reader of the list; other scripts ask it and carry no second copy.
-#
-# LIMIT: it holds the lines of the list, and only edits through the connector. That a quote fits its line, or that a "Seen" is true, is the reviewer's.
-# ---------------------------------------------------------------------------
-
+# The finish list and its lock (ASK-8277). Founder, 2026-12-30: "work needs to have an end
+# state". That day 24 of 24 Linear projects had never completed and one ticket had 144 PRs:
+# a text edit was never judged, so any agent could add a line. This is the one reader of the
+# list. LIMIT: only edits through the connector; that a quote fits its line, or that a "Seen"
+# is true, is the reviewer's.
 _HEADING = re.compile(r"^\s*#{1,6}\s")
 _FIELD = re.compile(r"^\s*(?:[-*+]\s+)?\*\*[^*]+(?::\*\*|\*\*:|\*\*\s*$)")
 _ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(?:\[(?P<box>[ xX])\]\s*)?(?P<text>\S.*)$")
@@ -926,8 +920,7 @@ def _words(text) -> str:
 
 def _finish_row(text, box=None) -> dict:
     wish = _STAMP.split(text, maxsplit=1)[0]
-    seen, his = bool(_SEEN.search(text)), _HIS_WORDS.search(text)
-    ticked = box in ("x", "X")
+    seen, his, ticked = bool(_SEEN.search(text)), _HIS_WORDS.search(text), box in ("x", "X")
     return {"key": _words(_LINK.sub(r"\1", wish)), "text": text.strip()[:120], "ticked": ticked,
             "seen": seen, "struck": wish.lstrip().startswith("~~"), "his": his and his.groups(),
             "proven": seen and (ticked or box is None)}
@@ -938,8 +931,7 @@ def _whole_lines(text) -> list:
     out, goes_on = [], False
     for line in (text or "").splitlines():
         label, done = _HEADING.match(line), _DONE_WHEN.match(line)
-        starts = label or done or _FIELD.match(line) or _ITEM.match(line)
-        if goes_on and line.strip() and not starts:
+        if goes_on and line.strip() and not (label or done or _FIELD.match(line) or _ITEM.match(line)):
             out[-1] += " " + line.strip()
             continue
         out.append(line)
@@ -948,10 +940,12 @@ def _whole_lines(text) -> list:
     return out
 
 
-def _items_below(lines) -> list:
-    out = []
+def _items_below(top, lines) -> list:
+    """The lines of the section `top` opens. A smaller heading or a bold group is part of it."""
+    out, depth = [], top.split()[0].count("#")
     for line in lines:
-        if _HEADING.match(line) or _FIELD.match(line):
+        if (_HEADING.match(line) and not 0 < depth < line.split()[0].count("#")
+                or _FIELD.match(line) and (not depth or ":**" in line or "**:" in line)):
             break
         out.append(line)
     # useless_tickets.py writes its Done when as a paragraph, so prose is a line too.
@@ -970,18 +964,18 @@ def finish_list(text) -> tuple:
     lines, rows = _whole_lines(text), []
     for i, line in enumerate(lines):
         if "the work is finished when" in line.lower() and (_HEADING.match(line) or _FIELD.match(line)):
-            return True, _items_below(lines[i + 1:])
+            return True, _items_below(line, lines[i + 1:])
     for i, line in enumerate(lines):
         if m := _DONE_WHEN.match(line):
             # With its text on the line, the bullets below are other fields (ASK-8240).
-            rows += [_finish_row(m["text"])] if m["text"].strip() else _items_below(lines[i + 1:])
+            rows += [_finish_row(m["text"])] if m["text"].strip() else _items_below(line, lines[i + 1:])
     rows += _finish_rows([line for line in lines if (m := _ITEM.match(line)) and m["box"]])
     return False, list({r["key"]: r for r in reversed(rows)}.values())[::-1]
 
 
 def open_lines(text) -> list:
     own, rows = finish_list(text)
-    return [r["text"] for r in rows if not (r["struck"] or r["proven"])] if own else unchecked_items(text)
+    return [r["text"] for r in rows if not (r["struck"] or r["proven"])] if own and rows else unchecked_items(text)
 
 
 def founder_said(day, words, transcript_path) -> bool:
@@ -1009,14 +1003,14 @@ def founder_said(day, words, transcript_path) -> bool:
 
 def list_refusal(name, old, new, transcript_path=None) -> str:
     """'' when the finish list of `name` may go from `old` to `new`, else why not."""
-    before, after = ({r["key"]: r for r in finish_list(t)[1]} for t in (old, new))
-    changed = [r for k, r in before.items() if k not in after]
-    for key, row in after.items():
-        was = before.get(key)
+    had, has = ({r["key"]: r for r in finish_list(t)[1]} for t in (old, new))
+    changed = [r for k, r in had.items() if k not in has]
+    for key, row in has.items():
+        was = had.get(key)
         if row["ticked"] and not row["seen"] and not (was and was["ticked"]):
             return (f"exec-ticket-gate: {name}: a line is ticked with what was seen, not with a merge. "
                     f"Write `Seen YYYY-MM-DD: <the run, query or page>` behind it: {row['text']!r} (ASK-8277)")
-        if before and (not was or was["struck"] != row["struck"]) and not (
+        if had and (not was or was["struck"] != row["struck"]) and not (
                 row["his"] and founder_said(*row["his"], transcript_path)):
             changed.append(row)
     if not changed:
