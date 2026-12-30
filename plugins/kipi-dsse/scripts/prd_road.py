@@ -54,6 +54,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 RUNNER, SPLIT = HERE / "issue_runner.py", HERE.parents[1] / "prd-os/scripts/prd_split.py"
 SHOWN = 1500   # characters of a step's output that are printed
+# issue_runner.py's words for a refusal that only passes on GitHub's: red, cancelled, or not pushed yet.
+GITHUB_SAYS = ("before running anything", "passes on GitHub are not a proof", "GitHub cannot run the")
 KILLED = (75, 137, 143)   # with a negative code: a check stopped from outside
 # The tools exit 2 for these too, and they are about other work, an open PRD, an older order or an
 # order this one depends on, or a commit GitHub does not have yet. A test holds each text to the tool that says it.
@@ -224,6 +226,24 @@ def _clean_code(tree: Path) -> None:
 
 
 def verify_order(tree, ticket, *, order=None, state_dir=None) -> dict:
+    """A refused order leaves its commit behind: prepush-approved-head.py lets a repair onto that commit."""
+    # One file per commit, in the git folder every worktree shares. One record per box was lost when the repair
+    # was verified before its push, and nobody found the box of pr-owner.py (PR 1943, round 1).
+    commit = _git(Path(tree), "rev-parse", "HEAD")
+    left = Path(_git(Path(tree), "rev-parse", "--path-format=absolute", "--git-common-dir")) / "kipi-order-red" / commit
+    try:
+        answer = _verify(tree, ticket, order=order, state_dir=state_dir)
+    except Stop as exc:
+        # Usage and Machine say nothing about the commit. What GitHub's run says is asked of GitHub at the push.
+        if type(exc) is Stop and not any(text in str(exc) for text in GITHUB_SAYS):
+            left.parent.mkdir(exist_ok=True)
+            left.write_text(f"{exc}\n")
+        raise
+    left.unlink(missing_ok=True)
+    return answer
+
+
+def _verify(tree, ticket, *, order=None, state_dir=None) -> dict:
     tree, order = Path(tree), order or ticket
     run = _runner(tree, state_dir)
     state = json.loads(_step("status", [*run, "status"], tree))

@@ -19,6 +19,7 @@ ALLOWED, each because a new read is needed anyway or is not needed at all:
   - only the work order's own records change (the close commit, receipts), or a plugin's version,
   - the push settles a conflict with main, or GitHub reports one or has not said yet,
   - a test is red, or another reviewer refused the commit,
+  - the work order's own check is red at the approved commit (order_red below),
   - a commit in the push names an open blocker, major or high finding: `Finding: sp-1234abcd`.
 
 A SECOND RULE (ASK-4617). A repair pushed onto a head the reviewer refused waits until
@@ -54,8 +55,8 @@ ORDER_RE = re.compile(r"^\.prd-os/(issues/[^/]+\.md|receipts\.jsonl|receipts\.d/
 VERSION_RE = re.compile(r"^plugins/[^/]+/\.claude-plugin/plugin\.json$")
 
 
-def _load(name: str):
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / f"{name}.py")
+def _load(name: str, folder: Path = Path(__file__).resolve().parent):
+    spec = importlib.util.spec_from_file_location(name, folder / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -225,6 +226,28 @@ def unanswered(root, slug: str, reviews: Path, new: str, old: str) -> tuple[bool
     return True, ""
 
 
+def order_red(root: Path, slug: str, approved: str) -> str:
+    """The order's check is no check of the PR, so the rollup stays green when it fails. The order then
+    cannot close and the PR cannot merge: a worker built 5 repairs and all 5 pushes were refused here (ASK-3829)."""
+    why = "the work order's own check is red on the approved commit"
+    # prd_road.py verify leaves one file per refused commit in the git folder all worktrees share.
+    if (Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()) / "kipi-order-red" / approved).is_file():
+        return why
+    folder = (root / RUNNER).parent
+    if not (folder / "ticket_passes.py").is_file():
+        return ""
+    passes = _load("ticket_passes", folder)
+    code = passes.code_id(root, approved)
+    try:
+        # verify's own question, asked of the code: a commit of records only does not make a red run green.
+        runs = [r for r in passes.runs_of(slug, code) if r.get("status") == "completed" and r.get("conclusion") != "cancelled"] if code else []
+        return f"{why} ({red})" if (red := passes.red_run(slug, runs)) else ""
+    except passes.NoAnswer as e:
+        if "HTTP 404" in str(e):   # a repo without that workflow
+            return ""
+        raise Unknown(str(e)) from e
+
+
 def judge(root, slug: str, reviews: Path, branch: str, new: str, old: str) -> tuple[bool, str]:
     """(goes through, reason). The reason is "" when no approval is on record: the usual push."""
     if not slug:
@@ -239,7 +262,7 @@ def judge(root, slug: str, reviews: Path, branch: str, new: str, old: str) -> tu
                       (c.get("state") or c.get("conclusion") or "").upper() in ("FAILURE", "ERROR") for c in rollup)
         base = "origin/main"
         why = decide(changed_paths(root, base, old, new), (pr.get("mergeable") or "").upper(),
-                     waits.ci_word(rollup), refused, named_grave_finding(root, old, new, base))
+                     waits.ci_word(rollup), refused, named_grave_finding(root, old, new, base)) or order_red(root, slug, old)
         if not why:
             return False, f"PR {number} is approved at {old[:12]}; minors go into the next change or a follow-up on the same ticket."
         return True, f"PR {number} is approved at {old[:12]}, and the push goes through: {why}."

@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_prepush_approved_head.py'",
+  "output": "...................................................                      [100%]\n51 passed in 52.62s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-30T10:58:44+00:00"
+}

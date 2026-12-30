@@ -37,7 +37,9 @@
      "q-system/.q-system/scripts/approved_waits.py"
     ],
     "tickets": [],
-    "not_tickets": {}
+    "not_tickets": {
+     "ASK-3829-approved-order-red": "The class is about a head nobody reviewed and a closed PR reopened at the same head; its two log lines say so. This order matches the words 'approved head' only: the head was reviewed, its work order's own check then failed, and the push check refused the repair. It changes when a repair may be pushed, not what counts as reviewed, and the new head is read again."
+    }
    },
    "rca": null,
    "fixes": [
