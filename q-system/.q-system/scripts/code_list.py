@@ -3,6 +3,7 @@
 import argparse
 import ast
 import io
+import itertools
 import os
 import re
 import subprocess
@@ -12,7 +13,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
-EXCLUDED_PATHS = re.compile(r"(^|/)test|fixtures|(^|/)output/")
+EXCLUDED_PATHS = re.compile(r"(^|/)tests?/|(^|/)test[_-]|fixtures|(^|/)output/")
 
 
 def clean(text, limit=None):
@@ -42,9 +43,8 @@ def read_files(repo, ref, seconds):
         if included and not EXCLUDED_PATHS.search(path):
             entries.append((path, blob_id))
     request = b"".join(blob_id + b"\n" for unused_path, blob_id in entries)
-    command = ["git", "-C", repo, "cat-file", "--batch"]
-    batch = subprocess.run(command, capture_output=True, input=request, timeout=remaining(deadline),
-                           check=True).stdout
+    batch = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], capture_output=True, input=request,
+                           timeout=remaining(deadline), check=True).stdout
     stream = io.BytesIO(batch)
     files = {}
     for path, unused_blob_id in entries:
@@ -83,8 +83,8 @@ def _describe_python(text):
 def _describe_shell(text):
     lines = text.splitlines()
     functions = {}
-    comments = [line.lstrip()[1:].strip() for line in text.split("\n\n", 1)[0].splitlines()
-                if line.lstrip().startswith("#") and not line.startswith("#!")]
+    top = [line.strip() for line in lines[:20] if not line.startswith("#!")]
+    header = itertools.takewhile(lambda line: line[:1] == "#", itertools.dropwhile(lambda line: line[:1] != "#", top))
     for index, line in enumerate(lines):
         name = _shell_name(line)
         if not name:
@@ -95,7 +95,7 @@ def _describe_shell(text):
         documentation = clean("\n".join(comments_above) or same_line, 90)
         if documentation:
             functions.setdefault(name, documentation)
-    return clean("\n".join(comments), 160), functions
+    return clean("\n".join(line[1:].strip() for line in header), 160), functions
 
 
 def describe_files(files):
