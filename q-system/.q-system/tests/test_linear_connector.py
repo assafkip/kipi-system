@@ -152,15 +152,16 @@ def linear(monkeypatch):
               "outcome": ("started", OUTCOME), "group": ("started", GROUP)}
 
     def fake(query, variables):
+        if "projectStatuses" in query:
+            return {"projectStatuses": {"nodes": [{"id": f"i-{t}", "name": t.title(), "type": t} for t in ("completed", "canceled")]}}
+        if "projects(" in query:
+            i = [*variables["f"].values()][0]["eq"]
+            return {"projects": {"nodes": [{"name": i, "content": PROJECTS[i][1], "status": {"type": PROJECTS[i][0]}}]}}
         i = variables["id"]
         if "workflowState" in query:
             if i != OTHER_TEAM_DONE:
                 raise RuntimeError("Entity not found")
             return {"workflowState": {"type": "completed"}}
-        if "projectStatus(" in query:
-            return {"projectStatus": {"type": i}}
-        if "project(" in query:
-            return {"project": {"name": i, "content": PROJECTS[i][1], "status": {"type": PROJECTS[i][0]}}}
         kind, desc = issues[i]
         return {"issue": {"identifier": i, "title": "Fix x.py", "state": {"type": kind}, "description": desc,
                           "team": {"states": {"nodes": STATES}}, "attachments": {"nodes": []}}}
@@ -296,12 +297,12 @@ def test_a_project_has_the_same_lock_and_completes_on_proof(linear):
     more = [{"type": "replace", "value": CARD + "- [ ] A dashboard.\n"}]
     assert "fleet ticket" in edit("p-open", content=more)
     assert edit("p-open", name="New name") == "" == edit("p-bare", content=more) == edit("p-none", content=more)
-    for ident in ("p-open", "p-none", "p-bare"):
-        assert "cannot be completed" in edit(ident, status={"id": "completed"})
-    assert edit("p-open", status={"id": "canceled"}) == ""
+    for ident, done in (("p-open", {"id": "i-completed"}), ("p-none", {"name": "Completed"}), ("p-bare", {"type": "completed"})):
+        assert "cannot be completed" in edit(ident, status=done)
+    assert edit("p-open", status={"name": "Canceled"}) == ""
     seen = CARD.replace("[ ]", "[x]").replace("gate.", "gate. Seen 2026-12-30: ran").replace(
         "/2)).", "/2)). Seen 2026-12-30: signed in")
-    assert edit("p-open", status={"id": "completed"}, content=[{"type": "replace", "value": seen}]) == ""
+    assert edit("p-open", status={"id": "i-completed"}, content=[{"type": "replace", "value": seen}]) == ""
     assert "The work is finished when" in linear("CreateProject", {"name": "n", "content": "words"})
     assert linear("CreateProject", {"name": "n", "content": CARD}) == ""
 

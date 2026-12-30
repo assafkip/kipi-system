@@ -73,10 +73,11 @@
       "marker": [
         "\"needs-scope\" in labels",
         "REFUSE_LABEL=\"needs-scope\"",
-        "cut_refused_pr \"$ISSUE\" \"$BRANCH\" \"$EXISTING_PR\"; then continue"
+        "cut_refused_pr \"$ISSUE\" \"$BRANCH\" \"$EXISTING_PR\"; then continue",
+        "it does not say when its work is finished"
       ],
-      "sites": 5,
-      "what": "Sana refused the spec as unexecutable. The worker writes .sana-needs-scope, labels the issue needs-scope, and the picker stops offering it. The second runner's scope refusal takes the same road (ASK-3829). A change built over the PR limit takes the same road (cut_too_big, ASK-4617).",
+      "sites": 6,
+      "what": "Sana refused the spec as unexecutable. The worker writes .sana-needs-scope, labels the issue needs-scope, and the picker stops offering it. The second runner's scope refusal takes the same road (ASK-3829). A change built over the PR limit takes the same road (cut_too_big, ASK-4617), and so does a ticket without a finish list (ASK-8277).",
       "consumer": "linear-dor-drafter.py -- selects on the needs-scope label, rewrites the DoR, drops the label so the picker offers it again",
       "consumer_test": "q-system/.q-system/scripts/test/test-linear-dor-drafter-redrive.sh",
       "liveness_check": {

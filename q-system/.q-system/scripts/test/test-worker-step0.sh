@@ -205,9 +205,12 @@ FIXTURE_BOARD=no-list python3 "$WORK/fixture-server.py" > "$WORK/port5" 2> "$WOR
 SRV_PID=$!
 for _ in $(seq 1 100); do PORT="$(cat "$WORK/port5" 2>/dev/null)"; [ -n "${PORT:-}" ] && break; sleep 0.1; done
 OUTN="$(run_worker 5)"
-[ -z "$(picks "$OUTN")" ] && grep -q 'skip ASK-962: it does not say when its work is finished.*linear-dor-drafter.py' <<<"$OUTN" \
-  && ok "a ticket without a finish list is not built and goes to the drafter" \
-  || bad "a ticket without a finish list is not built" "picks [$(picks "$OUTN")] $(printf '%s\n' "$OUTN" | grep ASK-962 | head -3)"
+# The dispatcher starts only what the dry run offers, so the dry run offers it and the real run hands it over.
+printf '#!/bin/sh\necho "$@" >> "%s/drafted"\n' "$WORK" > "$WORK/drafter"; chmod +x "$WORK/drafter"
+KIPI_DOR_DRAFTER="$WORK/drafter" apply_worker > "$WORK/no-list.out" 2>&1
+[ "$(picks "$OUTN")" = "ASK-962 " ] && grep -q -- '--issue ASK-962' "$WORK/drafted" && [ ! -e "$WORK/claude-called" ] \
+  && ok "a ticket without a finish list is offered, goes to the drafter and is not built" \
+  || bad "a ticket without a finish list goes to the drafter" "picks [$(picks "$OUTN")] $(grep ASK-962 "$WORK/no-list.out" | head -3)"
 
 # The label removed: step 0 stands down (step0_labelled) and the ticket is picked.
 kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null

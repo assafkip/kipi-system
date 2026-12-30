@@ -988,6 +988,8 @@ def served_lines(text) -> list:
             if match and match["text"].strip():
                 rows = [_finish_row(match["text"])]
                 break
+    # A ticket cut into parts says its end in them (test-linear-worker-already-done.sh, run 14).
+    rows = rows or [{**_finish_row(name), "proven": landed} for landed, name in ticket_parts(text)]
     return [row for row in rows if not row["struck"]]
 
 
@@ -1040,16 +1042,21 @@ def edit_refusal(lc, name, old, change, transcript_path=None) -> str:
     return list_refusal(name, old, lc.edited(old, change), transcript_path)
 
 
-_PROJECT_Q = "query($id:String!){project(id:$id){name content status{type}}}"
-_PROJECT_STATUS_Q = "query($id:String!){projectStatus(id:$id){type}}"
+_PROJECT_Q = "query($f:ProjectFilter){projects(first:1,filter:$f){nodes{name content status{type}}}}"
 
 
-def finished_project(ident) -> str:
+def _project(lc, ident) -> dict:
+    """By id or by name: the connector takes both, and a name in an id query fails (PR 1957)."""
+    key = "id" if lc.UUID.match(ident) else "name"
+    return _linear(_PROJECT_Q, {"f": {key: {"eq": ident}}})["projects"]["nodes"][0]
+
+
+def finished_project(lc, ident) -> str:
     """Why no ticket goes into this project, or ''. An unread project does not stop a ticket."""
     if not ident:
         return ""
     try:
-        project = _linear(_PROJECT_Q, {"id": ident})["project"]
+        project = _project(lc, ident)
     except Exception as exc:  # noqa: BLE001 - said in the log, as main() does
         _log({"ts": time.time(), "verdict": "project-unread", "id": ident, "why": repr(exc)})
         return ""
@@ -1069,12 +1076,13 @@ def project_refusal(lc, shape, tin, transcript_path=None) -> str:
             "its lines to the content, or `No finish line known.` under it (ASK-8277)")
     if change is None and not tin.get("status"):
         return ""
-    project = _linear(_PROJECT_Q, {"id": ident})["project"]
+    project = _project(lc, ident)
     name, old = project["name"], project.get("content") or ""
     why = edit_refusal(lc, name, old, change, transcript_path)
     if why or not tin.get("status"):
         return why
-    if _linear(_PROJECT_STATUS_Q, {"id": lc.ref(tin["status"])})["projectStatus"]["type"] != "completed":
+    states = _linear("query{projectStatuses{nodes{id name type}}}", {})["projectStatuses"]["nodes"]
+    if not any(s["type"] == "completed" and lc.ref(tin["status"]).lower() in map(str.lower, s.values()) for s in states):
         return ""
     text = lc.edited(old, change)
     own, rows = finish_list(text)
@@ -1224,7 +1232,7 @@ def update_refusal(lc, shape: str, tin: dict, transcript_path=None) -> str:
     """'' when an update may run, else why not. A new text meets the lock of the finish list.
     Of the states, Done meets the close guard, and leaving a closed one opens the ticket again."""
     wanted, ids = lc.ref(tin.get("state")), lc.issue_ids(shape, tin)
-    why = finished_project(lc.ref(tin.get("project")))
+    why = finished_project(lc, lc.ref(tin.get("project")))
     for ident in ids if tin.get("description") is not None and not why else ():
         issue = _linear(_ISSUE_Q, {"id": ident})["issue"]
         why = why or edit_refusal(lc, issue.get("identifier") or ident, issue.get("description") or "",
@@ -1316,7 +1324,7 @@ def connector_refusal(tool_name: str, tin: dict, transcript_path=None) -> str:
         if shape == "create" and not lc.ref(tin.get("project")):
             _log({"ts": time.time(), "verdict": "deny-project", "title": str(tin.get("title"))[:80]})
             return PROJECT_HOWTO
-        return finished_project(lc.ref(tin.get("project"))) or new_ticket_refusal(
+        return finished_project(lc, lc.ref(tin.get("project"))) or new_ticket_refusal(
             tin.get("title") or "", tin.get("description") or "", transcript_path)
     if shape.startswith("project-"):
         why = project_refusal(lc, shape, tin, transcript_path)

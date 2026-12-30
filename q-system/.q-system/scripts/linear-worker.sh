@@ -4590,11 +4590,10 @@ print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) i
 import sys
 rows = json.load(sys.stdin).get("ready", [])
 print(next((i.get("finish_list") for i in rows if i.get("id") == sys.argv[1]), None))' "$ISSUE" 2>/dev/null)"
-  if [ "$FINISH_LIST" = "False" ]; then
+  # Only in the real run: the dispatcher starts what the dry run offers, so a dry skip would strand it.
+  if [ "$APPLY" = "1" ] && [ "$FINISH_LIST" = "False" ]; then
     say "skip $ISSUE: it does not say when its work is finished; linear-dor-drafter.py writes the list"
-    if [ "$APPLY" = "1" ]; then
-      hand_to_drafter "$ISSUE" "the ticket does not say when its work is finished" "it does not say when the work is finished." "Next: linear-dor-drafter.py writes the Outcome line, now or in its 03:00 run."
-    fi
+    hand_to_drafter "$ISSUE" "the ticket does not say when its work is finished" "it does not say when the work is finished." "Next: linear-dor-drafter.py writes the Outcome line, now or in its 03:00 run."
     continue
   fi
 

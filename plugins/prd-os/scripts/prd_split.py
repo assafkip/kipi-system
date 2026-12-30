@@ -756,9 +756,10 @@ def _served(cfg, issue_id, order, payload, data) -> dict:
     left = {str(n): r["wish"] for n, r in enumerate(rows, 1) if not (r["struck"] or r["proven"])}
     named = data.get("serves")
     words = gate._words(str(named or ""))
-    hits = [w for n, w in left.items() if n == words or (words and gate._words(w).startswith(words))]
-    if named is None:
-        hits = list(left.values())
+    if words.isdigit():
+        hits = [left[words]] if words in left else []
+    else:   # no `serves` names every open line, which is one answer only when one is open
+        hits = [w for w in left.values() if named is None or words and gate._words(w).startswith(words)]
     if len(hits) != 1:
         raise LinearDoRError(f"{issue_id}: `serves` in the work order names one open line, by number or by "
                              "its first words:\n" + "\n".join(f"{n}. {w}" for n, w in left.items()))
