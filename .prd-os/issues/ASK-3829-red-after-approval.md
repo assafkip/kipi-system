@@ -9,13 +9,15 @@ allowed_files:
   - q-system/.q-system/scripts/converge.sh
   - q-system/.q-system/scripts/pr-verdict-lib.sh
   - q-system/.q-system/tests/test_worker_closes_order.py
+  - q-system/.q-system/tests/test_worker_red_round.py
+  - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_red_round.py.json
   - q-system/.q-system/tests/fixtures/one_pr_gh.py
   - q-system/.q-system/scripts/test/test-worker-next-actor.sh
   - q-system/.q-system/scripts/test/test-worker-wip-liveness.sh
   - q-system/.q-system/scripts/test/fixtures/worker-next-actor/cases.json
 disallowed_files: []
 required_checks:
-  - python3 -m pytest -q q-system/.q-system/tests/test_worker_closes_order.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_worker_closes_order.py q-system/.q-system/tests/test_worker_red_round.py
   - bash q-system/.q-system/scripts/test/test-worker-next-actor.sh
 required_reviews: []
 work_order: stated
