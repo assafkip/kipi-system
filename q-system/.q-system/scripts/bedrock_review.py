@@ -439,6 +439,10 @@ def main(argv=None) -> int:
     r.add_argument("--context-dir")
     r.add_argument("--tree", help="review with a shell, closed in this folder")
     r.add_argument("--timeout", type=int, default=1800)
+    q = sub.add_parser("ask", help="one question with no change behind it: no tools, no tree, never a review")
+    q.add_argument("--model", required=True)
+    q.add_argument("--prompt-file", required=True)
+    q.set_defaults(context_dir=None, tree=None, timeout=600)
     b = sub.add_parser("build")
     b.add_argument("--model", required=True)
     b.add_argument("--prompt-file", required=True)
@@ -519,7 +523,8 @@ def main(argv=None) -> int:
                 print(answer)
                 return 0
             raise RuntimeError(f"no text after {ran} commands")
-        text = build_prompt(Path(a.prompt_file).read_text(errors="replace"), a.context_dir)
+        text = Path(a.prompt_file).read_text(errors="replace")
+        text = text if a.verb == "ask" else build_prompt(text, a.context_dir)
         answer = converse(a.model, text, 16000, a.timeout)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"bedrock_review: {a.model} did not answer: {exc}", file=sys.stderr)

@@ -6,6 +6,7 @@
 #   fleet-run.sh build  --model bedrock:<id> --dir <tree> -- <prompt>
 #   fleet-run.sh review --model bedrock:<id> --prompt-file <f> [--context-dir <d>] [--files-from <f>] [--root <tree>]
 #   fleet-run.sh review --model codex:<primary|secondary> --root <dir> --codex-model <m> -- <prompt>
+#   fleet-run.sh ask    --model bedrock:<id> --prompt-file <f>   (one question: no tree, no tools, never a review)
 #   fleet-run.sh codex-exec [--model codex:<primary|secondary>] -- <codex exec args...>   (the worker's Codex runner)
 #
 # WHY ONE DOOR: the coverage test (tests/test_ticket_route.py) refuses a build or
@@ -605,16 +606,18 @@ case "$verb:$MODEL" in
     done
     unreachable "every bedrock link refused ($why); the worker holds the ticket"
     ;;
-  review:bedrock:*)
+  review:bedrock:*|ask:bedrock:*)
     id="${MODEL#bedrock:}"
-    [ -n "$PROMPT_FILE" ] && [ -f "$PROMPT_FILE" ] || die "review needs --prompt-file <file>"
-    review_door
+    [ -n "$PROMPT_FILE" ] && [ -f "$PROMPT_FILE" ] || die "$verb needs --prompt-file <file>"
+    # A question (ASK-3829) has no change behind it, so there is no builder to ask for and no tree.
+    if [ "$verb" = review ]; then review_door
+    else TREE=""; [ -z "$CONTEXT_DIR$FILES_FROM$ROOT" ] || die "ask takes a question only; a change goes through review"; fi
     why="$(seat_down ask "$MODEL")" && { echo "fleet-run: $MODEL skipped, $why" >&2; exit 77; }
     bedrock_env
     _log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"; mkdir -p "$(dirname "$_log")" 2>/dev/null || _log=/dev/null
     # The review goes to stdout, the seat's own words to the log. When it gave no review they go
     # to the caller too: "exit 75" alone hid a refused request on 2026-12-24 (ASK-7844).
-    { _err="$(python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} ${TREE:+--tree "$TREE"} 2>&1 >&3)"; rc=$?; } 3>&1
+    { _err="$(python3 "$HERE/bedrock_review.py" "$verb" --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} ${TREE:+--tree "$TREE"} 2>&1 >&3)"; rc=$?; } 3>&1
     [ -n "$_err" ] && printf '%s\n' "$_err" >> "$_log"
     seat_says "$MODEL" "$rc" "$(printf '%s\n' "$_err" | grep '^bedrock_review: ' | tail -1)"
     [ "$rc" = 75 ] && { printf '%s\n' "$_err" >&2; unreachable "$id gave no review (bedrock_review.py exit 75)"; }
@@ -653,6 +656,6 @@ case "$verb:$MODEL" in
     exec "$CODEX" exec "$@"
     ;;
   *)
-    die "no route for verb '$verb' model '$MODEL' (expected build|review with bedrock:<id> or codex:<acct>, or codex-exec)"
+    die "no route for verb '$verb' model '$MODEL' (expected build|review|ask with bedrock:<id> or codex:<acct>, or codex-exec)"
     ;;
 esac
