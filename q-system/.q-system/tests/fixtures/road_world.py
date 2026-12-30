@@ -38,7 +38,7 @@ START_SECOND = """stamp="$KIPI_STATE_DIR/risk-second-seat/o/kipi-system__pr-7.$h
 start_second() { python3 -c 'import os, sys; os.setsid(); os.execvp("bash", ["bash", *sys.argv[1:]])' "$ONE_PR/bin/pr-review-agent.sh" "$head" >/dev/null 2>&1 </dev/null & echo "{\\"pid\\": $!, \\"starts\\": $1}" > "$stamp"; }
 case " $* " in *" --gate-only "*)
   if grep -q '"starts": 1' "$stamp"; then start_second 2; exit; fi
-  python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["verdict"]=""; json.dump(d,open(p,"w"))' "$rec"
+  python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.update(verdict="", verdict_from="second-seat", demoted_at="2026-12-29T01:00:00Z"); json.dump(d,open(p,"w"))' "$rec"
   gh api -X POST "repos/o/kipi-system/statuses/$head" -f state=pending -f context=kipi/reviewer-approved -f description="risk hold: second seat died twice at this head with no verdict; cap-ladder.py takes this PR"; exit ;;
 esac
 """
@@ -108,7 +108,7 @@ class World:
         self.git("config", "user.name", "t")
         self.git("config", f"url.{top}/origin.git.insteadOf", "https://github.com/o/kipi-system.git")
         self.git("remote", "add", "origin", "https://github.com/o/kipi-system.git")
-        for name, text in {".prd-os/config.json": '{"config_schema_version": 1}', "tool.txt": "old\n", "check.sh": "grep -q built tool.txt\n",
+        for name, text in {".prd-os/config.json": '{"config_schema_version": 1}', "tool.txt": "old\n", "check.sh": '[ ! -f "$ONE_PR/check-red" ] && grep -q built tool.txt\n',
                            ".prd-os/issues/ASK-1.md": "---\nid: ASK-1\nstatus: closed\n---\n",   # so the arm asks spec-merge-gate.py
                            ".gitignore": ".linear-claims.json\n.prd-os/findings/\n.claude/state/\n"}.items():
             (self.repo / name).write_text(text)

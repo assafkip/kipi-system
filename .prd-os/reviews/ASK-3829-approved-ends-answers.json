@@ -1,0 +1,63 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "7973eeb9ae079efdeecbfadeea08d87c79607ccb9b91204fb7b3ff037dc544c5",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Exit 9 of the reviewer is the machine's refusal and sets env_halt; the charge is skipped there.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6435",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the charge is skipped when the reviewer exits 9. Test: test_the_build_for_a_refused_close_is_charged_when_nobody_reads_it, case 9-0, red before the repair.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6502",
+            "sha": "355792585b923df1f60360a072aa4dc981c176a5",
+            "text": "elif [ -n \"$ROAD_REFUSED\" ] && [ \"$FINAL_GATE\" = 40 ] && [ \"$PRIMARY_RC\" = 0 ] && [ \"$REVIEW_RC\" != 9 ] && [ -z \"$RUN_WIP$DISPUTED\" ]; then"
+          }
+        ],
+        "search": "FINAL_GATE\" = 40"
+      },
+      "resolved_at": "2026-12-30T05:18:16Z",
+      "review": "d803e69bbe6d859f045a3e9eff544c209dac16ac",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-verdict-lib.sh",
+      "disposition": "accepted",
+      "finding": "5c6935554910a948af968bb784ec8e4b7a5251b6979763d19f84b96219023de9",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The worker starts no first read while the approval of this head was taken back without a verdict; cap-ladder.py restores it and starts the second reader. The helper compares the head, so a pushed head still gets its first read. Test: test_an_approval_taken_back_without_a_verdict_waits_for_the_second_reader counts the reads, red before the repair.",
+            "path": "q-system/.q-system/scripts/pr-verdict-lib.sh:1834",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the new helper; the three places in linear-worker.sh ask it before a first read is started or named.",
+            "path": "q-system/.q-system/scripts/pr-verdict-lib.sh:1848",
+            "sha": "b262706ac4dcf326f4af8e83db43806922fc20ce",
+            "text": "[ -z \"$(verdict_from_record \"$1\")\" ] && grep -q '\"demoted_at\"' \"$1\" 2>/dev/null && [ -n \"$2\" ] && [ \"$(head_sha_from_record \"$1\")\" = \"$2\" ]"
+          },
+          {
+            "answer": "not the same: this line only keeps the old review text from counting as a verdict; the empty answer it gives is now met by the helper above.",
+            "path": "q-system/.q-system/scripts/pr-verdict-lib.sh:1856",
+            "sha": "b262706ac4dcf326f4af8e83db43806922fc20ce",
+            "text": "if [ -z \"$verdict\" ] && ! grep -q '\"demoted_at\"' \"$1\" 2>/dev/null; then"
+          }
+        ],
+        "search": "grep -q '\"demoted_at\"'"
+      },
+      "resolved_at": "2026-12-30T05:18:39Z",
+      "review": "d803e69bbe6d859f045a3e9eff544c209dac16ac",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-approved-ends"
+}
