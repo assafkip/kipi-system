@@ -1964,10 +1964,12 @@ except Exception: pass' "$f" 2>/dev/null || true
 
 # Asked by linear-worker.sh, which seals the order, and by converge.sh, which writes a receipt of
 # its own only where no order is sealed (ASK-3829).
+# On unless it is set by hand: kipi/road is a required check, and in report mode the worker keeps its order out of
+# the PR, so no PR of the fleet could merge.
 road_mode() {  # road_mode <slug>: chief is parked by the founder
   case "${1:-}" in
     *chief*) printf 'off\n' ;;
     kipi-system|*/kipi-system)
-      case "${KIPI_ROAD:-}" in off|on) printf '%s\n' "$KIPI_ROAD" ;; *) printf 'report\n' ;; esac ;;
+      case "${KIPI_ROAD:-}" in off|on|report) printf '%s\n' "$KIPI_ROAD" ;; *) printf 'on\n' ;; esac ;;
     *) printf 'off\n' ;; esac
 }

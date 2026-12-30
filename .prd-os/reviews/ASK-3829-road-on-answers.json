@@ -1,0 +1,31 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/test/test-worker-road.sh",
+      "disposition": "accepted",
+      "finding": "7437a05785a7e3b3a57dd2ca8e54a2cb454d3734ea970ead647aeaf081790bf0",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The late case now names KIPI_ROAD=report. Proof: with road_order_out skipped after a died open, the old case stays green and the new one is red.",
+            "path": "q-system/.q-system/scripts/test/test-worker-road.sh:124",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: it names report mode, the only mode in which the build goes on after a died open. The one other run without a mode, line 116, is there to check the default.",
+            "path": "q-system/.q-system/scripts/test/test-worker-road.sh:124",
+            "sha": "af7d5497a979764e9e4d0f23af9d4f22d0cf59c5",
+            "text": "run late o/kipi-system \"$GOOD\" KIPI_ROAD=report \"$STUBBED\" STUB_OPEN=75"
+          }
+        ],
+        "search": "run late o/kipi-system"
+      },
+      "resolved_at": "2026-12-30T08:17:59Z",
+      "review": "3a7903754dfd7026c9f8ea4dc460618f1dd7604e",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-road-on"
+}
