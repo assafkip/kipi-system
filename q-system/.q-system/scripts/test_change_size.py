@@ -1228,3 +1228,83 @@ def test_pr_door_command_prints_one_line_and_logs_it(tmp_path, lines, want):
     assert r.stdout.split("\t")[:2] == [want, str(lines)], r
     logged = [json.loads(x)["answer"] for x in (tmp_path / "l").read_text().splitlines()] if (tmp_path / "l").exists() else []
     assert logged == [w for w in [want] if w != "fits"]
+
+
+# ASK-3829 kinds: which change needs no test and no model read. OLD is a page with a tracker, like the real ones.
+TRACK = "<script>" + "track();" * 80 + "</script>"
+OLD = f"<html><head>{TRACK}</head><body><h1>a</h1></body></html>\n"
+NEW, ORDER = OLD.replace("<h1>a", "<h1>b"), "---\nid: ASK-1\nrequired_checks:\n  - true\n---\n"
+
+
+@pytest.fixture(scope="module")
+def cs_kinds():
+    """The file where it lies: it reads review-tier.py and work-rules.json beside it."""
+    spec = importlib.util.spec_from_file_location("cs_kinds", HERE / "change-size.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _kind(cs, tmp_path, files, skeleton=True):
+    base = {"page.html": OLD, "pic.svg": "<svg/>\n", "old.html": "<p>x</p>\n"}
+    return cs.change_kind(_repo(tmp_path, skeleton, files, base), "main")
+
+
+@pytest.mark.parametrize("files, want", [
+    ({"page.html": NEW}, "page"),
+    ({"page.html": NEW, "site/a.css": "a{}\n", "site/a.png": "x", ".prd-os/issues/ASK-1.md": ORDER}, "page"),
+    ({"site/blog/post.md": "text\n"}, "page"),
+    ({"site/new.html": "<h1>n</h1><script>go()</script>"}, "page"),
+    ({"labs/data/rows.json": "{}\n"}, "data"),
+    ({"q-system/output/rca/rca-merge-gate.md": "x\n"}, "notes"),
+])
+def test_page_data_and_notes_need_no_test_and_no_model_read(cs_kinds, tmp_path, files, want):
+    v = _kind(cs_kinds, tmp_path, files)
+    assert (v["kind"], v["test"], v["reads"]) == (want, False, 0), v
+
+
+@pytest.mark.parametrize("files, want", [
+    ({"page.html": NEW.replace("track();", "send();", 1)}, "code"),        # its script changed
+    ({"page.html": NEW.replace("<h1>", "<h1 onclick='go()'>")}, "code"),
+    ({"page.html": NEW.replace("<body>", "<body><script src='x.js'></script>")}, "code"),
+    ({"pic.svg": "<svg onload='go()'/>\n"}, "code"),
+    ({"site/new.html": "<script src='https://a.b/c.js'></script>"}, "code"),
+    ({"page.html": NEW, "labs/app/js/steps.js": "go()\n"}, "code"),
+    ({"page.html": NEW, "app/tests/test_page.py": "x = 1\n"}, "code"),
+    ({"page.html": NEW, ".github/workflows/a.yml": "on: push\n"}, "steer"),
+    ({"page.html": NEW, ".prd-os/issues/ASK-1.md": ORDER.replace("id:", "bypass_check: x\nid:")}, "code"),
+    ({"page.html": NEW, ".prd-os/config.json": "{}\n"}, "steer"),
+    ({"page.html": NEW, "vercel.json": "{}\n"}, "code"),
+    ({"labs/data/rows.json": "{\n"}, "code"),                               # it does not parse
+    ({"labs/prompts/a.html": "<p>x</p>"}, "code"),
+    ({"q-system/agents/planner.md": "x\n"}, "code"),
+    ({"docs/tools/run.sh": "x\n"}, "code"),
+    ({".prd-os/issues/ASK-1.md": ORDER}, "papers"),
+])
+def test_the_strictest_file_wins_and_unknown_is_code(cs_kinds, tmp_path, files, want):
+    v = _kind(cs_kinds, tmp_path, files)
+    assert (v["kind"], v["test"], v["reads"]) == (want, True, None), v
+
+
+def test_a_deleted_page_a_link_and_a_synced_file_are_not_a_page(cs_kinds, tmp_path):
+    root = _repo(tmp_path / "a", True, {"x.css": "a{}\n"}, {"page.html": OLD})
+    git(root, "rm", "-q", "page.html"); git(root, "commit", "-qm", "gone")
+    assert cs_kinds.change_kind(root, "main")["kind"] == "code"
+    root = _repo(tmp_path / "b", True, {"x.css": "a{}\n"})
+    (root / "y.css").symlink_to("x.css"); git(root, "add", "-A"); git(root, "commit", "-qm", "link")
+    assert cs_kinds.change_kind(root, "main")["kind"] == "code"
+    assert _kind(cs_kinds, tmp_path / "c", {"page.html": NEW, "q-system/docs/a.md": "x\n"}, False)["kind"] == "copy"
+    # An order that is there already can be another change's: rewriting it is not this page's paper.
+    root = _repo(tmp_path / "d", True, {".prd-os/issues/ASK-1.md": ORDER})
+    (root / ".prd-os/issues/ASK-1.md").write_text(ORDER.replace("true", "false")); git(root, "commit", "-qam", "edit")
+    assert cs_kinds.change_kind(root, "HEAD~1")["kind"] == "code"
+
+
+@pytest.mark.parametrize("table", ["{", "{}", None])
+def test_without_a_readable_table_everything_steers(cs_kinds, tmp_path, monkeypatch, table):
+    broken = tmp_path / "rules.json"
+    if table is not None:
+        broken.write_text(table)
+    monkeypatch.setattr(cs_kinds, "WORK_RULES", broken)
+    v = _kind(cs_kinds, tmp_path / "r", {"page.html": NEW})
+    assert (v["kind"], v["test"], v["reads"]) == ("steer", True, None) and "work-rules" in v["why"], v

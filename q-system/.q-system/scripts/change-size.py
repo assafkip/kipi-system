@@ -78,6 +78,7 @@ from __future__ import annotations
 import argparse
 import csv
 import functools
+import importlib.util
 import io
 import json
 import re
@@ -95,6 +96,7 @@ M_MAX_LINES = 150
 PR_MAX_LINES = 300      # the one PR limit (founder 2026-12-25, ASK-4617). Tests count.
 CAPABILITY_DIR = "q-system/.q-system/capability/"
 EXPECTED_TESTS_DIR = CAPABILITY_DIR + "expected_tests/"
+WORK_RULES = Path(__file__).resolve().parent.parent / "work-rules.json"
 
 # The machinery that decides what runs. A change here can make every OTHER
 # selection wrong, so it never gets to vouch for itself with a narrow run.
@@ -688,17 +690,25 @@ def is_light(path: str, text: str | None = None) -> bool:
         return False
     if len(parts) < 3 and lower.endswith((".json", ".xml", ".txt")) and parts[0] != "data":
         return False
-    for word in re.split(r"[^a-z0-9]+", lower):
-        ends = {word, word.removesuffix("s"), word.removesuffix("es"), re.sub("ies$", "y", word)}
-        if ends & STEERS:
-            return False
+    if _steering_word(lower):
+        return False
     if text is None or not lower.endswith((".html", ".svg")):
         return not lower.endswith((".html", ".svg"))
+    return sum(map(len, _own_scripts(text))) <= 400
+
+
+def _steering_word(text: str) -> bool:
+    return any({w, w.removesuffix("s"), w.removesuffix("es"), re.sub("ies$", "y", w)} & STEERS
+               for w in re.split(r"[^a-z0-9]+", text.lower()))
+
+
+def _own_scripts(text: str, whole: bool = False) -> list[str]:
+    """What a page runs itself. whole: with the tags and names, to see if any of it changed."""
     flags = re.IGNORECASE | re.DOTALL
-    own = sum(map(len, re.findall(r"<script\b[^>]*>(.*?)</script\s*>", text, flags)))
-    own += sum(len(value) for groups in re.findall(r"(?<![\w:-])on[\w:-]*\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", text, flags) for value in groups)
-    own += sum(map(len, re.findall(r"javascript:[^\s\"'<>]*", text, flags)))
-    return own <= 400
+    out = [m[0] if whole else m[1] for m in re.finditer(r"<script\b[^>]*>(.*?)</script\s*>", text, flags)]
+    out += [m[0] if whole else m[1] or m[2] or m[3] or "" for m in re.finditer(
+        r"(?<![\w:-])on[\w:-]*\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", text, flags)]
+    return out + re.findall(r"javascript:[^\s\"'<>]*", text, flags)
 
 
 def _old_uncounted(path: str, skeleton: bool) -> bool:
@@ -753,6 +763,100 @@ def _broken_data(path: str, raw: bytes, text: str) -> bool:
     except (ValueError, csv.Error, ET.ParseError):
         return True
     return False
+
+
+# The records of an order. Next to other files they do not raise the kind of a change.
+PAPERS = ("receipts.jsonl", "issues", "prds", "reviews", "receipts.d", "findings")
+PLAIN = ("100644", "100755")
+
+
+@functools.lru_cache(maxsize=1)
+def _review_tier():
+    spec = importlib.util.spec_from_file_location("kipi_review_tier", Path(__file__).resolve().with_name("review-tier.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _work_rules() -> dict:
+    rules = json.loads(WORK_RULES.read_text())
+    for kind in ("steer", "code", "copy", "page", "data", "notes", "papers"):
+        rules["kinds"][kind]["test"], rules["kinds"][kind]["reads"]
+    rules["page_files"], rules["page_not_under"], rules["notes_under"]
+    return rules
+
+
+def _file_kind(rules, path, status, modes, before, raw, skeleton) -> str:
+    """The kind of one changed file. Every doubt ends at code, which gets what it always got."""
+    old, text = (b.decode("utf-8-sig", errors="replace") if b is not None else None for b in (before, raw))
+    parts, low = path.split("/"), path.lower()
+    if parts[0] == ".prd-os" and len(parts) > 1 and parts[1] in PAPERS:
+        # An order can register a command that CI runs from then on, and an older order can be another
+        # change's: a model reads those.
+        ours = status == "A" or parts[1] == "receipts.jsonl"
+        gate = re.search(r"(?m)^bypass_check:[ \t]*(?!null\b|~|\"\"|'')\S", text or "")
+        return "papers" if ours and not gate else "code"
+    if not skeleton and is_synced(path):
+        return "copy"
+    ours = path.startswith("q-system/.q-system/")
+    if (machinery_reason(path) or parts[0] == "plugins" or _review_tier().risk_classes([path])
+            or any(p.startswith(".") for p in parts[2 if ours else 0:])):
+        return "steer"
+    if ours or status not in "AM" or any(m not in PLAIN for m in modes[status == "A":]) or is_test_path(path):
+        return "code"
+    folder = "/" + "/".join(parts[:-1]).lower() + "/"
+    if (low.endswith((".md", ".txt", ".rst")) and any(f"/{n}/" in folder for n in rules["notes_under"])
+            and not _steering_word(folder)):
+        return "notes"
+    if (low.endswith(tuple(rules["page_files"])) and parts[0] != "q-system"
+            and not set(folder.split("/")) & set(rules["page_not_under"])):
+        if not low.endswith((".html", ".htm", ".svg")):
+            return "page"
+        if old is not None:
+            return "page" if _own_scripts(old, True) == _own_scripts(text, True) else "code"
+        foreign = re.search(r"<script\b[^>]*\bsrc\s*=\s*[\"']?\s*(?:https?:|//)", text, re.IGNORECASE)
+        return "page" if not foreign and sum(map(len, _own_scripts(text))) <= 400 else "code"
+    if is_light(path, text) and not _broken_data(path, raw, text):
+        return "page" if low.endswith((".md", ".txt")) else "data"
+    return "code"
+
+
+def change_kind(root: Path, base: str, head: str = "HEAD") -> dict:
+    """Which kind of change this is, and with it: does it need a test, how many models read it (ASK-3829)."""
+    try:
+        rules = _work_rules()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return {"kind": "steer", "test": True, "reads": None, "why": f"work-rules.json cannot be read: {exc!r}"}
+    rows = _git(root, "diff", "--raw", "-z", "--no-renames", f"{base}...{head}").split("\0")
+    changed = {path: row.lstrip(":").split() for row, path in zip(rows[::2], rows[1::2])}
+    before = _head_blobs(root, _git(root, "merge-base", base, head).strip(), list(changed))
+    after, skeleton = _head_blobs(root, head, list(changed)), (root / "instance-registry.json").is_file()
+    order = list(rules["kinds"])
+    found = [(order.index(_file_kind(rules, p, row[4], row[:2], before[p], after[p], skeleton)), p)
+             for p, row in changed.items()]
+    rank, path = min(found, default=(order.index("code"), "no changed file"))
+    row = rules["kinds"][order[rank]]
+    return {"kind": order[rank], "test": row["test"], "reads": row["reads"], "why": path}
+
+
+def lane(root: Path, base: str) -> str:
+    """"LIGHT:<note>" when no model reads this change, else why one does (ASK-6245, ASK-3829).
+
+    Light is size S and no explicit trigger of review-tier.py, for every kind. Its "unknown is not
+    safe" is no trigger here: every code change would get a full review. For a kind without a read the
+    order's records are left out: they alone were a trigger, so a page with its order was read in full."""
+    sized, kind, diff = plan_for_repo(root, base), change_kind(root, base), ["diff", f"{base}...HEAD"]
+    if sized["tier"] != "S":
+        return f"size tier {sized['tier']} ({sized['app_lines']} {'; '.join(sized['reasons'])[:120]})"
+    if kind["reads"] == 0:
+        diff += ["--", ".", *(f":!.prd-os/{name}" for name in PAPERS)]
+    rt = _review_tier()
+    tier, reasons = rt.classify(rt.parse_diff(_git(root, *diff)), root, "")
+    if tier == rt.TIER_ESCALATE and not all(r.endswith(rt.UNKNOWN_NOT_SAFE) for r in reasons):
+        return f"review-tier.py: {(reasons or ['?'])[0][:120]}"
+    if kind["reads"] == 0:
+        return f"LIGHT:kind {kind['kind']}, no model read"
+    return f"LIGHT:size S ({sized['app_lines']} app lines), no explicit review-tier trigger"
 
 
 def pr_size(root: Path, base: str, head: str = "HEAD") -> dict:
@@ -922,6 +1026,8 @@ def main(argv=None) -> int:
     ap.add_argument("--repo-root", default=".")
     ap.add_argument("--shorten", metavar="FILE")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--kind", action="store_true")
+    ap.add_argument("--lane", action="store_true")
     ap.add_argument("--pr-door", action="store_true")
     ap.add_argument("--ledger", metavar="FILE")
     ap.add_argument("--pr", metavar="SLUG#N")
@@ -940,6 +1046,10 @@ def main(argv=None) -> int:
         return 0
     if args.base is None:   # an empty base goes on: the door answers "unknown" and records it
         ap.error("--base is required")
+    if args.kind or args.lane:
+        root = Path(args.repo_root).resolve()
+        print(json.dumps(change_kind(root, args.base)) if args.kind else lane(root, args.base))
+        return 0
     if args.pr_door:
         root = Path(args.repo_root).resolve()
         verdict = pr_door(root, args.base)
