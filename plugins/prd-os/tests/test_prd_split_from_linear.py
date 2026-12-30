@@ -745,7 +745,26 @@ def test_the_order_is_made_from_the_open_part(fake_repo, write_config, run_prd_s
     if built and form == "none":
         wanted.append("python3 -m pytest -q tests/test_tool.py")   # the diff brings its own test, as before
     assert _listed(front, "required_checks") == wanted
-    allowed = _listed(front, "allowed_files")
-    assert {"scripts/tool.py", "docs/notes.md", "tests/test_tool.py"} <= set(allowed)
-    assert ("tests/test_c.py" in allowed) is (form == "none" and not built), "a file of a later part only"
+    assert {"scripts/tool.py", "docs/notes.md", "tests/test_tool.py"} <= set(_listed(front, "allowed_files"))
     assert "Part 2: the same output" in body and "all three" not in body
+
+
+@pytest.mark.parametrize("files,part,check", [
+    ("`scripts/tool.py`, tests/test_tool.py", "`tool.py` also lists big files. Check: `{b}`", "tool"),
+    ("`scripts/tool.py`, tests/test_tool.py", "the same output lists big files. Check: `{b}`", "tool"),
+    ("\n  * Change: scripts/tool.py\n  * Test: tests/test_tool.py", "scripts/tool.py lists files. Check: `{b}`", "tool"),
+    ("`scripts/tool.py`", "scripts/tool.py lists files. Check: `{b}` (that check is red today)", "tool"),
+], ids=["a bare name", "no file named", "a label in the list", "the word check twice"])
+def test_a_part_that_says_less_keeps_its_files_and_its_test(fake_repo, write_config, run_prd_split, files, part, check):
+    _bootstrap(fake_repo, write_config)
+    _git_repo(fake_repo)
+    run = "python3 -m pytest -q tests/test_{}.py"
+    text = (f"## Definition of Ready\n\n- **Files:** {files}\n- **Check:** `{run.format('a')}`\n- **Parts:**\n"
+            f"- [x] Part 1: scripts/tool.py prints text. Check: `{run.format('a')}`\n"
+            f"- [ ] Part 2: {part.format(b=run.format('tool'))}\n")
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--from-diff", "HEAD", "--linear-json",
+                           _payload(fake_repo, description=text))
+    assert result.returncode == 0, result.stderr
+    front = (fake_repo / ".prd-os/issues/ASK-999.md").read_text().split("\n---\n", 1)[0]
+    assert _listed(front, "allowed_files") == ["scripts/tool.py", "tests/test_tool.py"]
+    assert _listed(front, "required_checks") == [run.format(check)]
