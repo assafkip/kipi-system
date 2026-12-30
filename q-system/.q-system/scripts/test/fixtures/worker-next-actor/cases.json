@@ -109,6 +109,42 @@
    "armed": true
   },
   {
+   "row": "approved and armed with a required red check: the worker repairs it",
+   "issue": "ASK-7574", "pr": "795", "verdict": "APPROVE WITH NITS",
+   "reviewed": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "head": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "merge": "CLEAN", "rounds": 1, "ledger": {}, "armed": true,
+   "checks": [{"name": "verify", "bucket": "fail"}],
+   "want": "worker-red", "red_on_main": true
+  },
+  {
+   "row": "an approval the second reader took back: the old review text on disk is no verdict",
+   "issue": "ASK-7574", "pr": "795", "verdict": "",
+   "reviewed": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "head": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "merge": "CLEAN", "rounds": 1, "ledger": {},
+   "record": {"verdict_from": "second-seat", "demoted_at": "2026-12-29T01:00:00Z"},
+   "want": "reviewer", "red_on_main": true
+  },
+  {
+   "row": "approved and armed with a required check pending: GitHub still merges",
+   "issue": "ASK-7574", "pr": "795", "verdict": "APPROVE WITH NITS",
+   "reviewed": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "head": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "merge": "CLEAN", "rounds": 1, "ledger": {}, "armed": true,
+   "checks": [{"name": "verify", "bucket": "pending"}],
+   "want": "merge"
+  },
+  {
+   "row": "approved and unarmed with a required red check: repair before the arm",
+   "issue": "ASK-7574", "pr": "795", "verdict": "APPROVE WITH NITS",
+   "reviewed": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "head": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "merge": "CLEAN", "rounds": 1, "ledger": {},
+   "checks": [{"name": "verify", "bucket": "fail"}],
+   "want": "worker-red", "red_on_main": true
+  },
+  {
    "row": "the same armed PR with the unarmed page flag still set (derived row): one run clears it",
    "issue": "ASK-7574",
    "pr": "795",

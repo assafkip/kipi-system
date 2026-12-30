@@ -67,6 +67,12 @@ def main():
         STATE["armed"] = "--disable-auto" not in A
     elif A[:2] == ["pr", "view"]:
         return answer(pr())
+    elif A[:2] == ["pr", "checks"]:
+        head = pr()["headRefOid"]
+        checks = STATE.get("checks", {"validate": "pass"})
+        if STATE.get("red_head") and STATE["red_head"] != head:
+            checks = {"validate": "pass"}
+        return answer([*({"name": n, "bucket": b} for n, b in checks.items()), {"name": CTX, "bucket": "pass"}])
     elif A[:2] == ["pr", "list"]:
         mine = opt("--head", default=STATE["branch"]) == STATE["branch"] and opt("--state", default="open") in ("open", "all")
         return answer([pr()] if mine else [])

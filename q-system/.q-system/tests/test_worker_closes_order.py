@@ -42,6 +42,73 @@ def branch_orders(world):
                             "--", ".prd-os/issues/*.md").splitlines())
 
 
+def set_checks(world, checks, red_head=""):
+    pr = json.loads((world.top / "gh.json").read_text())
+    pr.update(armed=False, checks=checks)
+    if red_head:
+        pr["red_head"] = red_head
+    (world.top / "gh.json").write_text(json.dumps(pr))
+
+
+def test_a_red_check_after_the_close_is_repaired_and_armed(world):
+    world.work()
+    old = world.head
+    set_checks(world, {"verify": "fail"}, old)
+    assert world.work(edit="repaired\n", no_push="") == 1, world.said
+    assert (world.head, world.count("reads")) == (old, 1), world.said
+    assert "NOT converged" in world.said
+    assert world.work(no_push=None) == 1, world.said
+    assert world.head != old and world.armed and world.closed
+    prompt = (world.top / "prompt-2").read_text()
+    assert "A REQUIRED CHECK IS RED" in prompt and "verify" in prompt
+    assert branch_orders(world) == sorted([road_world.ORDER, ".prd-os/issues/ASK-811-again-2.md"])
+    assert world.count("reads") == 2, world.said
+
+
+def test_a_red_check_nobody_can_repair_ends_at_the_attempts_cap(world):
+    world.work()
+    old = world.head
+    set_checks(world, {"verify": "fail"})
+    assert [world.work(no_edit="") for _ in range(3)] == [1, 2, 3], world.said
+    assert (world.head, world.count("reads")) == (old, 1), world.said
+    assert "NOT converged" in world.said
+    builds = world.count("builds")
+    assert world.work(no_edit="") == 3, world.said
+    assert world.count("builds") == builds and "cap-ladder.py takes this cap" in world.said
+
+
+def test_a_check_red_on_an_open_order_is_cured_by_the_close(world):
+    """verify is red while an armed PR holds an open order: a run killed before the close leaves exactly that."""
+    world.work(seal_says="75")
+    set_checks(world, {"verify": "fail"}, world.head)
+    (world.top / "gh.json").write_text(json.dumps({**json.loads((world.top / "gh.json").read_text()), "armed": True}))
+    assert (world.work(), world.closed, world.armed, world.count("builds"), world.count("reads")) == (0, True, True, 1, 1), world.said
+
+
+def test_only_a_red_required_check_starts_a_round(world):
+    world.work()
+    builds = world.count("builds")
+    for checks in ({"verify": "pending"}, {}, {"kipi/road": "fail"}):
+        set_checks(world, checks)
+        assert world.work() == 0, world.said
+        assert world.count("builds") == builds, world.said
+
+
+def test_an_open_order_says_who_closes_it_and_stops_at_the_cap(world):
+    assert [world.work(seal_says="75") for _ in range(3)] == [0, 0, 0], world.said
+    assert "its order ASK-811 is still open: the worker closes it, offered once an hour" in world.said
+    assert "waits on GitHub" not in world.said
+    mark = world.state / "road/o-kipi-system/offered-7"
+    mark.unlink()
+    path = world.state / "linear-worker-attempts.json"
+    ledger = json.loads(path.read_text())
+    ledger["ASK-811"]["count"] = 3
+    path.write_text(json.dumps(ledger))
+    assert world.work() == 3, world.said
+    assert not mark.exists() and world.count("builds") == 1
+    assert "its order ASK-811 is still open and 3/3 attempts are spent: cap-ladder.py takes it" in world.said
+
+
 def test_a_machine_fault_holds_the_arm_and_costs_nothing(world):
     assert [world.work(seal_says="75"), world.work(seal_says="75"), world.work(seal_says="2 2"), world.work(seal_says="75")] == [0] * 4, world.said
     assert (world.armed, world.closed, world.count("builds")) == (False, False, 1), world.said
