@@ -4,6 +4,9 @@
   ".github/workflows/road.yml",
   "q-system/.q-system/road-files.json",
   "q-system/.q-system/scripts/road-repair.py",
+  "q-system/.q-system/scripts/skeleton_bytes.py",
+  "kipi-update-shipped-blobs.py",
+  "q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py",
   "q-system/.q-system/scripts/spec-merge-gate.py",
   "q-system/.q-system/scripts/test/test-spec-merge-gate.py",
   "q-system/.q-system/tests/test_road_repair.py",
@@ -26,6 +29,7 @@
  ],
  "answers": {
   "pr": {"headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+  ".id": "1",
   "compare/HEAD...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {"status": "ahead", "ahead_by": 2, "merge_base_commit": {"sha": "cccccccccccccccccccccccccccccccccccccccc"}, "files": [{"filename": "a.py", "patch": "@@ -1 +1 @@\n-one\n+two"}]},
   "compare/HEAD...bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {"status": "ahead", "ahead_by": 1, "merge_base_commit": {"sha": "cccccccccccccccccccccccccccccccccccccccc"}, "files": [{"filename": "a.py", "patch": "@@ -1 +1 @@\n-one\n+two"}]},
   "compare/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {"status": "ahead", "ahead_by": 1},

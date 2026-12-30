@@ -8,10 +8,14 @@ allowed_files:
   - q-system/.q-system/scripts/spec-merge-gate.py
   - q-system/.q-system/scripts/skeleton_bytes.py
   - q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py
+  - q-system/.q-system/road-files.json
+  - q-system/.q-system/scripts/test/test-spec-merge-gate.py
+  - q-system/.q-system/scripts/test_review_risk.py
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py
   - python3 q-system/.q-system/scripts/test/test-spec-merge-gate.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_road_repair.py
 required_reviews: []
 work_order: stated
 run_step: "after the merge, the judge from kipi-system's main, read only, on the open sync pull request of the consulting repository and on its last 50 merged ones; road-replay.py in kipi-system shows 0 differ"

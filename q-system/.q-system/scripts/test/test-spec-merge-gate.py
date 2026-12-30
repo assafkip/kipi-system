@@ -457,6 +457,8 @@ def hub_gh(args, cwd, until=None):
     if "repos/{owner}/{repo}/check-runs" in args or any("/statuses/" in a for a in args):
         posted.append(" ".join(args))
         return "{}"
+    if args[-1] == ".id":
+        return "1\n"   # one id for both: this is kipi-system, where a copy of itself is no way in
     path = args[-1].removeprefix("repos/{owner}/{repo}/")
     if path.startswith("compare/"):
         one, two = (git("rev-parse", "main" if x == "HEAD" else x) for x in path[8:].split("..."))

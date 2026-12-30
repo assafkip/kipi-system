@@ -261,7 +261,8 @@ def test_the_road_judge_refuses_an_edit_on_the_base_and_the_updaters_merge(repos
 
 @pytest.mark.parametrize("fault", ["kipi-system itself", "no id", "no history", "no main"])
 def test_the_road_judge_that_cannot_tell_is_not_green(repos, tmp_path, fault):
-    """In kipi-system a revert has the bytes of an older commit, so there this rule would pass it."""
+    """In kipi-system a revert has the bytes of an older commit, so there this rule would pass it.
+    A lost call is 3, no answer, because only that is asked again (PR 1952)."""
     sk, inst, base = repos
     road = Road(tmp_path, sk, inst)
     if fault == "kipi-system itself":
@@ -274,4 +275,4 @@ def test_the_road_judge_that_cannot_tell_is_not_green(repos, tmp_path, fault):
         git(road.runner, "fetch", "-q", "--unshallow")
         git(road.runner, "update-ref", "-d", "refs/remotes/origin/main")
     rc, line = road.says(base, COPY)
-    assert rc == 2 and "no order of its own" in line, line
+    assert (rc == 2 and "no order of its own" in line) if fault == "kipi-system itself" else rc == 3, line
