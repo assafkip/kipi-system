@@ -100,6 +100,13 @@ def test_a_failed_order_check_at_an_approved_head_is_built_again_and_merges(worl
     assert (world.work(check_red=None), world.armed, world.closed, world.count("builds")) == (1, True, True, 2), world.said
 
 
+def test_the_build_for_a_refused_close_is_charged_when_nobody_reads_it(world):
+    """At the review cap the new head gets no read, so the close is not asked again in that run."""
+    approved_with_a_lost_receipt(world)
+    world.env["KIPI_PR_REVIEWER"] = str(world.top / "bin/true.sh")
+    assert (world.work(check_red="", edit="two"), world.armed, world.count("builds")) == (1, False, 2), world.said
+
+
 def test_an_order_check_that_keeps_failing_ends_at_the_attempts_cap(world):
     approved_with_a_lost_receipt(world)
     assert [world.work(check_red="", edit=str(n)) for n in range(4)] == [1, 2, 3, 3], world.said

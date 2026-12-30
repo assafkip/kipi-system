@@ -6430,6 +6430,10 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       else AUTOMERGE=held; [ "$ROAD_RC" != 3 ] || bump_attempt "$ISSUE" "road close refused: $ROAD_WHY"; fi
     elif [ -n "$ROAD_HELD" ] && [ "$ROAD_REPAIR" = charge ] && [ "$PRIMARY_RC" = 0 ] && [ -z "$RUN_WIP$DISPUTED" ]; then
       bump_attempt "$ISSUE" "review held, a finding has no answer: $ROAD_HELD"
+    # At the review cap the build for a refused close gets no read, so no close asks again and charges it. The
+    # ladder read each new head, it was approved, and the next build came: 11 builds on 3 attempts (ASK-3829).
+    elif [ -n "$ROAD_REFUSED" ] && [ "$FINAL_GATE" = 40 ] && [ "$PRIMARY_RC" = 0 ] && [ -z "$RUN_WIP$DISPUTED" ]; then
+      bump_attempt "$ISSUE" "the order did not close and its repair got no read"
     fi
     # NO PAGE HERE, deliberately, and it is the one place in this pass that buys
     # silence: the NEXT scheduled run gates this same PR at 40, spends a drift
