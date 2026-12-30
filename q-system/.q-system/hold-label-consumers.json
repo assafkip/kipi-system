@@ -189,6 +189,11 @@
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
     },
+    "cap-ladder.py:DECISION_AGAIN_HOURS": {
+      "holds": true,
+      "reason": "A capped ticket with no PR whose decision gave no answer, or one that could not be applied, asks the model again after this. Each ask is paid, and with no PR no new head can say that there is news.",
+      "clears_on": "a PR opens, a merge starts a new climb, or the hours are over"
+    },
     "cap-ladder.py:FLEET_WINDOW_HOURS": {
       "holds": true,
       "reason": "Rung 0 holds a ticket while 3 or more were refused by one check in this window; running it again would meet the same refusal. 3 holds in the ladder log to 2026-12-22, 0 live. The window is the worst case, when the fix leaves no other trace.",

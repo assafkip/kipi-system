@@ -342,6 +342,42 @@ class Box:
         return "" if self.run('echo x > "$TMPDIR/probe" && ls . > /dev/null', 20)[0] == 0 else "its own folder is closed"
 
 
+# The script a builder answers a finding with, and what it imports.
+ANSWER_SCRIPT = ("issue_findings.py", "same_fault.py", "review_discipline.py")
+ANSWER_NOTE = ("\n\nTHIS CHECKOUT IS A COPY WITH A GIT OF ITS OWN, and an answer is taken only when the repair is committed. So after "
+               "your last edit and check run `git add -A && git commit -qm repair` here, then answer each finding with its command above, "
+               "in this same run: accepted or rejected, never deferred, for the ledger of deferrals is not here. Every line that says "
+               "not to commit means the ticket's branch: the worker makes that commit.")
+
+
+def lend_answer_script(prompt: str, copy: str, tmp: str) -> str:
+    """The worker's prompt names the answer script by its path in the jobs' copy, which the box does not read. On
+    PR 1915 (2026-12-30) that was refused three times; hours later Kimi tried the tree's own copy by itself, and that
+    one wrote the answer and then died on the shared spillover ledger. So whether it worked was the model's luck.
+    Now the build gets its own copy of the script, and the box stays as closed as it was. What a build does to that
+    copy counts for nothing: the worker asks its own script (`unready`) after its own commit. The build's copy of
+    the tree gets a git of its own, gone with the box: an `accepted` answer needs a committed repair, and the
+    script looks for the ledger where the git is. The answer names the files' content, the same in the worker's commit."""
+    named = r"'/[^'\n]*/plugins/kipi-dsse/scripts/issue_findings\.py'"
+    if not re.search(named, prompt):
+        return prompt
+    lent = Path(tmp) / "answer"
+    lent.mkdir()
+    for name in ANSWER_SCRIPT:   # by its place beside this file, never by the path in the prompt: a ticket's text is in there too
+        shutil.copy(HERE.parents[2] / "plugins/kipi-dsse/scripts" / name, lent)
+    dot, own = Path(copy) / ".git", Path(tmp) / "git"
+    if dot.is_file():
+        def git(*args):
+            return subprocess.run(["git", "-C", copy, *args], check=True, capture_output=True, text=True, timeout=120).stdout.strip()
+        index = git("rev-parse", "--path-format=absolute", "--git-path", "index")
+        git("clone", "-q", "--mirror", "--shared", copy, str(own))
+        shutil.copy(index, own / "index")
+        git("--git-dir", str(own), "config", "core.bare", "false")
+        dot.unlink()
+        own.rename(dot)
+    return re.sub(named, lambda _: f"'{lent / ANSWER_SCRIPT[0]}'", prompt) + ANSWER_NOTE
+
+
 def not_all_read(text: str) -> str:
     """Why an approval from a read that was cut short is not taken, else "". A blocker or major stands."""
     rows = re.findall(r"^FINDINGS:\n(.*?)^END FINDINGS", text, re.S | re.M)
@@ -453,7 +489,8 @@ def main(argv=None) -> int:
                     # c: a clone on APFS, so a copy of this repo is 2 seconds and no disk. Linux has no such letter.
                     subprocess.run(["cp", "-Rpc" if sys.platform == "darwin" else "-Rp", tree, copy],
                                    check=True, capture_output=True, timeout=300)
-                    box = Box(copy, None, box.tmp)
+                    box = Box(copy, None, box.tmp)   # before the next line, which takes the way to the shared git out of the copy
+                    prompt = lend_answer_script(prompt, copy, box.tmp)
                     try:
                         answer, ran = review_with_tools(a.model, prompt.replace(tree, copy).replace(a.tree, copy), box,
                                                         min(BUILD_SECONDS, a.seconds), BUILD_NOTE, BUILD_TURNS)

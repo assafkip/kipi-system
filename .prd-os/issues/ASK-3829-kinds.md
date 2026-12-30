@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-kinds
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -49,4 +49,21 @@ Live check: the real page change of the consulting site is kind page with its or
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-30T19:16:31Z
+Reason: cut in two: 337 lines, over the limit of 300. This part is the answer and the light lane; the close and the ticket are part 2
+
+Before:
+- allowed_files: ['q-system/.q-system/work-rules.json', 'q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/test_change_size.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'q-system/.q-system/road-files.json', 'plugins/kipi-dsse/scripts/check_budget.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/scripts/prd_road.py', 'plugins/kipi-dsse/scripts/test_import_review.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_change_size.py', 'python3 -m pytest -q -p no:cacheprovider plugins/kipi-dsse/scripts/test_import_review.py', 'bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh']
+- disallowed_files: []
+- run_step: the two real page changes of the consulting site, without the test file, close an order on a copy without a model read; 988 merged changes replayed, no code or steering change gets less
+
+After:
+- allowed_files: ['q-system/.q-system/work-rules.json', 'q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/test_change_size.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'q-system/.q-system/road-files.json']
+- required_checks: ['python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test_change_size.py', 'bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh']
+- disallowed_files: []
+- run_step: the real page change of the consulting site is kind page with its order beside it; 988 merged changes replayed, no code or steering change gets less

@@ -1,0 +1,235 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "6864d3c2ea40e7fd91b5b7d354ed4d16dbedf164b83a35b19965a678f80beecf",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: One function passes the limit and starts the count anew. The other uses of tries_left run only for an open PR, or end a wait. The test reads failed=0 for each rung after the fault.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:4995",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: asks if the count is used up, the line below starts it anew",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5005",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "if r < 4 and not cap_states.tries_left(row, \"read_and_capped\", slug, pr):"
+          },
+          {
+            "answer": "fixed: the used-up count is taken away when the way on is open, so the next success counts as one",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:4766",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "def try_open(row: dict, state_id: str, slug: str, pr: dict | None, again: bool = True) -> bool:"
+          },
+          {
+            "answer": "fixed: step 0 asks through it",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:4891",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "if not try_open(row, \"already_built\", slug, pr):"
+          },
+          {
+            "answer": "fixed: rungs 1 to 3 ask through it, after GitHub answered",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5013",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "if not try_open(row, \"read_and_capped\", slug, pr, bool(opened and opened[0])):"
+          },
+          {
+            "answer": "fixed: the unusable decision asks through it",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5045",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "and not try_open(row, \"decide_unusable\", slug, pr, rested(row))):"
+          },
+          {
+            "answer": "fixed: decide asks through it",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5050",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "if not try_open(row, \"decide_due\", slug, pr, rested(row)):"
+          },
+          {
+            "answer": "fixed: the interrupted close asks through it",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5062",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "if not try_open(row, \"close_interrupted\", slug, pr):"
+          },
+          {
+            "answer": "fixed: a new climb with no PR starts the counts of the old one anew",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5172",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "try_open(row, old, slug, pr)"
+          }
+        ],
+        "search": "try_open\\(|tries_left\\(row, \"read_and_capped\""
+      },
+      "resolved_at": "2026-12-30T11:45:10Z",
+      "review": "65cacbbdec2a2d336039bcd10587d51ba11a4e6f",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "db5aa42469701902cc5d0486dd4dcd10008b9d859c2e4f1cb592a89d83901221",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A CLOSE that Linear did not take is kept and tried each run; the test pays one model over five runs. A PR opened since has a head, and the saved CLOSE is dropped.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5051",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: reads the head it was saved with, empty without a PR",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5061",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "decide_head = str(row.get(\"pending_close_head\") or \"\")"
+          },
+          {
+            "answer": "fixed: without a PR the empty saved head equals the empty live head, so the CLOSE is reused",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5037",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "if saved_head != head_live or pr and not saved_head:"
+          },
+          {
+            "answer": "fixed: without a PR the CLOSE is saved with its empty head",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5113",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "if d.get(\"kind\") == \"CLOSE\" and (decide_head or not pr) and (failed_post or failed_cancel):"
+          }
+        ],
+        "search": "saved_head != head_live|decide_head or not pr|decide_head = str\\(row.get\\(\"pending_close_head\""
+      },
+      "resolved_at": "2026-12-30T11:45:11Z",
+      "review": "65cacbbdec2a2d336039bcd10587d51ba11a4e6f",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "rejected",
+      "finding": "a89ae3a1182202a1f5f4afbccd5e2e85c5291d5854a12eb4c4ca5ef6d2169161",
+      "id": "finding-3",
+      "rationale": "It needs a failed cancel, then a merge, then a second CLOSE. The ticket then still carries the comment with the first reason and is reopened by hand like any other. The flag is older than this change and all four other places share it, with a PR too, so it is not a fault of this change.",
+      "resolved_at": "2026-12-30T12:25:26Z",
+      "review": "0b0b4a6fb055496c2bbfb57014b155a7b1db0d7a",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "3f1060d7a6229831b5b4a16e68786895c5a03d8bc46e01a6e1f0796ee0bbdd3b",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The test merges a PR before the cancel lands: rung 1 follows and decide asks the model again.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5111",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: still saved here, and dropped when a rung below decide is taken",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5114",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "row[\"pending_close\"] = d"
+          },
+          {
+            "answer": "fixed: a rung taken with no PR drops the CLOSE of the climb before it",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5168",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "if not pr:      # a merge starts a new climb, and no head ends what the old one decided and counted"
+          }
+        ],
+        "search": "row\\[\"pending_close\"\\] = d|# a merge starts a new climb"
+      },
+      "resolved_at": "2026-12-30T12:25:24Z",
+      "review": "0b0b4a6fb055496c2bbfb57014b155a7b1db0d7a",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "0bbe1ceb26f8a79fb807b9c981e33e1dbec4accaa9b4da60db7c33fb3f3bed37",
+      "id": "finding-5",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The test locks the ledger for twelve runs: the model is paid at runs 6 and 16.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5105",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: with no PR the time is kept here, so the next paid decision is 20 hours away",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5106",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "if \"retries\" in out:"
+          },
+          {
+            "answer": "not the same: the fleet hold of rung 0 applies a fixed answer and pays no model",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3321",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "if \"retries\" in out:"
+          }
+        ],
+        "search": "if \"retries\" in out"
+      },
+      "resolved_at": "2026-12-30T12:25:52Z",
+      "review": "0b0b4a6fb055496c2bbfb57014b155a7b1db0d7a",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "8e581cd791946e6daf79c1ead54d533de38970c3ed48bcf288fce91c58970543",
+      "id": "finding-6",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The test merges before run 6 and reads failed=0 for all twelve runs.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5247",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: finish and the decide counts of the old climb start anew with no PR",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5171",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "for old in (\"finish_due\", \"decide_due\", \"decide_unusable\", \"close_interrupted\"):"
+          },
+          {
+            "answer": "fixed: line 5171 started the count anew before this",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5255",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "enter(report, row, \"finish_due\", issue, pr, slug, out)"
+          },
+          {
+            "answer": "fixed: line 5171 started the count anew before this",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5187",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "enter(report, row, \"finish_due\", issue, pr, slug, out, red=True, decision=\"RETRY\")"
+          },
+          {
+            "answer": "not the same: the clear of a rung already taken, entered as a wait",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:4869",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "enter(report, row, \"finish_due\", issue, pr, slug, refusal, wait=True)"
+          },
+          {
+            "answer": "not the same: the dry run, entered as a wait",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:4993",
+            "sha": "eb629f05ca08aa135941f97d42e287003c586453",
+            "text": "enter(report, row, \"finish_due\", issue, pr, slug, out, wait=True)"
+          }
+        ],
+        "search": "report, row, \"finish_due\"|for old in \\(\"finish_due\""
+      },
+      "resolved_at": "2026-12-30T12:25:53Z",
+      "review": "0b0b4a6fb055496c2bbfb57014b155a7b1db0d7a",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-ladder-no-pr"
+}
