@@ -3514,12 +3514,33 @@ road_open_order() {  # road_open_order <issue> <head>: the first order the chang
 # NOBODY ELSE CLOSES IT. A worker that was killed while it waited leaves an approved PR with an open order.
 # pr-owner.py seals only orders of its own state, and the offer passed the PR over as "waits on GitHub". Once an
 # hour, so an order that cannot close does not take every offer from the PRs behind it.
-road_due() {  # road_due <pr> <issue>: approved, not armed, and its order is still open
-  local pr="$1" head mark
-  [ "$(road_mode "$TARGET_SLUG")" = on ] && [ "$(pr_armed "$pr")" != true ] && head="$(pr_head_sha "$pr")" && [ -n "$head" ] || return 1
-  [ -n "$(road_open_order "$2" "$head")" ] || return 1
-  mark="$STATE_DIR/road/${TARGET_SLUG//\//-}/offered-$pr"
-  [ -z "$(find "$mark" -mmin -60 2>/dev/null)" ] && mkdir -p "${mark%/*}" && : > "$mark"
+road_due() {  # road_due <pr> <issue>: 0 = offer this approved PR. 1 = not now, with the text when it does not wait on GitHub
+  local pr="$1" head mark order="" red what n
+  head="$(pr_head_sha "$pr")"; [ -n "$head" ] || return 1
+  # ci-redrive.py hands a red back once. After that round nobody offered a started ticket again (ASK-3829).
+  red="$(required_red "$pr")"
+  if [ "$(road_mode "$TARGET_SLUG")" = on ] && { [ -n "$red" ] || [ "$(pr_armed "$pr")" != true ]; }; then
+    order="$(road_open_order "$2" "$head")" || return 1
+  fi
+  [ -n "$order$red" ] || return 1
+  what="$red is red there"; [ -z "$order" ] || what="its order $order is still open"
+  n="$(attempts_for "$2")"
+  # Not offered at the cap: the pick skips the ticket there, and its offer held up the PRs behind it.
+  if [ "$n" -ge "$MAX_ATTEMPTS" ]; then what="$what and $n/$MAX_ATTEMPTS attempts are spent: cap-ladder.py takes it"
+  elif [ -n "$order" ]; then
+    mark="$STATE_DIR/road/${TARGET_SLUG//\//-}/offered-$pr"
+    [ -z "$(find "$mark" -mmin -60 2>/dev/null)" ] && mkdir -p "${mark%/*}" && : > "$mark" && return 0
+    what="$what: the worker closes it, offered once an hour"
+  elif red_answered "$2" "$head"; then what="$what and the last round found nothing to change: offered again once main has moved"
+  else return 0; fi
+  printf 'approved|approved at its head, %s\n' "$what"; return 1
+}
+
+# A red the change did not cause (main is red, the test machine died) needs the checks run again, not a build.
+# lean-tree.sh takes main in before each build and that push runs them, so the next round waits for main (ASK-3829).
+red_answered() {  # red_answered <issue> <head>: 0 = a round changed nothing at this head and main has nothing new
+  local new; [ "$(attempts_for "$1")" -gt 0 ] && [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$1" "red_still_${2:0:12}" "" 2>/dev/null)" = "True" ] \
+    && new="$(git -C "$TARGET_REPO" log -1 --format=%h "$2..origin/${DEFAULT_BRANCH:-main}" 2>/dev/null)" && [ -z "$new" ]
 }
 
 road_close() {  # road_close <pr>: 0 = arm now. 1 = held: ROAD_RC 3 needs a repair of the code, 75 only another run
@@ -3584,10 +3605,13 @@ already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
     say "$issue: the run added no commit to the resumed branch, and origin/$DEFAULT_BRANCH has a later merge for this ticket ($merged); its claim is read as a no-diff answer"
     ahead=0
   fi
+  # An approved PR is always ahead of main. In its red round only a moved head is this run's diff (ASK-3829).
+  if [ -n "${RED_ROUND:-}" ]; then [ "$(git -C "$tree" rev-parse HEAD 2>/dev/null)" = "$RUN_HEAD_BEFORE" ]; ahead=$?; fi
   if [ "${ahead:-0}" != "0" ] || [ -n "$dirty" ]; then
     say "$issue: .sana-already-done ignored, the run left a diff (${ahead:-0} commit(s) ahead, $(printf '%s' "$dirty" | grep -c .) uncommitted path(s)); the diff wins"
     return 1
   fi
+  [ -z "${RED_ROUND:-}" ] || return 0   # accepted: it holds the next build, and never closes the ticket of an open PR
   ef="$(mktemp "$STATE_DIR/already-done.XXXXXX")" || return 1
   printf '%s' "$why" > "$ef"
   # A LEARNED-LESSON TICKET NEVER CLOSES HERE (ASK-7734). Whether a test holds a
@@ -3880,8 +3904,8 @@ RESTACK
 }
 
 wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, else "<kind>|<why>"
-  local issue="$1" pr="$2" n rounds=0 f rec verdict latest merge reviewed current gate ap approved base confirm
-  if ap="$(approved_head_why "$pr")"; then road_due "$pr" "$issue" || printf '%s' "$ap"; return 0; fi
+  local issue="$1" pr="$2" n rounds=0 f rec verdict latest merge reviewed current gate ap approved base confirm due
+  if ap="$(approved_head_why "$pr")"; then due="$(road_due "$pr" "$issue")" || printf '%s' "${due:-$ap}"; return 0; fi
   ap="$(approved_conflict_why "$pr")" && ! restack_conflicted "$pr" && { printf '%s' "$ap"; return 0; }
   n="$(attempts_for "$issue")"
   if [ "$n" -ge "$MAX_ATTEMPTS" ]; then
@@ -3984,7 +4008,8 @@ pr_armed() {
 # on this ticket" (ASK-7814). The pick builds only when it says worker, or starts a
 # review when it says reviewer (gate 20, a run that ends in a verdict, not a build).
 # Every other actor is named and the ticket is skipped: lane, merge, review-redrive,
-# cap-ladder, unknown.
+# cap-ladder, unknown. A red required check goes before the streak and the arm:
+# neither can make it green (ASK-3829).
 #
 # WHY ONE FUNCTION. Six single-shape checks grew here, one per incident, and only
 # one of them (the capped-rework check) ran before the `[dry] would work` line that
@@ -4000,7 +4025,7 @@ next_actor() {
   # A helper, not a bare printf of the actor and a bar: the WIP exit lint
   # (test-worker-wip-liveness.sh L11) reads that shape as a WIP hold kind.
   _who() { local a="$1" f="$2"; shift 2; printf "%s|$f" "$a" "$@"; }
-  local issue="$1" branch pr out rc=0 rec verdict reviewed current merge gate cap n rounds head lane finish_branch finish_rc
+  local issue="$1" branch pr out rc=0 rec verdict reviewed current merge gate cap n rounds head lane finish_branch finish_rc red order
   branch="sana/$(echo "$issue" | tr 'A-Z' 'a-z')"
   # A refolded ticket keeps its PR on the finish branch, not sana/<id>. This is
   # the issue loop's own reader; a failed read is not "no finish".
@@ -4067,7 +4092,15 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
         # clears the paged-once flag of an unarmed spell (R5). One run does them, no
         # build. The arm state is READ, not taken from the record: a PR recorded armed
         # and unarmed since would sit green forever.
-        if [ "$(drift_rounds_for "$issue")$(conflict_rounds_for "$issue")" != "00" ]; then
+        red="$(required_red "$pr")"
+        # CI is also red while an armed PR holds an open order (ASK-4947): closing it is the cure, not a build.
+        if [ -n "$red" ] && [ "$(road_mode "$TARGET_SLUG")" = on ] && { ! order="$(road_open_order "$issue" "$current")" || [ -n "$order" ]; }; then
+          _who handoff 'PR #%s is approved at its head %s (%s), red on %s, and its order %s is open: this run closes the order first, no build' "$pr" "$head" "$verdict" "$red" "${order:-(unread)}"
+        elif [ -n "$red" ] && red_answered "$issue" "$current"; then
+          _who next-merge 'PR #%s is approved at its head %s (%s), red on %s, and the last round found nothing to change: the worker takes main in once main has moved, and that push runs the checks again' "$pr" "$head" "$verdict" "$red"
+        elif [ -n "$red" ]; then
+          _who worker-red 'PR #%s is approved at its head %s (%s) and a required check is red there: %s' "$pr" "$head" "$verdict" "$red"
+        elif [ "$(drift_rounds_for "$issue")$(conflict_rounds_for "$issue")" != "00" ]; then
           _who handoff 'PR #%s is approved at its head %s (%s) with a drift or conflict streak still counted: this run ends the streak, no build' "$pr" "$head" "$verdict"
         elif [ "$(pr_armed "$pr")" != "true" ]; then
           _who handoff 'PR #%s is approved at its head %s (%s) and gh does not show its auto-merge armed: this run arms it, no build' "$pr" "$head" "$verdict"
@@ -4540,7 +4573,7 @@ print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) i
   NEXT_ACTOR="$(next_actor "$ISSUE")"
   say "next actor $ISSUE: ${NEXT_ACTOR%%|*} -- ${NEXT_ACTOR#*|}"
   case "${NEXT_ACTOR%%|*}" in
-    worker|worker-resume|reviewer|handoff) ;;
+    worker|worker-resume|worker-red|reviewer|handoff) ;;
     *) say "skip $ISSUE: the next step is ${NEXT_ACTOR%%|*}'s, not a worker build: ${NEXT_ACTOR#*|}"
        continue ;;
   esac
@@ -4608,6 +4641,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
   PART_TAG="$(sed -n 's/^Write "\(part [0-9]* of [0-9]*\)" in the PR title\.$/\1/p' <<<"$PART_NOTE")"
   CONFLICT_ROUND=""; CONFLICT_HELD=""; NO_BUILDER=""; CONFLICT_PRINT=""
   DRIFT_ROUND=""
+  RED_ROUND=""
   BUILT_SIZE=""
   if [ -n "$EXISTING_PR" ]; then
     if [ "$APPLY" = 1 ] && ! wait_last_verdict "$EXISTING_PR"; then last_verdict_held "$EXISTING_PR"; continue; fi
@@ -4683,6 +4717,11 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
       clear_drift_rounds "$ISSUE"
     fi
     if [ "$GATE" = "10" ]; then
+      # Red CI gets the approved diff repaired before the close or arm can skip it again; the review has no finding to answer (ASK-3829).
+      if [ "${NEXT_ACTOR%%|*}" = "worker-red" ]; then
+        RED_ROUND=1
+        ROAD_REFUSED=$'\n\n## A REQUIRED CHECK IS RED\n'"${NEXT_ACTOR#*|}"$'\nThis is the whole task; the review approved this change, so it has no finding to answer.\nRead the log with `gh pr checks '"$EXISTING_PR"$'` and `gh run view --log-failed`; repair the cause and nothing else.\nWhen the cause is not in this change, change nothing, and write the commands you ran and their real output on the issue and to .sana-already-done in the top folder of your tree. In this round that file closes nothing: it holds the next build until main has moved.'
+      else
       # ARM BEFORE THE SKIP (PR #33 review round 3, finding 1 -- major). This
       # branch is the population the issue is named for: approved, clean, pinned
       # to its own head, nothing left to do but merge. And it `continue`d four
@@ -4713,6 +4752,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
       continue
       elif [ "$ROAD_RC" != 3 ]; then continue; fi
       ROAD_REFUSED=$'\n\n## THE PRD OS ORDER REFUSED TO CLOSE\nThis goes before the review: repair the code so that the order can close. Refusal: '"$ROAD_WHY"
+      fi
     fi
     # Below gate 10, and never at it (a refused order comes by here): a second read refused as too big must
     # not close an approved PR.
@@ -5815,7 +5855,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     fi
   fi
   DISPUTED=""
-  if [ -n "$ALREADY_DONE_WHY" ] && [ -n "$EXISTING_PR" ] && DISPUTED="$(dispute_why "$ISSUE" "$EXISTING_PR" "$TREE" "$ALREADY_DONE_WHY")"; then
+  if [ -z "$RED_ROUND" ] && [ -n "$ALREADY_DONE_WHY" ] && [ -n "$EXISTING_PR" ] && DISPUTED="$(dispute_why "$ISSUE" "$EXISTING_PR" "$TREE" "$ALREADY_DONE_WHY")"; then
     say "$ISSUE: $DISPUTED"
     ALREADY_DONE_WHY=""
   else
@@ -6288,6 +6328,11 @@ $REFUSE_NOTE"
     CONFLICT_HELD="${CONFLICT_HELD:-the push did not arrive}"
     ROAD_HELD="$CONFLICT_HELD"
   elif [ -n "$CONFLICT_ROUND" ]; then CONFLICT_HELD=""; fi
+  # The approved head is still the one on GitHub: a second read of it can only cost the approval. Asked of git,
+  # which the push moves at once; GitHub's own answer can lag behind a good push (ASK-3829).
+  if [ -n "$RED_ROUND" ] && [ "$(git -C "$TREE" rev-parse -q --verify "origin/$BRANCH" 2>/dev/null)" = "$RUN_HEAD_BEFORE" ]; then
+    RED_ROUND=still; ROAD_HELD="a required check is red and this round pushed no change"
+  fi
   [ -z "$ROAD_GO" ] || { road_call verify; [ "$ROAD" = on ] || road_order_out; }
 
   # A WIP SAVED AT THE WALL CLOCK IS NOT A PR (ASK-5847). It is pushed above so it
@@ -6337,6 +6382,13 @@ Road order: $ROAD_ORDER; mode: $ROAD; last answer: ${ROAD_ANSWER%%:*}}" >/dev/nu
       PR_NUM="$(cd "$TREE" && gh pr list --head "$BRANCH" --json number -q '.[0].number' 2>/dev/null)"
       [ -n "$PR_NUM" ] && say "$ISSUE: opened PR #$PR_NUM"
     fi
+  fi
+  # "Looked, the cause is not in this change" is what the builder SAYS, never what is left when the known bad
+  # ends are taken away: each end nobody had listed cost PR 1934 one more review round (ASK-3829).
+  RED_LOOKED=""
+  if [ -n "$RED_ROUND" ]; then
+    [ -z "$ALREADY_DONE_WHY" ] || ! already_done_exit "$ISSUE" "$TREE" "$ALREADY_DONE_WHY" || RED_LOOKED=1
+    ALREADY_DONE_WHY=""
   fi
   # A PR IS A DIFF, so a done claim beside it is ignored (ASK-7448): the PR goes
   # through review like any other, and the issue is not moved to Done.
@@ -6505,7 +6557,15 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # read, which is every healthy round.
     FINAL_GATE_NOTE="$(rework_gate "$FINAL_VERDICT" "" "$FINAL_REVIEWED_SHA" "$FINAL_CURRENT_SHA")"; FINAL_GATE=$?
     [ -n "$FINAL_GATE_NOTE" ] && say "$FINAL_GATE_NOTE"
-    if [ -z "$CONFLICT_HELD" ] && [ "$FINAL_GATE" = 10 ] && [ "$ROAD" = on ]; then
+    # EVERY red round is charged, a pushed repair too, or a check that stays red starts builds for ever: an
+    # approval clears no attempt. A builder that failed was charged where it failed (ASK-3829).
+    if [ -n "$RED_ROUND" ] && [ "$PRIMARY_RC" = 0 ]; then
+      bump_attempt "$ISSUE" "${ROAD_HELD:-a required check was red and this round pushed a repair}"
+      # No statement, no mark: the next run builds again, and the attempts cap ends it.
+      [ -z "$RED_LOOKED" ] \
+        || python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" "red_still_${RUN_HEAD_BEFORE:0:12}" >/dev/null 2>&1 || true
+    fi
+    if [ -z "$CONFLICT_HELD" ] && [ "$RED_ROUND" != still ] && [ "$FINAL_GATE" = 10 ] && [ "$ROAD" = on ]; then
       if [ -n "$LAST_OPEN" ]; then AUTOMERGE=held; ROAD_WHY="$LAST_OPEN"
       elif road_close "$PR_NUM"; then
         # The build tree follows the close, or converge.sh keeps it as unpushed work.
@@ -6527,6 +6587,8 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # replaces.
     if [ -n "$CONFLICT_HELD" ]; then
       say "$ISSUE NOT converged: PR #$PR_NUM still conflicts with $DEFAULT_BRANCH: $CONFLICT_HELD"
+    elif [ "$RED_ROUND" = "still" ]; then
+      say "$ISSUE NOT converged: PR #$PR_NUM is approved, but $ROAD_HELD. At $MAX_ATTEMPTS attempts cap-ladder.py takes it"
     elif [ "$FINAL_GATE" = "40" ]; then
       say "$ISSUE NOT converged: PR #$PR_NUM still reads '$FINAL_VERDICT' recorded at $FINAL_REVIEWED_SHA while the head is $FINAL_CURRENT_SHA -- this round's review wrote no record, so the code at the head is still unreviewed. Re-review next run ($(drift_rounds_for "$ISSUE")/$MAX_DRIFT_ROUNDS drift round(s) spent)."
     else

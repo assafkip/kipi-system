@@ -45,7 +45,7 @@ def attribute(world, text):
         world.git(*args)
 
 
-def move_main(world, text: "str | None" = "main\n"):
+def move_main(world, text: "str | None" = "main\n", red=False):
     """Main changes the approved file (None deletes it) and owns a file with mark-like lines; the PR is not armed."""
     clone = world.top / "main-change"
     if not clone.exists():
@@ -55,7 +55,7 @@ def move_main(world, text: "str | None" = "main\n"):
     for args in (["add", "-A"], ["commit", "-qm", "move main"], ["push", "-q", "origin", "main"]):
         world.git("-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", *args)
     pr, head = json.loads((world.top / "gh.json").read_text()), world.head
-    (world.top / "gh.json").write_text(json.dumps({**pr, "armed": False}))
+    (world.top / "gh.json").write_text(json.dumps({**pr, "armed": False, **({"checks": {"validate": "fail"}, "red_head": head} if red else {})}))
     return head
 
 
@@ -107,10 +107,10 @@ def test_no_unsolved_end_reaches_the_pr_and_the_next_round_starts_fresh(world):
 
 def test_a_solved_conflict_merges_after_a_refused_push_and_when_main_moves_again(world):
     world.work()
-    old = move_main(world)
+    old = move_main(world, red=True)   # the conflict goes before the red check: GitHub runs no checks on a PR that conflicts
     look = 'cp "$TREE/tool.txt" "$ONE_PR/seen"'
     assert (world.work(edit="one\n", answers=look, no_push=""), world.head, world.count("reads")) == (0, old, 1), world.said
-    assert "NOT converged" in world.said and all(mark in (world.top / "seen").read_text() for mark in MARKS), world.said
+    assert "NOT converged" in world.said and "is approved, but" not in world.said and all(mark in (world.top / "seen").read_text() for mark in MARKS), world.said
     assert not any(word in (world.top / "prompt-2").read_text() for word in ("git rebase", "force-with-lease"))
     assert (world.work(no_push=None), world.count("builds")) == (0, 2), world.said   # solved once, no second build
     assert_merged(world, old)
