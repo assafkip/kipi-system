@@ -1300,7 +1300,8 @@ def test_a_deleted_page_a_link_and_a_synced_file_are_not_a_page(cs_kinds, tmp_pa
     (root / ".prd-os/issues/ASK-1.md").write_text(ORDER.replace("true", "false")); git(root, "commit", "-qam", "edit")
     assert cs_kinds.change_kind(root, "HEAD~1")["kind"] == "code"
     # A row that this change adds is its own; a row that is gone or rewritten was somebody's receipt.
-    for how, text, want in (("e", "one\ntwo\nthree\n", "page"), ("f", "one\n", "code"), ("g", "one\n2\n", "code")):
+    for how, text, want in (("e", "one\ntwo\nthree\n", "page"), ("f", "one\n", "code"), ("g", "one\n2\n", "code"),
+                            ("h", "one\nmine\ntwo\n", "page"), ("i", "two\none\n", "code")):   # h: main taken in
         root = _repo(tmp_path / how, True, {".prd-os/receipts.jsonl": "one\ntwo\n"})
         (root / ".prd-os/receipts.jsonl").write_text(text); (root / "x.css").write_text("a{}")
         git(root, "add", "-A"); git(root, "commit", "-qm", "rows")
@@ -1315,3 +1316,30 @@ def test_without_a_readable_table_everything_steers(cs_kinds, tmp_path, monkeypa
     monkeypatch.setattr(cs_kinds, "WORK_RULES", broken)
     v = _kind(cs_kinds, tmp_path / "r", {"page.html": NEW})
     assert (v["kind"], v["test"], v["reads"]) == ("steer", True, None) and "work-rules" in v["why"], v
+
+
+@pytest.mark.parametrize("files, code, said", [
+    ({"site/a.html": "<link rel=stylesheet href='a.css'><h1>a</h1>", "site/a.css": "a{}"}, 0, "2 of 2"),
+    ({"site/a.html": "<h1>a</h1>", "site/a.png": "\x89PNG"}, 0, "2 of 2"),
+    ({"site/a.html": "<h1>a</h1>", "site/a.css": None}, 0, "1 of 2"),              # named in the ticket, not needed
+    ({"site/a.html": "<div></div>"}, 1, "shows nothing"),
+    ({"site/a.html": None}, 1, "none of them"),
+    ({"site/data/a.json": "{"}, 1, "does not parse"),
+    ({"site/a.html": "<h1>a</h1>", "app/x.py": "x = 1"}, 1, "needs a test"),
+])
+def test_the_page_opens(tmp_path, files, code, said):
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        if text is not None:
+            (tmp_path / rel).write_text(text, encoding="latin-1")
+    r = subprocess.run([sys.executable, str(HERE / "change-size.py"), "--opens", *files], cwd=tmp_path,
+                       capture_output=True, text=True)
+    assert r.returncode == code and said in r.stdout, r.stdout + r.stderr
+
+
+def test_a_script_that_came_into_the_page_later_needs_its_test(cs_kinds, tmp_path):
+    root = _repo(tmp_path, True, {"page.html": NEW}, {"page.html": OLD})
+    git(root, "update-ref", "refs/remotes/origin/main", "main")
+    assert cs_kinds.opens(root, ["page.html"]) == (True, "1 of 1 files")
+    (root / "page.html").write_text(NEW.replace("track();", "send();", 1)); git(root, "commit", "-qam", "script")
+    assert cs_kinds.opens(root, ["page.html"]) == (False, "page.html needs a test: name one in the ticket")

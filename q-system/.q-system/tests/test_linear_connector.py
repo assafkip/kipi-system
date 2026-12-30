@@ -139,7 +139,7 @@ OLD = ("## Definition of Ready\n* **Outcome:** it works\n* Done when: the run ex
 GROUP = "## The work is finished when\n### Now\n- [ ] P0: the gate.\n**Later**\n- [ ] P1: sign-in.\n"
 OUTCOME = "## Definition of Ready\n* **Outcome:** it works\n"
 PROJECTS = {"p-open": ("started", CARD), "p-done": ("completed", CARD), "p-bare": ("started", "words"),
-            "p-none": ("started", "## The work is finished when\n\nNo finish line known.")}
+            "p-none": ("started", "## The work is finished when\n\nNo finish line known. Searched 2026-12-30.")}
 PROSE = "Why.\n\n## Done when\nOne day after the merge\nno new line.\n"
 WORDS = "work needs to have an end state"
 
@@ -295,7 +295,7 @@ def test_a_project_has_the_same_lock_and_completes_on_proof(linear):
         return linear("UpdateProject", {"project": {"id": ident}, **kw})
     more = [{"type": "replace", "value": CARD + "- [ ] A dashboard.\n"}]
     assert "fleet ticket" in edit("p-open", content=more)
-    assert edit("p-open", name="New name") == "" == edit("p-bare", content=more)
+    assert edit("p-open", name="New name") == "" == edit("p-bare", content=more) == edit("p-none", content=more)
     for ident in ("p-open", "p-none", "p-bare"):
         assert "cannot be completed" in edit(ident, status={"id": "completed"})
     assert edit("p-open", status={"id": "canceled"}) == ""

@@ -284,6 +284,12 @@ SIZE_RULE = """The whole change fits in one PR under 300 changed lines, tests co
   for word, and number new parts on after it. A part is named there, never under "Not doing". If the issue is a fault, cover the
   same fault everywhere it occurs, not only the place named."""
 
+CHECK_RULE = """one test command in backticks, red today and green after, for example
+  `python3 -m pytest -q path/to/test_x.py`. The test may be new: name it here and in Files.
+  No test when every file in Files is how a page looks or what it says, data or notes (.html
+  without a change to its script, .css, pictures, texts outside plugins/ and q-system/.q-system/):
+  then write exactly: it opens, no test. And name no test file."""
+
 MAY_NARROW = "Without parts, narrowing the outcome is correct and expected; do not preserve ambition you cannot bound."
 NEEDS_PARTS = """This ticket is too big for one PR, so ONE change is not enough here: the Parts bullet is required, with
 at least two part lines, landed ones counted, one or more still `- [ ]`. An answer without it is refused, a narrower one too."""
@@ -306,8 +312,7 @@ code fences. Use exactly these five bullets, in this order:
 - **Outcome:** one sentence, what is true when this is done, in plain terms.
   {size_rule}
 - **Files:** {files_rule}
-- **Check:** one test command in backticks, red today and green after, for example
-  `python3 -m pytest -q path/to/test_x.py`. The test may be new: name it here and in Files.
+- **Check:** """ + CHECK_RULE + """
 - **Blast radius:** does this propagate to other repos via `kipi update`? Is it
   skeleton-only or fleet-wide? Does it touch always-on rules or settings?
 - **Not doing:** the adjacent thing this issue explicitly does not cover, never a part of it.
@@ -348,8 +353,7 @@ exactly these five bullets, in this order:
 - **Outcome:** one sentence, what is true when this is done, in plain terms.
   {size_rule}
 - **Files:** {files_rule}
-- **Check:** one test command in backticks, red today and green after, for example
-  `python3 -m pytest -q path/to/test_x.py`. The test may be new: name it here and in Files.
+- **Check:** """ + CHECK_RULE + """
 - **Blast radius:** does this propagate to other repos via `kipi update`? Is it
   skeleton-only or fleet-wide? Does it touch always-on rules or settings?
 - **Not doing:** the adjacent thing this issue explicitly does not cover, never a part of it.

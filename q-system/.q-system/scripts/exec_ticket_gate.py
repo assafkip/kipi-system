@@ -951,7 +951,7 @@ def _items_below(top, lines) -> list:
         out.append(line)
     # useless_tickets.py writes its Done when as a paragraph, so prose is a line too.
     return _finish_rows(out) or [_finish_row(line) for line in out if line.strip()
-                                 and not _PART_LINE.match(line) and _words(line) != "no finish line known"]
+                                 and not _PART_LINE.match(line) and not _words(line).startswith("no finish line known")]
 
 
 def _finish_rows(lines) -> list:

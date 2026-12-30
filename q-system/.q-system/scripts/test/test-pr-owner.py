@@ -1578,6 +1578,15 @@ fresh()
 PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=ended(20))]
 rcs = [run_main("--apply")[0] for _ in range(2)]
 check("still unread at the next pass: asked again, and the run says it failed", (rcs, len(asks())), ([0, 2], 1))
+# Consulting's tests workflow is validate, and its road.yml says so (PR #1239 there, round 1).
+flow = rd / ".github/workflows/road.yml"
+for tests, want in (("validate", 1), ("verify", 0)):
+    fresh()
+    flow.write_text("on:\n  workflow_run:\n    workflows: [validate]   # a note\n")
+    PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=[{**c, "name": tests} if c.get("name") == "verify" else c for c in ended(20)])]
+    run_main("--apply")
+    check(f"road.yml names validate and {tests} ended: asked {want} time(s)", len(asks()), want)
+flow.write_text("name: road\n")
 po.PRD_ROAD, po.fleet_repos, po.run = _saved
 fresh()
 SHA[5], PUSHED[5], REVIEWER[5] = "05" + "ab" * 19, OLD, ("failure", FLOOR)

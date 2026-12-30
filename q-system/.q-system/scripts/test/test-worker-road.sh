@@ -162,10 +162,10 @@ that will outlast the time left. Time spent waiting on background work after you
    on ASK-184). If a check is still running, open the PR FIRST and post the result as a comment.
 OLD
 road_places() { sed -n -e '/^So: commit each finished step/,/^that will outlast/p' -e '/^6\. /,/^7\. /{/^7\. /!p;}' "$WORK/prompt"; }
-modes() { bash -c '. "$1/pr-verdict-lib.sh"; for s in kipi-system o/kipi-system o/chief o/other ""; do printf "%s " "$(road_mode "$s")"; done' _ "$(dirname "$WORKER")"; }
-check "nothing set: kipi-system is on, chief and every other repository off" '[ "$(modes)" = "on on off off off " ]'
-check "set by hand: off, on and report count for kipi-system alone, and a wrong word is no way out" \
-  '[ "$(for m in off on report onn; do KIPI_ROAD=$m modes; done)" = "off off off off off on on off off off report report off off off on on off off off " ]'
+modes() { bash -c '. "$1/pr-verdict-lib.sh"; for s in kipi-system o/kipi-system o/ASK_AI_consultant o/chief o/other ""; do printf "%s " "$(road_mode "$s")"; done' _ "$(dirname "$WORKER")"; }
+check "nothing set: kipi-system and consulting are on, chief and every other repository off" '[ "$(modes)" = "on on on off off off " ]'
+check "set by hand: off, on and report count for those two alone, and a wrong word is no way out" \
+  '[ "$(for m in off on report onn; do KIPI_ROAD=$m modes; done)" = "off off off off off off on on on off off off report report report off off off on on on off off off " ]'
 for case in "o/chief on" "o/other on" "o/kipi-system off"; do
   run "off-${case// /-}" "${case% *}" "$GOOD" KIPI_ROAD="${case#* }" "$STUBBED"
   check "KIPI_ROAD=${case#* } on ${case% *}: built, no road call, the prompt from before the road" '[ ! -f "$WORK/road.calls" ] && pr_asked && road_places | cmp -s - "$WORK/old-prompt"'
