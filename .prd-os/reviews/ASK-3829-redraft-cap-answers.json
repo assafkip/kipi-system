@@ -1,0 +1,181 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "0e82765d3d50c9397eb76fef3a4e006671f494ccfdd89ef9483f1b040e00d837",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A rung records its cap as answered only when the draft was handed back. Red first: drafts that are all refused bring the same text back, and the ticket still ends.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:1351",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the text stays the identity of one spent draft; the record of a rung now says if its draft was handed back",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:1352",
+            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "text": "return {r[\"id\"]: \"redraftcap:\" + hashlib.sha256(r[\"description\"].encode()).hexdigest()[:16]"
+          },
+          {
+            "answer": "fixed: this marks a cap whose draft was handed back, so the same text again is a new cap and takes the next rung",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:1545",
+            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "text": "return [s + \"+given\" if s.startswith(\"redraftcap:\") else s for s in sigs]"
+          },
+          {
+            "answer": "not the same: the registry names the word the ladder has to hold",
+            "path": "q-system/.q-system/hold-label-consumers.json:52",
+            "sha": "f984435243602b1fee5886fee5d30136cb00ff68",
+            "text": "\"reads\": \"redraftcap:\","
+          }
+        ],
+        "search": "redraftcap:"
+      },
+      "resolved_at": "2026-12-30T19:24:37Z",
+      "review": "09a64721880746da55d3aec9c10fac0dbdb0a4f4",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "d9399860857e4214b217988b021f2015bc0cf2de26bbd7f0e38be3119518adfd",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The write says if it landed; the run line, the report and the effect count show the failure. Red first: each run reports that failure, 1 1 1 instead of 0 0 0.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:1532",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: it returns False when the draft was not handed back, and draft=False leaves the description alone",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:1525",
+            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "text": "def clear_caps(issue: str, draft: bool = True) -> bool:"
+          },
+          {
+            "answer": "not the same: the ticket is canceled before this call, no draft is owed and nothing waits on it",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:2363",
+            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "text": "clear_caps(issue)"
+          },
+          {
+            "answer": "fixed: a hold leaves the description alone, the draft comes when the blocker closes",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:2383",
+            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "text": "clear_caps(issue, draft=False)    # a rewritten description would end the hold as its event"
+          },
+          {
+            "answer": "fixed: a repeat that does not land says so and is red",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:4890",
+            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "text": "landed = clear_caps(issue)"
+          },
+          {
+            "answer": "fixed: a rung whose draft did not land says the cap stays, is red and counts as failed",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5228",
+            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "text": "landed = clear_caps(issue)"
+          }
+        ],
+        "search": "clear_caps\\("
+      },
+      "resolved_at": "2026-12-30T19:24:39Z",
+      "review": "09a64721880746da55d3aec9c10fac0dbdb0a4f4",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "81aac3fa75c729a48f35f95f47baf5ef465dbd2da193705a3402720004c350bb",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: BLOCKED-ON does not rewrite the description, so the hold is not ended by its own write. Red first: drafts at runs 0 to 5 and 10, not at 6.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:2373",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: it returns False when the draft was not handed back, and draft=False leaves the description alone",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:1525",
+            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "text": "def clear_caps(issue: str, draft: bool = True) -> bool:"
+          },
+          {
+            "answer": "not the same: the ticket is canceled before this call, no draft is owed and nothing waits on it",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:2363",
+            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "text": "clear_caps(issue)"
+          },
+          {
+            "answer": "fixed: a hold leaves the description alone, the draft comes when the blocker closes",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:2383",
+            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "text": "clear_caps(issue, draft=False)    # a rewritten description would end the hold as its event"
+          },
+          {
+            "answer": "fixed: a repeat that does not land says so and is red",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:4890",
+            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "text": "landed = clear_caps(issue)"
+          },
+          {
+            "answer": "fixed: a rung whose draft did not land says the cap stays, is red and counts as failed",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5228",
+            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "text": "landed = clear_caps(issue)"
+          }
+        ],
+        "search": "clear_caps\\("
+      },
+      "resolved_at": "2026-12-30T19:24:40Z",
+      "review": "09a64721880746da55d3aec9c10fac0dbdb0a4f4",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "6c549147de266a0c71996f7d6ab4cdf58709603fc3c86ebc71c104037636a670",
+      "id": "finding-5",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A rung records its cap as answered only when the draft was handed back. Red first: drafts that are all refused bring the same text back, and the ticket still ends.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:1351",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the text stays the identity of one spent draft; the record of a rung now says if its draft was handed back",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:1352",
+            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "text": "return {r[\"id\"]: \"redraftcap:\" + hashlib.sha256(r[\"description\"].encode()).hexdigest()[:16]"
+          },
+          {
+            "answer": "fixed: this marks a cap whose draft was handed back, so the same text again is a new cap and takes the next rung",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:1545",
+            "sha": "f80f7f4c535b84323ade29c3ac78886448fb84b7",
+            "text": "return [s + \"+given\" if s.startswith(\"redraftcap:\") else s for s in sigs]"
+          },
+          {
+            "answer": "not the same: the registry names the word the ladder has to hold",
+            "path": "q-system/.q-system/hold-label-consumers.json:52",
+            "sha": "f984435243602b1fee5886fee5d30136cb00ff68",
+            "text": "\"reads\": \"redraftcap:\","
+          }
+        ],
+        "search": "redraftcap:"
+      },
+      "resolved_at": "2026-12-30T19:24:38Z",
+      "review": "09a64721880746da55d3aec9c10fac0dbdb0a4f4",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-redraft-cap"
+}

@@ -10,12 +10,15 @@ allowed_files:
   - q-system/.q-system/hold-label-consumers.json
   - q-system/.q-system/tests/test_hold_label_consumers.py
   - q-system/.q-system/scripts/test/test_cap_ladder_redraft_cap.py
+  - q-system/.q-system/tests/test_dor_draft_is_an_order.py
+  - q-system/.q-system/tests/test_ticket_parts.py
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_redraft_cap.py.json
 disallowed_files: []
 required_checks:
   - python3 q-system/.q-system/scripts/test/test_cap_ladder_redraft_cap.py
   - python3 -m pytest -q q-system/.q-system/tests/test_hold_label_consumers.py
   - bash q-system/.q-system/scripts/test/test-linear-dor-drafter-redrive.sh
+  - python3 -m pytest -q q-system/.q-system/tests/test_dor_draft_is_an_order.py q-system/.q-system/tests/test_ticket_parts.py
 required_reviews: []
 work_order: stated
 run_step: "after the merge, a dry run of the live copy names ASK-7223, ASK-7614 and ASK-3678 as redraftcap and leaves ASK-3829 alone while its PRs are open"
