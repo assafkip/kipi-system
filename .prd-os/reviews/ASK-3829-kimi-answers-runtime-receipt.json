@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_kimi_box.py'",
+  "output": "............................................                             [100%]\n=============================== warnings summary ===============================\nq-system/.q-system/tests/test_kimi_box.py:407\n  <tree>/q-system/.q-system/tests/test_kimi_box.py:407: PytestUnknownMarkWarning: Unknown pytest.mark.mac_only - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html\n    @pytest.mark.mac_only  # skips on a GitHub runner, so the commit runs it (ASK-7719)\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n44 passed, 1 warning in 45.03s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-30T12:35:33+00:00"
+}
