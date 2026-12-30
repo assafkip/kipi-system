@@ -222,12 +222,13 @@ def merged_urls(issue: dict) -> list:
 
 
 def _switched(issue: dict) -> bool:
-    """In Review by a merge, or Done since the switch. With needs-live-check chief's live_close_gate.py
-    holds it in In Review for its own live proof and moves it on itself (hold-label-consumers.json)."""
+    """In Review by a merge, or Done since the switch. One with needs-live-check belongs to chief's
+    live_close_gate.py, which moves it by its own live proof (hold-label-consumers.json)."""
     state = issue.get("state") or {}
+    if "needs-live-check" in [n.get("name") for n in ((issue.get("labels") or {}).get("nodes") or [])]:
+        return False
     if state.get("type") != "completed":
-        return state.get("name") == "In Review" and "needs-live-check" not in [
-            n.get("name") for n in ((issue.get("labels") or {}).get("nodes") or [])]
+        return state.get("name") == "In Review"
     return (issue.get("completedAt") or "") >= SWITCHED
 
 

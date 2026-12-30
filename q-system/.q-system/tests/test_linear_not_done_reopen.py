@@ -398,6 +398,7 @@ def merged(description="", state=("started", "In Review"), files=RECEIPT, open_p
     ("back", {"files": ORDER}), ("stays", {"files": None}),
     # chief's live_close_gate.py holds it there until its live check passed (ASK-8268, review of PR 1960).
     ("stays", {"label": "needs-live-check"}), ("stays", {"label": "needs-live-check", "files": ORDER}),
+    ("stays", {"label": "needs-live-check", "files": ORDER, "state": ("completed", "Done")}),
     ("close", {"description": SEEN}), ("back", {"description": LIST}),
     ("stays", {"open_pr": "draft"}), ("stays", {"open_pr": "open", "description": LIST}),
     # A Done set by hand goes back too, but only from the day of the switch on.
