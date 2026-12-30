@@ -22,8 +22,8 @@ the SYSTEM works, and is that change already here?
    unreadable. Exit 0 for `already-built` / `adopt`, 2 for `skip`.
    Set `KIPI_LESSONS_CORPORA=/path/one:/path/two` to ground against more than
    this instance's corpus; the report names each one either way.
-   That script compares words. On `adopt`, also look for code that does the thing under another name:
-   `python3 q-system/.q-system/scripts/code_list.py | grep -iE "<what it would do>|<a second word for it>"`
+   That script compares words. On `adopt`, also ask which code does the thing under another name; open each hit:
+   `echo "<idea in one sentence>" | python3 q-system/.q-system/scripts/code_ask.py`
 
 2. **Judgment (the skill):** read what the script cited. Then write the
    critique in this shape:
@@ -54,7 +54,7 @@ that is a conversation, not this skill.
 
 ## Changelog
 
-- 2026-12-30: on `adopt`, the functions are searched by what they say they do, with code_list.py (ASK-3829).
+- 2026-12-30: on `adopt`, code_ask.py asks which existing code already does the idea (ASK-3829).
 - 2026-11-28: KNOWN_BUILT keys match as whole words (a trailing "s" is allowed; a hyphen form is a file name, never a hit); the "handoff" key is gone; every hit comes back in text order as `matches`, `matched` is the first; new keys name the plan-billing date file and usage-pacer, cited as `~/` paths (ASK-5805).
 - 2026-11-27: already-built verdicts carry `basis` ("named-file" or "lesson") and, for a named file, `matched` (the key); CLI and exit codes unchanged. ticket_step0.py reads both (ASK-5802).
 - 2026-09-01: created (prd-morning-brief-learns, issue mbl-improve-skill). Verdicts cite a lessons path or a named file; corpora contract via KIPI_LESSONS_CORPORA; roadmap ideas skip by classifier, never by judgment; one line per entry because test_skill_changelog.py reads each line.
