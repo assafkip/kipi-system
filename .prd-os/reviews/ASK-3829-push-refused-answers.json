@@ -41,8 +41,8 @@
           },
           {
             "answer": "fixed: an unfinished tree of an open PR is not cut",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:6370",
-            "sha": "e064e3b26b545eba944e186e972bbf9f4f759f71",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6368",
+            "sha": "bcb163c38cd71f8a2690211e2bc6b45ca18ab402",
             "text": "elif { [ -z \"$PR_NUM\" ] || [ \"$PUSH_KIND$RUN_WIP\" = size ]; } && [ \"${AHEAD:-0}\" -gt 0 ] \\"
           }
         ],
@@ -60,19 +60,19 @@
       "places": {
         "answers": [
           {
-            "answer": "fixed: A network fault on an open PR costs no attempt, and the next run pushes the kept repair. Red first: test_a_fault_of_the_network_on_an_open_pr_costs_no_attempt; test_worker_conflict_round.py covers the conflict round.",
+            "answer": "fixed: One network fault on an open PR costs no attempt, and the next run pushes the kept repair. Red first: test_the_first_fault_on_an_open_pr_is_free_and_a_lasting_one_is_counted; test_worker_conflict_round.py covers the conflict round.",
             "path": "q-system/.q-system/scripts/linear-worker.sh:6419",
             "sha": "",
             "text": ""
           },
           {
-            "answer": "fixed: a fault is held and not charged; conflict and red rounds count themselves",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:6419",
-            "sha": "e064e3b26b545eba944e186e972bbf9f4f759f71",
-            "text": "[ -n \"$CONFLICT_ROUND$RED_ROUND\" ] || [ \"$PUSH_KIND\" = fault ] || ROAD_REPAIR=charge   # those rounds count themselves; a fault costs nothing"
+            "answer": "fixed: the first fault at one head on GitHub is free; conflict and red rounds count themselves",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6418",
+            "sha": "bcb163c38cd71f8a2690211e2bc6b45ca18ab402",
+            "text": "[ -n \"$CONFLICT_ROUND$RED_ROUND\" ] || { [ \"$PUSH_KIND\" = fault ] \\"
           }
         ],
-        "search": "ROAD_REPAIR=charge   #"
+        "search": "\"\\$PUSH_KIND\" = fault"
       },
       "resolved_at": "2026-12-30T12:33:45Z",
       "review": "119ba25517af9138b07c01a3aace278d1e361679",
@@ -120,7 +120,7 @@
           {
             "answer": "fixed: this file now has its entry in capability/expected_tests with 600 seconds",
             "path": "q-system/.q-system/tests/test_worker_push_refused.py:1",
-            "sha": "7451ea8982173e54b2847370e8f7064548fdae6a",
+            "sha": "0f7982b4f6fd0412d1a9fcf752798a0279e75626",
             "text": "\"\"\"What a pre-push hook says against the worker's push reaches the builder in the same run (ASK-3829)."
           }
         ],
@@ -128,6 +128,32 @@
       },
       "resolved_at": "2026-12-30T12:33:59Z",
       "review": "119ba25517af9138b07c01a3aace278d1e361679",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "b4a94ec699faed8d6ebfd0ed54c245aedb55a5f52811908c11451fc04f95feb0",
+      "id": "finding-6",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A lasting fault reaches the cap and cap-ladder.py takes it. Red first: the second run without a push counted 0, now 1. The other two places that name a fault are the log text and the first build, which was always counted.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6419",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: a fault that is there again at the same head is counted, a rejection by GitHub and a fatal: alike",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6418",
+            "sha": "bcb163c38cd71f8a2690211e2bc6b45ca18ab402",
+            "text": "[ -n \"$CONFLICT_ROUND$RED_ROUND\" ] || { [ \"$PUSH_KIND\" = fault ] \\"
+          }
+        ],
+        "search": "\"\\$PUSH_KIND\" = fault"
+      },
+      "resolved_at": "2026-12-30T13:05:42Z",
+      "review": "71a065117dd109ed5569d05af62f15655f4caf6e",
       "severity": "major"
     }
   ],
