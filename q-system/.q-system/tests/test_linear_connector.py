@@ -141,6 +141,7 @@ OLD = ("## Definition of Ready\n* **Outcome:** it works\n* Done when: the run ex
 OUTCOME = "## Definition of Ready\n* **Outcome:** it works\n"
 PROJECTS = {"p-open": ("started", CARD), "p-done": ("completed", CARD), "p-bare": ("started", "words"),
             "p-none": ("started", "## The work is finished when\n\nNo finish line known.")}
+PROSE = "Why.\n\n## Done when\nOne day after the merge\nno new line.\n"
 WORDS = "work needs to have an end state"
 
 
@@ -148,7 +149,7 @@ WORDS = "work needs to have an end state"
 def linear(monkeypatch):
     issues = {"open": ("started", GOOD), "thin": ("completed", "old text"),
               "closed-good": ("completed", GOOD), "unticked": ("started", "## Done when\n- [ ] ship it"),
-              "own": ("started", OWN), "card": ("started", CARD), "old": ("started", OLD),
+              "own": ("started", OWN), "card": ("started", CARD), "old": ("started", OLD), "prose": ("started", PROSE),
               "outcome": ("started", OUTCOME)}
 
     def fake(query, variables):
@@ -229,6 +230,8 @@ def patch(*lines):
     ("own", "Why."),
     ("card", CARD.replace("the gate", "the gate and its dashboard")),
     ("old", OLD.replace("exits 0", "exits 0 and a dashboard shows it")),
+    ("prose", PROSE.replace("One day", "Thirty days")),
+    ("own", OWN.replace("locked.", "locked\n   and shown on a dashboard.")),
     ("old", OLD + "\n## The work is finished when\n- [ ] A dashboard.\n"),
 ])
 def test_an_agent_cannot_change_a_finish_list(linear, ident, desc):

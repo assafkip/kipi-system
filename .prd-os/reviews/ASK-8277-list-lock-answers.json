@@ -1,0 +1,47 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/exec_ticket_gate.py",
+      "disposition": "accepted",
+      "finding": "268576d15f99f9a99d52168ae37ee3f9bc2248b93e885d6eb849ee6d454c6809",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Prose under Done when is read as lines and a wrapped line belongs to its item: _whole_lines and _items_below are the one reader. Test rows prose and own-wrapped in test_an_agent_cannot_change_a_finish_list. Run on the real prose ticket ASK-8201: changed line refused, note let through.",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:961",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the own section reads prose and wrapped lines through the repaired _items_below",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:973",
+            "sha": "6c5034f6c66e94439b6ff2771d0e0ac2dafb40cb",
+            "text": "return True, _items_below(lines[i + 1:])"
+          },
+          {
+            "answer": "fixed: the repaired _items_below now returns the paragraph as a line",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:977",
+            "sha": "6c5034f6c66e94439b6ff2771d0e0ac2dafb40cb",
+            "text": "rows += [_finish_row(m[\"text\"])] if m[\"text\"].strip() else _items_below(lines[i + 1:])"
+          }
+        ],
+        "search": "_items_below\\(lines\\[i \\+ 1:"
+      },
+      "resolved_at": "2026-12-30T21:39:44Z",
+      "review": "2638d6103fef9cfe373f82c4ed7557433eca60d8",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/exec_ticket_gate.py",
+      "disposition": "rejected",
+      "finding": "e977617285ccc35245e3aa09b3412f101eddbe7ec78eb81ca15f75f4bc2326a5",
+      "id": "finding-2",
+      "rationale": "Intended: a line the founder drops or rewords stays in the list in ~~ ~~ with his words, and the new wording is a new line with his words, so the list keeps its history. Both steps pass today (test_only_his_own_words_of_that_day_change_the_list). The refusal now says so.",
+      "resolved_at": "2026-12-30T21:39:30Z",
+      "review": "2638d6103fef9cfe373f82c4ed7557433eca60d8",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-8277-list-lock"
+}

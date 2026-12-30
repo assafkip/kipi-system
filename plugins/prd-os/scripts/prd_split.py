@@ -736,80 +736,43 @@ def _ticket_parts(description: str) -> list:
 
 
 def _served(cfg, issue_id, order, payload, data) -> dict:
-    """Bind each Linear order to a finish line so work cannot drift beyond its ticket."""
+    """What this order is for. PR 1808 repaired two remarks on a line that was built already, and
+    nothing asked which line it served (ASK-8277). `data` is the stated work order, None for a diff."""
     gate = _ticket_gate()
     if gate is None:
         return {}
     description = str(payload.get("description") or "")
-    rows = gate.served_lines(description)
+    # Numbered as the ticket prints them, so a dropped or proven line keeps its number.
+    rows = gate.finish_list(description)[1] or gate.served_lines(description)
     if not rows:
-        state = payload.get("state")
-        state_type = state.get("type") if isinstance(state, dict) else None
-        if data is None and state_type not in ("backlog", "unstarted", "started", "triage"):
-            return {}
+        state = (payload.get("state") or {}).get("type")
+        if data is None and state not in ("backlog", "unstarted", "started", "triage"):
+            return {}   # a job that runs on a closed ticket, as the daily lessons do
         raise LinearDoRError(
-            f"{issue_id}: the ticket does not say when its work is finished. "
-            "Add '## The work is finished when' with its lines; after that only the founder changes them"
-        )
-
-    numbered = gate.finish_list(description)[1] or rows
-    open_rows = [
-        (number, row)
-        for number, row in enumerate(numbered, 1)
-        if not row["struck"] and not row["proven"]
-    ]
+            f"{issue_id}: the ticket does not say when its work is finished. Add '## The work is finished "
+            "when' with its lines; after that only the founder changes them")
     if data is None:
-        serves = rows[0]["wish"] if len(rows) == 1 else "the whole list"
-        return {"serves": serves}
-
-    wanted = data.get("serves")
-    chosen = None
-    if wanted is None and len(open_rows) == 1:
-        chosen = open_rows[0]
-    elif isinstance(wanted, int) and not isinstance(wanted, bool):
-        if 1 <= wanted <= len(numbered):
-            chosen = (wanted, numbered[wanted - 1])
-    elif isinstance(wanted, str):
-        words = gate._words(wanted).split()
-        matches = [
-            (number, row)
-            for number, row in enumerate(numbered, 1)
-            if words and gate._words(row["wish"]).split()[:len(words)] == words
-        ]
-        if len(matches) == 1:
-            chosen = matches[0]
-
-    if chosen is None or chosen[1]["struck"] or chosen[1]["proven"]:
-        choices = "\n".join(f"{number}. {row['wish']}" for number, row in open_rows)
-        raise LinearDoRError(
-            f"{issue_id}: serves must name one open finish-list line by number or text.\n{choices}"
-        )
-
-    serves = chosen[1]["wish"]
-    result = {"serves": serves}
-    still_open = data.get("still_open")
-    if isinstance(still_open, str) and still_open.strip():
-        result["still_open"] = still_open
-    order = order or issue_id
+        return {"serves": rows[0]["wish"] if len(rows) == 1 else "the whole list"}
+    left = {str(n): r["wish"] for n, r in enumerate(rows, 1) if not (r["struck"] or r["proven"])}
+    named = data.get("serves")
+    words = gate._words(str(named or ""))
+    hits = [w for n, w in left.items() if n == words or (words and gate._words(w).startswith(words))]
+    if named is None:
+        hits = list(left.values())
+    if len(hits) != 1:
+        raise LinearDoRError(f"{issue_id}: `serves` in the work order names one open line, by number or by "
+                             "its first words:\n" + "\n".join(f"{n}. {w}" for n, w in left.items()))
+    out = {"serves": hits[0]}
+    if str(data.get("still_open") or "").strip():
+        return {**out, "still_open": str(data["still_open"]).strip()}
     for path in sorted(cfg.issues_dir.glob(f"{issue_id}*.md")):
-        if path.stem == order:
+        if path.stem == order or not (path.stem + "-").startswith(issue_id + "-"):
             continue
-        if path.stem != issue_id and not path.stem.startswith(issue_id + "-"):
-            continue
-        try:
-            front = _parse_frontmatter(path.read_text())[0]
-        except (OSError, ValueError):
-            continue
-        if gate._words(front.get("serves")) != gate._words(serves):
-            continue
-        if "still_open" not in result:
+        if gate._words(_parse_frontmatter(path.read_text())[0].get("serves")) == gate._words(hits[0]):
             raise LinearDoRError(
-                f"{issue_id}: {path.stem} already serves this line; say in still_open what of the line "
-                "is not true yet and the run that showed it. A remark that breaks no line is one ledger row, "
-                "not a change"
-            )
-        break
-    return result
+                f"{issue_id}: {path.stem} already serves this line. Say in `still_open` what of the line is "
+                "not true yet and the run that showed it. A remark that breaks no line is one ledger row")
+    return out
 
 
 def open_part(description: str) -> str:

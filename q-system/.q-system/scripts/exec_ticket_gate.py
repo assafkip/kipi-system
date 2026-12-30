@@ -906,8 +906,7 @@ def plan_merge_close(description: str, merged_pr_files: list) -> str:
 # A text edit was never judged, so any agent could add a line. This is the one
 # reader of the list; other scripts ask it and carry no second copy.
 #
-# LIMIT: it holds the list items, not prose under them, and only edits through the
-# connector. That a quote fits its line, or that a "Seen" is true, is the reviewer's.
+# LIMIT: it holds the lines of the list, and only edits through the connector. That a quote fits its line, or that a "Seen" is true, is the reviewer's.
 # ---------------------------------------------------------------------------
 
 _HEADING = re.compile(r"^\s*#{1,6}\s")
@@ -930,16 +929,24 @@ def _finish_row(text, box=None) -> dict:
     wish = _STAMP.split(text, maxsplit=1)[0]
     seen, his = bool(_SEEN.search(text)), _HIS_WORDS.search(text)
     ticked = box in ("x", "X")
-    return {
-        "key": _words(_LINK.sub(r"\1", wish)),
-        "text": text.strip()[:120],
-        "wish": wish.strip(),
-        "ticked": ticked,
-        "seen": seen,
-        "struck": wish.lstrip().startswith("~~"),
-        "his": his and his.groups(),
-        "proven": seen and (ticked or box is None),
-    }
+    return {"key": _words(_LINK.sub(r"\1", wish)), "text": text.strip()[:120], "wish": wish.strip(),
+            "ticked": ticked, "seen": seen, "struck": wish.lstrip().startswith("~~"),
+            "his": his and his.groups(), "proven": seen and (ticked or box is None)}
+
+
+def _whole_lines(text) -> list:
+    """The text with each wrapped line joined to the line it goes on from."""
+    out, goes_on = [], False
+    for line in (text or "").splitlines():
+        label, done = _HEADING.match(line), _DONE_WHEN.match(line)
+        starts = label or done or _FIELD.match(line) or _ITEM.match(line)
+        if goes_on and line.strip() and not starts:
+            out[-1] += " " + line.strip()
+            continue
+        out.append(line)
+        goes_on = bool(line.strip()) and not (label or (done and not done["text"].strip()) or (
+            _FIELD.match(line) and line.rstrip().endswith((":", "**"))))
+    return out
 
 
 def _items_below(lines) -> list:
@@ -948,7 +955,9 @@ def _items_below(lines) -> list:
         if _HEADING.match(line) or _FIELD.match(line):
             break
         out.append(line)
-    return _finish_rows(out)
+    # useless_tickets.py writes its Done when as a paragraph, so prose is a line too.
+    return _finish_rows(out) or [_finish_row(line) for line in out if line.strip()
+                                 and not _PART_LINE.match(line) and _words(line) != "no finish line known"]
 
 
 def _finish_rows(lines) -> list:
@@ -959,7 +968,7 @@ def _finish_rows(lines) -> list:
 def finish_list(text) -> tuple:
     """(own, rows): the section "The work is finished when", else (False, what an older
     ticket says with Done when and its boxes). Part lines are a build order, never rows."""
-    lines, rows = (text or "").splitlines(), []
+    lines, rows = _whole_lines(text), []
     for i, line in enumerate(lines):
         if "the work is finished when" in line.lower() and (_HEADING.match(line) or _FIELD.match(line)):
             return True, _items_below(lines[i + 1:])
@@ -1027,7 +1036,7 @@ def list_refusal(name, old, new, transcript_path=None) -> str:
         return ""
     return (f"exec-ticket-gate: {name}: only the founder changes the list of when the work is finished, so "
             f"this goes into a fleet ticket, or nowhere: {changed[0]['text']!r}. If he said it in this session, put "
-            f"`Founder YYYY-MM-DD: \"his words\"` behind the line; a line he drops stays, in ~~ ~~ (ASK-8277)")
+            f"`Founder YYYY-MM-DD: \"his words\"` behind the line; a line he drops or rewords stays, in ~~ ~~ (ASK-8277)")
 
 
 def edit_refusal(lc, name, old, change, transcript_path=None) -> str:
@@ -1035,6 +1044,49 @@ def edit_refusal(lc, name, old, change, transcript_path=None) -> str:
         return (f"exec-ticket-gate: {name} has a finish list, and this patch names lines its text does not "
                 f"have. Send the whole text with a `replace` (ASK-8277)")
     return list_refusal(name, old, lc.edited(old, change), transcript_path)
+
+
+_PROJECT_Q = "query($id:String!){project(id:$id){name content status{type}}}"
+_PROJECT_STATUS_Q = "query($id:String!){projectStatus(id:$id){type}}"
+
+
+def finished_project(ident) -> str:
+    """Why no ticket goes into this project, or ''. An unread project does not stop a ticket."""
+    if not ident:
+        return ""
+    try:
+        project = _linear(_PROJECT_Q, {"id": ident})["project"]
+    except Exception as exc:  # noqa: BLE001 - said in the log, as main() does
+        _log({"ts": time.time(), "verdict": "project-unread", "id": ident, "why": repr(exc)})
+        return ""
+    if project["status"]["type"] not in ("completed", "canceled"):
+        return ""
+    return (f"exec-ticket-gate: the project {project['name']} is finished and takes nothing more. "
+            f"New work is a new ticket in an open project (ASK-8277)")
+
+
+def project_refusal(lc, shape, tin, transcript_path=None) -> str:
+    change = tin.get("content") if tin.get("content") is not None else (
+        tin.get("description") if shape == "project-legacy" else None)
+    ident = lc.ref(tin.get("project")) or lc.ref(tin.get("id"))
+    if not ident:
+        return "" if finish_list(lc.edited("", change))[0] else (
+            "exec-ticket-gate: a new project says when it ends. Add `## The work is finished when` with "
+            "its lines to the content, or `No finish line known.` under it (ASK-8277)")
+    if change is None and not tin.get("status"):
+        return ""
+    project = _linear(_PROJECT_Q, {"id": ident})["project"]
+    name, old = project["name"], project.get("content") or ""
+    why = edit_refusal(lc, name, old, change, transcript_path)
+    if why or not tin.get("status"):
+        return why
+    if _linear(_PROJECT_STATUS_Q, {"id": lc.ref(tin["status"])})["projectStatus"]["type"] != "completed":
+        return ""
+    text = lc.edited(old, change)
+    own, rows = finish_list(text)
+    left = open_lines(text) if own and rows else ["it has no list to prove"]
+    return (f"exec-ticket-gate: {name} cannot be completed, {len(left)} line(s) without proof, first: "
+            f"{left[0]!r} (ASK-8277)") if left else ""
 
 
 def done_refusal(description: str, merged_pr_files: list) -> str:
@@ -1178,8 +1230,8 @@ def update_refusal(lc, shape: str, tin: dict, transcript_path=None) -> str:
     """'' when an update may run, else why not. A new text meets the lock of the finish list.
     Of the states, Done meets the close guard, and leaving a closed one opens the ticket again."""
     wanted, ids = lc.ref(tin.get("state")), lc.issue_ids(shape, tin)
-    why = ""
-    for ident in ids if tin.get("description") is not None else ():
+    why = finished_project(lc.ref(tin.get("project")))
+    for ident in ids if tin.get("description") is not None and not why else ():
         issue = _linear(_ISSUE_Q, {"id": ident})["issue"]
         why = why or edit_refusal(lc, issue.get("identifier") or ident, issue.get("description") or "",
                                   tin["description"], transcript_path)
@@ -1270,7 +1322,13 @@ def connector_refusal(tool_name: str, tin: dict, transcript_path=None) -> str:
         if shape == "create" and not lc.ref(tin.get("project")):
             _log({"ts": time.time(), "verdict": "deny-project", "title": str(tin.get("title"))[:80]})
             return PROJECT_HOWTO
-        return new_ticket_refusal(tin.get("title") or "", tin.get("description") or "", transcript_path)
+        return finished_project(lc.ref(tin.get("project"))) or new_ticket_refusal(
+            tin.get("title") or "", tin.get("description") or "", transcript_path)
+    if shape.startswith("project-"):
+        why = project_refusal(lc, shape, tin, transcript_path)
+        if why:
+            _log({"ts": time.time(), "verdict": "deny-finish-list", "tool": tool_name, "reason": why})
+        return why
     if shape in ("legacy", "update", "bulk", "restore"):
         return update_refusal(lc, shape, tin, transcript_path)
     return ""
