@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-approved-ends
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -48,4 +48,51 @@ Live check: the cases order_fails_once, order_fails, dead_then_ok, dead_then_ref
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-30T04:02:57Z
+Reason: a refusal posted again without its link got no build (PR 1934): the importer is where it is read
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/tests/test_worker_last_verdict.py', 'q-system/.q-system/tests/fixtures/road_world.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_last_verdict.py']
+- disallowed_files: []
+- run_step: the cases order_fails_once, order_fails, dead_then_ok, dead_then_refuse and noans_fourth rerun on main
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/tests/test_worker_last_verdict.py', 'q-system/.q-system/tests/fixtures/road_world.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_last_verdict.py']
+- disallowed_files: []
+- run_step: the cases order_fails_once, order_fails, dead_then_ok, dead_then_refuse and noans_fourth rerun on main
+
+### 2026-12-30T04:28:04Z
+Reason: the stand-in GitHub lost a post or read a half-written file when two calls met; it now takes one at a time
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/tests/test_worker_last_verdict.py', 'q-system/.q-system/tests/fixtures/road_world.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_last_verdict.py']
+- disallowed_files: []
+- run_step: the cases order_fails_once, order_fails, dead_then_ok, dead_then_refuse and noans_fourth rerun on main
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/tests/test_worker_last_verdict.py', 'q-system/.q-system/tests/fixtures/road_world.py', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_last_verdict.py']
+- disallowed_files: []
+- run_step: the cases order_fails_once, order_fails, dead_then_ok, dead_then_refuse and noans_fourth rerun on main
+
+### 2026-12-30T04:36:39Z
+Reason: the import tests copied a repo while git's background maintenance ran in it (CI red on this PR)
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/tests/test_worker_last_verdict.py', 'q-system/.q-system/tests/fixtures/road_world.py', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_last_verdict.py']
+- disallowed_files: []
+- run_step: the cases order_fails_once, order_fails, dead_then_ok, dead_then_refuse and noans_fourth rerun on main
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/tests/test_worker_last_verdict.py', 'q-system/.q-system/tests/fixtures/road_world.py', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'plugins/kipi-dsse/scripts/issue_runner.py', 'plugins/kipi-dsse/scripts/test_import_review.py', 'plugins/kipi-dsse/.claude-plugin/plugin.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_last_verdict.py']
+- disallowed_files: []
+- run_step: the cases order_fails_once, order_fails, dead_then_ok, dead_then_refuse and noans_fourth rerun on main
