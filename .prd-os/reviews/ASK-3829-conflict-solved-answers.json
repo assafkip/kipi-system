@@ -1,0 +1,85 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "2a658c2c092475105273befee17ecf8859694aacf25273bbaa7680b7eef250a6",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The run record paired the first builder's exit code with the second runner's clock. The first builder's own clock is put back after the second runner, so the round is recorded as ran and its conflict round is counted. Test: test_the_cap_counts_ended_rounds_only_so_the_ladder_can_take_it, seat 'second, cut', red before the repair. 209 pairs of builder ends walked: none leaves a round without a push, a count or a named outage.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:2708",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the reader of the pair. Both values are now the first builder's own, because the clock is put back after the second runner.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:2693",
+            "sha": "11d4f17d9e15d9c9161255a2bf91f8e13bbd24f2",
+            "text": "outcome=\"$(run_outcome_for_records \"${PRIMARY_RC:-1}\" \"${RUN_TIMED_OUT:-0}\" \"${RECORD_ENV_FAIL:-${ENV_FAIL:-}}\")\""
+          },
+          {
+            "answer": "fixed: the count itself stays as it was; the round now arrives here as ran, so it is counted. Test seat 'second, cut'.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:2708",
+            "sha": "11d4f17d9e15d9c9161255a2bf91f8e13bbd24f2",
+            "text": "[ -z \"${CONFLICT_ROUND:-}\" ] || [ \"$outcome\" != ran ] || bump_conflict_round \"$ISSUE\""
+          },
+          {
+            "answer": "not the same: the writer of the counter, called from one place only.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:2718",
+            "sha": "11d4f17d9e15d9c9161255a2bf91f8e13bbd24f2",
+            "text": "bump_conflict_round() { python3 \"$LEDGER\" \"$ATTEMPTS\" bump-conflict \"$1\"; }"
+          },
+          {
+            "answer": "not the same: on ladder rung 2 this runner is the primary one. Its exit code becomes PRIMARY_RC, so code and clock come from one run.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5590",
+            "sha": "11d4f17d9e15d9c9161255a2bf91f8e13bbd24f2",
+            "text": "second_seat_run \"$PROMPT$(codex_runner_note \"$ISSUE\")\" \"(cap-ladder rung 2)\" wip; return $?"
+          },
+          {
+            "answer": "not the same: runs before the hand-over to the second runner, so both values are the primary builder's own.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5603",
+            "sha": "11d4f17d9e15d9c9161255a2bf91f8e13bbd24f2",
+            "text": "if [ -n \"$ROAD_REPAIR\" ] && [ \"$PRIMARY_RC\" = 0 ] && [ \"${RUN_TIMED_OUT:-0}\" != 1 ] && [ -z \"$COMMIT_REFUSED_WHY$SEAT_DOWN\" ] \\"
+          },
+          {
+            "answer": "fixed: the first builder's clock is saved on the line before and put back on the line after.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5988",
+            "sha": "11d4f17d9e15d9c9161255a2bf91f8e13bbd24f2",
+            "text": "second_seat_run \"$CODEX_PROMPT\" \"(second runner)\"; crc=$?"
+          },
+          {
+            "answer": "not the same: a test that counts the call sites.",
+            "path": "q-system/.q-system/scripts/test/test-worker-codex-commit-timeout.sh:169",
+            "sha": "471f44e2e38ed38bd2ba437563e112253ae08237",
+            "text": "[ \"$(grep -c '^ *second_seat_run \"' \"$WORKER\")\" = \"2\" ] \\"
+          },
+          {
+            "answer": "not the same: a test that looks for the rung 2 call site.",
+            "path": "q-system/.q-system/scripts/test/test-worker-codex-commit-timeout.sh:170",
+            "sha": "471f44e2e38ed38bd2ba437563e112253ae08237",
+            "text": "&& grep -q '^ *second_seat_run \".*(cap-ladder rung 2)\" wip; return' \"$WORKER\" \\"
+          },
+          {
+            "answer": "not the same: the message of that test.",
+            "path": "q-system/.q-system/scripts/test/test-worker-codex-commit-timeout.sh:172",
+            "sha": "471f44e2e38ed38bd2ba437563e112253ae08237",
+            "text": "|| bad \"expected 2 second_seat_run call sites, rung 2 with wip: $(grep -n '^ *second_seat_run \"' \"$WORKER\" | tr '\\n' ' ')\""
+          },
+          {
+            "answer": "not the same: a test that gives the record function its values by hand.",
+            "path": "q-system/.q-system/scripts/test/test-worker-dispute.sh:296",
+            "sha": "e496121ba8900ca2980ee53a093f085460a1fb2f",
+            "text": "PRIMARY_RC=\"$1\" RUN_TIMED_OUT=\"$2\" ENV_FAIL=\"$3\" RUN_STARTED=\"$4\" \\"
+          }
+        ],
+        "search": "bump_conflict_round|PRIMARY_RC.*RUN_TIMED_OUT|second_seat_run \""
+      },
+      "resolved_at": "2026-12-30T07:11:42Z",
+      "review": "b9a12322c5bc233f5c079708bbdc902fa7260e72",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-conflict-solved"
+}
