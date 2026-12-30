@@ -8,6 +8,8 @@ allowed_files:
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/scripts/prepush-approved-head.py
   - plugins/kipi-dsse/scripts/issue_findings.py
+  - plugins/kipi-dsse/scripts/issue_runner.py
+  - plugins/kipi-dsse/.claude-plugin/plugin.json
   - plugins/kipi-dsse/scripts/same_fault.py
   - plugins/kipi-dsse/scripts/prd_road.py
   - q-system/.q-system/tests/test_prepush_approved_head.py
@@ -19,6 +21,7 @@ required_checks:
   - python3 -m pytest -q -p no:cacheprovider plugins/kipi-dsse/scripts/test_same_fault.py
   - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_prepush_approved_head.py
   - python3 -m pytest -q -p no:cacheprovider plugins/kipi-dsse/scripts/test_prd_road.py -k takes_the_answers
+  - python3 -m pytest -q -p no:cacheprovider plugins/kipi-dsse/scripts/test_prd_road.py -k new_checkout
   - python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_worker_answers_findings.py -k conflict_after_the_close
 required_reviews: []
 work_order: stated

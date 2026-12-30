@@ -642,9 +642,9 @@ def _finding(repo, *args):
     return _run(repo, DSSE / "issue_findings.py", *args, env_extra={"CLAUDE_PROJECT_DIR": str(repo)})
 
 
-def _answer(repo, n, how="rejected"):
+def _answer(repo, n, how="rejected", order="ASK-999"):
     more = ["--search", r"return \d+", "--place", "scripts/tool.py:2=fixed: this is the repair"] if how == "accepted" else []
-    r = _finding(repo, "set-disposition", "ASK-999", f"finding-{n}", how, "--rationale", f"repaired in part {n}", *more)
+    r = _finding(repo, "set-disposition", order, f"finding-{n}", how, "--rationale", f"repaired in part {n}", *more)
     assert r.returncode == 0, r.stderr
 
 
@@ -722,11 +722,24 @@ def test_the_next_order_takes_the_answers_of_the_first_one_over(tmp_path, kept, 
     more = ("--order", "ASK-999-again-2")
     assert _road(repo, "open", tmp_path / "linear.json", more=more)[0].returncode == 0
     due = [f["id"] for f in json.loads(_finding(repo, "unready", "ASK-999-again-2").stdout)]
-    assert due == (["finding-1"] if kept and changed else []), "asked before the push, and only for what changed"
+    assert due == (["finding-1"] if changed else []), "asked before the push, and only for what changed"
+    if changed:
+        _answer(repo, 1, "accepted", "ASK-999-again-2")
+        _keep(repo)
     assert _road(repo, "verify", more=more)[0].returncode == 0
-    r, out = _road(repo, "seal", env=_reviewed(repo, tmp_path, 1), more=more)
-    assert (r.returncode == 0) is not changed, r.stdout + r.stderr
-    assert not changed or "finding-1 (major" in out["why"] and "finding-2" not in out["why"], out
+    r, _ = _road(repo, "seal", env=_reviewed(repo, tmp_path, 1), more=more)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_an_open_order_in_a_new_checkout_still_asks_for_its_answers(tmp_path):
+    repo, _ = _repaired(tmp_path)
+    next(repo.glob(".prd-os/**/ASK-999-findings.jsonl")).unlink()
+    _commit(repo, {"scripts/tool.py": TOOL + "# repair again\n"})
+    prd_road.issue_runner.issue_findings.take_over(repo, "ASK-999")
+    ids = lambda verb: [f["id"] for f in json.loads(_finding(repo, verb, "ASK-999").stdout)]
+    assert (ids("unready"), len(ids("list"))) == (["finding-1"], len(ROUNDS[0]))
+    _refuse(repo, tmp_path, 1)
+    assert len(ids("list")) == len(ROUNDS[0]) + len(ROUNDS[1]), "a finding that is there is not read in again"
 
 
 @pytest.mark.parametrize("harm", ["missing", "another finding", "another review", "not json", "not committed"])

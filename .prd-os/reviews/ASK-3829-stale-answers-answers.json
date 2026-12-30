@@ -1,0 +1,61 @@
+{
+  "answers": [
+    {
+      "affected_path": "plugins/kipi-dsse/scripts/issue_findings.py",
+      "disposition": "accepted",
+      "finding": "b40d013b23f1f1d1c4871d623feb795ccbba8fcea6efdad53e162f135627947d",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The rows come from the branch when the checkout has no ledger, so the answers are asked before the push. The four again-order tests seal, and a test opens an order in a checkout without a ledger. An import does not add a row that was brought.",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:496",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: also gives an open order in a new checkout its own rows back",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:485",
+            "sha": "8620aea4a9a3c77010adfc6d86fa9a0b14147e1a",
+            "text": "def take_over(repo_root, issue_id: str, state_dir=None) -> None:"
+          },
+          {
+            "answer": "fixed: the local ledger is still read first, it holds the full text",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:499",
+            "sha": "8620aea4a9a3c77010adfc6d86fa9a0b14147e1a",
+            "text": "if kept.is_file():"
+          },
+          {
+            "answer": "fixed: without a local ledger the rows are made from the committed answers file",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:502",
+            "sha": "8620aea4a9a3c77010adfc6d86fa9a0b14147e1a",
+            "text": "if rows := committed_answers(repo_root, old):   # another machine or a new checkout has the branch alone"
+          },
+          {
+            "answer": "fixed: the one caller, every open passes it, also for an order that is there already",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:205",
+            "sha": "1eb3caa3305ad86b6f21a88294625d6f22674d67",
+            "text": "issue_runner.issue_findings.take_over(tree, order, state_dir)"
+          },
+          {
+            "answer": "not the same: it copies a ledger that exists; when there is none, the open before it has made the rows",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:389",
+            "sha": "1eb3caa3305ad86b6f21a88294625d6f22674d67",
+            "text": "if kept.is_file() and (not ledger.exists() or kept.stat().st_mtime > ledger.stat().st_mtime):"
+          },
+          {
+            "answer": "not the same: it reads the state of the order, not its findings",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:415",
+            "sha": "1eb3caa3305ad86b6f21a88294625d6f22674d67",
+            "text": "held = json.loads(kept.read_text()) if kept.is_file() else {}"
+          }
+        ],
+        "search": "take_over\\((repo_root|tree)|if kept\\.is_file\\(\\)|rows := committed_answers"
+      },
+      "resolved_at": "2026-12-30T13:50:58Z",
+      "review": "fd5f85e285f62d6a503aa3c97864eb4d26f17159",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-stale-answers"
+}

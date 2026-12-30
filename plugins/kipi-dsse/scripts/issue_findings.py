@@ -167,7 +167,8 @@ def answers_path(repo_root, issue_id: str) -> Path:
 
 
 def finding_key(rec: dict) -> str:
-    return hashlib.sha256(json.dumps([rec.get(k) for k in ("issue_id", "severity", "body", "affected_path")]).encode()).hexdigest()
+    """A row that take_over() made from the answers file has no text to hash, so it brings its key along."""
+    return rec.get("finding") or hashlib.sha256(json.dumps([rec.get(k) for k in ("issue_id", "severity", "body", "affected_path")]).encode()).hexdigest()
 
 
 def _write_answers(repo_root, issue_id: str, records) -> None:
@@ -483,11 +484,12 @@ def _earlier(issue_id: str) -> list:
 
 def take_over(repo_root, issue_id: str, state_dir=None) -> None:
     """The order that follows a closed one starts with its findings and answers, so they are asked before the push.
+    An order in a checkout that lost its ledger starts with its own, from the branch.
     Not those of an order on main: they belong to a change that merged, and this one is the ticket's next part."""
     path = _findings_path(repo_root, issue_id)
     if path.exists() or state_dir and (Path(state_dir) / "findings.jsonl").exists():
         return
-    for old in _earlier(issue_id):
+    for old in (issue_id, *_earlier(issue_id)):
         try:
             if same_fault._git(repo_root, "ls-tree", "origin/main", "--", f".prd-os/issues/{old}.md"):
                 return
@@ -497,12 +499,23 @@ def take_over(repo_root, issue_id: str, state_dir=None) -> None:
             if kept.is_file():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 return _write_all(path, [{**rec, "issue_id": issue_id} for rec in _load(kept)])
+        if rows := committed_answers(repo_root, old):   # another machine or a new checkout has the branch alone
+            path.parent.mkdir(parents=True, exist_ok=True)
+            where = lambda e: next((a["path"] for a in (e.get("places") or {}).get("answers", []) if not a["sha"]), e["affected_path"])
+            return _write_all(path, [{**e, "issue_id": issue_id, "affected_path": where(e), "source": "claude-adversarial",
+                                      "out_of_scope": False, "created_at": e.get("resolved_at") or _now_iso(),
+                                      "body": "(its text is in the review; the answer says what was repaired)"} for e in rows.values()])
+
+
+def finding_keys(rec: dict, issue_id: str) -> list:
+    """The finding's key in this order and in each one before it."""
+    return [finding_key({**rec, "issue_id": order}) for order in (issue_id, *_earlier(issue_id))]
 
 
 def _answer_read(repo_root, issue_id: str, rev: str = "HEAD"):
     """rec -> its committed answer: this order's own, or the one an earlier order was closed with."""
-    files = [(order, committed_answers(repo_root, order, rev)) for order in (issue_id, *_earlier(issue_id))]
-    return lambda rec: next((e for order, kept in files if (e := kept.get(finding_key({**rec, "issue_id": order})))), None)
+    files = [committed_answers(repo_root, order, rev) for order in (issue_id, *_earlier(issue_id))]
+    return lambda rec: next((kept[key] for kept in files for key in finding_keys(rec, issue_id) if key in kept), None)
 
 
 def committed_answers(repo_root, issue_id: str, rev: str = "HEAD") -> dict:
