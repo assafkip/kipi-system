@@ -91,11 +91,32 @@ def test_a_refused_red_round_is_charged_once(world):
 
 
 def test_a_push_that_stays_refused_ends_with_a_reason_and_a_taker(world):
-    for n in (1, 2, 3):
-        assert (world.work(answers=IN_TREE + BAD), world.count("builds")) == (n, 2 * n), world.said
+    for n in (1, 2, 3):   # the first run asks twice; a later first build was told already, so the same words buy no second one
+        assert (world.work(answers=IN_TREE + BAD), world.count("builds")) == (n, n + 1), world.said
         assert "push refused by size-door" in why(world) and "no output" not in why(world)
-    assert (world.work(), world.count("builds"), world.git("ls-remote", "origin", road_world.BRANCH)) == (3, 6, ""), world.said
+    assert (world.work(), world.count("builds"), world.git("ls-remote", "origin", road_world.BRANCH)) == (3, 4, ""), world.said
     assert "cap-ladder.py takes this cap" in world.said
+
+
+def test_the_first_build_of_the_next_run_is_told(world):
+    world.work(answers=IN_TREE + BAD)
+    assert (world.work(answers=CSV), world.count("builds"), world.armed) == (1, 3, True), world.said
+    assert "data.csv does not parse" in (world.top / "prompt-3").read_text()
+
+
+def test_another_check_that_refuses_still_gets_its_pass(world):
+    world.work(answers=IN_TREE + BAD)
+    both = IN_TREE + GOOD + when_told("workflow guard: REFUSED", RIGHT % "", RIGHT % "permissions:\\n  statuses: write\\n")
+    assert (world.work(answers=both), world.count("builds"), world.armed) == (1, 4, True), world.said
+    assert "data.csv does not parse" not in (world.top / "prompt-4").read_text()   # the old words went with the repair
+
+
+def test_a_pushed_change_carries_no_old_refusal(world):
+    world.work(answers=CSV)
+    (world.top / "gh.json").write_text(json.dumps({**json.loads((world.top / "gh.json").read_text()), "armed": False,
+                                                   "checks": {"verify": "fail"}, "red_head": world.head}))
+    world.work(edit="two", answers=IN_TREE + "echo more >> tool.txt\n")
+    assert "does not parse" not in (world.top / "prompt-3").read_text(), world.said
 
 
 def test_a_refused_repair_on_an_open_pr_is_charged_and_not_read_again(world):
