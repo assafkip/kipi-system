@@ -73,6 +73,15 @@ def test_a_finding_left_out_gets_one_more_try_and_then_holds_the_pr(world, secon
     assert (world.work(answers=ANSWER + "answer finding-2"), world.closed, world.count("reads")) == (1, True, 2), world.said
 
 
+def test_a_builder_that_says_it_cannot_answer_is_not_asked_a_third_time(world):
+    """PR 1915, 2026-12-30: Kimi's box refused the answer script, Kimi wrote that down, and the same run was started once more."""
+    (world.top / "refuse-2").unlink()
+    world.work()
+    world.work(edit="two", answers='[ "$BUILD" != 3 ] || echo "my box refused the script" > "$TREE/.sana-blocked-capability"')
+    assert world.count("builds") == 3, world.said
+    assert "BLOCKED on a missing capability" in world.said, world.said
+
+
 @pytest.mark.parametrize("tree", ["the same tree", "a second tree"])
 def test_two_refused_rounds_keep_every_answer(world, tree):
     world.work()
