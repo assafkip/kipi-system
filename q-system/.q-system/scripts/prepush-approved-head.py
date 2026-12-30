@@ -138,24 +138,24 @@ def named_grave_finding(root, approved: str, new: str, base: str) -> str:
 
 def order_finding(root: Path, approved: str, new: str, base: str) -> str:
     """The blocker or major that a commit of this push names, recorded for exactly this approved commit in the
-    ledger of the PR's own order, on a file the PR changes; else "". An id is good for one push."""
+    ledger of the PR's own order, on a file the PR changes, and answered; else "". An id is good for one push.
+    The PR's committed files name the order: a fleet worker keeps its state outside the tree (PR 1949, round 1)."""
     named = set(ORDER_FINDING_RE.findall(git(root, "log", "--format=%B", f"{approved}..{new}", f"^{base}")))
     if not named:
         return ""
     try:
-        order = (work_order(root, new) or {}).get("issue_id")
         own = set(git(root, "diff", "--name-only", "--no-renames", f"{base}...{approved}").splitlines())
-        if f".prd-os/issues/{order}.md" not in own:
-            return ""
+        orders = sorted(m[1] for p in own if (m := re.fullmatch(r"\.prd-os/issues/([^/]+)\.md", p)))
         named -= set(ORDER_FINDING_RE.findall(git(root, "log", "--format=%B", approved, f"^{base}")))
-        rows = [r for r in _ledger(root, "list", order) if r.get("id") in named and r.get("issue_id") == order]
+        rows = [r for order in orders for r in _ledger(root, "list", order)
+                if r.get("id") in named and r.get("issue_id") == order]
         for row in rows:   # `list` reads any JSON; the check the tool makes before it writes a row
-            _load("issue_findings", (root / RUNNER).parent)._validate(row, f"{order} {row['id']}")
+            _load("issue_findings", (root / RUNNER).parent)._validate(row, f"{row['issue_id']} {row['id']}")
     except (Unknown, ValueError) as e:
         print(f"approved head: the named finding was not read, {e}", file=sys.stderr)
         return ""
-    return next((f"{order} {r['id']}" for r in rows if r["severity"] in GRAVE
-                 and r.get("review") == approved and r["disposition"] in ("pending", "accepted")
+    return next((f"{r['issue_id']} {r['id']}" for r in rows if r["severity"] in GRAVE
+                 and r.get("review") == approved and r["disposition"] == "accepted"
                  and re.sub(r":\d+(-\d+)?$", "", r["affected_path"]) in own), "")
 
 
@@ -347,7 +347,8 @@ def main() -> int:
                       "names an open\n"
                       "  blocker or major as `Finding: sp-1234abcd` (prd_runner.py spillover add gives the id). A real\n"
                       "  major on this PR's own file goes into its order: issue_findings.py add <order> --source manual\n"
-                      "  --review <the approved commit, 40 characters>, and the commit names it as `Finding: finding-4`.",
+                      "  --review <the approved commit, 40 characters>, then set-disposition accepted, and the\n"
+                      "  commit names it as `Finding: finding-4`.",
                       file=sys.stderr)
                 continue
             ok, why = unanswered(root, slug, reviews, part[1], part[3])

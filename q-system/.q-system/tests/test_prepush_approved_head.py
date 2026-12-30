@@ -409,21 +409,20 @@ def _found_later(lane, how):
         lane.git("add", ANSWERS)
     lane.git("commit", "-q", "--allow-empty", "--amend", "-m",
              "a repair" + ("" if how == "no id in the commit" else "\n\nFinding: finding-1"))
+    if how == "in a worker's tree":   # it keeps the order's state in its own folder
+        (lane.tree / ".claude/state/active-issue.json").unlink()
     return lane.push()
 
 
-def test_a_repair_of_a_major_from_the_orders_own_ledger_goes_onto_the_approved_head(lane):
-    ok, said = _found_later(lane, "a major")
+@pytest.mark.parametrize("how", ["in a session's tree", "in a worker's tree"])
+def test_a_repair_of_a_major_from_the_orders_own_ledger_goes_onto_the_approved_head(lane, how):
+    ok, said = _found_later(lane, how)
     assert ok and "ASK-1-x finding-1" in said, said
 
 
 @pytest.mark.parametrize("how", ["a minor", "another order's", "another head", "a short head", "a used id", "a hand-made row",
-                                 "a file of no change here", "a rejected one", "no id in the commit"])
+                                 "a file of no change here", "a rejected one", "no id in the commit",
+                                 "no answer yet"])
 def test_no_other_finding_opens_an_approved_head(lane, how):
     ok, said = _found_later(lane, how)
     assert not ok and "approved head: REFUSED" in said, said
-
-
-def test_a_major_that_nobody_answered_waits_for_its_answer(lane):
-    ok, said = _found_later(lane, "no answer yet")
-    assert not ok and "open findings: REFUSED" in said and "finding-1 (no answer yet)" in said, said
