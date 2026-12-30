@@ -1,0 +1,105 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "6864d3c2ea40e7fd91b5b7d354ed4d16dbedf164b83a35b19965a678f80beecf",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: One function passes the limit and starts the count anew. The other uses of tries_left run only for an open PR, or end a wait. The test reads failed=0 for each rung after the fault.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:4995",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: asks if the count is used up, line 5012 starts it anew",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5004",
+            "sha": "7f5c7a1d344a49e82be2e565d73a905a52f25b01",
+            "text": "if r < 4 and not cap_states.tries_left(row, \"read_and_capped\", slug, pr):"
+          },
+          {
+            "answer": "fixed: the used-up count is taken away when the way on is open, so the next success counts as one",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:4765",
+            "sha": "7f5c7a1d344a49e82be2e565d73a905a52f25b01",
+            "text": "def try_open(row: dict, state_id: str, slug: str, pr: dict | None, again: bool = True) -> bool:"
+          },
+          {
+            "answer": "fixed: step 0 asks through it",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:4890",
+            "sha": "7f5c7a1d344a49e82be2e565d73a905a52f25b01",
+            "text": "if not try_open(row, \"already_built\", slug, pr):"
+          },
+          {
+            "answer": "fixed: rungs 1 to 3 ask through it, after GitHub answered",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5012",
+            "sha": "7f5c7a1d344a49e82be2e565d73a905a52f25b01",
+            "text": "if not try_open(row, \"read_and_capped\", slug, pr, bool(opened and opened[0])):"
+          },
+          {
+            "answer": "fixed: the unusable decision asks through it",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5044",
+            "sha": "7f5c7a1d344a49e82be2e565d73a905a52f25b01",
+            "text": "and not try_open(row, \"decide_unusable\", slug, pr, rested(row))):"
+          },
+          {
+            "answer": "fixed: decide asks through it",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5049",
+            "sha": "7f5c7a1d344a49e82be2e565d73a905a52f25b01",
+            "text": "if not try_open(row, \"decide_due\", slug, pr, rested(row)):"
+          },
+          {
+            "answer": "fixed: the interrupted close asks through it",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5061",
+            "sha": "7f5c7a1d344a49e82be2e565d73a905a52f25b01",
+            "text": "if not try_open(row, \"close_interrupted\", slug, pr):"
+          }
+        ],
+        "search": "try_open\\(|tries_left\\(row, \"read_and_capped\""
+      },
+      "resolved_at": "2026-12-30T11:45:10Z",
+      "review": "65cacbbdec2a2d336039bcd10587d51ba11a4e6f",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "db5aa42469701902cc5d0486dd4dcd10008b9d859c2e4f1cb592a89d83901221",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A CLOSE that Linear did not take is kept and tried each run; the test pays one model over five runs. A PR opened since has a head, and the saved CLOSE is dropped.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5051",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: reads the head it was saved with, empty without a PR",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5060",
+            "sha": "7f5c7a1d344a49e82be2e565d73a905a52f25b01",
+            "text": "decide_head = str(row.get(\"pending_close_head\") or \"\")"
+          },
+          {
+            "answer": "fixed: without a PR the empty saved head equals the empty live head, so the CLOSE is reused",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5036",
+            "sha": "7f5c7a1d344a49e82be2e565d73a905a52f25b01",
+            "text": "if saved_head != head_live or pr and not saved_head:"
+          },
+          {
+            "answer": "fixed: without a PR the CLOSE is saved with its empty head",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5110",
+            "sha": "7f5c7a1d344a49e82be2e565d73a905a52f25b01",
+            "text": "if d.get(\"kind\") == \"CLOSE\" and (decide_head or not pr) and (failed_post or failed_cancel):"
+          }
+        ],
+        "search": "saved_head != head_live|decide_head or not pr|decide_head = str\\(row.get\\(\"pending_close_head\""
+      },
+      "resolved_at": "2026-12-30T11:45:11Z",
+      "review": "65cacbbdec2a2d336039bcd10587d51ba11a4e6f",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-ladder-no-pr"
+}
