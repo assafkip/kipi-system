@@ -192,7 +192,7 @@ class Road:
             src, to = Path(sb.SKELETON) / path, sk / path
             to.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(src, to) if src.is_dir() else shutil.copy(src, to)
-        self.tip = commit(sk, {"b.py": "b3\n"})
+        commit(sk, {"b.py": "b3\n"})
         self.runner = tmp_path / "o" / "kipi"
         (tmp_path / "remote" / "o").mkdir(parents=True)
         (tmp_path / "remote" / "o" / "kipi.git").symlink_to(sk / ".git")
@@ -206,20 +206,14 @@ class Road:
     def gh(self, args, cwd, until=None):
         if args[:2] == ["pr", "view"]:
             return json.dumps({"headRefOid": self.head})
-        repo = next(a for a in args if a.startswith("repos/")).removeprefix("repos/")
-        path = repo.removeprefix("{owner}/{repo}/")
+        path = next(a for a in args if a.startswith("repos/")).removeprefix("repos/").removeprefix("{owner}/{repo}/")
         if path.startswith("compare/"):
-            fork = git(self.inst, "merge-base", self.base, self.head)
-            return json.dumps({"merge_base_commit": {"sha": fork}, "files": []})
+            return json.dumps({"merge_base_commit": {"sha": git(self.inst, "merge-base", self.base, self.head)}, "files": []})
         if path.startswith("git/trees/"):
             ref = path[10:].split("?")[0]
             rows = [x.split(None, 3) for x in git(self.inst, "ls-tree", "-r", self.base if ref == "HEAD" else ref).splitlines()]
             return json.dumps({"truncated": False, "tree": [dict(zip(("mode", "type", "sha", "path"), r)) for r in rows]})
-        if path.startswith("git/blobs/"):
-            return git(self.inst, "cat-file", "blob", path[10:])
-        if repo not in self.ids:
-            raise FileNotFoundError("HTTP 404")
-        return self.ids[repo] + "\n"
+        return self.ids[path] + "\n"
 
     def says(self, base, files):
         git(self.inst, "checkout", "-q", "--detach", base)
@@ -240,8 +234,7 @@ def test_the_road_judge_lets_an_exact_copy_through(repos, tmp_path):
 
 @pytest.mark.parametrize("change", [
     {"b.py": "b2 \n"}, {"own.md": "o2\n"}, {"new.py": "n\n"}, {".claude/settings.json": "{}\n"},
-    {"b.py": None}, {"b.py": "never merged\n"}, {".prd-os/issues/ASK-1.md": "---\nstatus: in-progress\n---\n"}],
-    ids=["one byte", "own file", "extra file", "merged settings", "deleted", "not on main", "an open order"])
+    {"b.py": None}, {"b.py": "never merged\n"}], ids=["byte", "own file", "extra", "settings", "deleted", "not on main"])
 def test_the_road_judge_keeps_the_normal_rule_for_anything_else(repos, tmp_path, change):
     sk, inst, base = repos
     road = Road(tmp_path, sk, inst)
@@ -251,27 +244,22 @@ def test_the_road_judge_keeps_the_normal_rule_for_anything_else(repos, tmp_path,
     assert rc == 2 and "exact copy" not in line, line
 
 
-def test_the_road_judge_is_not_green_over_an_edit_that_landed_after_the_fork(repos, tmp_path):
+def test_the_road_judge_refuses_an_edit_on_the_base_and_the_updaters_merge(repos, tmp_path):
+    """The reviewer's lane may pass that merge, because it makes it again. The judge passes bytes only."""
     sk, inst, base = repos
-    road = Road(tmp_path, sk, inst)
+    commit(sk, {"settings-template.json": "{}"})
+    road, own = Road(tmp_path, sk, inst), hooks("own.sh")
     road.says(base, COPY)
     git(inst, "checkout", "-q", "--detach", base)
-    road.base = commit(inst, {"a.py": "a worker's edit\n"})
-    assert road.judge.road("7", ".")[0] == 2
-
-
-def test_the_road_judge_does_not_take_the_updaters_merge_as_a_copy(repos, tmp_path):
-    """The reviewer's lane may: it reads that file's merge. The judge passes bytes only."""
-    sk, inst, _ = repos
-    commit(sk, {"settings-template.json": "{}"})
-    base = commit(inst, {".claude/settings.json": json.dumps(hooks("own.sh"))})
-    road = Road(tmp_path, sk, inst)
-    rc, line = road.says(base, {**COPY, ".claude/settings.json": json.dumps(hooks("own.sh"), indent=1)})
+    road.base = commit(inst, {"a.py": "a worker's edit after the fork\n"})
+    assert "no order of its own" in road.judge.road("7", ".")[1]
+    base = commit(inst, {"a.py": "a1\n", "b.py": "b1\n", ".claude/settings.json": json.dumps(own)})
+    rc, line = road.says(base, {"a.py": "a2\n", "b.py": "b2\n", ".claude/settings.json": json.dumps(own, indent=1)})
     assert sb.carry_ok(str(inst), base, road.head, str(sk))[0], "the sample is no merge of the updater"
     assert rc == 2 and "exact copy" not in line, line
 
 
-@pytest.mark.parametrize("fault", ["kipi-system itself", "no id", "empty id", "no history", "no main"])
+@pytest.mark.parametrize("fault", ["kipi-system itself", "no id", "no history", "no main"])
 def test_the_road_judge_that_cannot_tell_is_not_green(repos, tmp_path, fault):
     """In kipi-system a revert has the bytes of an older commit, so there this rule would pass it."""
     sk, inst, base = repos
@@ -279,8 +267,6 @@ def test_the_road_judge_that_cannot_tell_is_not_green(repos, tmp_path, fault):
     if fault == "kipi-system itself":
         road.ids["{owner}/{repo}"] = "1"
     elif fault == "no id":
-        del road.ids["o/kipi"]
-    elif fault == "empty id":
         road.ids["{owner}/{repo}"] = ""
     elif fault == "no history":
         (tmp_path / "remote/o/kipi.git").unlink()

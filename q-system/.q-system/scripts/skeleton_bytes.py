@@ -162,12 +162,11 @@ def copy_of(old: dict[str, str], new: dict[str, str], at_base: dict[str, str],
     if lost:
         return "", (f"it overwrites {len(lost)} file(s) edited on the base that the skeleton never held: "
                     + ", ".join(lost[:5]))
+    # MAX_COMMITS reaches back before a file existed, so a plain deletion matched an old commit.
     today = blobs_at(skeleton, main_ref(skeleton))
     deleted = [p for p in changed if p not in new and p in today]
-    # MAX_COMMITS reaches back before a file existed, so a plain deletion matched an old commit.
     if deleted:
-        return "", (f"it deletes {len(deleted)} file(s) that kipi-system still has: "
-                    + ", ".join(deleted[:5]))
+        return "", f"it deletes {len(deleted)} file(s) that kipi-system still has: " + ", ".join(deleted[:5])
     best = None
     for c in git(skeleton, "rev-list", "--first-parent", f"--max-count={MAX_COMMITS}", main_ref(skeleton)).split():
         at = blobs_at(skeleton, c)
