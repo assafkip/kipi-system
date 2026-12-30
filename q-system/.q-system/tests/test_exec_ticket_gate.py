@@ -362,6 +362,8 @@ def test_done_by_hand_reads_the_newest_merge(monkeypatch):
     monkeypatch.setattr(gate, "pr_files", lambda url: [".prd-os/issues/x.md"] if url.endswith("17") else ["a.py"])
     issue = {"description": "Why.", "attachments": {"nodes": prs}, "team": {"states": {"nodes": []}}}
     assert "/17 merged with an order" in gate.done_guard({"id": "ASK-1", "state": "completed"}, issue)[0]
+    monkeypatch.setattr(gate, "pr_files", lambda url: None)   # GitHub is away: the hourly job reads it again
+    assert gate.done_guard({"id": "ASK-1", "state": "completed"}, issue)[0] == ""
 
 
 def test_done_state_needs_a_proof_and_every_writer_of_done_asks_it():

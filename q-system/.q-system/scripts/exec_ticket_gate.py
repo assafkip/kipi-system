@@ -1233,7 +1233,8 @@ def done_guard(tin: dict, issue: dict | None = None):
     desc = tin.get("description") if isinstance(tin.get("description"), str) else issue.get("description") or ""
     prs = (issue.get("attachments") or {}).get("nodes") or []
     files = {u: pr_files(u) for u in merged_pr_urls(prs)[:5]}
-    return done_refusal(desc, list(files.values())) or close_refusal(desc, prs, files), f"{len(files)} merged PR(s)"
+    why = done_refusal(desc, list(files.values())) or close_refusal(desc, prs, files)
+    return "" if why.endswith("could not be read") else why, f"{len(files)} merged PR(s)"
 
 
 def _log(row):
