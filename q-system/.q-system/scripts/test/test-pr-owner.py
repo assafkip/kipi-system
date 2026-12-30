@@ -83,6 +83,7 @@ BLOCKED: list[list[str]] = []
 # The real run(), kept for ONE caller: the sink harness below, which runs a temp
 # copy of slack-notify.sh. fake_run refuses any other path to it.
 REAL_RUN = po.run
+REAL_READ_TICKET = po.read_ticket
 
 
 def blocked_run(argv, timeout=120, env=None, cwd=None):
@@ -1144,6 +1145,108 @@ with contextlib.redirect_stdout(io.StringIO()) as buf:
 PRS[:], po.read_ticket = keep
 check("Linear down, every red PR held -> exit 2, not a healthy 0 (round 5 minor)",
       (rc_down, "hold o/fx#1" in buf.getvalue()), (2, True))
+print("-- an unreadable lane record is a live lane after the 24h window (ASK-7915)")
+# Exercise pr-owner's real ticket reader and linear-sync's real file readers. The
+# ticket is beyond STARTED_STALE_HOURS, so only a claim or marker can hold it.
+_lane_scratch = Path(tempfile.mkdtemp(prefix="pr-owner-lane-records-"))
+_lane_dirs = _lane_scratch / "lanes"
+_lane_worktrees = _lane_scratch / "worker" / "worktrees"
+_lane_dirs.mkdir()
+_lane_worktrees.mkdir(parents=True)
+_lane_env = {k: os.environ.get(k) for k in ("KIPI_LANES_DIR", "KIPI_STATE_DIR")}
+os.environ["KIPI_LANES_DIR"] = str(_lane_dirs)
+os.environ["KIPI_STATE_DIR"] = str(_lane_scratch / "worker")
+_saved_ticket_reader = po.read_ticket
+po.read_ticket = REAL_READ_TICKET
+_ls = po.linear_sync()
+_saved_graphql, _saved_live_claim = _ls.graphql, _ls.live_claim
+_lane_started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 60 * H))
+
+
+_lane_state = ("In Progress", "started")
+
+
+def _lane_ticket(query, variables=None):
+    ident = variables["id"]
+    return {"issue": {"id": "uuid-" + ident, "identifier": ident, "startedAt": _lane_started,
+                      "state": {"name": _lane_state[0], "type": _lane_state[1]}}}
+
+
+def _lane_pr():
+    return pr(number=7915, branch="sana/ask-7444", title="x (ASK-7444)",
+              ci="red", ci_names=["validate=FAILURE"], reviewer=("unreviewed", FLOOR))
+
+
+def _old_lane_decision():
+    return act_of(_lane_pr(), {"ASK-7444": REAL_READ_TICKET("ASK-7444")})
+
+
+_ls.graphql = _lane_ticket
+_marker = _lane_dirs / "ASK-7444.json"
+_claim = _lane_worktrees / "ask-7444" / ".linear-claims.json"
+_marker.write_text("{torn")
+d = _old_lane_decision()
+check("a torn lane marker holds the PR and its reason names the unreadable marker",
+      (d["action"], "lane marker" in d["reason"], "unreadable" in d["reason"]), ("wait", True, True))
+# PRs #1635 and #1706 had live markers but non-started Linear states. Exercise
+# each gate independently: a synthetic claim reaches decide() even if the real
+# reader is broken, and the real reader is asserted before decide() can hide it.
+for _state_name, _state_type in (("Backlog", "backlog"), ("Todo", "unstarted"),
+                                 ("Triage", "triage"), ("Done", "completed")):
+    _lane_state = (_state_name, _state_type)
+    _claim_text = REAL_READ_TICKET("ASK-7444")["claim"]
+    check(f"read_ticket reads an unreadable lane marker on a {_state_name} ticket",
+          ("lane marker" in _claim_text, "unreadable" in _claim_text), (True, True))
+    _claimed = ticket("ASK-7444", _state_type, started_h=60, claim="its lane marker is unreadable")
+    d = act_of(_lane_pr(), {"ASK-7444": _claimed})
+    check(f"a lane claim holds the red decision on a {_state_name} ticket",
+          (d["action"], "lane marker" in d["reason"]), ("wait", True))
+    check(f"in_live_lane sees a claim on a {_state_name} ticket",
+          po.in_live_lane(_lane_pr(), _claimed, NOW), True)
+_lane_state = ("In Progress", "started")
+check("the 24h no-record window remains started-only",
+      [po.in_live_lane(_lane_pr(), ticket("ASK-7444", state, started_h=2), NOW)
+       for state in ("started", "backlog", "unstarted", "triage", "completed")],
+      [True, False, False, False, False])
+_marker.write_text(json.dumps({"agent": "session", "until": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + H))}))
+check("a lane marker with a future expiry holds the PR", _old_lane_decision()["action"], "wait")
+_marker.write_text("{}")
+d = _old_lane_decision()
+check("a lane marker without an expiry fails closed", (d["action"], "names no expiry" in d["reason"]), ("wait", True))
+_marker.write_text(json.dumps({"agent": "session", "until": "2000-01-01T00:00:00Z"}))
+check("an ended lane marker does not hold the old ticket", _old_lane_decision()["action"], "rework")
+_marker.unlink()
+_claim.parent.mkdir(parents=True)
+_claim.write_text("{torn")
+check("a torn claim file holds the PR (existing fail-closed behavior)", _old_lane_decision()["action"], "wait")
+_claim.unlink()
+
+# The reader exception is a hold, not a free lane and not the end of the fleet run.
+_keep_prs = PRS[:]
+PRS[:] = [raw(1, "sana/ask-2540"), raw(13, "sana/ask-3036")]
+REVIEWER[13] = ("failure", "delta old..new: REQUEST CHANGES")
+
+
+def _claim_reader_raises(worktrees, ident):
+    if ident == "ASK-2540":
+        raise OSError("disk")
+    return _saved_live_claim(worktrees, ident)
+
+
+_ls.live_claim = _claim_reader_raises
+with contextlib.redirect_stdout(io.StringIO()) as buf:
+    rc_lane_reader = po.main([])
+out_lane_reader = buf.getvalue()
+check("a raising claim reader holds its PR and the run decides the next PR",
+      (rc_lane_reader, "hold o/fx#1" in out_lane_reader, "[dry] would rework o/fx#13" in out_lane_reader),
+      (2, True, True))
+PRS[:] = _keep_prs
+REVIEWER.pop(13)
+_ls.graphql, _ls.live_claim = _saved_graphql, _saved_live_claim
+po.read_ticket = _saved_ticket_reader
+for _k, _v in _lane_env.items():
+    os.environ.pop(_k) if _v is None else os.environ.__setitem__(_k, _v)
+shutil.rmtree(_lane_scratch)
 # ASK-7790: 6 kipi-sync PRs sat in registry repos outside the dispatch set,
 # and no script read those repos. Now they are read; only kipi-sync PRs are owned.
 keep = PRS[:]
@@ -1354,6 +1457,11 @@ check("a live worker on the branch: no push under it", _say(_pr, {}), "no order 
 _ok = {**_pr, "no_order": False, "reviewer": ("approved", "APPROVE")}
 check("... and none for its close", _say(_ok, {"orders": {f"{_pr['slug']}#{_pr['number']}": {"order": "O", "head": "a" * 40}}}),
       "O is ready to close, but ASK")
+_done_lane = {**ticket("ASK-3829", "completed", started_h=60), "claim": "its lane marker is unreadable"}
+_done_say = lambda: po.decide(_ok, NOW,
+    {"orders": {f"{_pr['slug']}#{_pr['number']}": {"order": "O", "head": "a" * 40}}},
+    lambda i: _done_lane, 1)
+check("a live lane on a Done ticket also holds the order-closing push", _done_say()["action"], "wait")
 del _pr["no_order"]
 _key = f"{_pr['slug']}#{_pr['number']}"
 check("the other caller of decide() is told of a refused order and of a missing ticket",

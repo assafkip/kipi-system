@@ -958,8 +958,12 @@ def session_branch(branch: str) -> bool:
 
 def in_live_lane(pr, ticket, now) -> bool:
     """A push of ours would cross a lane's or a worker's own next push, as for update-branch (ASK-3829)."""
-    return bool(ticket) and session_branch(pr["branch"]) and ticket["state_type"] == "started" and bool(
-        ticket.get("claim") or now - (ticket.get("started") or 0) < ticket["lane_hours"] * 3600)
+    # A written claim is authoritative in every Linear state, including Done:
+    # the state cannot make a live or unreadable lane record safe to overwrite.
+    # The no-record 24h guess is gated on a started ticket.
+    return bool(ticket) and session_branch(pr["branch"]) and bool(
+        ticket.get("claim") or (ticket["state_type"] == "started"
+                                and now - (ticket.get("started") or 0) < ticket["lane_hours"] * 3600))
 
 
 def worker_branch_issue(branch: str) -> str:
@@ -1053,9 +1057,10 @@ def read_ticket(ident: str):
     if not node.get("id"):
         return None
     st = node.get("state") or {}
-    claim = ""
-    if st.get("type") == "started":
-        claim = ls.live_claim(str(worker_state_dir() / "worktrees"), node.get("identifier") or ident)
+    ticket_id = node.get("identifier") or ident
+    # Lane records outlive Linear state transitions; an unreadable one must hold
+    # a Backlog, Todo, Triage or Done ticket as well as a started one.
+    claim = ls.live_claim(str(worker_state_dir() / "worktrees"), ticket_id) or ls.lane_marker(ticket_id)
     return {"id": node.get("identifier") or ident, "state_type": st.get("type") or "",
             "state_name": st.get("name") or "", "started": iso_s((node.get("startedAt") or "")[:19] + "Z"),
             "claim": claim, "lane_hours": ls.STARTED_STALE_HOURS}
@@ -1570,13 +1575,14 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     if err:
         return {"action": "hold", "reason": err}
     open_ticket = bool(ticket) and ticket["state_type"] not in ("completed", "canceled")
+    # The close/rework table respects a claim even after its ticket is Done.
+    if ticket and ticket.get("claim"):
+        return {"action": "wait", "ticket": ticket, "reason": f"{word} ({why}), but {ticket['id']} has {ticket['claim']}"}
     if open_ticket and ticket["state_type"] == "started":
         lane_s = ticket["lane_hours"] * 3600
         if ticket.get("started") and now - ticket["started"] < lane_s:
             return {"action": "wait", "ticket": ticket,
                     "reason": f"{word} ({why}), but {ticket['id']} started {hours(now - ticket['started'])} ago, inside the {ticket['lane_hours']}h lane window"}
-        if ticket.get("claim"):
-            return {"action": "wait", "ticket": ticket, "reason": f"{word} ({why}), but {ticket['id']} has {ticket['claim']}"}
     if behind:
         more = held or why_more
         return {"action": "update", "ticket": ticket, "held": held, "held_write": "update-branch",
