@@ -4001,7 +4001,7 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   current="$(pr_head_sha "$pr")"
   rework_gate "$verdict" "$merge" "$reviewed" "$current" >/dev/null; gate=$?
   [ "$gate" != 20 ] || ! waits_on_second_reader "$rec" "$current" \
-    || { printf 'unreviewed|its second reader gave no verdict and cap-ladder.py takes it'; return 0; }
+    || { printf 'unreviewed|its second reader gave no verdict and cap-ladder.py starts it again'; return 0; }
   case "$gate" in
     10) printf 'approved|approved at its head (%s), nothing to rework' "$verdict" ;;
     20) unreviewed_reason "$issue" "$pr" ;;
@@ -4161,7 +4161,7 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
   esac
   case "$gate" in
     20) if waits_on_second_reader "$rec" "$current"; then
-          _who cap-ladder 'the second reader gave no verdict on PR #%s at its head %s; cap-ladder.py takes it (com.kipi.cap-ladder, every 2h)' "$pr" "$head"
+          _who cap-ladder 'the second reader gave no verdict on PR #%s at its head %s; cap-ladder.py starts it again (com.kipi.cap-ladder, every 2h)' "$pr" "$head"
         elif [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "gate20_review_pr${pr}_$(printf '%s' "$current" | cut -c1-12)" "" 2>/dev/null)" = "True" ]; then
           _who review-redrive 'PR #%s has no verdict and its one review start at head %s is spent; review-redrive.py re-offers it, a push earns the next start' "$pr" "$head"
         else
