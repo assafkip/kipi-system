@@ -1,0 +1,135 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/no-pr-reason-lib.sh",
+      "disposition": "accepted",
+      "finding": "dbd14752670d82a93f53b4daf0fe85259ba40232af5a872f1e69ec08817143d5",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The note now holds the RED lines of the capability gate and the test output under them. Test with the form the gate prints: test_the_note_names_what_the_capability_gate_found. The real gate hook on a copy (case inert): build 2 was told and the PR merged.",
+            "path": "q-system/.q-system/scripts/no-pr-reason-lib.sh:74",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the pattern takes the two spaces the gate prints, and 12 lines after it",
+            "path": "q-system/.q-system/scripts/no-pr-reason-lib.sh:75",
+            "sha": "4fb46de60c343c88378bb727df7cade9ec00d1bf",
+            "text": "printf '%s\\n' \"${1:-}\" | grep -aE -A12 'REFUSED|^[[:space:]]*RED: |^size door: ' | grep -av '^error: failed to push' | head -60 | cut -c1-300"
+          }
+        ],
+        "search": "RED: \\|\\^size door"
+      },
+      "resolved_at": "2026-12-30T12:33:43Z",
+      "review": "119ba25517af9138b07c01a3aace278d1e361679",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "b75d941c63f5fc051f732502450a9f1d180db56cde0eb91d36983eb9fd80d4ce",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A repair cut off by the clock keeps its PR. Red first: test_a_big_repair_cut_by_the_clock_keeps_its_pr.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6372",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: an unfinished tree of an open PR is not cut",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6370",
+            "sha": "e064e3b26b545eba944e186e972bbf9f4f759f71",
+            "text": "elif { [ -z \"$PR_NUM\" ] || [ \"$PUSH_KIND$RUN_WIP\" = size ]; } && [ \"${AHEAD:-0}\" -gt 0 ] \\"
+          }
+        ],
+        "search": "PUSH_KIND(\\$RUN_WIP)?\" = size"
+      },
+      "resolved_at": "2026-12-30T12:33:44Z",
+      "review": "119ba25517af9138b07c01a3aace278d1e361679",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "09218a1030539608ebf6b703bf01e1bb7c81d93f64c0800299a4ce8f3117d3ce",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A network fault on an open PR costs no attempt, and the next run pushes the kept repair. Red first: test_a_fault_of_the_network_on_an_open_pr_costs_no_attempt; test_worker_conflict_round.py covers the conflict round.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6419",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: a fault is held and not charged; conflict and red rounds count themselves",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6419",
+            "sha": "e064e3b26b545eba944e186e972bbf9f4f759f71",
+            "text": "[ -n \"$CONFLICT_ROUND$RED_ROUND\" ] || [ \"$PUSH_KIND\" = fault ] || ROAD_REPAIR=charge   # those rounds count themselves; a fault costs nothing"
+          }
+        ],
+        "search": "ROAD_REPAIR=charge   #"
+      },
+      "resolved_at": "2026-12-30T12:33:45Z",
+      "review": "119ba25517af9138b07c01a3aace278d1e361679",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/no-pr-reason-lib.sh",
+      "disposition": "accepted",
+      "finding": "a8c58b2c7eaa386f13ee41c3a23ece47a88ef946cf11e50248efffe2320b76bb",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: No grep -q reads a pipe in this change any more. test_pipefail_grep_lint.py: 45 passed.",
+            "path": "q-system/.q-system/scripts/no-pr-reason-lib.sh:56",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: both greps of this line and the two of the size door read a here-string",
+            "path": "q-system/.q-system/scripts/no-pr-reason-lib.sh:56",
+            "sha": "4fb46de60c343c88378bb727df7cade9ec00d1bf",
+            "text": "grep -aq '^error: failed to push some refs' <<<\"${1:-}\" && ! grep -aqE '^(fatal:| ! \\[)' <<<\"${1:-}\""
+          }
+        ],
+        "search": "failed to push some refs' <<<"
+      },
+      "resolved_at": "2026-12-30T12:33:45Z",
+      "review": "119ba25517af9138b07c01a3aace278d1e361679",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/tests/test_worker_push_refused.py",
+      "disposition": "accepted",
+      "finding": "784c94cb5b306b779adef8707e885347cf9d16961432947c2dfe19d528e36e7d",
+      "id": "finding-5",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The entry is declared, in the order, and the whole file ran 547 seconds on a machine under load 37.",
+            "path": "q-system/.q-system/tests/test_worker_push_refused.py:1",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: this file now has its entry in capability/expected_tests with 600 seconds",
+            "path": "q-system/.q-system/tests/test_worker_push_refused.py:1",
+            "sha": "7451ea8982173e54b2847370e8f7064548fdae6a",
+            "text": "\"\"\"What a pre-push hook says against the worker's push reaches the builder in the same run (ASK-3829)."
+          }
+        ],
+        "search": "What a pre-push hook says against"
+      },
+      "resolved_at": "2026-12-30T12:33:59Z",
+      "review": "119ba25517af9138b07c01a3aace278d1e361679",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-push-refused"
+}
