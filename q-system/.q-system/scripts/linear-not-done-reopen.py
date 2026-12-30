@@ -225,10 +225,10 @@ def _switched(issue: dict) -> bool:
     """In Review by a merge, or Done since the switch. With needs-live-check chief's live_close_gate.py
     holds it in In Review for its own live proof and moves it on itself (hold-label-consumers.json)."""
     state = issue.get("state") or {}
-    if state.get("type") == "completed":
-        return (issue.get("completedAt") or "") >= SWITCHED
-    return state.get("name") == "In Review" and "needs-live-check" not in [
-        n.get("name") for n in ((issue.get("labels") or {}).get("nodes") or [])]
+    if state.get("type") != "completed":
+        return state.get("name") == "In Review" and "needs-live-check" not in [
+            n.get("name") for n in ((issue.get("labels") or {}).get("nodes") or [])]
+    return (issue.get("completedAt") or "") >= SWITCHED
 
 
 def decide(issue: dict, log: dict, acted=None, pr_files=None) -> dict:
