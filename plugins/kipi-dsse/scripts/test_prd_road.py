@@ -187,6 +187,21 @@ def test_an_order_written_before_the_build_still_needs_a_break(tmp_path):
     assert r.returncode == 3 and "stays green" in out["why"], r.stdout + r.stderr
 
 
+def test_a_page_whose_old_version_opened_too_is_verified(tmp_path):
+    q = Path("q-system/.q-system")
+    own = {str(q / n): (DSSE.parents[2] / q / n).read_text()
+           for n in ("scripts/change-size.py", "scripts/capability_manifest.py", "scripts/review-tier.py", "work-rules.json")}
+    repo, payload = _setup(tmp_path, {}, "## Definition of Ready\n- **Outcome:** a page\n- **Files:** `site/a.html`\n"
+                                         "- **Check:** it opens, no test\n")
+    _commit(repo, {**own, "site/a.html": "<h1>old</h1>\n"})
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    r, _ = _road(repo, "open", payload)
+    assert r.returncode == 0, r.stdout + r.stderr
+    _commit(repo, {"site/a.html": "<h1>new</h1>\n"})
+    r, out = _road(repo, "verify")
+    assert r.returncode == 0 and "kind page" in r.stdout, r.stdout + r.stderr
+
+
 def test_a_branch_with_no_change_is_refused(tmp_path):
     repo, payload = _setup(tmp_path, {})
     assert _road(repo, "open", payload)[0].returncode == 0

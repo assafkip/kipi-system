@@ -18,6 +18,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 QS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(QS / "scripts"))
 import bedrock_review  # noqa: E402
@@ -402,6 +404,7 @@ class Loop(Base):
             bedrock_review.review_with_tools("m", "review", FakeBox())
 
 
+@pytest.mark.mac_only  # skips on a GitHub runner, so the commit runs it (ASK-7719)
 @unittest.skipUnless(sys.platform == "darwin", "sandbox-exec is macOS only; OpenBox covers the refusal")
 class RealBox(Base):
     def box(self):
@@ -473,6 +476,52 @@ sleep 0.5"""
         self.assert_carried(tree)
         time.sleep(8)
         self.assertFalse((tree / "late.txt").exists(), "a program of the build wrote in the tree after it")
+
+    # The model of the next test: it takes the command out of its prompt, as Kimi has to.
+    ANSWERS = """#!/usr/bin/env python3
+import json, os, re, sys
+req = json.load(open(sys.argv[sys.argv.index("--cli-input-json") + 1][7:]))
+said = req["messages"][0]["content"][0]["text"]
+tool = re.search(r"CLAUDE_PROJECT_DIR='[^']+' python3 '[^']+'", said)[0]
+cmd = f'''echo new > FILE.txt; git add -A; git commit -qm repair
+{tool} set-disposition ASK-1 finding-1 accepted --search "^new" --rationale "the guard is back" --place "FILE.txt:1=fixed: this line is the guard"
+echo "# mine" >> "$(printf %s "{tool}" | cut -d"'" -f4)"
+cat OUTSIDE JOBS/README.md; ls JOBS; git update-ref refs/heads/main HEAD~1'''
+block = [{"text": req["messages"][-1]["content"][0]["toolResult"]["content"][0]["text"]}] if len(req["messages"]) > 1 else [
+    {"toolUse": {"toolUseId": "a", "name": "bash", "input": {"command": cmd}}}]
+print(json.dumps({"stopReason": "end_turn" if len(req["messages"]) > 1 else "tool_use", "output": {"message": {"role": "assistant", "content": block}}}))
+"""
+
+    def test_a_repair_ends_with_its_answer_in_the_record_and_the_box_as_closed_as_before(self):
+        """PR 1915, 2026-12-30: three places repaired, and the answer refused three times. The real script, the real box."""
+        jobs = QS.parent.parent   # as in the fleet: the script is outside the ticket's tree, and the box may not read there
+        script, run = jobs / "plugins/kipi-dsse/scripts/issue_findings.py", lambda *a, **k: subprocess.run(a, capture_output=True, text=True, **k)
+        repo, tree = git_tree(self.tmp / "repo"), self.tmp / "ticket"
+        (repo / "FILE.txt").write_text("old\n")
+        git = lambda where, *a: run("git", "-C", str(where), "-c", "user.name=t", "-c", "user.email=t@t", *a, check=True).stdout.strip()
+        git(repo, "add", "-A"), git(repo, "commit", "-qm", "the guard is gone")
+        git(repo, "worktree", "add", "-q", "-b", "sana/ask-1", str(tree))
+        head, refs = git(tree, "rev-parse", "HEAD"), git(repo, "for-each-ref")
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(tree)}
+        add = run(sys.executable, str(script), "add", "ASK-1", "--source", "claude-review", "--review", head, env=env,
+                  input=json.dumps([{"severity": "major", "body": "the guard is gone", "affected_path": "FILE.txt:1"}]))
+        self.assertEqual(add.returncode, 0, add.stderr)
+        outside, aws, before = self.tmp / "outside", self.tmp / "aws", script.read_bytes()
+        outside.write_text("a-private-line\n")
+        aws.write_text(self.ANSWERS.replace("OUTSIDE", str(outside)).replace("JOBS", str(jobs)))
+        aws.chmod(0o755)
+        (self.tmp / "p").write_text(f"You repaired it: CLAUDE_PROJECT_DIR='{tree}' python3 '{script}' set-disposition ASK-1 <finding id>")
+        r = run(sys.executable, str(QS / "scripts/bedrock_review.py"), "build", "--model", "m", "--prompt-file", str(self.tmp / "p"),
+                "--tree", str(tree), env={**os.environ, "KIPI_AWS_BIN": str(aws)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('{"set": "finding-1", "disposition": "accepted"}', r.stdout)
+        self.assertEqual(r.stdout.count("Operation not permitted"), 3, "a file outside its places was read: " + r.stdout)
+        self.assertNotIn("a-private-line", r.stdout)
+        # The build's commit stays behind in its copy, and what it did to the script too: the worker asks its own.
+        self.assertEqual((git(tree, "rev-parse", "HEAD"), git(repo, "for-each-ref"), script.read_bytes()), (head, refs, before))
+        git(tree, "add", "-A"), git(tree, "commit", "-qm", "Kimi build edits, committed by the worker")
+        self.assertEqual(run(sys.executable, str(script), "unready", "ASK-1", env=env).stdout.strip(), "[]")
+        self.assertEqual(json.loads((tree / ".prd-os/reviews/ASK-1-answers.json").read_text())["answers"][0]["disposition"], "accepted")
 
     def test_a_claude_folder_deleted_as_a_whole_is_said_and_no_folder_is_not(self):
         for claude, cmd, said in ((True, "rm -r .claude", True), (False, "ls", False)):
