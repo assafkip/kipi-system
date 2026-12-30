@@ -5599,11 +5599,12 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   RUN_STARTED=1
   primary_run; PRIMARY_RC=$?
   # ONE MORE TRY FOR AN ANSWER THAT WAS LEFT OUT, not a loop. Not after a run that stopped for another reason.
-  # `accepted` needs a committed repair, and only the Claude seat commits: every other builder first answers here.
+  # `accepted` needs a committed repair. The Claude seat commits, and Kimi in its copy (bedrock_review.py); every other builder first answers here.
   if [ -n "$ROAD_REPAIR" ] && [ "$PRIMARY_RC" = 0 ] && [ "${RUN_TIMED_OUT:-0}" != 1 ] && [ -z "$COMMIT_REFUSED_WHY$SEAT_DOWN" ] \
-     && [ -z "$(ls "${RUNNER_DISPATCH_CLEARED[@]/#/$TREE/}" 2>/dev/null)" ] && ! is_environmental "$(cat "$RUN_OUT_FILE" 2>/dev/null)"; then
+     && ! is_environmental "$(cat "$RUN_OUT_FILE" 2>/dev/null)"; then
     BUILD_PROMPT="${PROMPT/"$ROAD_ASKED"/}"; ANSWER_TRIES="answer the review, one more try"; [ -z "$RUN_TOKENS_SID" ] || ANSWER_TRIES="one more try"
-    while [ -n "$ANSWER_TRIES" ]; do
+    # A builder that wrote why it stops is not asked again: on PR 1915 the same box refused the same command once more. The next builder is, below.
+    while [ -n "$ANSWER_TRIES" ] && [ -z "$(ls "${RUNNER_DISPATCH_CLEARED[@]/#/$TREE/}" 2>/dev/null)" ]; do
       road_answers; [ "$ROAD_RC" = 3 ] && [ "$PRIMARY_RC" = 0 ] || break
       say "$ISSUE: ${ANSWER_TRIES%%,*}, a finding has no answer: $ROAD_WHY"
       PROMPT="$BUILD_PROMPT"$'\n\nYOUR EDITS ARE COMMITTED. ONLY ANSWERS ARE MISSING.'"$(road_findings_note)"
