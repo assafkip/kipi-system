@@ -14,6 +14,7 @@ allowed_files:
   - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/scripts/spillover-linear-check.py
   - q-system/.q-system/tests/test_exec_ticket_gate.py
+  - q-system/.q-system/tests/test_linear_connector.py
   - q-system/.q-system/tests/test_linear_not_done_reopen.py
 disallowed_files: []
 required_checks:

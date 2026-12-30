@@ -1160,7 +1160,7 @@ def done_state(states, proof) -> str:
 # Linear or GitHub outage must not wedge every ticket update.
 # ---------------------------------------------------------------------------
 
-_ISSUE_Q = ("query($id:String!){issue(id:$id){identifier title state{type} description"
+_ISSUE_Q = ("query($id:String!){issue(id:$id){identifier title state{type} description project{id}"
             " team{states{nodes{id name type}}}"
             " attachments(first:30){nodes{url metadata}}}}")
 
@@ -1324,7 +1324,8 @@ def update_refusal(lc, shape: str, tin: dict, transcript_path=None) -> str:
             if why:
                 return f"exec-ticket-gate: {name} cannot move to Done: {why} ({RULE_ID})"
         elif to and to not in _CLOSED_TYPES and (shape == "restore" or now in _CLOSED_TYPES):
-            why = new_ticket_refusal(title, desc, transcript_path)
+            why = finished_project(lc, "" if tin.get("project") else (issue.get("project") or {}).get("id"))
+            why = why or new_ticket_refusal(title, desc, transcript_path)
             if why:
                 return (f"{name} would be open again, so it is judged like a new ticket. Put what is "
                         f"missing in its description, in the same call or before it.\n{why}")
