@@ -41,8 +41,9 @@ def judged(sha):
 
 def pr():
     head = git("rev-parse", "--verify", "--quiet", "refs/heads/" + STATE["branch"])
+    dirty = subprocess.run(["git", "-C", str(D / "origin.git"), "merge-tree", "--write-tree", "main", STATE["branch"]], capture_output=True).returncode == 1
     return {"number": 7, "title": STATE["title"], "body": "", "state": "OPEN", "headRefName": STATE["branch"], "baseRefName": "main",
-            "headRefOid": head, "mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED", "isDraft": False, "labels": [], "comments": [],
+            "headRefOid": head, "mergeable": "MERGEABLE", "mergeStateStatus": "DIRTY" if dirty else "BLOCKED", "isDraft": False, "labels": [], "comments": [],
             "autoMergeRequest": {"mergeMethod": "SQUASH"} if STATE.get("armed") else None,
             "url": "https://github.com/o/kipi-system/pull/7",
             "statusCheckRollup": [{"context": s["context"], "state": s["state"].upper()} for s in judged(head)[:1]]}
