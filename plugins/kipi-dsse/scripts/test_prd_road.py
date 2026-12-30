@@ -161,6 +161,22 @@ def test_only_the_orders_own_no_is_kept(tmp_path, monkeypatch, exc, kept):
     assert (repo / ".git/kipi-order-red" / _git(repo, "rev-parse", "HEAD").strip()).is_file() is kept
 
 
+def test_a_red_runtime_receipt_leaves_its_commit_too(tmp_path, monkeypatch):
+    """seal runs it after verify, so its no was the one an approved head could not repair."""
+    repo, _ = _setup(tmp_path, CHANGE)
+    (repo / ".prd-os/issues").mkdir(parents=True, exist_ok=True)
+    (repo / ".prd-os/issues/ASK-999.md").write_text("---\nid: ASK-999\ntitle: x\n---\n")
+    def no(*a, **k): raise exc
+    monkeypatch.setattr(prd_road, "_step", lambda *a, **k: "{}")
+    monkeypatch.setattr(prd_road, "_decide", lambda *a: None)
+    monkeypatch.setattr(prd_road.runtime_receipt, "claims_runtime_control", lambda title: True)
+    monkeypatch.setattr(prd_road, "_runtime_receipt", no)
+    left = repo / ".git/kipi-order-red" / _git(repo, "rev-parse", "HEAD").strip()
+    for exc, kept in ((prd_road.Machine("killed"), False), (prd_road.Stop("runtime receipt command failed, exit 1"), True)):
+        with pytest.raises(prd_road.Stop): prd_road.close_order(repo, "ASK-999", [], 1, "a/b")
+        assert left.is_file() is kept
+
+
 def test_an_order_written_before_the_build_still_needs_a_break(tmp_path):
     repo, payload = _setup(tmp_path, {})
     r, _ = _road(repo, "open", payload)

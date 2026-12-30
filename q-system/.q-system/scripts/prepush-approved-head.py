@@ -22,7 +22,9 @@ ALLOWED, each because a new read is needed anyway or is not needed at all:
   - the work order's own check is red at the approved commit (order_red below),
   - only the answers file changes, and the approved commit's own answers are out of date: the order
     could not close and could not be repaired either (PR 1944),
-  - a commit in the push names an open blocker, major or high finding: `Finding: sp-1234abcd`.
+  - a commit in the push names an open blocker, major or high finding: `Finding: sp-1234abcd`,
+  - a commit names a blocker or major on the PR's own file, found after the approval: `Finding: finding-4`,
+    from the PR's own work order. Spillover takes no such row (ASK-6892, PR 1948).
 
 A SECOND RULE (ASK-4617). A push waits until each finding in the work order has a committed answer that
 fits the pushed code, whatever the head was told: only the one who repairs can renew it (ASK-3829). On a refused
@@ -49,6 +51,7 @@ ZERO = "0" * 40
 GH_TIMEOUT_S = 15
 GRAVE = {"blocker", "major", "high"}
 FINDING_RE = re.compile(r"^Finding:\s*(sp-[0-9a-f]{8})\s*$", re.M)
+ORDER_FINDING_RE = re.compile(r"^Finding:\s*(finding-\d+)\s*$", re.M)
 REFUSES = ("REQUEST CHANGES", "BLOCK")
 RUNNER = "plugins/kipi-dsse/scripts/issue_runner.py"
 # What issue_runner.py writes when it closes an order. `.prd-os/prds/` is NOT here: a plan is text
@@ -133,6 +136,29 @@ def named_grave_finding(root, approved: str, new: str, base: str) -> str:
     return next((i for i in ids if rows.get(i, {}).get("severity") in GRAVE and rows[i].get("status") != "resolved"), "")
 
 
+def order_finding(root: Path, approved: str, new: str, base: str) -> str:
+    """The blocker or major that a commit of this push names, recorded for exactly this approved commit in the
+    ledger of the PR's own order, on a file the PR changes, and answered; else "". An id is good for one push.
+    The PR's committed files name the order: a fleet worker keeps its state outside the tree (PR 1949, round 1)."""
+    named = set(ORDER_FINDING_RE.findall(git(root, "log", "--format=%B", f"{approved}..{new}", f"^{base}")))
+    if not named:
+        return ""
+    try:
+        own = set(git(root, "diff", "--name-only", "--no-renames", f"{base}...{approved}").splitlines())
+        orders = sorted(m[1] for p in own if (m := re.fullmatch(r"\.prd-os/issues/([^/]+)\.md", p)))
+        named -= set(ORDER_FINDING_RE.findall(git(root, "log", "--format=%B", approved, f"^{base}")))
+        rows = [r for order in orders for r in _ledger(root, "list", order)
+                if r.get("id") in named and r.get("issue_id") == order]
+        for row in rows:   # `list` reads any JSON; the check the tool makes before it writes a row
+            _load("issue_findings", (root / RUNNER).parent)._validate(row, f"{row['issue_id']} {row['id']}")
+    except (Unknown, ValueError) as e:
+        print(f"approved head: the named finding was not read, {e}", file=sys.stderr)
+        return ""
+    return next((f"{r['issue_id']} {r['id']}" for r in rows if r["severity"] in GRAVE
+                 and r.get("review") == approved and r["disposition"] == "accepted"
+                 and re.sub(r":\d+(-\d+)?$", "", r["affected_path"]) in own), "")
+
+
 def decide(changed: set | None, mergeable: str, ci: str, refused_elsewhere: bool, finding: str) -> str:
     """"" refuses the push; anything else is the reason it goes through."""
     if changed is None:
@@ -168,8 +194,12 @@ def pr_state(slug: str, number: int) -> dict:
 
 
 def _open_finding_ids(root: Path, issue_id: str, at: str = "HEAD") -> list[dict]:
+    return _ledger(root, "unready", issue_id, "--at", at)
+
+
+def _ledger(root: Path, verb: str, issue_id: str, *more: str) -> list[dict]:
     """Asked of the ledger's own command: a second copy of its path rule would fail open."""
-    p = subprocess.run([sys.executable, str((root / RUNNER).with_name("issue_findings.py")), "unready", issue_id, "--at", at],
+    p = subprocess.run([sys.executable, str((root / RUNNER).with_name("issue_findings.py")), verb, issue_id, *more],
                        cwd=root, capture_output=True, text=True,
                        env={**os.environ, "CLAUDE_PROJECT_DIR": str(root)})
     if p.returncode != 0:
@@ -287,7 +317,7 @@ def judge(root, slug: str, reviews: Path, branch: str, new: str, old: str) -> tu
         base = "origin/main"
         changed = changed_paths(root, base, old, new)
         why = (decide(changed, (pr.get("mergeable") or "").upper(), waits.ci_word(rollup), refused,
-                      named_grave_finding(root, old, new, base))
+                      named_grave_finding(root, old, new, base) or order_finding(root, old, new, base))
                or order_red(root, slug, old) or answers_out_of_date(root, old, new, changed))
         if not why:
             return False, f"PR {number} is approved at {old[:12]}; minors go into the next change or a follow-up on the same ticket."
@@ -315,7 +345,10 @@ def main() -> int:
                 print("approved head: a new push cancels the approval and costs a whole review round.\n"
                       "  It goes through when a test is red, GitHub reports a conflict with main, or a commit "
                       "names an open\n"
-                      "  blocker or major as `Finding: sp-1234abcd` (prd_runner.py spillover add gives the id).",
+                      "  blocker or major as `Finding: sp-1234abcd` (prd_runner.py spillover add gives the id). A real\n"
+                      "  major on this PR's own file goes into its order: issue_findings.py add <order> --source manual\n"
+                      "  --review <the approved commit, 40 characters>, then set-disposition accepted, and the\n"
+                      "  commit names it as `Finding: finding-4`.",
                       file=sys.stderr)
                 continue
             ok, why = unanswered(root, slug, reviews, part[1], part[3])
