@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q -p no:cacheprovider plugins/kipi-dsse/scripts/test_import_review.py'",
+  "output": ".............................................                            [100%]\n45 passed in 52.04s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-30T20:45:42+00:00"
+}
