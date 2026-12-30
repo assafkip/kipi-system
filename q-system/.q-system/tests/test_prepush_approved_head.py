@@ -4,6 +4,7 @@ Real pushes: a bare repo is the remote, the hook is this repo's own `pre-push` s
 lefthook.yml run by lefthook, and the script is the one the hook names. GitHub is stood in for, by a
 `gh` on PATH that prints one JSON file. Records, ledger and HOME are temporary.
 """
+import hashlib
 import json
 import os
 import re
@@ -267,6 +268,40 @@ def test_the_answers_alone_are_no_close_record(lane, refused):
     if refused: lane.order([{"id": "finding-1", "disposition": "pending"}], refused_head=lane.approved)
     lane.commit(".prd-os/reviews/ASK-1-x-answers.json", "{}\n", "one answer")
     assert not lane.push()[0]
+
+
+ANSWERS = ".prd-os/reviews/ASK-1-x-answers.json"
+OLD = {"id": "finding-1", "issue_id": "ASK-1-x", "severity": "major", "body": "b", "affected_path": "app.py:2"}
+
+
+def _answers(row, said):
+    key = hashlib.sha256(json.dumps([row[k] for k in ("issue_id", "severity", "body", "affected_path")]).encode()).hexdigest()
+    return json.dumps({"answers": [{**row, "finding": key, "rationale": said}]})
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_answers_alone_pass_onto_an_approved_head_only_when_its_own_are_out_of_date(lane, stale):
+    """PR 1944: approved, its answers were for an older file; seal asked for new ones and this check refused them."""
+    row = OLD | {"disposition": "rejected", "review": lane.approved, "rationale": "it is meant so"}
+    lane.order([row])
+    if not stale:
+        lane.approved = lane.commit(ANSWERS, _answers(row, "it is meant so"), "the answers the reader saw")
+        lane.git("push", "-q", "--no-verify", "origin", "topic")
+        (lane.tree / ".prd-os/findings/issue/ASK-1-x-findings.jsonl").write_text(json.dumps(row | {"rationale": "other words"}))
+    lane.record()
+    lane.github()
+    lane.commit(ANSWERS, _answers(row, "it is meant so" if stale else "other words"), "new answers")
+    ok, said = lane.push()
+    assert ok is stale and ("out of date" in said) is stale, said
+
+
+def test_a_repair_of_a_red_test_waits_for_its_answers_too(lane):
+    lane.order([OLD | {"disposition": "pending"}])
+    lane.record()
+    lane.github(test="FAILURE")
+    lane.commit("app.py", "one\ntwo, repaired\n", "repair")
+    ok, said = lane.push()
+    assert not ok and "a test is red" in said and "finding-1 (no answer yet)" in said
 
 
 @pytest.mark.parametrize("over,why", [

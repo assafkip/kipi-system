@@ -113,6 +113,31 @@ def _valid(answer):
     return isinstance(answer, str) and _ANSWER_RE.fullmatch(answer) is not None
 
 
+def _around(root, key, blob):
+    """A line with the three before and after it. An answer such as "the caller checks it" rests on those too."""
+    try:
+        lines, at = _git(root, "cat-file", "blob", blob).split(b"\n"), int(key.rpartition(":")[2])
+    except ValueError:   # the blob is not in this clone, or the answer names no line
+        return None
+    return lines[max(0, at - 4):at + 3]
+
+
+def _open_places(root, found, answers):
+    """The places no answer is good for. A later repair in the same file moves lines, and an answer bound to the
+    whole file went out of date with it: a conflict or a red test left an approved PR that no job could close
+    (10 builds in the rehearsal, ASK-3829). So a place that only moved keeps its answer; one answer serves one place."""
+    left, moved, opened = [a for a in answers if a.get("sha")], [], []
+    for key, (text, sha) in found.items():
+        same = next((a for a in left if a.get("path") == key and a["sha"] == sha), None)
+        left.remove(same) if same else moved.append((key, text, sha))
+    for key, text, sha in moved:
+        now, file = _around(root, key, sha), key.rpartition(":")[0]
+        same = now and next((a for a in left if str(a.get("path")).rpartition(":")[0] == file
+                             and _around(root, a["path"], a["sha"]) == now), None)
+        left.remove(same) if same else opened.append((key, text))
+    return opened
+
+
 def unanswered(root, rec, ledger):
     if rec.get("disposition") != "accepted" or not (rec.get("places_due") or "places" in rec):
         return None
@@ -132,10 +157,7 @@ def unanswered(root, rec, ledger):
     if not named:
         return f"nothing says what was repaired at {shown}: --rationale '<10 characters or more>'"
 
-    opened = []
-    for key, (text, sha) in found.items():
-        if not any(answer.get("path") == key and answer.get("sha") == sha for answer in good):
-            opened.append((key, text))
+    opened = _open_places(root, found, good)
     answered = len(found) - len(opened)
     if opened:
         detail = "; ".join(f"{key} ({text})" for key, text in opened[:20])

@@ -475,18 +475,48 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
-def committed_answers(repo_root, issue_id: str) -> dict:
-    """The answers at HEAD by finding. One that no review of this branch asked for is none, and of two
+def _earlier(issue_id: str) -> list:
+    """The closed orders a `-again-N` order follows, the newest first (prd_road.py _next_order names them)."""
+    stem, again, n = issue_id.rpartition("-again-")
+    return [*(f"{stem}-again-{k}" for k in range(int(n) - 1, 1, -1)), stem] if again and n.isdigit() else []
+
+
+def take_over(repo_root, issue_id: str, state_dir=None) -> None:
+    """The order that follows a closed one starts with its findings and answers, so they are asked before the push.
+    Not those of an order on main: they belong to a change that merged, and this one is the ticket's next part."""
+    path = _findings_path(repo_root, issue_id)
+    if path.exists() or state_dir and (Path(state_dir) / "findings.jsonl").exists():
+        return
+    for old in _earlier(issue_id):
+        try:
+            if same_fault._git(repo_root, "ls-tree", "origin/main", "--", f".prd-os/issues/{old}.md"):
+                return
+        except ValueError:
+            return   # no origin/main to ask; the close still reads the committed answers
+        for kept in (_findings_path(repo_root, old), *([Path(state_dir).parent / old / "findings.jsonl"] if state_dir else [])):
+            if kept.is_file():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                return _write_all(path, [{**rec, "issue_id": issue_id} for rec in _load(kept)])
+
+
+def _answer_read(repo_root, issue_id: str, rev: str = "HEAD"):
+    """rec -> its committed answer: this order's own, or the one an earlier order was closed with."""
+    files = [(order, committed_answers(repo_root, order, rev)) for order in (issue_id, *_earlier(issue_id))]
+    return lambda rec: next((e for order, kept in files if (e := kept.get(finding_key({**rec, "issue_id": order})))), None)
+
+
+def committed_answers(repo_root, issue_id: str, rev: str = "HEAD") -> dict:
+    """The answers at `rev` by finding. One that no review of this branch asked for is none, and of two
     for the same finding nobody can say which is meant."""
     rel = answers_path("", issue_id).as_posix()
     try:
-        if not same_fault._git(repo_root, "ls-tree", "HEAD", "--", rel):
+        if not same_fault._git(repo_root, "ls-tree", rev, "--", rel):
             return {}
-        rows = [a for a in json.loads(same_fault._git(repo_root, "show", f"HEAD:{rel}"))["answers"]
+        rows = [a for a in json.loads(same_fault._git(repo_root, "show", f"{rev}:{rel}"))["answers"]
                 if isinstance(a.get("finding"), str) and re.fullmatch("[0-9a-f]{40}", str(a.get("review")))]
-        ours = set(same_fault._git(repo_root, "rev-list", "HEAD").decode().split())
+        ours = set(same_fault._git(repo_root, "rev-list", rev).decode().split())
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
-        sys.stderr.write(f"issue_findings: cannot read {rel} at HEAD: {' '.join(str(exc).split())}\n")
+        sys.stderr.write(f"issue_findings: cannot read {rel} at {rev}: {' '.join(str(exc).split())}\n")
         return {}
     keys = [a["finding"] for a in rows]
     return {a["finding"]: a for a in rows if a["review"] in ours and keys.count(a["finding"]) == 1}
@@ -495,10 +525,10 @@ def committed_answers(repo_root, issue_id: str) -> dict:
 def take_answers(repo_root, issue_id: str, pending_only: bool = False) -> None:
     """A close in another tree has only what is committed. It wins over the ledger's own answer,
     because it is the one the reviewer read (ASK-3829)."""
-    committed, path = committed_answers(repo_root, issue_id), _findings_path(repo_root, issue_id)
+    read, path = _answer_read(repo_root, issue_id), _findings_path(repo_root, issue_id)
     records, fields = _load(path), ("disposition", "review", "resolved_at", *ANSWER_FIELDS)
     for n, rec in enumerate(records):
-        entry = committed.get(finding_key(rec))   # not by id: each tree numbers its own rows
+        entry = read(rec)   # not by id: each tree numbers its own rows
         if entry is None or entry.get("disposition") == "pending" or pending_only and rec.get("disposition") != "pending":
             continue
         answered = {**{k: v for k, v in rec.items() if k not in (*fields, "after_approval")},
@@ -508,7 +538,7 @@ def take_answers(repo_root, issue_id: str, pending_only: bool = False) -> None:
             records[n] = answered
         except ValueError as exc:
             sys.stderr.write(f"issue_findings: {exc}; not taken\n")
-    if committed:
+    if records:
         _write_all(path, records)
 
 
@@ -845,13 +875,15 @@ def cmd_set_disposition(args: argparse.Namespace) -> int:
 
 def cmd_unready(args: argparse.Namespace) -> int:
     path = _findings_path(repo_root := _resolve_repo_root(), args.issue_id)
-    committed, out = committed_answers(repo_root, args.issue_id), []
+    read, out = _answer_read(repo_root, args.issue_id, args.at), []
     for rec in _load(path):
+        entry = read(rec) or {}
+        if args.at != "HEAD" and not rec.get("after_approval"):   # what that commit says, whatever was answered since
+            rec = {**rec, "disposition": "pending", **{k: entry[k] for k in ("disposition", *ANSWER_FIELDS) if k in entry}}
         in_scope, why = not rec.get("out_of_scope", False), None
         if rec.get("disposition") == "pending":
             why = "no answer yet" if in_scope or rec.get("severity") in ("blocker", "major") else None
         elif not rec.get("after_approval"):
-            entry = committed.get(finding_key(rec), {})
             why = same_fault.unanswered(repo_root, rec, path) if in_scope else None
             if not why and rec.get("review") and any(rec.get(k) != entry.get(k) for k in ("disposition", "rationale", "places")):
                 why = f"its answer is not committed in {answers_path('', args.issue_id)}"
@@ -925,6 +957,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_unready = sub.add_parser("unready")
     p_unready.add_argument("issue_id")
+    p_unready.add_argument("--at", default="HEAD", help="the commit whose answers are asked about")
     p_unready.set_defaults(func=cmd_unready)
 
     p_count = sub.add_parser("count")

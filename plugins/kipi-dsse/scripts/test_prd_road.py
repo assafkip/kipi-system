@@ -702,6 +702,33 @@ def test_an_answer_reaches_the_close_in_another_tree(tmp_path, rounds):
     assert not [row for rnd in ROUNDS for row in rnd if row.split("|")[1] in said], "a finding's text is not public"
 
 
+@pytest.mark.parametrize("changed", [False, True], ids=["its places are as they were", "a place changed"])
+@pytest.mark.parametrize("kept", [True, False], ids=["same machine", "only the branch"])
+def test_the_next_order_takes_the_answers_of_the_first_one_over(tmp_path, kept, changed):
+    """Closed, then a repair opened -again-2, which asked for every old finding again; the push of those answers was
+    refused, 10 builds (PRs of the rehearsal, 2026-12-30, ASK-3829)."""
+    repo, box = _repaired(tmp_path)
+    tree, r, _ = _close(repo, None, tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    _commit(repo, {"tests/test_tool.py": CHANGE["tests/test_tool.py"] + "\n\ndef test_repair():\n    assert tool.answer() > 0\n",
+                   **({"scripts/tool.py": TOOL + "# repair 0\n# and more\n"} if changed else {})})
+    if not kept: next(repo.glob(".prd-os/**/ASK-999-findings.jsonl")).unlink()
+    if kept and not changed:   # the first order's change is on main: the next part of the ticket owes it no answer
+        main = _git(repo, "rev-parse", "origin/main")
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+        prd_road.issue_runner.issue_findings.take_over(repo, "ASK-999-again-2")
+        assert not list(repo.glob(".prd-os/**/ASK-999-again-2-findings.jsonl"))
+        _git(repo, "update-ref", "refs/remotes/origin/main", main)
+    more = ("--order", "ASK-999-again-2")
+    assert _road(repo, "open", tmp_path / "linear.json", more=more)[0].returncode == 0
+    due = [f["id"] for f in json.loads(_finding(repo, "unready", "ASK-999-again-2").stdout)]
+    assert due == (["finding-1"] if kept and changed else []), "asked before the push, and only for what changed"
+    assert _road(repo, "verify", more=more)[0].returncode == 0
+    r, out = _road(repo, "seal", env=_reviewed(repo, tmp_path, 1), more=more)
+    assert (r.returncode == 0) is not changed, r.stdout + r.stderr
+    assert not changed or "finding-1 (major" in out["why"] and "finding-2" not in out["why"], out
+
+
 @pytest.mark.parametrize("harm", ["missing", "another finding", "another review", "not json", "not committed"])
 def test_a_finding_without_its_own_answer_refuses_the_close_and_is_named(tmp_path, harm):
     repo, box = _repaired(tmp_path)
