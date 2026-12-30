@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-push-refused
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -52,4 +52,21 @@ Live check: after the merge, the rehearsal cases workflow and bad_csv on a copy 
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-30T12:01:06Z
+Reason: the new test file runs over 60 seconds, so its time limit is declared
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/no-pr-reason-lib.sh', 'q-system/.q-system/scripts/test/test-no-pr-reason.sh', 'q-system/.q-system/tests/test_worker_last_verdict.py', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'q-system/.q-system/tests/fixtures/road_world.py', 'q-system/.q-system/tests/test_worker_push_refused.py']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_push_refused.py q-system/.q-system/tests/test_worker_last_verdict.py', 'bash q-system/.q-system/scripts/test/test-no-pr-reason.sh']
+- disallowed_files: []
+- run_step: after the merge, the rehearsal cases workflow and bad_csv on a copy with the real hooks merge
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/no-pr-reason-lib.sh', 'q-system/.q-system/scripts/test/test-no-pr-reason.sh', 'q-system/.q-system/tests/test_worker_last_verdict.py', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'q-system/.q-system/tests/fixtures/road_world.py', 'q-system/.q-system/tests/test_worker_push_refused.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_push_refused.py.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_push_refused.py q-system/.q-system/tests/test_worker_last_verdict.py', 'bash q-system/.q-system/scripts/test/test-no-pr-reason.sh']
+- disallowed_files: []
+- run_step: after the merge, the rehearsal cases workflow and bad_csv on a copy with the real hooks merge
