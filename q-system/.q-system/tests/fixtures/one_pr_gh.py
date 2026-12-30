@@ -57,17 +57,21 @@ def main():
     path = next((a for a in A[1:] if "/" in a and " " not in a and not a.startswith("-")), "").split("?")[0]
     parts = path.split("/")
     if A[:2] == ["pr", "create"]:
+        if not git("rev-parse", "--verify", "--quiet", "refs/heads/" + STATE["branch"]):
+            return 1   # GitHub opens no PR for a branch nobody pushed
         STATE.update(opened=True, title=opt("--title"))
         print("https://github.com/o/kipi-system/pull/7")
     elif A[:2] == ["repo", "view"]:
         return answer({"nameWithOwner": "o/kipi-system", "defaultBranchRef": {"name": "main"}, "visibility": "PRIVATE"})
     elif A[0] == "api" and parts[-3:-2] in (["branches"], ["commits"]) and "/".join(parts[-2:]) == STATE["branch"]:
         head = git("rev-parse", "--verify", "--quiet", "refs/heads/" + STATE["branch"])
-        return answer({"name": STATE["branch"], "sha": head}) if head else 1
+        return answer({"name": STATE["branch"], "sha": head}) if head else print("gh: Branch not found (HTTP 404)", file=sys.stderr) or 1
     elif A[0] == "api" and "/git/matching-refs/" in path:
         return answer([{"ref": "refs/heads/" + STATE["branch"]}])
     elif not STATE.get("opened", True):
         return 0 if A[:2] == ["pr", "list"] else 1
+    elif A[:2] == ["pr", "close"]:
+        STATE.update(opened=False, closed=True)
     elif A[:2] == ["pr", "merge"]:
         STATE["armed"] = "--disable-auto" not in A
     elif A[:2] == ["pr", "view"]:
