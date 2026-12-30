@@ -6369,12 +6369,13 @@ $REFUSE_NOTE"
   CLOSED_HEAD_WHY=""; CLOSED_HEAD_FAULT=""
   if [ -z "$PR_NUM" ] && [ -n "$RUN_WIP" ] && [ "${AHEAD:-0}" -gt 0 ]; then
     say "$ISSUE: the run timed out with a WIP commit; no PR yet, the next attempt resumes from $BRANCH"
-  elif [ -z "$PR_NUM" ] && [ "${AHEAD:-0}" -gt 0 ] \
+  elif { [ -z "$PR_NUM" ] || [ "$PUSH_KIND" = size ]; } && [ "${AHEAD:-0}" -gt 0 ] \
        && BUILT_SIZE="$(python3 "$SCRIPT_DIR/change-size.py" --pr-door --base "origin/$DEFAULT_BRANCH" --repo-root "$TREE" 2>>"$LOG" </dev/null)" \
        && [ "${BUILT_SIZE%%$'\t'*}" = "too-big" ]; then
     # A cut that failed held nothing: it is a run without a PR, and it is counted (PR 1791).
     if cut_too_big "$ISSUE" "$BRANCH" "$(git -C "$TREE" rev-parse HEAD 2>>"$LOG")" \
-         "$(printf '%s\n' "$BUILT_SIZE" | cut -f3)"; then
+         "$(printf '%s\n' "$BUILT_SIZE" | cut -f3)" "$PR_NUM"; then
+      PR_NUM=""; CONFLICT_ROUND=""; RED_ROUND=""; ROAD_REPAIR=""; ROAD_HELD=""   # the cut closed it: no round is left (ASK-3829)
       REFUSED="scope"; [ -n "$LABEL_LOST" ] || REFUSE_LABEL="needs-scope"
     else
       CUT_FAILED=1; CLOSED_HEAD_WHY="no PR opened: the change is too big and the cut failed, see the WARN line above"
@@ -6413,11 +6414,7 @@ Road order: $ROAD_ORDER; mode: $ROAD; last answer: ${ROAD_ANSWER%%:*}}" >/dev/nu
       [ -n "$PR_NUM" ] && say "$ISSUE: opened PR #$PR_NUM"
     fi
   fi
-  if [ "$PUSH_KIND" = "size" ] && [ -n "$PR_NUM" ]; then
-    if cut_too_big "$ISSUE" "$BRANCH" "$(git -C "$TREE" rev-parse HEAD 2>>"$LOG")" "$PUSH_WHY" "$PR_NUM"; then
-      PR_NUM=""; CONFLICT_ROUND=""; RED_ROUND=""; ROAD_REPAIR=""; ROAD_HELD=""; REFUSED="scope"; [ -n "$LABEL_LOST" ] || REFUSE_LABEL="needs-scope"
-    fi
-  fi
+  [ -n "$PR_NUM$CLOSED_HEAD_WHY" ] || [ -z "$PUSH_WHY" ] || CLOSED_HEAD_WHY="no PR opened: $PUSH_WHY"
   # No read of the old head after a push that did not arrive: approved there, it would refuse every later push.
   if [ -n "$PUSH_WHY" ] && [ -n "$PR_NUM" ]; then ROAD_HELD="${ROAD_HELD:-$PUSH_WHY}"; ROAD_REPAIR=charge; fi
   # "Looked, the cause is not in this change" is what the builder SAYS, never what is left when the known bad
@@ -6741,7 +6738,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       if [ -n "$COMMIT_REFUSED_WHY" ]; then RUN_RESULT="commit-refused"; elif [ -n "$CUT_FAILED" ]; then RUN_RESULT="cut-failed"; elif [ -n "$CLOSED_HEAD_WHY" ]; then RUN_RESULT="$(no_pr_route "$CLOSED_HEAD_WHY" | cut -f1)"; else RUN_RESULT="no-diff"; fi
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
-      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH${PUSH_WHY:+: }${PUSH_WHY:- (no output)}}}}"
+      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-${STANDIN_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}}"
       N3="$(attempts_for "$ISSUE")"
       if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"
