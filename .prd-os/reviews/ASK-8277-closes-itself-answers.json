@@ -1,0 +1,57 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-not-done-reopen.py",
+      "disposition": "accepted",
+      "finding": "cb4e65ca6d5c7816c05036c95db77a71f3c605699b5c3895c4ab2e3990ba1e71",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: two owners of one state; livegate keeps its own hold. The report on the real board leaves ASK-8268 alone",
+            "path": "q-system/.q-system/scripts/linear-not-done-reopen.py:240",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: a ticket with needs-live-check in In Review is not judged here, chief live_close_gate.py moves it on, as on main",
+            "path": "q-system/.q-system/scripts/linear-not-done-reopen.py:246",
+            "sha": "ddbd2134e602250168817143f0ca02b4d3f6c0cd",
+            "text": "return {**out, \"close\": issue[\"state\"][\"type\"] != \"completed\", \"why\": \"it has its proof\"}"
+          }
+        ],
+        "search": "it has its proof\"\\}"
+      },
+      "resolved_at": "2026-12-30T23:30:47Z",
+      "review": "5763b2c71499d473090268c5489ab8d40fd85366",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-not-done-reopen.py",
+      "disposition": "accepted",
+      "finding": "20157a8000d1ae4bd5dbc5dc536025aba75a3c397e61a5119833fcc5f277b31f",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: the test holds the date in the query to SWITCHED",
+            "path": "q-system/.q-system/scripts/linear-not-done-reopen.py:147",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: every Done since the day of the switch is read",
+            "path": "q-system/.q-system/scripts/linear-not-done-reopen.py:147",
+            "sha": "ddbd2134e602250168817143f0ca02b4d3f6c0cd",
+            "text": "or:[{description:{contains:\"[ ]\"}},{description:{contains:\"work is finished when\"}},{completedAt:{gte:\"2026-12-31\"}}]}]},first:100,after:$a){"
+          }
+        ],
+        "search": "description:\\{contains:\"work is finished"
+      },
+      "resolved_at": "2026-12-30T23:30:47Z",
+      "review": "5763b2c71499d473090268c5489ab8d40fd85366",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-8277-closes-itself"
+}
