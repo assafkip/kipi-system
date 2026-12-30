@@ -2191,6 +2191,9 @@ produce_pr_diff() {
     exit 9
   fi
   [ -s "$PR_CONTEXT_DIR/local-diff.log" ] && { cat "$PR_CONTEXT_DIR/local-diff.log"; : > "$PR_CONTEXT_DIR/local-diff.log"; }
+  # ASK-3829: name large data and text blocks instead of sending every line to the model.
+  # A failed helper only warns; the review keeps the whole diff.
+  [ ! -f "$SCRIPT_DIR/change-size.py" ] || python3 "$SCRIPT_DIR/change-size.py" --shorten "$PR_CONTEXT_DIR/pr.diff" --repo-root "$REVIEW_ROOT" || echo "WARN: could not shorten pr.diff; reviewing the whole diff" >&2
   return 0
 }
 if ! gh pr view "$PR" $KIPI_GH_REPO_ARGS > "$PR_CONTEXT_DIR/pr.txt" 2>"$PR_CONTEXT_DIR/err"; then

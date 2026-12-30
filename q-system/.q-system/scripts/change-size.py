@@ -76,11 +76,14 @@ Usage:  change-size.py --base origin/main [--repo-root .] [--json]
 from __future__ import annotations
 
 import argparse
+import csv
 import functools
+import io
 import json
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -666,9 +669,38 @@ def _git(root: Path, *args: str) -> str:
 PR_LOCKS = frozenset(
     "package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb "
     "poetry.lock uv.lock Pipfile.lock Cargo.lock Gemfile.lock composer.lock go.sum".split())
+LIGHT_KINDS = (".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".xml", ".svg", ".md", ".txt", ".css", ".html")
+STEERS = frozenset("""agent allow allowlist bot brain canonical capability charter claude command conf config
+configuration constraint contract deny denied firebase fixture gate gemini hook instruction launchd learned llm
+manifest mcp migration netlify package permission persona pipeline plugin policy playbook prompt railway registry
+requirement robot route routing rule schema script setting skill switch template test tool tsconfig vercel voice
+workflow wrangler""".split())
 
 
-def pr_uncounted(path: str, skeleton: bool) -> bool:
+def is_light(path: str, text: str | None = None) -> bool:
+    """Data, texts and page look: not read as code, so not counted (founder 2026-12-29, ASK-3829).
+    A word of STEERS in the path, a dot folder, a .json near the root, or an own script: it counts."""
+    lower = path.lower()
+    if not lower.endswith(LIGHT_KINDS):
+        return False
+    parts = lower.split("/")
+    if any(part.startswith(".") for part in parts) or parts[0] in ("plugins", "q-system"):
+        return False
+    if len(parts) < 3 and lower.endswith((".json", ".xml", ".txt")) and parts[0] != "data":
+        return False
+    for word in re.split(r"[^a-z0-9]+", lower):
+        word = word[:-3] + "y" if word.endswith("ies") else word[:-1] if len(word) > 3 and word.endswith("s") else word
+        if word in STEERS: return False
+    if text is None or not lower.endswith((".html", ".svg")):
+        return not lower.endswith((".html", ".svg"))
+    flags = re.IGNORECASE | re.DOTALL
+    own = sum(map(len, re.findall(r"<script\b[^>]*>(.*?)</script\s*>", text, flags)))
+    own += sum(len(value) for groups in re.findall(r"(?<![\w:-])on[\w:-]*\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", text, flags) for value in groups)
+    own += sum(map(len, re.findall(r"javascript:[^\s\"'<>]*", text, flags)))
+    return own <= 400
+
+
+def _old_uncounted(path: str, skeleton: bool) -> bool:
     p = Path(path)
     return (path.startswith((".prd-os/", "lesson-candidates/", "q-system/lessons/"))
             or p.name in PR_LOCKS
@@ -679,6 +711,49 @@ def pr_uncounted(path: str, skeleton: bool) -> bool:
             or (not skeleton and is_synced(path)))
 
 
+def pr_uncounted(path: str, skeleton: bool, text: str | None = None) -> bool:
+    return _old_uncounted(path, skeleton) or is_light(path, text)
+
+
+def _head_blobs(root: Path, head: str, paths: list[str]) -> dict[str, bytes | None]:
+    if not paths: return {}
+    request = "".join(f"{head}:{path}\n" for path in paths).encode()
+    r = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"], input=request, capture_output=True)
+    if r.returncode: raise RuntimeError(f"git cat-file: {r.stderr.decode(errors='replace')[:300]}")
+    out, pos, blobs = r.stdout, 0, {}
+    for path in paths:
+        end = out.index(b"\n", pos)
+        header = out[pos:end]
+        if header.endswith(b" missing"):
+            blobs[path], pos = None, end + 1
+            continue
+        size = int(header.rsplit(b" ", 1)[1])
+        blobs[path] = out[end + 1:end + 1 + size]
+        pos = end + 1 + size + 1
+    return blobs
+
+
+def _broken_data(path: str, raw: bytes, text: str) -> bool:
+    # Evidence stays as it was captured, broken or not: a repair would falsify it.
+    kind = Path(path.lower()).suffix
+    if (kind in (".md", ".txt", ".css", ".html") or "evidence" in Path(path).parts
+            or text.startswith("version https://git-lfs")):
+        return False
+    try:
+        strict = raw.decode("utf-8-sig")
+        if kind in (".json", ".jsonl", ".ndjson"):
+            for part in [strict] if kind == ".json" else filter(str.strip, strict.split("\n")):
+                json.loads(part)
+        elif kind == ".csv":
+            csv.field_size_limit(sys.maxsize)
+            list(csv.reader(io.StringIO(strict, newline=""), strict=True))
+        elif kind in (".xml", ".svg"):
+            ET.fromstring(raw)
+    except (ValueError, csv.Error, ET.ParseError):
+        return True
+    return False
+
+
 def pr_size(root: Path, base: str, head: str = "HEAD") -> dict:
     if not base:
         raise ValueError("no base revision")
@@ -686,13 +761,25 @@ def pr_size(root: Path, base: str, head: str = "HEAD") -> dict:
                       _git(Path(root), "diff", "--numstat", "-z", "-M",
                            "--diff-filter=d", f"{base}...{head}"))
     skeleton = (Path(root) / "instance-registry.json").exists()
-    files = []
+    changed = []
     for a, d, path, moved in rows:
-        n = (0 if a == "-" else int(a)) + (0 if d == "-" else int(d))
-        if n and not pr_uncounted(path or moved, skeleton):
-            files.append([path or moved, n])
-    files.sort(key=lambda row: row[1], reverse=True)
-    return {"lines": sum(n for _, n in files), "limit": PR_MAX_LINES, "files": files}
+        path, n = path or moved, (0 if a == "-" else int(a)) + (0 if d == "-" else int(d))
+        if n and not _old_uncounted(path, skeleton):
+            changed.append((path, n))
+    paths = [path for path, _ in changed if path.lower().endswith(LIGHT_KINDS)]
+    blobs = _head_blobs(Path(root), head, paths)
+    files, unread, texts = [], [], {}
+    for path, n in sorted(changed, key=lambda row: row[1], reverse=True):
+        raw = blobs.get(path)
+        text = raw.decode("utf-8-sig", errors="replace") if raw is not None else None
+        if raw is not None and is_light(path, text):
+            unread.append([path, n])
+            texts[path] = text
+        else:
+            files.append([path, n])
+    broken = [path for path, _ in unread if _broken_data(path, blobs[path], texts[path])]
+    return {"lines": sum(n for _, n in files), "limit": PR_MAX_LINES, "files": files,
+            "unread": unread, "broken": broken}
 
 
 def pr_rule_start(script=None) -> int | None:
@@ -726,10 +813,11 @@ def pr_door(root: Path, base: str) -> dict:
     def result(answer, why):
         return {"answer": answer, "why": why, "lines": lines, "files": files}
 
-    if lines <= size["limit"]:
-        return result("fits", "")
-    why = f"{lines} changed lines, the limit is {size['limit']} (tests count)"
-    return result("too-big", why)
+    if lines > size["limit"]:
+        return result("too-big", f"{lines} changed lines, the limit is {size['limit']} (tests count)")
+    if size["broken"]:
+        return result("broken-data", ", ".join(size["broken"][:3]) + " does not parse as data")
+    return result("fits", "")
 
 def read_changed(root: Path, base: str, head: str) -> tuple[list[tuple[str, int]], str]:
     """Three-dot: what the branch changed since it left base, which is what a PR
@@ -803,16 +891,51 @@ def plan_for_repo(root: Path, base: str, head: str = "HEAD") -> dict:
     return plan(changed, declared, code_texts, diff_text, stems, fragments, covers, skeleton)
 
 
+def shorten(diff_text: str, root: Path) -> str:
+    """Over the limit, a reader gets the names of data and texts, not their lines (ASK-3829)."""
+    blocks = re.split(r"(?m)(?=^diff --git )", diff_text)
+    light, total = {}, 0
+    for i, block in enumerate(blocks):
+        if not block.startswith("diff --git "): continue
+        header = block.splitlines(keepends=True)[0]
+        if " b/" not in header: continue
+        path = header.rsplit(" b/", 1)[1].strip().strip('"')
+        try:
+            text = (Path(root) / path).read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            text = None
+        if is_light(path, text):
+            n = len(re.findall(r"\n[+-]", block.partition("\n@@ ")[2]))
+            light[i], total = (header, path, n), total + n
+    if total <= PR_MAX_LINES:
+        return diff_text
+    for i, (header, path, n) in light.items():
+        blocks[i] = f"{header}({path}: {n} changed lines of data or text, not shown; a script checks that data parses)\n"
+    return "".join(blocks)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--base", required=True)
+    ap.add_argument("--base")
     ap.add_argument("--repo-root", default=".")
+    ap.add_argument("--shorten", metavar="FILE")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--pr-door", action="store_true")
     ap.add_argument("--ledger", metavar="FILE")
     ap.add_argument("--pr", metavar="SLUG#N")
     ap.add_argument("--head", metavar="SHA")
     args = ap.parse_args(argv)
+    if args.shorten:
+        target = Path(args.shorten)
+        with target.open(encoding="utf-8", errors="surrogateescape", newline="") as fh:
+            before = fh.read()
+        after = shorten(before, Path(args.repo_root).resolve())
+        if after != before:
+            with target.open("w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+                fh.write(after)
+        return 0
+    if not args.base:
+        ap.error("--base is required")
     if args.pr_door:
         root = Path(args.repo_root).resolve()
         verdict = pr_door(root, args.base)

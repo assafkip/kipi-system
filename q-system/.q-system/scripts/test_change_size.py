@@ -1065,6 +1065,8 @@ q-system/output/research/threat-intel-labs-founder-methods-2026-12-29.md:31 labs
 
 
 def _filler(path, n):
+    if path.endswith(".svg"):
+        return "<svg>\n" + "x\n" * (n - 2) + "</svg>\n" if n > 1 else "<svg/>\n"
     return "[\n" + "1,\n" * (n - 2) + "1]\n" if path.endswith(".json") else "x = 1\n" * n
 
 
