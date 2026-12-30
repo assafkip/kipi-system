@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/tests/test_worker_conflict_round.py",
+ "timeout_s": 600
+}

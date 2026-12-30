@@ -10,6 +10,8 @@ allowed_files:
   - q-system/.q-system/tests/fixtures/one_pr_gh.py
   - q-system/.q-system/scripts/test/test-worker-rework-prompt.sh
   - q-system/.q-system/scripts/test/test-severity-floor.sh
+  - q-system/.q-system/scripts/test/test-worker-codex-commit-timeout.sh
+  - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_conflict_round.py.json
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_worker_conflict_round.py
