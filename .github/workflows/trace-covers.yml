@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39]
+        n: [0,1,2,3,4,5,6,7,8,9,10,11,12,13]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: pip install pytest pyyaml git-filter-repo lefthook==2.1.6 && (which strace || sudo apt-get install -y strace)
+      - run: pip install pytest pyyaml git-filter-repo lefthook==2.1.6 && sudo apt-get install -y fatrace
       - name: Trace
         run: |
           git checkout -q -B main
@@ -28,7 +28,7 @@ jobs:
             d=$($py -c 'import site,sys;print([p for p in site.getsitepackages() if __import__("os").path.isdir(p)][0])')
             sudo cp .github/trace/kipi_audit.py "$d/" && echo 'import kipi_audit' | sudo tee "$d/kipi_audit.pth"
           done
-          awk 'NR-1=='"$N" .github/trace/tests.txt | while read -r t; do python3 .github/trace/trace.py "$t" "$RUNNER_TEMP/out" </dev/null || true; done
+          awk 'NR-1=='"$N" .github/trace/tests2.txt | while read -r t; do python3 .github/trace/fa.py "$t" "$RUNNER_TEMP/out" </dev/null; done
         env:
           CI: true
           PYTHONDONTWRITEBYTECODE: '1'
