@@ -777,3 +777,23 @@ def test_the_push_gate_reads_the_refused_import(tmp_path):
     _sz._git(repo, "add", "-f", ".prd-os/reviews")   # the answer travels with the repair
     _sz._git(repo, "commit", "-q", "-m", "the answer")
     assert gate.unanswered(repo, "acme/widget", reviews, _head(repo), old)[0]
+
+
+LIGHT = "light lane, kind page, no model read, CI green, no model review: APPROVE"
+
+
+@pytest.mark.parametrize("files, code", [
+    ({"site/a.html": "<h1>a</h1>\n"}, 0),
+    ({"site/a.html": "<h1>a</h1>\n", "scripts/tool.py": _sz.SMALL_EDIT}, 2),   # the kind of the files counts, not the words
+])
+def test_a_light_approval_closes_only_a_kind_that_no_model_reads(tmp_path, files, code):
+    repo = _built(tmp_path, files)
+    head = _head(repo)
+    r = _import(repo, _env(tmp_path, {"head": head, "comments": {}, "statuses": {head: [_row("success", LIGHT)]}}))
+    assert r.returncode == code, r.stdout + r.stderr
+    if code:
+        assert "no model review ran" in r.stderr and not _state(repo).get("review_completions")
+        return
+    done = _state(repo)["review_completions"]["standard"]
+    assert _state(repo)["receipts"]["reviewed"] and done["imported"]["form"] == "no model read"
+    assert "No model read" in Path(done["artifact_path"]).read_text()   # the record never claims a review
