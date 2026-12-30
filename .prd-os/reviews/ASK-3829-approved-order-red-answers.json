@@ -1,0 +1,201 @@
+{
+  "answers": [
+    {
+      "affected_path": "plugins/kipi-dsse/scripts/prd_road.py",
+      "disposition": "accepted",
+      "finding": "4c274331ed1587eac6e3ea3fee99176b389745ab56539bc2df4def94c21f9c9d",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: One file per commit: a pass takes away only the file of the commit that passed, so the approved commit stays marked when the repair is verified before its push.",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:236",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the file is named after the commit that passed, no other goes",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:242",
+            "sha": "39cbb853c3a9249b7404bf932e743c6656297919",
+            "text": "left.unlink(missing_ok=True)"
+          }
+        ],
+        "search": "left\\.unlink"
+      },
+      "resolved_at": "2026-12-30T10:29:08Z",
+      "review": "fb25af799505958737abd11677fcaa648f0f4fa6",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "plugins/kipi-dsse/scripts/prd_road.py",
+      "disposition": "accepted",
+      "finding": "76830caf779f343dc072133954d8b514d961dde933eeebd5b80710c0732f8931",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Every refusal of the order is kept, repeats too; only a refusal that passes on GitHub's word is not, and the push check asks GitHub for that.",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:233",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: one file per commit, nothing is overwritten",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:240",
+            "sha": "39cbb853c3a9249b7404bf932e743c6656297919",
+            "text": "left.write_text(f\"{exc}\\n\")"
+          },
+          {
+            "answer": "not the same: the test writes the mark that verify leaves",
+            "path": "q-system/.q-system/tests/test_prepush_approved_head.py:305",
+            "sha": "8313f2855d42a2bff034d97fd005e4869fbe925a",
+            "text": "left.write_text(\"red\")"
+          }
+        ],
+        "search": "left\\.write_text"
+      },
+      "resolved_at": "2026-12-30T10:29:09Z",
+      "review": "fb25af799505958737abd11677fcaa648f0f4fa6",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "plugins/kipi-dsse/scripts/prd_road.py",
+      "disposition": "accepted",
+      "finding": "cf74e05c71e16a4c67bfb7485ab0c9dbac31284b5d9d6d88894f316ea0816907",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: One file per commit in the git folder; a later verify of another commit neither overwrites nor removes it.",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:86",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the file is named after the commit that passed, no other goes",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:242",
+            "sha": "39cbb853c3a9249b7404bf932e743c6656297919",
+            "text": "left.unlink(missing_ok=True)"
+          },
+          {
+            "answer": "fixed: one file per commit, nothing is overwritten",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:240",
+            "sha": "39cbb853c3a9249b7404bf932e743c6656297919",
+            "text": "left.write_text(f\"{exc}\\n\")"
+          },
+          {
+            "answer": "not the same: the test writes the mark that verify leaves",
+            "path": "q-system/.q-system/tests/test_prepush_approved_head.py:305",
+            "sha": "8313f2855d42a2bff034d97fd005e4869fbe925a",
+            "text": "left.write_text(\"red\")"
+          },
+          {
+            "answer": "not the same: the review counted this line in its diff; the lines it quotes are 233 to 236 of the reviewed file",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:87",
+            "sha": "39cbb853c3a9249b7404bf932e743c6656297919",
+            "text": "class Machine(Stop):"
+          }
+        ],
+        "search": "left\\.unlink|left\\.write_text|class Machine\\(Stop\\)"
+      },
+      "resolved_at": "2026-12-30T10:29:09Z",
+      "review": "fb25af799505958737abd11677fcaa648f0f4fa6",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/prepush-approved-head.py",
+      "disposition": "accepted",
+      "finding": "0af8db1a5d3beca1eb179dc4575bc937f4949aa1a43e5a4fbfabc2141cc0799b",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The record lies in the git folder, not in a box. pr-owner.py, lessons-daily.sh and linear-worker.sh all verify in a worktree of the same checkout through prd_road.py, so none of them needs a change.",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:166",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: written in the git folder all worktrees share",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:233",
+            "sha": "39cbb853c3a9249b7404bf932e743c6656297919",
+            "text": "left = Path(_git(Path(tree), \"rev-parse\", \"--path-format=absolute\", \"--git-common-dir\")) / \"kipi-order-red\" / commit"
+          },
+          {
+            "answer": "fixed: read from the same git folder",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:234",
+            "sha": "f64b7d2a403e7811730b1c52f8353b2fc870272e",
+            "text": "if (Path(git(root, \"rev-parse\", \"--path-format=absolute\", \"--git-common-dir\").strip()) / \"kipi-order-red\" / approved).is_file():"
+          },
+          {
+            "answer": "not the same: the review counted this line in its diff; the loop it quotes is replaced by line 234",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:164",
+            "sha": "f64b7d2a403e7811730b1c52f8353b2fc870272e",
+            "text": "raise Unknown(f\"GitHub gave no answer for PR {number}: {type(e).__name__}\") from e"
+          },
+          {
+            "answer": "not the same: the test reads the same folder",
+            "path": "plugins/kipi-dsse/scripts/test_prd_road.py:137",
+            "sha": "32961413e84faed306f4f9396774a5da7bb07964",
+            "text": "box, left = tmp_path / \"box\", repo / \".git/kipi-order-red\"; box.mkdir()"
+          },
+          {
+            "answer": "not the same: the test reads the same folder",
+            "path": "plugins/kipi-dsse/scripts/test_prd_road.py:161",
+            "sha": "32961413e84faed306f4f9396774a5da7bb07964",
+            "text": "assert (repo / \".git/kipi-order-red\" / _git(repo, \"rev-parse\", \"HEAD\").strip()).is_file() is kept"
+          },
+          {
+            "answer": "not the same: the test writes the mark there",
+            "path": "q-system/.q-system/tests/test_prepush_approved_head.py:303",
+            "sha": "8313f2855d42a2bff034d97fd005e4869fbe925a",
+            "text": "left = lane.tree / \".git/kipi-order-red\" / (lane.approved if same else \"b\" * 40)"
+          }
+        ],
+        "search": "kipi-order-red|GitHub gave no answer for PR"
+      },
+      "resolved_at": "2026-12-30T10:29:10Z",
+      "review": "fb25af799505958737abd11677fcaa648f0f4fa6",
+      "severity": "major"
+    },
+    {
+      "affected_path": "plugins/kipi-dsse/scripts/prd_road.py",
+      "disposition": "accepted",
+      "finding": "6ec2fbc8ec25c1dd7bb8aeed1f17538265a1af2b93547a092141da92e8f9ffad",
+      "id": "finding-5",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The two-message pattern is gone: each refusal of issue_runner.py is kept, except the three that pass on GitHub's word.",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:83",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the three refusals that pass on GitHub's word, asked of GitHub at the push",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:58",
+            "sha": "39cbb853c3a9249b7404bf932e743c6656297919",
+            "text": "GITHUB_SAYS = (\"before running anything\", \"passes on GitHub are not a proof\", \"GitHub cannot run the\")"
+          },
+          {
+            "answer": "fixed: every other refusal of the runner is kept",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:238",
+            "sha": "39cbb853c3a9249b7404bf932e743c6656297919",
+            "text": "if type(exc) is Stop and not any(text in str(exc) for text in GITHUB_SAYS):"
+          },
+          {
+            "answer": "not the same: the review counted this line in its diff; the lines it quotes are 233 to 236 of the reviewed file",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:87",
+            "sha": "39cbb853c3a9249b7404bf932e743c6656297919",
+            "text": "class Machine(Stop):"
+          }
+        ],
+        "search": "GITHUB_SAYS|class Machine\\(Stop\\)"
+      },
+      "resolved_at": "2026-12-30T10:29:11Z",
+      "review": "fb25af799505958737abd11677fcaa648f0f4fa6",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-approved-order-red"
+}
