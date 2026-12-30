@@ -373,3 +373,57 @@ def test_a_repair_goes_on_when_the_orders_repeats_are_red_on_github(lane, run, g
     ok, said = lane.push()
     assert ok is goes, said
     assert ("order's own check is red" in said) is goes
+
+
+# A real major found after the approval, on the PR's own file: spillover takes no such row (ASK-6892), and this
+# hook took no other id (PR 1948, 2026-12-30). The order's own ledger holds it; the real tool writes it here.
+
+def _found_later(lane, how):
+    head, order = lane.approved, "ASK-1-x"
+    lane.order()
+    if how != "another order's":
+        lane.approved = head = lane.commit(f".prd-os/issues/{order}.md", "---\nid: ASK-1-x\n---\n", "the order")
+    if how == "a used id":
+        lane.approved = head = lane.commit("app.py", "one\ntwo, once\n", "an earlier repair\n\nFinding: finding-1")
+    lane.git("push", "-q", "--no-verify", "origin", "topic")
+    lane.record()
+    lane.github()
+    tool = lambda *a, text="": subprocess.run(
+        [sys.executable, "plugins/kipi-dsse/scripts/issue_findings.py", *a], cwd=lane.tree, input=text, text=True,
+        capture_output=True, check=True, env=lane.env | {"CLAUDE_PROJECT_DIR": str(lane.tree)})
+    review = {"another head": lane.git("rev-parse", "HEAD~1").strip(), "a short head": head[:12]}.get(how, head)
+    tool("add", order, "--source", "manual", "--review", review, text=json.dumps([{
+        "severity": "minor" if how == "a minor" else "major", "body": "two is wrong",
+        "affected_path": "other.py" if how == "a file of no change here" else "app.py:2"}]))
+    ledger = lane.tree / f".prd-os/findings/issue/{order}-findings.jsonl"
+    if how == "a hand-made row":
+        ledger.write_text(json.dumps({"id": "finding-1", "severity": "major", "review": head, "affected_path": "app.py",
+                                      "body": "two is wrong", "disposition": "accepted"}) + "\n")
+    lane.commit("app.py", "one\ntwo, repaired\n", "a repair")
+    if how == "a rejected one":
+        tool("set-disposition", order, "finding-1", "rejected", "--rationale", "it is right")
+    elif how not in ("a hand-made row", "no answer yet"):
+        tool("set-disposition", order, "finding-1", "accepted", "--rationale", "repaired", "--search", "two, repaired",
+             "--place", "app.py:2=fixed: it is right now")
+    if (lane.tree / ANSWERS).is_file():
+        lane.git("add", ANSWERS)
+    lane.git("commit", "-q", "--allow-empty", "--amend", "-m",
+             "a repair" + ("" if how == "no id in the commit" else "\n\nFinding: finding-1"))
+    return lane.push()
+
+
+def test_a_repair_of_a_major_from_the_orders_own_ledger_goes_onto_the_approved_head(lane):
+    ok, said = _found_later(lane, "a major")
+    assert ok and "ASK-1-x finding-1" in said, said
+
+
+@pytest.mark.parametrize("how", ["a minor", "another order's", "another head", "a short head", "a used id", "a hand-made row",
+                                 "a file of no change here", "a rejected one", "no id in the commit"])
+def test_no_other_finding_opens_an_approved_head(lane, how):
+    ok, said = _found_later(lane, how)
+    assert not ok and "approved head: REFUSED" in said, said
+
+
+def test_a_major_that_nobody_answered_waits_for_its_answer(lane):
+    ok, said = _found_later(lane, "no answer yet")
+    assert not ok and "open findings: REFUSED" in said and "finding-1 (no answer yet)" in said, said
