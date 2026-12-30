@@ -3047,6 +3047,7 @@ record_startup() {
 # purpose: origin/<branch> is exactly what a force-push overwrites, and reading
 # it costs no network call that could fail open.
 tree_holds_pr_head() {
+  conflict_open "$1" >/dev/null && return 1   # a round that did not end left its merge here (ASK-3829)
   # A remote branch that does not exist has nothing to lose, so the invariant
   # ("hold everything origin/<branch> has") is vacuously satisfied. Same
   # reasoning as the start-point fallback below; without this the check would
@@ -3067,6 +3068,10 @@ tree_holds_pr_head() {
 POSITION_REFUSAL=""
 position_tree_on_pr_head() {
   local tree="$1" branch="$2" dirty extra
+  if conflict_open "$tree" >/dev/null; then
+    conflict_put_back "a round that did not end" || { POSITION_REFUSAL="its unfinished conflict round could not be put back (see $LOG)"; return 1; }
+    tree_holds_pr_head "$tree" "$branch" && return 0
+  fi
   POSITION_REFUSAL=""
   # `.linear-claims.json` is EXCLUDED: the claim taken two lines above this call
   # writes that file into the very tree being judged, so counting it as local
@@ -4950,11 +4955,6 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
     if [ "$rc" = "3" ]; then say "skip $ISSUE: working tree is claimed by another session"; continue; fi
     say "INFRA: claim failed rc=$rc on $ISSUE (not counted against the issue)"; continue
   fi
-  if conflict_open "$TREE" >/dev/null && ! conflict_put_back "a round that did not end"; then
-    say "WARN: $ISSUE: could not put back the unfinished conflict tree"
-    ( cd "$TREE" && python3 "$CLAIM" release "$ISSUE" --agent "$AGENT" --session "$SESSION" ) >/dev/null 2>&1 || true
-    requeue_issue "$ISSUE" park "a round that did not end could not be put back"; continue
-  fi
   # 3. THE TREE MUST STAND ON THE PR'S HEAD before a round that will push over
   # it. A tree left by an earlier round, or cut by the version of this script
   # that always used origin/main, can be missing every commit the PR is made of
@@ -4966,7 +4966,7 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
   HELD_BY="PR #$EXISTING_PR"
   [ -n "$EXISTING_PR" ] || HELD_BY="origin/$BRANCH (a closed PR's head)"
   [ -z "${CUT_TIP:-}" ] || HELD_BY="origin/$BRANCH (the cut join)"
-  if { [ -n "$EXISTING_PR" ] || [ "${NEXT_ACTOR%%|*}" = "worker-resume" ] || [ -n "${CUT_TIP:-}" ]; } \
+  if { [ -n "$EXISTING_PR" ] || [ "${NEXT_ACTOR%%|*}" = "worker-resume" ] || [ -n "${CUT_TIP:-}" ] || conflict_open "$TREE" >/dev/null; } \
      && ! tree_holds_pr_head "$TREE" "$BRANCH"; then
     # The note is said only on the branch that just set it: RECUT_NOTE is a global,
     # and a later issue that only repositioned must not print an earlier bundle (PR #1420 r1).
