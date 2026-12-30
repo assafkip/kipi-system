@@ -108,8 +108,9 @@ printf 'import time\ntime.sleep(30)\n' > "$WORK/hang.py"
 mkdir -p "$WORK/bin"
 for cli in claude codex opencode; do printf '#!/bin/sh\necho %s >> "%s/cli-called"\nexit 1\n' "$cli" "$WORK" > "$WORK/bin/$cli"; done
 chmod +x "$WORK/bin/"*
+printf '#!/bin/sh\necho asked >> "%s/asked"\necho "{\\"new\\": false, \\"candidates\\": []}"\n' "$WORK" > "$WORK/ask-door"
 run_worker() {  # run_worker <limit> [args]
-  env PATH="$WORK/bin:$PATH" KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" \
+  env PATH="$WORK/bin:$PATH" KIPI_CODE_ASK_DOOR="$WORK/ask-door" KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" \
       KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" \
       KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" KIPI_FLEET_API_KEYS=0 KIPI_AWS_BIN=/usr/bin/false KIPI_NOTIFY="/usr/bin/true" \
       KIPI_LESSONS_CORPORA="$WORK/lessons" \
@@ -167,6 +168,9 @@ apply_worker() { KIPI_FLEET_CLAUDE="$WORK/claude-stub" KIPI_CODEX_RUNNER="$WORK/
 # rc mutant, round 2). A plain redirect returns when the worker does.
 apply_worker > "$WORK/apply.out" 2>&1
 OUTA="$(cat "$WORK/apply.out")"
+grep -q 'ASK-961.*code search: none' <<<"$OUTA" && [ "$(cat "$WORK/asked" 2>/dev/null)" = asked ] \
+  && ok "--apply asks once which code already does it, and the dry runs before asked nothing" \
+  || bad "only --apply asks" "asked [$(cat "$WORK/asked" 2>/dev/null)] $(grep 'step 0' <<<"$OUTA" | head -2)"
 # Each call as "verb issue [label]": the comment's text is checked below.
 CALLS="$(python3 -c 'import json,sys
 print("|".join(" ".join(c[:2] + (c[2:3] if c[0] == "label" else [])) for c in map(json.loads, open(sys.argv[1]))))' "$WORK/sync.log" 2>/dev/null)"

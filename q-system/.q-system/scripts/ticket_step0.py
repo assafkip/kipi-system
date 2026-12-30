@@ -72,6 +72,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import code_ask  # noqa: E402
 REPO = HERE.parents[2]  # scripts -> .q-system -> q-system -> repo
 GROUND = REPO / "plugins" / "kipi-core" / "skills" / "improve" / "scripts" / "improve_ground.py"
 STOP_EXIT = 3
@@ -136,6 +138,33 @@ def stop_comment(issue: str, cites: list, reason: str, matched: str) -> str:
             "(ticket_step0.py, ASK-5802)")
 
 
+def places(hits: list, kind: str) -> list:
+    return [f"{hit['file']}:{hit['line']}" for hit in hits if hit.get("does") == kind]
+
+
+def built_by_function(issue: str, hits: list) -> dict:
+    """The stop for a ticket whose thing exists under another name (ASK-3829). Read from the saved
+    answer, never asked here: sweep() has no model, and it takes the label off a ticket check() lets through."""
+    cites = places(hits, "does")
+    named = "\n".join(f"- `{hit['file']}:{hit['line']}` Missing: {hit.get('missing') or 'nothing named'}"
+                      for hit in hits if hit.get("does") == "does")
+    return {"decision": "stop", "checked": True, "basis": "code-ask", "cites": cites,
+            "comment": (f"**Step 0: {issue} looks already built.** This code does it, judged by what it does and not by "
+                        f"its name:\n{named}\n\nLabelled `{LABEL}`, so the worker skips it. Nothing is canceled. Remove the "
+                        "label and the next pick takes the ticket as written. (code_ask.py through ticket_step0.py, ASK-3829)"),
+            "line": f"step 0 {issue}: STOP, already built: {', '.join(cites)}"}
+
+
+def ask_code(repo: str, ref: str, text: str) -> tuple[str, str]:
+    """(what the line says, the hint for the builder). A part is a hint: it never stops a ticket."""
+    if not text.strip() or _LANDED_PART.search(text):
+        return "", ""
+    found = code_ask.answer(repo, ref, text)
+    parts = places(found["hits"], "part") if found["answer"] == "part" else []
+    hint = f"Maybe related, look before you build: {', '.join(parts)}" if parts else ""
+    return f"; code search: {found['answer']}{': ' + found['why'] if found['why'] else ''}", hint
+
+
 # add/make need an article: "Make X.py skip Y" and "Add X.py coverage" change
 # the file (PR #910 round 1, major 1).
 BUILD_OPENING = (r"^\s*(?:(?:build|create|write)\s+(?:(?:a|an|the|new)\s+)*"
@@ -181,6 +210,9 @@ def check(issue: str, text: str) -> dict:
         return _not_checked(issue, "no ticket text to check")
     if _LANDED_PART.search(text):
         return _not_checked(issue, "a part of this ticket has merged, so its file is expected to exist")
+    found = code_ask.saved(text) or {}
+    if found.get("answer") == "does":
+        return built_by_function(issue, found["hits"])
     verdict, err = run_ground((text or "")[:MAX_TEXT])
     if verdict is None:
         return _not_checked(issue, err)
@@ -305,6 +337,8 @@ def main(argv=None) -> int:
     ap.add_argument("--issue", required=True)
     ap.add_argument("--attempts", help="the worker attempts ledger (step-0 flags)")
     ap.add_argument("--apply", action="store_true", help="label a stop; clear the flags on a checked pass")
+    ap.add_argument("--ask", metavar="REPO", help="first ask the model which code of REPO already does it")
+    ap.add_argument("--ref", default="origin/main")
     args = ap.parse_args(argv)
     ledger = [sys.executable, str(HERE / "attempts-ledger.py"), args.attempts] if args.attempts else None
     # HELD, never labelled (ASK-7814): the last build was refused by a test that is red on
@@ -313,7 +347,10 @@ def main(argv=None) -> int:
     if held:
         print(json.dumps({"decision": "hold", "checked": True, "line": held}))
         return HOLD_EXIT
-    out = gate(args.issue, sys.stdin.read(), ledger, args.apply)
+    text = sys.stdin.read()
+    said, hint = ask_code(args.ask, args.ref, text) if args.ask else ("", "")
+    out = gate(args.issue, text, ledger, args.apply)
+    out = dict(out, line=out["line"] + said, hint=hint)
     if out["decision"] == "stop" and args.apply and ledger:
         ok, note = label_stop(args.issue, out, ledger)
         out = dict(out, labelled=ok, line=f"{out['line']}; {note}" if ok
