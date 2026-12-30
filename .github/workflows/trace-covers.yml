@@ -1,0 +1,39 @@
+name: Trace covers (measurement, never merged)
+on:
+  push:
+    branches: [sana/ASK-3829-trace-measure]
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - run: git config --global user.name kipi-ci && git config --global user.email ci@kipi.invalid
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install pytest pyyaml git-filter-repo lefthook==2.1.6 && (which strace || sudo apt-get install -y strace)
+      - name: Trace
+        run: |
+          git checkout -q -B main
+          for py in python3 /usr/bin/python3; do
+            d=$($py -c 'import site,sys;print([p for p in site.getsitepackages() if __import__("os").path.isdir(p)][0])')
+            sudo cp .github/trace/kipi_audit.py "$d/" && echo 'import kipi_audit' | sudo tee "$d/kipi_audit.pth"
+          done
+          awk 'NR%20=='"$N" .github/trace/tests.txt | while read -r t; do python3 .github/trace/trace.py "$t" "$RUNNER_TEMP/out" </dev/null || true; done
+        env:
+          CI: true
+          N: ${{ matrix.n }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: trace-${{ matrix.n }}
+          path: ${{ runner.temp }}/out/
