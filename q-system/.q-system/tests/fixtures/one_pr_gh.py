@@ -4,6 +4,7 @@
 Code lives in $ONE_PR/origin.git, the PR and the commit statuses in $ONE_PR/gh.json. As on GitHub, a head
 nobody judged carries the reviewer-floor red. A file named no-status refuses every new status. Every call is logged; an unknown one exits 1 and is logged too.
 """
+import fcntl
 import json
 import os
 import subprocess
@@ -12,6 +13,9 @@ from pathlib import Path
 
 D, A = Path(os.environ["ONE_PR"]), sys.argv[1:]
 CTX, FLOOR = "kipi/reviewer-approved", "no reviewer verdict at this head (floor: absent is not approved)"
+# One call at a time: a call reads the whole file and writes it back, and one beside it took a second reader's approval away.
+LOCK = (D / "gh.lock").open("w")
+fcntl.flock(LOCK, fcntl.LOCK_EX)
 STATE = json.loads((D / "gh.json").read_text())
 
 
