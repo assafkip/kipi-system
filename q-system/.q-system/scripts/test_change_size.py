@@ -1294,6 +1294,10 @@ def test_a_deleted_page_a_link_and_a_synced_file_are_not_a_page(cs_kinds, tmp_pa
     (root / "y.css").symlink_to("x.css"); git(root, "add", "-A"); git(root, "commit", "-qm", "link")
     assert cs_kinds.change_kind(root, "main")["kind"] == "code"
     assert _kind(cs_kinds, tmp_path / "c", {"page.html": NEW, "q-system/docs/a.md": "x\n"}, False)["kind"] == "copy"
+    # An order that is there already can be another change's: rewriting it is not this page's paper.
+    root = _repo(tmp_path / "d", True, {".prd-os/issues/ASK-1.md": ORDER})
+    (root / ".prd-os/issues/ASK-1.md").write_text(ORDER.replace("true", "false")); git(root, "commit", "-qam", "edit")
+    assert cs_kinds.change_kind(root, "HEAD~1")["kind"] == "code"
 
 
 @pytest.mark.parametrize("table", ["{", "{}", None])
