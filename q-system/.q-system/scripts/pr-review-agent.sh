@@ -2191,6 +2191,25 @@ produce_pr_diff() {
     exit 9
   fi
   [ -s "$PR_CONTEXT_DIR/local-diff.log" ] && { cat "$PR_CONTEXT_DIR/local-diff.log"; : > "$PR_CONTEXT_DIR/local-diff.log"; }
+  # Over 300 lines of data, texts and page look reach no reader: change-size.py puts their names and
+  # counts there (ASK-3829). When it fails the whole diff stays, which costs more and hides nothing.
+  # pr.diff.full stays for the later-round scope check. The list of a later round holds the files of
+  # the rounds before it too: this engine has not read those either.
+  UNREAD_FILES=0; UNREAD_LINES=0; local _seen="$ENGINE_DIR/.unread-${REVIEW_SLUG//\//_}-pr-$PR"
+  cp "$PR_CONTEXT_DIR/pr.diff" "$PR_CONTEXT_DIR/pr.diff.full"
+  if [ -f "$SCRIPT_DIR/change-size.py" ]; then
+    if python3 "$SCRIPT_DIR/change-size.py" --shorten "$PR_CONTEXT_DIR/pr.diff" --repo-root "$REVIEW_ROOT" > "$PR_CONTEXT_DIR/pr.unread"; then
+      if [ -n "$REVIEW_BASE" ] && [ -f "$_seen" ]; then
+        awk -F '\t' 'FILENAME == ARGV[1] { new[$2]; print; next } !($2 in new)' "$PR_CONTEXT_DIR/pr.unread" "$_seen" \
+          > "$PR_CONTEXT_DIR/pr.unread.all" && mv "$PR_CONTEXT_DIR/pr.unread.all" "$PR_CONTEXT_DIR/pr.unread"
+      fi
+      cp "$PR_CONTEXT_DIR/pr.unread" "$_seen" || echo "  WARN: could not keep the list of unread files" >&2
+      read -r UNREAD_FILES UNREAD_LINES < <(awk -F '\t' '{ n += $1 } END { print NR, n + 0 }' "$PR_CONTEXT_DIR/pr.unread")
+      [ "$UNREAD_FILES" = 0 ] || echo "  not read: $UNREAD_FILES data or text files ($UNREAD_LINES lines), names in pr.unread"
+    else
+      echo "  WARN: could not shorten pr.diff; the reader gets the whole diff" >&2
+    fi
+  fi
   return 0
 }
 if ! gh pr view "$PR" $KIPI_GH_REPO_ARGS > "$PR_CONTEXT_DIR/pr.txt" 2>"$PR_CONTEXT_DIR/err"; then
@@ -2673,6 +2692,10 @@ fi
 if [ "$EXCLUDED_COUNT" -gt 0 ]; then
   PR_DIFF_LABEL="$PR_DIFF_LABEL
   NOTE: $EXCLUDED_COUNT case-data paths under $CASE_DATA_PATHS are EXCLUDED from pr.diff; their names are in $REVIEW_EXCLUDED_LIST. Do NOT open, read, grep or cite any file under those paths, in the diff or in the tree: they are case data. The one exception is case code that pr.diff itself shows (.py or .sh inside a method/ or tests/ directory); review those files, and open no other file under those paths."
+fi
+if [ "$UNREAD_FILES" -gt 0 ]; then
+  PR_DIFF_LABEL="$PR_DIFF_LABEL
+  NOTE: $UNREAD_FILES data or text files ($UNREAD_LINES lines) are NOT in pr.diff, and no earlier round read them, whatever is said below about the rest of the PR. Their names and line counts are in $PR_CONTEXT_DIR/pr.unread. Do not fetch or read them whole; open one only for a fact that the code in this PR depends on. The push checks that .json, .jsonl, .ndjson, .csv, .xml and .svg files parse (evidence folders excepted), and nothing else about them. Say in your review that these files were not read. Your verdict covers only what pr.diff shows: it never approves them, and their absence is no finding."
 fi
 
 PROMPT="You are reviewing pull request #$PR in $REVIEW_ROOT. You have not seen this
@@ -3529,7 +3552,7 @@ if [ "$REVIEW_UNUSABLE" != "1" ] && [ "$PRIOR_ROUNDS" -gt 0 ]; then
     [ -f "$_f" ] && [ "$_f" != "$REVIEW" ] && review_is_usable "$_f" && _EARLIER_FILES+=("$_f")
   done
   _DELTA_DIFF=""
-  [ -n "${REVIEW_BASE:-}" ] && _DELTA_DIFF="$PR_CONTEXT_DIR/pr.diff"
+  [ -n "${REVIEW_BASE:-}" ] && _DELTA_DIFF="$PR_CONTEXT_DIR/pr.diff.full"
   if [ "${#_EARLIER_FILES[@]}" -gt 0 ]; then
     [ "$REPLAY" != "1" ] || POST=0
     SCOPE_DROPS="$(later_round_drop_apply "$REVIEW" "$_DELTA_DIFF" "${_EARLIER_FILES[@]}")"
@@ -3978,6 +4001,10 @@ if [ "$POST" = "1" ]; then
   if [ "$EXCLUDED_COUNT" -gt 0 ] && [ -n "$REVIEW_BODY" ] && [ "$POST_FILE" = "$REVIEW_BODY" ]; then
     printf '\n\nNote: %s case-data paths were left out of the diff this review read (names in the review log, not posted).\n' \
       "$EXCLUDED_COUNT" >> "$REVIEW_BODY"
+  fi
+  if [ "$UNREAD_FILES" -gt 0 ] && [ -n "$REVIEW_BODY" ] && [ "$POST_FILE" = "$REVIEW_BODY" ]; then
+    printf '\n\nNote: %s data or text files (%s lines) were not read. The verdict does not cover them; the push checked only that data parses.\n' \
+      "$UNREAD_FILES" "$UNREAD_LINES" >> "$REVIEW_BODY"
   fi
   # Keep the reason. A bare "could not comment" sent the maintainer to guess
   # between a size rejection, an auth failure and a closed PR -- the same
