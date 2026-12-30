@@ -17,7 +17,8 @@ that blob at that path in some commit.
         NUL separated, each one whose content at REF the skeleton never held.
   carry-ok --repo R --base REF --head REF [--skeleton S]
         exit 0 and one line when every file the PR changes is the skeleton's content at ONE
-        commit of its origin/main and none of them overwrites an instance's edit.
+        commit of its origin/main, none of them overwrites an instance's edit and no file goes that
+        the skeleton still has. The road judge asks copy_of, the same answer without a checkout.
         exit 1 and the reason otherwise; exit 2 when git could not answer.
   approved [--records DIR]                            how many review records are an approval by
         that proof over a remade settings.json; exit 1 when none is. Only the number: the
@@ -119,9 +120,13 @@ def is_skeletons(skeleton: str, path: str, entry: str) -> bool:
     return entry in shipped(skeleton).get(path, ())
 
 
+def is_edited(at: dict[str, str], path: str, skeleton: str) -> bool:
+    return path in at and not is_skeletons(skeleton, path, at[path])
+
+
 def edited(repo: str, base: str, paths: list[str], skeleton: str = SKELETON) -> list[str]:
     at = blobs_at(repo, base)
-    return [p for p in paths if p in at and not is_skeletons(skeleton, p, at[p])]
+    return [p for p in paths if is_edited(at, p, skeleton)]
 
 
 def made_again(repo: str, base: str, head: str, skeleton: str, commit: str) -> bool:
@@ -143,31 +148,45 @@ def made_again(repo: str, base: str, head: str, skeleton: str, commit: str) -> b
         return False        # a file that is new, gone or unreadable is no copy, and gets a review
 
 
-def carry_ok(repo: str, base: str, head: str, skeleton: str = SKELETON) -> tuple[bool, str]:
-    fork = git(repo, "merge-base", base, head).strip()
-    old, new = blobs_at(repo, fork), blobs_at(repo, head)
+def copy_of(old: dict[str, str], new: dict[str, str], at_base: dict[str, str],
+            skeleton: str = SKELETON, remade=None) -> tuple[str, str]:
+    """(the skeleton's commit or "", why) for the maps of the fork point, the head and the base's tip.
+    remade(commit): is settings.json the updater's merge? Without it that file is one like any other."""
     changed = sorted(p for p in set(old) | set(new) if old.get(p) != new.get(p))
     if not changed:
-        return False, "the PR changes no file"
-    merged = SETTINGS in changed
-    changed = [p for p in changed if p != SETTINGS]
-    lost = edited(repo, base, changed, skeleton)
+        return "", "the PR changes no file"
+    merged = remade is not None and SETTINGS in changed
+    if remade is not None:
+        changed = [p for p in changed if p != SETTINGS]
+    lost = [p for p in changed if is_edited(at_base, p, skeleton)]
     if lost:
-        return False, (f"it overwrites {len(lost)} file(s) edited on the base that the skeleton never held: "
-                       + ", ".join(lost[:5]))
+        return "", (f"it overwrites {len(lost)} file(s) edited on the base that the skeleton never held: "
+                    + ", ".join(lost[:5]))
+    # MAX_COMMITS reaches back before a file existed, so a plain deletion matched an old commit.
+    today = blobs_at(skeleton, main_ref(skeleton))
+    deleted = [p for p in changed if p not in new and p in today]
+    if deleted:
+        return "", f"it deletes {len(deleted)} file(s) that kipi-system still has: " + ", ".join(deleted[:5])
     best = None
     for c in git(skeleton, "rev-list", "--first-parent", f"--max-count={MAX_COMMITS}", main_ref(skeleton)).split():
         at = blobs_at(skeleton, c)
         off = [p for p in changed if new.get(p) != at.get(p)]
-        if not off and merged and not made_again(repo, base, head, skeleton, c):
+        if not off and merged and not remade(c):
             best = [SETTINGS + " (it is not the updater's merge of the project's own file)"]
             continue        # the reason to give: no commit can come closer than this one file
         if not off:
-            return True, (f"{len(changed)} file(s) identical to kipi-system main {c[:12]}"
-                          + (f", and {SETTINGS} is the updater's merge" if merged else ""))
+            return c, (f"{len(changed)} file(s) identical to kipi-system main {c[:12]}"
+                       + (f", and {SETTINGS} is the updater's merge" if merged else ""))
         if best is None or len(off) < len(best):
             best = off
-    return False, f"{len(best or changed)} file(s) are not the skeleton's: " + ", ".join((best or changed)[:5])
+    return "", f"{len(best or changed)} file(s) are not the skeleton's: " + ", ".join((best or changed)[:5])
+
+
+def carry_ok(repo: str, base: str, head: str, skeleton: str = SKELETON) -> tuple[bool, str]:
+    fork = git(repo, "merge-base", base, head).strip()
+    commit, why = copy_of(blobs_at(repo, fork), blobs_at(repo, head), blobs_at(repo, base), skeleton,
+                          functools.partial(made_again, repo, base, head, skeleton))
+    return bool(commit), why
 
 
 def approved(records: str) -> int:
