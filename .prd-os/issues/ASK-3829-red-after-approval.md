@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-red-after-approval
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -51,4 +51,51 @@ Live check: the cases red_after, red_aged, noans_fourth, red_stays and red_optio
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-30T00:17:18Z
+Reason: the liveness test pins the line of wip_move_why that this order changes
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_worker_closes_order.py', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'q-system/.q-system/scripts/test/test-worker-next-actor.sh', 'q-system/.q-system/scripts/test/fixtures/worker-next-actor/cases.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_closes_order.py', 'bash q-system/.q-system/scripts/test/test-worker-next-actor.sh']
+- disallowed_files: []
+- run_step: the cases red_after, red_aged, noans_fourth, red_stays and red_optional and proof.sh rerun on main
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_worker_closes_order.py', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'q-system/.q-system/scripts/test/test-worker-next-actor.sh', 'q-system/.q-system/scripts/test/test-worker-wip-liveness.sh', 'q-system/.q-system/scripts/test/fixtures/worker-next-actor/cases.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_closes_order.py', 'bash q-system/.q-system/scripts/test/test-worker-next-actor.sh']
+- disallowed_files: []
+- run_step: the cases red_after, red_aged, noans_fourth, red_stays and red_optional and proof.sh rerun on main
+
+### 2026-12-30T00:51:26Z
+Reason: review round 1 of PR 1934: converge.sh called a red approved head done; both scripts ask the same function in pr-verdict-lib.sh
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_worker_closes_order.py', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'q-system/.q-system/scripts/test/test-worker-next-actor.sh', 'q-system/.q-system/scripts/test/test-worker-wip-liveness.sh', 'q-system/.q-system/scripts/test/fixtures/worker-next-actor/cases.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_closes_order.py', 'bash q-system/.q-system/scripts/test/test-worker-next-actor.sh']
+- disallowed_files: []
+- run_step: the cases red_after, red_aged, noans_fourth, red_stays and red_optional and proof.sh rerun on main
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/tests/test_worker_closes_order.py', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'q-system/.q-system/scripts/test/test-worker-next-actor.sh', 'q-system/.q-system/scripts/test/test-worker-wip-liveness.sh', 'q-system/.q-system/scripts/test/fixtures/worker-next-actor/cases.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_closes_order.py', 'bash q-system/.q-system/scripts/test/test-worker-next-actor.sh']
+- disallowed_files: []
+- run_step: the cases red_after, red_aged, noans_fourth, red_stays and red_optional and proof.sh rerun on main
+
+### 2026-12-30T03:21:17Z
+Reason: the red round's tests get their own file: the shared one passed the 600 s limit of the capability gate
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/tests/test_worker_closes_order.py', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'q-system/.q-system/scripts/test/test-worker-next-actor.sh', 'q-system/.q-system/scripts/test/test-worker-wip-liveness.sh', 'q-system/.q-system/scripts/test/fixtures/worker-next-actor/cases.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_closes_order.py', 'bash q-system/.q-system/scripts/test/test-worker-next-actor.sh']
+- disallowed_files: []
+- run_step: the cases red_after, red_aged, noans_fourth, red_stays and red_optional and proof.sh rerun on main
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/tests/test_worker_closes_order.py', 'q-system/.q-system/tests/test_worker_red_round.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_red_round.py.json', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'q-system/.q-system/scripts/test/test-worker-next-actor.sh', 'q-system/.q-system/scripts/test/test-worker-wip-liveness.sh', 'q-system/.q-system/scripts/test/fixtures/worker-next-actor/cases.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_closes_order.py q-system/.q-system/tests/test_worker_red_round.py', 'bash q-system/.q-system/scripts/test/test-worker-next-actor.sh']
+- disallowed_files: []
+- run_step: the cases red_after, red_aged, noans_fourth, red_stays and red_optional and proof.sh rerun on main
