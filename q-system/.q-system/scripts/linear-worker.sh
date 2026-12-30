@@ -6257,8 +6257,6 @@ $REFUSE_NOTE"
   # which the push moves at once; GitHub's own answer can lag behind a good push (ASK-3829).
   if [ -n "$RED_ROUND" ] && [ "$(git -C "$TREE" rev-parse -q --verify "origin/$BRANCH" 2>/dev/null)" = "$RUN_HEAD_BEFORE" ]; then
     RED_ROUND=still; ROAD_HELD="a required check is red and this round pushed no change"
-    [ "$(git -C "$TREE" rev-parse HEAD 2>/dev/null)" != "$RUN_HEAD_BEFORE" ] \
-      || python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" "red_still_${RUN_HEAD_BEFORE:0:12}" >/dev/null 2>&1 || true
   fi
   [ -z "$ROAD_GO" ] || { road_call verify; [ "$ROAD" = on ] || road_order_out; }
 
@@ -6481,6 +6479,9 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # approval clears no attempt. The other ends of a run charge themselves (ASK-3829).
     if [ -n "$RED_ROUND" ] && [ "$PRIMARY_RC" = 0 ] && [ -z "$RUN_WIP$DISPUTED$REFUSED" ]; then
       bump_attempt "$ISSUE" "${ROAD_HELD:-a required check was red and this round pushed a repair}"
+      # Only here, after a builder that ended well: a crashed one has not looked, and an unpushed repair is not "nothing".
+      [ "$(git -C "$TREE" rev-parse HEAD 2>/dev/null)" != "$RUN_HEAD_BEFORE" ] \
+        || python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" "red_still_${RUN_HEAD_BEFORE:0:12}" >/dev/null 2>&1 || true
     fi
     if [ "$RED_ROUND" != still ] && [ "$FINAL_GATE" = 10 ] && [ "$ROAD" = on ]; then
       if [ -n "$LAST_OPEN" ]; then AUTOMERGE=held; ROAD_WHY="$LAST_OPEN"

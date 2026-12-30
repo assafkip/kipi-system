@@ -54,12 +54,13 @@ def test_a_red_check_after_the_close_is_repaired_and_armed(world):
     world.work()
     old = world.head
     set_checks(world, {"verify": "fail"}, old)
-    assert world.work(edit="repaired\n", no_push="") == 1, world.said
+    assert world.work(crash="") == 1, world.said   # a dead builder found nothing out: the next run builds again
+    assert world.work(crash=None, edit="repaired\n", no_push="") == 2, world.said
     assert (world.head, world.count("reads")) == (old, 1), world.said
     assert "NOT converged" in world.said
-    assert world.work(no_push=None) == 2, world.said   # the pushed repair is charged too
+    assert world.work(no_push=None) == 3, world.said   # the pushed repair is charged too
     assert world.head != old and world.armed and world.closed
-    prompt = (world.top / "prompt-2").read_text()
+    prompt = (world.top / "prompt-3").read_text()
     assert "A REQUIRED CHECK IS RED" in prompt and "verify" in prompt
     assert branch_orders(world) == sorted([road_world.ORDER, ".prd-os/issues/ASK-811-again-2.md"])
     assert world.count("reads") == 2, world.said
