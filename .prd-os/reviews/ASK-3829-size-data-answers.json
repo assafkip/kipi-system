@@ -106,7 +106,7 @@
           {
             "answer": "fixed: this is the repaired call, it has its own exit code 9",
             "path": "q-system/.q-system/scripts/size-push-door.py:51",
-            "sha": "c3b627c1a31396cf88dc2ff4f39eca748439d95b",
+            "sha": "a5ecb7e3f0eea48ffd97e552ca96f3c2eaf9bd40",
             "text": "cmd = [\"gitleaks\", \"git\", \"--redact\", \"--no-banner\", \"-v\", \"--exit-code=9\", f\"--log-opts={base}..{sha}\"]"
           }
         ],
