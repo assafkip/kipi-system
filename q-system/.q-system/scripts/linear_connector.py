@@ -145,24 +145,30 @@ def issue_ids(shape, tin):
 
 
 def _patched(text, value):
-    """(`text` after a v4a patch, whether each line it names was found). An added line lands
-    where the patch stands: a finish list is read by its section (ASK-8277). Lines are compared
-    by their words, because Linear hands out `*` and `[a](<b>)` for `-` and `[a](b)`."""
-    lines, at, found = text.splitlines(), None, True
-    for ln in value.splitlines():
-        sign, body = ("@", ln[2:].strip(" @")) if ln.startswith("@@") else (ln[:1], ln[1:])
-        if sign == "+":
-            at = len(lines) if at is None else at
-            lines.insert(at, body)
-            at += 1
-        elif body.strip() and not ln.startswith("***"):
-            words = re.findall(r"\w+", body)
-            hit = next((i for i in range(at or 0, len(lines)) if re.findall(r"\w+", lines[i]) == words), None)
-            found = found and hit is not None
-            if hit is not None:
-                at = hit if sign == "-" else hit + 1
-                del lines[hit:hit + (sign == "-")]
-    return "\n".join(lines), found
+    """(`text` after a v4a patch, whether each line it names was found). A hunk is placed by all its
+    old lines, because a finish list is read by its section (ASK-8277). Lines are compared by their
+    words, because Linear hands out `*` and `[a](<b>)` for `-` and `[a](b)`."""
+    def words(ln):
+        return re.findall(r"\w+", ln)
+    lines, start, groups = text.splitlines(), None, []
+    for hunk in re.split(r"(?m)^@@", value if value.startswith("@@") else "@@\n" + value)[1:]:
+        anchor, *rows = hunk.splitlines() or [""]
+        groups += [[" " + anchor.strip(" @")], rows]
+    for rows in groups:
+        rows = [ln for ln in rows if ln[:1] == "+" or ln[1:].strip() and not ln.startswith("***")]
+        old = [words(ln[1:]) for ln in rows if ln[:1] != "+"]
+        full = [i for i in range(start or 0, len(lines)) if lines[i].strip()]
+        spot = next((full[k:] for k in range(len(full) + 1) if [words(lines[i]) for i in full[k:k + len(old)]] == old), None)
+        if spot is None:
+            return "\n".join([text] + [ln[1:] for ln in value.splitlines() if ln[:1] == "+"]), False
+        first = done = spot[0] if old else len(lines) if start is None else start
+        new = []
+        for ln in rows:
+            new += [ln[1:]] if ln[:1] == "+" else lines[done:spot[0] + (ln[:1] != "-")]
+            done = done if ln[:1] == "+" else spot.pop(0) + 1
+        lines[first:done] = new
+        start = first + len(new) if rows else start
+    return "\n".join(lines), True
 
 
 def can_place(current, change):

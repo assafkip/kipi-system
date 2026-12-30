@@ -131,13 +131,12 @@ GOOD = ("Change q-system/.q-system/scripts/x.py so it returns 0.\n\nTest: pytest
         "Consumer: sana\nAction: change q-system/.q-system/scripts/x.py so it returns 0")
 
 
-# The forms a finish list has on the board of 2026-12-30: a section of its own (ASK-8277),
-# boxes under it (the project cards), and the older "Done when" field.
 OWN = ("Why.\n\n**Outcome, the work is finished when:**\n\n1. Every ticket carries a list.\n"
        "2. The list is locked.\n\n**Files:** `a.py`\n")
 CARD = "Repo: x\n\n## The work is finished when\n\n- [ ] P0: the gate.\n- [ ] P1: sign-in ([ASK-2](https://l/2)).\n"
 OLD = ("## Definition of Ready\n* **Outcome:** it works\n* Done when: the run exits 0\n* **Parts:**\n"
        "  - [ ] Part 1: one\n")
+GROUP = "## The work is finished when\n### Now\n- [ ] P0: the gate.\n**Later**\n- [ ] P1: sign-in.\n"
 OUTCOME = "## Definition of Ready\n* **Outcome:** it works\n"
 PROJECTS = {"p-open": ("started", CARD), "p-done": ("completed", CARD), "p-bare": ("started", "words"),
             "p-none": ("started", "## The work is finished when\n\nNo finish line known.")}
@@ -150,7 +149,7 @@ def linear(monkeypatch):
     issues = {"open": ("started", GOOD), "thin": ("completed", "old text"),
               "closed-good": ("completed", GOOD), "unticked": ("started", "## Done when\n- [ ] ship it"),
               "own": ("started", OWN), "card": ("started", CARD), "old": ("started", OLD), "prose": ("started", PROSE),
-              "outcome": ("started", OUTCOME)}
+              "outcome": ("started", OUTCOME), "group": ("started", GROUP)}
 
     def fake(query, variables):
         i = variables["id"]
@@ -226,8 +225,9 @@ def patch(*lines):
     ("own", OWN.replace("locked.", "locked.\n3. A dashboard.")),
     ("own", patch("@@", " 2. The list is locked.", "+3. A dashboard.")),
     ("own", patch("@@ 2. The list is locked.", "+3. A dashboard.")),
+    ("own", patch("@@", "-Why.", "+Why, longer.", "@@", "+3. A dashboard.", " **Files:** `a.py`")),
+    ("group", GROUP.replace("P1: sign-in.", "P1: sign-in and a dashboard.")),
     ("own", OWN.replace("1. Every ticket carries a list.\n", "")),
-    ("own", "Why."),
     ("card", CARD.replace("the gate", "the gate and its dashboard")),
     ("old", OLD.replace("exits 0", "exits 0 and a dashboard shows it")),
     ("prose", PROSE.replace("One day", "Thirty days")),
@@ -237,7 +237,6 @@ def patch(*lines):
 def test_an_agent_cannot_change_a_finish_list(linear, ident, desc):
     why = linear("UpdateIssue", one(ident, description=desc))
     assert "fleet ticket" in why and ident in why
-    # A patch that names a line the text does not have lands nobody knows where.
     lost = patch("@@", " 2. No such line.", "+3. A dashboard.")
     assert "Send the whole text" in linear("UpdateIssue", one(ident, description=lost))
 
@@ -246,6 +245,7 @@ def test_an_agent_cannot_change_a_finish_list(linear, ident, desc):
     ("own", OWN.replace("Why.", "Why, longer.").replace("`a.py`", "`b.py`")),
     ("own", OWN.replace("1. Every ticket carries a list.", "- [ ] Every ticket carries a `list`")),
     ("card", CARD.replace("(https://l/2)", "(<https://l/2/title>)")),
+    ("own", patch("@@", "+Note.", "+", " **Outcome, the work is finished when:**")),
     ("old", OLD.replace("Part 1: one", "Part 1: one\n  - [ ] Part 2: two")),
     ("old", OLD + "\n## The work is finished when\n- [ ] the run exits 0\n"),
     ("old", OLD.replace("* **Parts:**", "* Not doing: a dashboard\n* **Parts:**")),
@@ -275,10 +275,9 @@ def test_only_his_own_words_of_that_day_change_the_list(linear, tmp_path):
 
 
 def test_a_line_is_ticked_only_with_what_was_seen(linear):
-    def tick(end):
-        return one("card", description=CARD.replace("[ ] P0: the gate.", "[x] P0: the gate." + end))
-    assert "Seen" in linear("UpdateIssue", tick(""))
-    assert linear("UpdateIssue", tick(" Seen 2026-12-30: the run printed 0 errors")) == ""
+    for end, why in (("", "Seen"), (" Seen 2026-12-30: the run printed 0 errors", "")):
+        ticked = one("card", description=CARD.replace("[ ] P0: the gate.", "[x] P0: the gate." + end))
+        assert linear("UpdateIssue", ticked).count("`Seen") == bool(why)
 
 
 def test_an_own_list_without_boxes_holds_a_ticket_open(linear):
@@ -287,6 +286,8 @@ def test_an_own_list_without_boxes_holds_a_ticket_open(linear):
     seen = OWN.replace("a list.", "a list. Seen 2026-12-30: 24 of 24").replace(
         "locked.", "locked. Seen 2026-12-30: the hook refused it")
     assert linear("UpdateIssue", one("own", state=done, description=seen)) == ""
+    assert "2 Done-when" in linear("UpdateIssue", one("group", state=done))
+    assert linear("UpdateIssue", one("outcome", state=done, description="## Done when\n- [ ] ~~ship it~~")) == ""
 
 
 def test_a_project_has_the_same_lock_and_completes_on_proof(linear):
