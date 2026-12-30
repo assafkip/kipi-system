@@ -29,7 +29,7 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 PLIST = ["automation/com.kipi.example-job.plist"]
 DOCS = ["docs/notes.md", "README.md"]
 ROAD = [".github/workflows/road.yml", ".github/workflows/verify.yml", "q-system/.q-system/road-files.json",
-        *(f"q-system/.q-system/scripts/{x}.py" for x in ("spec-merge-gate", "road-repair", "order-close-delta")),
+        *(f"q-system/.q-system/scripts/{x}.py" for x in ("spec-merge-gate", "road-repair", "order-close-delta", "skeleton_bytes")),
         *(f"plugins/kipi-dsse/scripts/{x}.py" for x in ("issue_runner", "prd_road"))]
 FAILS = []
 

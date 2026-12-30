@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -169,3 +170,109 @@ def test_the_count_of_approvals_names_no_project(tmp_path, capsys):
     assert sb.main(["approved", "--records", str(tmp_path)]) == 0
     assert capsys.readouterr().out == "1 sync PR(s) approved with a remade settings.json\n"
     assert sb.main(["approved", "--records", str(tmp_path / "none")]) == 1
+
+
+def test_a_file_the_skeleton_still_has_is_not_dropped_as_an_old_version(repos):
+    """An older commit without b.py is no reason to take b.py out of a project (sp-472c13e9)."""
+    sk, inst, _ = repos
+    commit(sk, {"late.py": "l\n"})
+    base = commit(inst, {"late.py": "l\n"})
+    ok, why = sb.carry_ok(str(inst), base, commit(inst, {"late.py": None}), str(sk))
+    assert not ok and "late.py" in why and "still has" in why, why
+
+
+class Road:
+    """The judge as GitHub's runner has it: a shallow checkout of kipi-system, the project only through GitHub."""
+    CODE = ("q-system/.q-system/scripts/spec-merge-gate.py", "q-system/.q-system/scripts/skeleton_bytes.py",
+            "kipi-update-shipped-blobs.py", "plugins/kipi-dsse/scripts", "plugins/prd-os/scripts")
+
+    def __init__(self, tmp_path, sk, inst):
+        self.sk, self.inst, self.ids = sk, inst, {"o/kipi": "1", "{owner}/{repo}": "2"}
+        for path in self.CODE:
+            src, to = Path(sb.SKELETON) / path, sk / path
+            to.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(src, to) if src.is_dir() else shutil.copy(src, to)
+        commit(sk, {"b.py": "b3\n"})
+        self.runner = tmp_path / "o" / "kipi"
+        (tmp_path / "remote" / "o").mkdir(parents=True)
+        (tmp_path / "remote" / "o" / "kipi.git").symlink_to(sk / ".git")
+        subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{tmp_path}/remote/o/kipi.git", str(self.runner)],
+                       env=ENV, check=True)
+        spec = importlib.util.spec_from_file_location("judge", self.runner / self.CODE[0])
+        self.judge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.judge)
+        self.judge.gh = self.gh
+
+    def gh(self, args, cwd, until=None):
+        if args[:2] == ["pr", "view"]:
+            return json.dumps({"headRefOid": self.head})
+        path = next(a for a in args if a.startswith("repos/")).removeprefix("repos/").removeprefix("{owner}/{repo}/")
+        if path.startswith("compare/"):
+            return json.dumps({"merge_base_commit": {"sha": git(self.inst, "merge-base", self.base, self.head)}, "files": []})
+        if path.startswith("git/trees/"):
+            ref = path[10:].split("?")[0]
+            rows = [x.split(None, 3) for x in git(self.inst, "ls-tree", "-r", self.base if ref == "HEAD" else ref).splitlines()]
+            return json.dumps({"truncated": False, "tree": [dict(zip(("mode", "type", "sha", "path"), r)) for r in rows]})
+        return self.ids[path] + "\n"
+
+    def says(self, base, files):
+        git(self.inst, "checkout", "-q", "--detach", base)
+        self.base, self.head = base, commit(self.inst, files)
+        return self.judge.road("7", ".")
+
+
+COPY = {"a.py": "a2\n", "b.py": "b2\n", "gone.py": None}
+
+
+def test_the_road_judge_lets_an_exact_copy_through(repos, tmp_path):
+    sk, inst, base = repos
+    copied = git(sk, "rev-parse", "HEAD")   # not the newest commit: the sync PR is a day old
+    road = Road(tmp_path, sk, inst)
+    rc, line = road.says(base, COPY)
+    assert rc == 0 and f"exact copy of kipi-system {copied[:12]}" in line, line
+
+
+@pytest.mark.parametrize("change", [
+    {"b.py": "b2 \n"}, {"own.md": "o2\n"}, {"new.py": "n\n"}, {".claude/settings.json": "{}\n"},
+    {"b.py": None}, {"b.py": "never merged\n"}], ids=["byte", "own file", "extra", "settings", "deleted", "not on main"])
+def test_the_road_judge_keeps_the_normal_rule_for_anything_else(repos, tmp_path, change):
+    sk, inst, base = repos
+    road = Road(tmp_path, sk, inst)
+    git(road.runner, "checkout", "-q", "-b", "side")
+    commit(road.runner, {"b.py": "never merged\n"})
+    rc, line = road.says(base, {**COPY, **change})
+    assert rc == 2 and "exact copy" not in line, line
+
+
+def test_the_road_judge_refuses_an_edit_on_the_base_and_the_updaters_merge(repos, tmp_path):
+    """The reviewer's lane may pass that merge, because it makes it again. The judge passes bytes only."""
+    sk, inst, base = repos
+    commit(sk, {"settings-template.json": "{}"})
+    road, own = Road(tmp_path, sk, inst), hooks("own.sh")
+    road.says(base, COPY)
+    git(inst, "checkout", "-q", "--detach", base)
+    road.base = commit(inst, {"a.py": "a worker's edit after the fork\n"})
+    assert "no order of its own" in road.judge.road("7", ".")[1]
+    base = commit(inst, {"a.py": "a1\n", "b.py": "b1\n", ".claude/settings.json": json.dumps(own)})
+    rc, line = road.says(base, {"a.py": "a2\n", "b.py": "b2\n", ".claude/settings.json": json.dumps(own, indent=1)})
+    assert sb.carry_ok(str(inst), base, road.head, str(sk))[0], "the sample is no merge of the updater"
+    assert rc == 2 and "exact copy" not in line, line
+
+
+@pytest.mark.parametrize("fault", ["kipi-system itself", "no id", "no history", "no main"])
+def test_the_road_judge_that_cannot_tell_is_not_green(repos, tmp_path, fault):
+    """In kipi-system a revert has the bytes of an older commit, so there this rule would pass it.
+    A lost call is 3, no answer, because only that is asked again (PR 1952)."""
+    sk, inst, base = repos
+    road = Road(tmp_path, sk, inst)
+    if fault == "kipi-system itself":
+        road.ids["{owner}/{repo}"] = "1"
+    elif fault == "no id":
+        road.ids["{owner}/{repo}"] = ""
+    elif fault == "no history":
+        (tmp_path / "remote/o/kipi.git").unlink()
+    else:
+        git(road.runner, "fetch", "-q", "--unshallow")
+        git(road.runner, "update-ref", "-d", "refs/remotes/origin/main")
+    rc, line = road.says(base, COPY)
+    assert (rc == 2 and "no order of its own" in line) if fault == "kipi-system itself" else rc == 3, line
