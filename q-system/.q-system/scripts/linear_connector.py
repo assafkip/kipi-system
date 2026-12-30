@@ -141,11 +141,39 @@ def issue_ids(shape, tin):
     return [ref(r) for r in rows or [] if ref(r)]
 
 
+def _patched(text, value):
+    """(`text` after a v4a patch, whether each line it names was found). An added line lands
+    where the patch stands: a finish list is read by its section (ASK-8277). Lines are compared
+    by their words, because Linear hands out `*` and `[a](<b>)` for `-` and `[a](b)`."""
+    lines, at, found = text.splitlines(), None, True
+    for ln in value.splitlines():
+        sign, body = ("@", ln[2:].strip(" @")) if ln.startswith("@@") else (ln[:1], ln[1:])
+        if sign == "+":
+            at = len(lines) if at is None else at
+            lines.insert(at, body)
+            at += 1
+        elif body.strip() and not ln.startswith("***"):
+            words = re.findall(r"\w+", body)
+            hit = next((i for i in range(at or 0, len(lines)) if re.findall(r"\w+", lines[i]) == words), None)
+            found = found and hit is not None
+            if hit is not None:
+                at = hit if sign == "-" else hit + 1
+                del lines[hit:hit + (sign == "-")]
+    return "\n".join(lines), found
+
+
+def can_place(current, change):
+    """False when a patch names a line the text does not have, so where it lands is a guess."""
+    text, found = current or "", True
+    for op in change if isinstance(change, list) else []:
+        if (op or {}).get("type") == "patch":
+            found = found and _patched(text, str(op.get("value") or ""))[1]
+        text = edited(text, [op])
+    return found
+
+
 def edited(current, change):
     """The text after an edit: a string replaces it; [{type, value}] applies in order.
-
-    A patch is applied by line, not by position. Every reader here asks which lines the
-    text holds (a Consumer line, an unticked box), never where they stand.
     """
     if change is None:
         return current or ""
@@ -162,13 +190,7 @@ def edited(current, change):
         elif how == "append":
             text += value
         elif how == "patch":
-            lines = text.splitlines()
-            for ln in value.splitlines():
-                if ln.startswith("-") and ln[1:] in lines:
-                    lines.remove(ln[1:])
-                elif ln.startswith("+"):
-                    lines.append(ln[1:])
-            text = "\n".join(lines)
+            text = _patched(text, value)[0]
     return text
 
 

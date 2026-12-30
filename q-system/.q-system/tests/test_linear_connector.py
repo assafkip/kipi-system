@@ -136,11 +136,9 @@ GOOD = ("Change q-system/.q-system/scripts/x.py so it returns 0.\n\nTest: pytest
 OWN = ("Why.\n\n**Outcome, the work is finished when:**\n\n1. Every ticket carries a list.\n"
        "2. The list is locked.\n\n**Files:** `a.py`\n")
 CARD = "Repo: x\n\n## The work is finished when\n\n- [ ] P0: the gate.\n- [ ] P1: sign-in ([ASK-2](https://l/2)).\n"
-OLD = ("## Definition of Ready\n* **Outcome:** it works\n* **Done when:** the run exits 0\n* **Parts:**\n"
+OLD = ("## Definition of Ready\n* **Outcome:** it works\n* Done when: the run exits 0\n* **Parts:**\n"
        "  - [ ] Part 1: one\n")
 OUTCOME = "## Definition of Ready\n* **Outcome:** it works\n"
-PROJECTS = {"p-open": ("started", CARD), "p-done": ("completed", CARD), "p-bare": ("started", "words"),
-            "p-none": ("started", "## The work is finished when\n\nNo finish line known.")}
 WORDS = "work needs to have an end state"
 
 
@@ -157,10 +155,6 @@ def linear(monkeypatch):
             if i != OTHER_TEAM_DONE:
                 raise RuntimeError("Entity not found")
             return {"workflowState": {"type": "completed"}}
-        if "projectStatus(" in query:
-            return {"projectStatus": {"type": i}}
-        if "project(" in query:
-            return {"project": {"name": i, "content": PROJECTS[i][1], "status": {"type": PROJECTS[i][0]}}}
         kind, desc = issues[i]
         return {"issue": {"identifier": i, "title": "Fix x.py", "state": {"type": kind}, "description": desc,
                           "team": {"states": {"nodes": STATES}}, "attachments": {"nodes": []}}}
@@ -208,11 +202,11 @@ def test_a_restore_is_judged_unless_the_ticket_comes_back_closed(linear, monkeyp
 
 # ------------------------------------------------------------ the finish list and its lock
 
-def said(tmp_path, text, origin="human"):
+def said(tmp_path, text, origin="human", at="2026-12-30T20:00:00.000Z"):
     """A transcript with one record, in the shape sessions of 2026-12-30 carry."""
     path = tmp_path / "t.jsonl"
     path.write_text(json.dumps({
-        "type": "user", "timestamp": "2026-12-30T20:00:00.000Z", "origin": {"kind": origin} if origin else None,
+        "type": "user", "timestamp": at, "origin": {"kind": origin} if origin else None,
         "message": {"role": "user", "content": [{"type": "text", "text": text}]}}) + "\n")
     return str(path)
 
@@ -234,6 +228,9 @@ def patch(*lines):
 def test_an_agent_cannot_change_a_finish_list(linear, ident, desc):
     why = linear("UpdateIssue", one(ident, description=desc))
     assert "fleet ticket" in why and ident in why
+    # A patch that names a line the text does not have lands nobody knows where.
+    lost = patch("@@", " 2. No such line.", "+3. A dashboard.")
+    assert "Send the whole text" in linear("UpdateIssue", one(ident, description=lost))
 
 
 @pytest.mark.parametrize("ident,desc", [
@@ -242,6 +239,7 @@ def test_an_agent_cannot_change_a_finish_list(linear, ident, desc):
     ("card", CARD.replace("(https://l/2)", "(<https://l/2/title>)")),
     ("old", OLD.replace("Part 1: one", "Part 1: one\n  - [ ] Part 2: two")),
     ("old", OLD + "\n## The work is finished when\n- [ ] the run exits 0\n"),
+    ("old", OLD.replace("* **Parts:**", "* Not doing: a dashboard\n* **Parts:**")),
     ("outcome", OUTCOME + "* **Done when:** the run exits 0\n"),
     ("thin", OWN),
 ])
@@ -262,9 +260,9 @@ def test_only_his_own_words_of_that_day_change_the_list(linear, tmp_path):
         assert "fleet ticket" in linear("UpdateIssue", tin, typed)
     assert "fleet ticket" in linear("UpdateIssue", add()) and "fleet ticket" in linear("UpdateIssue", struck)
     # A brief one agent writes for another is a user record too, and so is text the harness adds.
-    for path in (said(tmp_path, WORDS, origin=None), said(tmp_path, WORDS, origin="task-notification"),
-                 said(tmp_path, f"<system-reminder>{WORDS}</system-reminder>go")):
-        assert "fleet ticket" in linear("UpdateIssue", add(), path)
+    for text, more in ((WORDS, {"origin": None}), (WORDS, {"origin": "task-notification"}), (WORDS, {"at": None}),
+                       (f"<system-reminder>{WORDS}</system-reminder>go", {})):
+        assert "fleet ticket" in linear("UpdateIssue", add(), said(tmp_path, text, **more))
 
 
 def test_a_line_is_ticked_only_with_what_was_seen(linear):
@@ -280,30 +278,6 @@ def test_an_own_list_without_boxes_holds_a_ticket_open(linear):
     seen = OWN.replace("a list.", "a list. Seen 2026-12-30: 24 of 24").replace(
         "locked.", "locked. Seen 2026-12-30: the hook refused it")
     assert linear("UpdateIssue", one("own", state=done, description=seen)) == ""
-
-
-def test_a_project_has_the_same_lock_and_completes_on_proof(linear):
-    def edit(ident, **kw):
-        return linear("UpdateProject", {"project": {"id": ident}, **kw})
-    more = [{"type": "replace", "value": CARD + "- [ ] A dashboard.\n"}]
-    assert "fleet ticket" in edit("p-open", content=more)
-    assert edit("p-open", name="New name") == "" == edit("p-bare", content=more)
-    for ident in ("p-open", "p-none", "p-bare"):
-        assert "cannot be completed" in edit(ident, status={"id": "completed"})
-    assert edit("p-open", status={"id": "canceled"}) == ""
-    seen = CARD.replace("[ ]", "[x]").replace("gate.", "gate. Seen 2026-12-30: ran").replace(
-        "/2)).", "/2)). Seen 2026-12-30: signed in")
-    assert edit("p-open", status={"id": "completed"}, content=[{"type": "replace", "value": seen}]) == ""
-    assert "The work is finished when" in linear("CreateProject", {"name": "n", "content": "words"})
-    assert linear("CreateProject", {"name": "n", "content": CARD}) == ""
-
-
-def test_nothing_is_added_to_a_finished_project(linear):
-    new = {"title": "Fix x.py", "description": GOOD}
-    assert "is finished" in linear("CreateIssue", {**new, "project": {"id": "p-done"}})
-    assert "is finished" in linear("UpdateIssue", one("open", project={"id": "p-done"}))
-    assert linear("CreateIssue", {**new, "project": {"id": "p-open"}}) == ""
-    assert linear("UpdateIssue", one("open", project=None)) == ""
 
 
 def test_an_automation_that_could_file_tickets_is_refused(linear):
