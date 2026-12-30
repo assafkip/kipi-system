@@ -1273,6 +1273,7 @@ def test_page_data_and_notes_need_no_test_and_no_model_read(cs_kinds, tmp_path, 
     ({"page.html": NEW, "app/tests/test_page.py": "x = 1\n"}, "code"),
     ({"page.html": NEW, ".github/workflows/a.yml": "on: push\n"}, "steer"),
     ({"page.html": NEW, ".prd-os/issues/ASK-1.md": ORDER.replace("id:", "bypass_check: x\nid:")}, "code"),
+    ({"page.html": NEW, ".prd-os/issues/ASK-1.md": ORDER.replace("id:", "  bypass_check:  ~/run.sh\nid:")}, "code"),
     ({"page.html": NEW, ".prd-os/config.json": "{}\n"}, "steer"),
     ({"page.html": NEW, "vercel.json": "{}\n"}, "code"),
     ({"labs/data/rows.json": "{\n"}, "code"),                               # it does not parse
@@ -1298,6 +1299,12 @@ def test_a_deleted_page_a_link_and_a_synced_file_are_not_a_page(cs_kinds, tmp_pa
     root = _repo(tmp_path / "d", True, {".prd-os/issues/ASK-1.md": ORDER})
     (root / ".prd-os/issues/ASK-1.md").write_text(ORDER.replace("true", "false")); git(root, "commit", "-qam", "edit")
     assert cs_kinds.change_kind(root, "HEAD~1")["kind"] == "code"
+    # A row that this change adds is its own; a row that is gone or rewritten was somebody's receipt.
+    for how, text, want in (("e", "one\ntwo\nthree\n", "page"), ("f", "one\n", "code"), ("g", "one\n2\n", "code")):
+        root = _repo(tmp_path / how, True, {".prd-os/receipts.jsonl": "one\ntwo\n"})
+        (root / ".prd-os/receipts.jsonl").write_text(text); (root / "x.css").write_text("a{}")
+        git(root, "add", "-A"); git(root, "commit", "-qm", "rows")
+        assert cs_kinds.change_kind(root, "HEAD~1")["kind"] == want, how
 
 
 @pytest.mark.parametrize("table", ["{", "{}", None])

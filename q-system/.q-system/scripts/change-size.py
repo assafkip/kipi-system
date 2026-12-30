@@ -791,11 +791,11 @@ def _file_kind(rules, path, status, modes, before, raw, skeleton) -> str:
     old, text = (b.decode("utf-8-sig", errors="replace") if b is not None else None for b in (before, raw))
     parts, low = path.split("/"), path.lower()
     if parts[0] == ".prd-os" and len(parts) > 1 and parts[1] in PAPERS:
-        # An order can register a command that CI runs from then on, and an older order can be another
-        # change's: a model reads those.
-        ours = status == "A" or parts[1] == "receipts.jsonl"
-        gate = re.search(r"(?m)^bypass_check:[ \t]*(?!null\b|~|\"\"|'')\S", text or "")
-        return "papers" if ours and not gate else "code"
+        # A model reads an order that registers a command for CI, and any change to what is there
+        # already: it can be another change's record (review of PR 1951).
+        added = status == "A" or parts[1] == "receipts.jsonl" and raw and raw.startswith(before or b"")
+        gates = re.findall(r"(?m)^[ \t]*bypass_check[ \t]*:(.*)$", text or "")
+        return "papers" if added and all(g.strip() in ("", "~", "null", "''", '""') for g in gates) else "code"
     if not skeleton and is_synced(path):
         return "copy"
     ours = path.startswith("q-system/.q-system/")
