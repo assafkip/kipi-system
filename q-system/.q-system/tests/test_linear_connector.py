@@ -138,6 +138,8 @@ OLD = ("## Definition of Ready\n* **Outcome:** it works\n* Done when: the run ex
        "  - [ ] Part 1: one\n")
 GROUP = "## The work is finished when\n### Now\n- [ ] P0: the gate.\n**Later**\n- [ ] P1: sign-in.\n"
 OUTCOME = "## Definition of Ready\n* **Outcome:** it works\n"
+PROJECTS = {"p-open": ("started", CARD), "p-done": ("completed", CARD), "p-bare": ("started", "words"),
+            "p-none": ("started", "## The work is finished when\n\nNo finish line known. Searched 2026-12-30.")}
 PROSE = "Why.\n\n## Done when\nOne day after the merge\nno new line.\n"
 WORDS = "work needs to have an end state"
 
@@ -150,6 +152,11 @@ def linear(monkeypatch):
               "outcome": ("started", OUTCOME), "group": ("started", GROUP)}
 
     def fake(query, variables):
+        if "projectStatuses" in query:
+            return {"projectStatuses": {"nodes": [{"id": f"i-{t}", "name": t.title(), "type": t} for t in ("completed", "canceled")]}}
+        if "projects(" in query:
+            i = [*variables["f"].values()][0]["eq"]
+            return {"projects": {"nodes": [{"name": i, "content": PROJECTS[i][1], "status": {"type": PROJECTS[i][0]}}]}}
         i = variables["id"]
         if "workflowState" in query:
             if i != OTHER_TEAM_DONE:
@@ -282,6 +289,30 @@ def test_an_own_list_without_boxes_holds_a_ticket_open(linear):
     assert linear("UpdateIssue", one("own", state=done, description=seen)) == ""
     assert "2 Done-when" in linear("UpdateIssue", one("group", state=done))
     assert linear("UpdateIssue", one("outcome", state=done, description="## Done when\n- [ ] ~~ship it~~")) == ""
+
+
+def test_a_project_has_the_same_lock_and_completes_on_proof(linear):
+    def edit(ident, **kw):
+        return linear("UpdateProject", {"project": {"id": ident}, **kw})
+    more = [{"type": "replace", "value": CARD + "- [ ] A dashboard.\n"}]
+    assert "fleet ticket" in edit("p-open", content=more)
+    assert edit("p-open", name="New name") == "" == edit("p-bare", content=more) == edit("p-none", content=more)
+    for ident, done in (("p-open", {"id": "i-completed"}), ("p-none", {"name": "Completed"}), ("p-bare", {"type": "completed"})):
+        assert "cannot be completed" in edit(ident, status=done)
+    assert edit("p-open", status={"name": "Canceled"}) == ""
+    seen = CARD.replace("[ ]", "[x]").replace("gate.", "gate. Seen 2026-12-30: ran").replace(
+        "/2)).", "/2)). Seen 2026-12-30: signed in")
+    assert edit("p-open", status={"id": "i-completed"}, content=[{"type": "replace", "value": seen}]) == ""
+    assert "The work is finished when" in linear("CreateProject", {"name": "n", "content": "words"})
+    assert linear("CreateProject", {"name": "n", "content": CARD}) == ""
+
+
+def test_nothing_is_added_to_a_finished_project(linear):
+    new = {"title": "Fix x.py", "description": GOOD}
+    assert "is finished" in linear("CreateIssue", {**new, "project": {"id": "p-done"}})
+    assert "is finished" in linear("UpdateIssue", one("open", project={"id": "p-done"}))
+    assert linear("CreateIssue", {**new, "project": {"id": "p-open"}}) == ""
+    assert linear("UpdateIssue", one("open", project=None)) == ""
 
 
 def test_an_automation_that_could_file_tickets_is_refused(linear):
