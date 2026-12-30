@@ -3476,8 +3476,8 @@ road_due() {  # road_due <pr> <issue>: 0 = offer this approved PR. 1 = not now, 
 # A red the change did not cause (main is red, the test machine died) needs the checks run again, not a build.
 # lean-tree.sh takes main in before each build and that push runs them, so the next round waits for main (ASK-3829).
 red_answered() {  # red_answered <issue> <head>: 0 = a round changed nothing at this head and main has nothing new
-  [ "$(attempts_for "$1")" -gt 0 ] && [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$1" "red_still_${2:0:12}" "" 2>/dev/null)" = "True" ] \
-    && git -C "$TARGET_REPO" merge-base --is-ancestor "origin/${DEFAULT_BRANCH:-main}" "$2" 2>/dev/null
+  local new; [ "$(attempts_for "$1")" -gt 0 ] && [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$1" "red_still_${2:0:12}" "" 2>/dev/null)" = "True" ] \
+    && new="$(git -C "$TARGET_REPO" log -1 --format=%h "$2..origin/${DEFAULT_BRANCH:-main}" 2>/dev/null)" && [ -z "$new" ]
 }
 
 road_close() {  # road_close <pr>: 0 = arm now. 1 = held: ROAD_RC 3 needs a repair of the code, 75 only another run
