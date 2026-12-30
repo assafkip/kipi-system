@@ -83,6 +83,13 @@ def test_a_conflict_round_is_told(world):
     assert world.git("show", f"{world.head}:data.csv") == "a,b\n1,2"
 
 
+def test_a_refused_red_round_is_charged_once(world):
+    world.work()
+    state = json.loads((world.top / "gh.json").read_text())
+    (world.top / "gh.json").write_text(json.dumps({**state, "armed": False, "checks": {"verify": "fail"}, "red_head": world.head}))
+    assert world.work(edit="two", answers=IN_TREE + BAD) == 1 and "push refused by size-door" in why(world), world.said
+
+
 def test_a_push_that_stays_refused_ends_with_a_reason_and_a_taker(world):
     for n in (1, 2, 3):
         assert (world.work(answers=IN_TREE + BAD), world.count("builds")) == (n, 2 * n), world.said
@@ -106,6 +113,13 @@ def test_a_repair_that_grows_too_big_is_cut_and_its_pr_is_closed(world):
     assert world.git("diff", "--name-only", "origin/main", f"origin/{road_world.BRANCH}") == ""
 
 
+def test_a_big_repair_cut_by_the_clock_keeps_its_pr(world):
+    refused_once(world)
+    world.env["KIPI_WORKER_TIMEOUT"] = "20"
+    world.work(edit="two", answers=ANSWERED + 'seq 400 | sed "s/^/echo /" > big.sh; sleep 60\n')
+    assert not json.loads((world.top / "gh.json").read_text()).get("closed") and world.count("drafts", "ASK-811") == 0, world.said
+
+
 @pytest.mark.parametrize("said", ["approved head: REFUSED. PR #7 is approved", "open findings: REFUSED. finding-1 has no answer"])
 def test_a_rule_about_the_head_starts_no_build(world, said):
     hook(world, "head", f"echo '{said}' >&2; echo '🥊 approved-head (0.1 seconds)' >&2; exit 1; :")
@@ -116,6 +130,12 @@ def test_a_rule_about_the_head_starts_no_build(world, said):
 def test_a_fault_of_the_network_starts_no_build(world):
     assert (world.work(no_push=""), world.count("builds")) == (1, 1), world.said
     assert "the push failed" in why(world) and "no output" not in why(world) and "push refused by" not in world.said
+
+
+def test_a_fault_of_the_network_on_an_open_pr_costs_no_attempt(world):
+    old = refused_once(world)
+    assert (world.work(edit="two", answers=ANSWERED, no_push=""), world.head, world.count("reads")) == (0, old, 1), world.said
+    assert (world.work(no_push=None), world.head != old, world.count("reads")) == (0, True, 2), world.said
 
 
 def test_a_refused_push_of_the_closed_order_goes_to_the_builder(world):
@@ -133,3 +153,12 @@ def test_the_note_is_cut_and_holds_no_control_characters():
                            str(road_world.SCRIPTS / "no-pr-reason-lib.sh"), text], capture_output=True, text=True).stdout
     assert said.startswith("push refused by size-door\n") and "a.csv does not parse" in said
     assert "\x1b" not in said and "x" * 300 not in said and "banner" not in said
+
+
+def test_the_note_names_what_the_capability_gate_found():
+    gate = (road_world.SCRIPTS / "capability-gate.py").read_text()
+    assert 'print(f"  RED: {first}")' in gate, "the gate prints its findings in another form now"
+    text = "  note\n  RED: engine zz.py has no caller\n" + "      | tail\n" * 8 + "capability pre-push: REFUSED 04c9 (gate exit 1).\nerror: failed to push some refs to 'o'\n"
+    said = subprocess.run(["bash", "-c", '. "$1"; refusal_rework_note "$2" push', "_", str(road_world.SCRIPTS / "no-pr-reason-lib.sh"), text],
+                          capture_output=True, text=True).stdout
+    assert "RED: engine zz.py has no caller" in said and said.count("| tail") == 8, said

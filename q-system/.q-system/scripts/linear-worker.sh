@@ -6369,7 +6369,7 @@ $REFUSE_NOTE"
   CLOSED_HEAD_WHY=""; CLOSED_HEAD_FAULT=""
   if [ -z "$PR_NUM" ] && [ -n "$RUN_WIP" ] && [ "${AHEAD:-0}" -gt 0 ]; then
     say "$ISSUE: the run timed out with a WIP commit; no PR yet, the next attempt resumes from $BRANCH"
-  elif { [ -z "$PR_NUM" ] || [ "$PUSH_KIND" = size ]; } && [ "${AHEAD:-0}" -gt 0 ] \
+  elif { [ -z "$PR_NUM" ] || [ "$PUSH_KIND$RUN_WIP" = size ]; } && [ "${AHEAD:-0}" -gt 0 ] \
        && BUILT_SIZE="$(python3 "$SCRIPT_DIR/change-size.py" --pr-door --base "origin/$DEFAULT_BRANCH" --repo-root "$TREE" 2>>"$LOG" </dev/null)" \
        && [ "${BUILT_SIZE%%$'\t'*}" = "too-big" ]; then
     # A cut that failed held nothing: it is a run without a PR, and it is counted (PR 1791).
@@ -6416,7 +6416,11 @@ Road order: $ROAD_ORDER; mode: $ROAD; last answer: ${ROAD_ANSWER%%:*}}" >/dev/nu
   fi
   [ -n "$PR_NUM$CLOSED_HEAD_WHY" ] || [ -z "$PUSH_WHY" ] || CLOSED_HEAD_WHY="no PR opened: $PUSH_WHY"
   # No read of the old head after a push that did not arrive: approved there, it would refuse every later push.
-  if [ -n "$PUSH_WHY" ] && [ -n "$PR_NUM" ]; then ROAD_HELD="${ROAD_HELD:-$PUSH_WHY}"; ROAD_REPAIR=charge; fi
+  if [ -n "$PUSH_WHY" ] && [ -n "$PR_NUM" ]; then
+    ROAD_HELD="${ROAD_HELD:-$PUSH_WHY}"
+    # Those two rounds count themselves, and a fault of the network costs a repair nothing.
+    [ -n "$CONFLICT_ROUND$RED_ROUND" ] || [ "$PUSH_KIND" = fault ] || ROAD_REPAIR=charge
+  fi
   # "Looked, the cause is not in this change" is what the builder SAYS, never what is left when the known bad
   # ends are taken away: each end nobody had listed cost PR 1934 one more review round (ASK-3829).
   RED_LOOKED=""

@@ -12,6 +12,7 @@ allowed_files:
   - q-system/.q-system/tests/fixtures/one_pr_gh.py
   - q-system/.q-system/tests/fixtures/road_world.py
   - q-system/.q-system/tests/test_worker_push_refused.py
+  - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_push_refused.py.json
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_worker_push_refused.py q-system/.q-system/tests/test_worker_last_verdict.py
@@ -20,6 +21,7 @@ required_reviews: []
 work_order: stated
 new_files:
   - q-system/.q-system/tests/test_worker_push_refused.py
+  - q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_push_refused.py.json
 run_step: "after the merge, the rehearsal cases workflow and bad_csv on a copy with the real hooks merge"
 ---
 <!-- generated-by: prd_split.py prd=linear:ASK-3829 finding=linear-dor at=2026-12-30T10:32:21Z -->

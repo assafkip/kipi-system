@@ -53,25 +53,27 @@ commit_refused_why() {
 
 # A hook that refuses leaves git only its last line. A fault of the network or of GitHub adds `fatal:` or ` ! [` (ASK-3829).
 push_hook_refused() {
-  printf '%s\n' "${1:-}" | grep -aq '^error: failed to push some refs' || return 1
-  ! printf '%s\n' "${1:-}" | grep -aqE '^(fatal:| ! \[)'
+  grep -aq '^error: failed to push some refs' <<<"${1:-}" && ! grep -aqE '^(fatal:| ! \[)' <<<"${1:-}"
+}
+size_door_refused() {  # <output> <words of the refusal>: a line that lets the push go on is none
+  grep -aqE "$2" <<<"$(grep -a '^size door: ' <<<"$1" | grep -avE '(goes on|This push does not grow it.*)[[:space:]]*$')"
 }
 push_refused_why() {
   local checks
   push_hook_refused "${1:-}" || { printf '%s' 'the push failed (network or GitHub, not a check)'; return; }
   checks="$(refusing_checks "${1:-}")"
-  printf '%s\n' "${1:-}" | grep -a '^size door: ' | grep -avE '(goes on|This push does not grow it)[[:space:]]*$' | grep -aqE 'so it is not pushed|changed lines from .*, over [0-9]+:' && checks="${checks:+$checks,}size-door"
+  size_door_refused "${1:-}" 'so it is not pushed|changed lines from .*, over [0-9]+:' && checks="${checks:+$checks,}size-door"
   [ -z "$checks" ] || checks="$(printf '%s' "$checks" | tr ',' '\n' | sort -u | paste -sd, - 2>/dev/null)"
   printf 'push refused by %s' "${checks:-a pre-push hook}"
 }
 push_refused_kind() {
   push_hook_refused "${1:-}" || { printf 'fault'; return; }
   case "${1:-}" in *"approved head: REFUSED"*|*"open findings: REFUSED"*) printf 'head'; return ;; esac
-  printf '%s\n' "${1:-}" | grep -a '^size door: ' | grep -avE '(goes on|This push does not grow it)[[:space:]]*$' | grep -aqE 'changed lines from .*, over [0-9]+:' && { printf 'size'; return; }
+  size_door_refused "${1:-}" 'changed lines from .*, over [0-9]+:' && { printf 'size'; return; }
   printf 'build'
 }
 push_refusal_cause() {
-  printf '%s\n' "${1:-}" | grep -aE -A4 'REFUSED|^RED|^size door: ' | grep -av '^error: failed to push' | head -60 | cut -c1-300
+  printf '%s\n' "${1:-}" | grep -aE -A12 'REFUSED|^[[:space:]]*RED: |^size door: ' | grep -av '^error: failed to push' | head -60 | cut -c1-300
 }
 # refusal_rework_note <commit-output> -> the prompt for ONE more builder pass
 # (ASK-7806). The gates run after the builder exits, so on 2026-12-14..21 it never
