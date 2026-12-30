@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-road-on
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -43,4 +43,21 @@ Live check: after the merge, road_mode kipi-system in the jobs' copy with nothin
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-30T07:42:43Z
+Reason: test-worker-next-actor.sh lifts next_actor and lived on the old default (CI red)
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/scripts/test/test-worker-road.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-worker-road.sh']
+- disallowed_files: []
+- run_step: after the merge, road_mode kipi-system in the jobs' copy with nothing set answers on
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-verdict-lib.sh', 'q-system/.q-system/scripts/test/test-worker-road.sh', 'q-system/.q-system/scripts/test/test-worker-next-actor.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-worker-road.sh']
+- disallowed_files: []
+- run_step: after the merge, road_mode kipi-system in the jobs' copy with nothing set answers on
