@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-conflict-solved
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -48,4 +48,21 @@ Live check: the cases closed_then_clash and moved_clash, every unsolved end in o
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-30T03:21:22Z
+Reason: CI named two neighbours: a suite that cuts second_seat_run out of the worker by name, and the time limit row of the new test file
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_worker_conflict_round.py', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'q-system/.q-system/scripts/test/test-worker-rework-prompt.sh', 'q-system/.q-system/scripts/test/test-severity-floor.sh']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_conflict_round.py', 'bash q-system/.q-system/scripts/test/test-worker-rework-prompt.sh']
+- disallowed_files: []
+- run_step: the cases closed_then_clash and moved_clash, every unsolved end in one kept tree, main moving again and proof.sh rerun on main
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/tests/test_worker_conflict_round.py', 'q-system/.q-system/tests/fixtures/one_pr_gh.py', 'q-system/.q-system/scripts/test/test-worker-rework-prompt.sh', 'q-system/.q-system/scripts/test/test-severity-floor.sh', 'q-system/.q-system/scripts/test/test-worker-codex-commit-timeout.sh', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_conflict_round.py.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/tests/test_worker_conflict_round.py', 'bash q-system/.q-system/scripts/test/test-worker-rework-prompt.sh']
+- disallowed_files: []
+- run_step: the cases closed_then_clash and moved_clash, every unsolved end in one kept tree, main moving again and proof.sh rerun on main
