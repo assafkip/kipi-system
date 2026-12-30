@@ -202,6 +202,7 @@ def open_order(tree, ticket, *, order=None, state_dir=None, from_diff=None, work
     try:
         loaded = json.loads(_step("load", [*run, "load", order], tree))
         _step("approve", [*run, "approve"], tree)
+        issue_runner.issue_findings.take_over(tree, order, state_dir)
     except Stop:
         if made:
             spec.unlink()   # or the next open skips the split and misses the repaired ticket
@@ -225,19 +226,27 @@ def _clean_code(tree: Path) -> None:
         raise Usage(f"uncommitted change, commit it first: {dirty[:300]}")
 
 
+def _red_mark(tree) -> Path:
+    shared = _git(Path(tree), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(shared) / "kipi-order-red" / _git(Path(tree), "rev-parse", "HEAD")
+
+
+def _leave_red(left: Path, exc: Stop) -> None:
+    # Usage and Machine say nothing about the commit. What GitHub's run says is asked of GitHub at the push.
+    if type(exc) is Stop and not any(text in str(exc) for text in GITHUB_SAYS):
+        left.parent.mkdir(exist_ok=True)
+        left.write_text(f"{exc}\n")
+
+
 def verify_order(tree, ticket, *, order=None, state_dir=None) -> dict:
     """A refused order leaves its commit behind: prepush-approved-head.py lets a repair onto that commit."""
     # One file per commit, in the git folder every worktree shares. One record per box was lost when the repair
     # was verified before its push, and nobody found the box of pr-owner.py (PR 1943, round 1).
-    commit = _git(Path(tree), "rev-parse", "HEAD")
-    left = Path(_git(Path(tree), "rev-parse", "--path-format=absolute", "--git-common-dir")) / "kipi-order-red" / commit
+    left = _red_mark(tree)
     try:
         answer = _verify(tree, ticket, order=order, state_dir=state_dir)
     except Stop as exc:
-        # Usage and Machine say nothing about the commit. What GitHub's run says is asked of GitHub at the push.
-        if type(exc) is Stop and not any(text in str(exc) for text in GITHUB_SAYS):
-            left.parent.mkdir(exist_ok=True)
-            left.write_text(f"{exc}\n")
+        _leave_red(left, exc)
         raise
     left.unlink(missing_ok=True)
     return answer
@@ -373,7 +382,11 @@ def close_order(tree, order, run, pr, repo) -> dict:
     # parts has boxes too, and those did not ship.
     spec = tree / ".prd-os/issues" / f"{order}.md"
     fm = issue_runner._parse_frontmatter(spec.read_text())
-    receipt = _runtime_receipt(tree, order) if runtime_receipt.claims_runtime_control(fm.get("title")) else None
+    try:
+        receipt = _runtime_receipt(tree, order) if runtime_receipt.claims_runtime_control(fm.get("title")) else None
+    except Stop as exc:
+        _leave_red(_red_mark(tree), exc)   # `verify` was green, so nothing else says that this head needs a repair
+        raise
     spec.write_text(re.sub(r"(?ms)^## Deliverables[ \t]*\n.*?(?=^## |\Z)",
                   lambda m: re.sub(r"(?m)^- \[ \]", "- [x]", m.group()), spec.read_text(), count=1))
     return json.loads(_step("close", [*run, "close", *(["--runtime-receipt", receipt] if receipt else [])], tree))

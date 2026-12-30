@@ -4,6 +4,7 @@ Real pushes: a bare repo is the remote, the hook is this repo's own `pre-push` s
 lefthook.yml run by lefthook, and the script is the one the hook names. GitHub is stood in for, by a
 `gh` on PATH that prints one JSON file. Records, ledger and HOME are temporary.
 """
+import hashlib
 import json
 import os
 import re
@@ -269,6 +270,46 @@ def test_the_answers_alone_are_no_close_record(lane, refused):
     assert not lane.push()[0]
 
 
+ANSWERS = ".prd-os/reviews/ASK-1-x-answers.json"
+OLD = {"id": "finding-1", "issue_id": "ASK-1-x", "severity": "major", "body": "b", "affected_path": "app.py:2"}
+
+
+def _answers(row, said):
+    key = hashlib.sha256(json.dumps([row[k] for k in ("issue_id", "severity", "body", "affected_path")]).encode()).hexdigest()
+    return json.dumps({"answers": [{**row, "finding": key, "rationale": said}]})
+
+
+@pytest.mark.parametrize("how", ["stale", "stale, a worker's tree", "fresh", "a minor of this approval", "closed"])
+def test_answers_alone_pass_onto_an_approved_head_only_when_its_own_are_out_of_date(lane, how):
+    """PR 1944: approved, its answers were for an older file; seal asked for new ones and this check refused them."""
+    stale = how.startswith("stale")
+    row = OLD | {"disposition": "rejected", "review": lane.approved, "rationale": "it is meant so",
+                 "severity": "minor" if "minor" in how else "major"}
+    lane.order([row])
+    if "worker" in how:   # it keeps the order's state in its own folder
+        (lane.tree / ".claude/state/active-issue.json").unlink()
+    if seen := {"fresh": (ANSWERS, _answers(row, "it is meant so")),
+                "closed": (".prd-os/issues/ASK-1-x.md", "---\nstatus: closed\n---\n")}.get(how):
+        lane.approved = lane.commit(*seen, "what the reader saw")
+        lane.git("push", "-q", "--no-verify", "origin", "topic")
+    if how == "fresh":
+        (lane.tree / ".prd-os/findings/issue/ASK-1-x-findings.jsonl").write_text(json.dumps(row | {"rationale": "other words"}))
+    lane.record()
+    lane.github()
+    lane.commit(ANSWERS, _answers(row, "other words" if how == "fresh" else "it is meant so"), "new answers")
+    ok, said = lane.push()
+    assert ok is stale and ("out of date" in said) is stale, said
+
+
+def test_a_repair_of_a_red_test_waits_for_its_answers_too(lane):
+    lane.order([OLD | {"disposition": "pending"}])
+    lane.record()
+    lane.github(test="FAILURE")
+    lane.commit("app.py", "one\ntwo, repaired\n", "repair")
+    ok, said = lane.push()
+    assert not ok and "a test is red" in said and "finding-1 (no answer yet)" in said
+
+
 @pytest.mark.parametrize("over,why", [
     ({"statusCheckRollup": [REFUSAL | {"state": "PENDING"}, REFUSAL | {"context": "kipi/codex-approved"}]},
      "does not show the reviewer's refusal"),
@@ -332,3 +373,56 @@ def test_a_repair_goes_on_when_the_orders_repeats_are_red_on_github(lane, run, g
     ok, said = lane.push()
     assert ok is goes, said
     assert ("order's own check is red" in said) is goes
+
+
+# A real major found after the approval, on the PR's own file: spillover takes no such row (ASK-6892), and this
+# hook took no other id (PR 1948, 2026-12-30). The order's own ledger holds it; the real tool writes it here.
+
+def _found_later(lane, how):
+    head, order = lane.approved, "ASK-1-x"
+    lane.order()
+    if how != "another order's":
+        lane.approved = head = lane.commit(f".prd-os/issues/{order}.md", "---\nid: ASK-1-x\n---\n", "the order")
+    if how == "a used id":
+        lane.approved = head = lane.commit("app.py", "one\ntwo, once\n", "an earlier repair\n\nFinding: finding-1")
+    lane.git("push", "-q", "--no-verify", "origin", "topic")
+    lane.record()
+    lane.github()
+    tool = lambda *a, text="": subprocess.run(
+        [sys.executable, "plugins/kipi-dsse/scripts/issue_findings.py", *a], cwd=lane.tree, input=text, text=True,
+        capture_output=True, check=True, env=lane.env | {"CLAUDE_PROJECT_DIR": str(lane.tree)})
+    review = {"another head": lane.git("rev-parse", "HEAD~1").strip(), "a short head": head[:12]}.get(how, head)
+    tool("add", order, "--source", "manual", "--review", review, text=json.dumps([{
+        "severity": "minor" if how == "a minor" else "major", "body": "two is wrong",
+        "affected_path": "other.py" if how == "a file of no change here" else "app.py:2"}]))
+    ledger = lane.tree / f".prd-os/findings/issue/{order}-findings.jsonl"
+    if how == "a hand-made row":
+        ledger.write_text(json.dumps({"id": "finding-1", "severity": "major", "review": head, "affected_path": "app.py",
+                                      "body": "two is wrong", "disposition": "accepted"}) + "\n")
+    lane.commit("app.py", "one\ntwo, repaired\n", "a repair")
+    if how == "a rejected one":
+        tool("set-disposition", order, "finding-1", "rejected", "--rationale", "it is right")
+    elif how not in ("a hand-made row", "no answer yet"):
+        tool("set-disposition", order, "finding-1", "accepted", "--rationale", "repaired", "--search", "two, repaired",
+             "--place", "app.py:2=fixed: it is right now")
+    if (lane.tree / ANSWERS).is_file():
+        lane.git("add", ANSWERS)
+    lane.git("commit", "-q", "--allow-empty", "--amend", "-m",
+             "a repair" + ("" if how == "no id in the commit" else "\n\nFinding: finding-1"))
+    if how == "in a worker's tree":   # it keeps the order's state in its own folder
+        (lane.tree / ".claude/state/active-issue.json").unlink()
+    return lane.push()
+
+
+@pytest.mark.parametrize("how", ["in a session's tree", "in a worker's tree"])
+def test_a_repair_of_a_major_from_the_orders_own_ledger_goes_onto_the_approved_head(lane, how):
+    ok, said = _found_later(lane, how)
+    assert ok and "ASK-1-x finding-1" in said, said
+
+
+@pytest.mark.parametrize("how", ["a minor", "another order's", "another head", "a short head", "a used id", "a hand-made row",
+                                 "a file of no change here", "a rejected one", "no id in the commit",
+                                 "no answer yet"])
+def test_no_other_finding_opens_an_approved_head(lane, how):
+    ok, said = _found_later(lane, how)
+    assert not ok and "approved head: REFUSED" in said, said

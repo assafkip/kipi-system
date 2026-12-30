@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
 import road_world  # noqa: E402
+from test_worker_conflict_round import move_main  # noqa: E402
 
 RECORD = ".prd-os/reviews/ASK-811-answers.json"
 # The builder: the command and the finding ids come out of its prompt.
@@ -107,6 +108,17 @@ def test_a_pr_repaired_before_this_change_is_answered_after_its_approval(world):
     subprocess.run(["bash", str(world.top / "bin/reviewer"), "7"], env={**world.env, "SCRIPTS": str(road_world.SCRIPTS)}, check=True)
     assert (world.work(), world.closed, world.count("builds")) == (0, True, 2), world.said   # the close refuses, one build answers
     assert answers(world) == ROUND_1
+
+
+def test_a_conflict_after_the_close_is_solved_answered_and_read_once(world):
+    """The round asked for no answer, the close refused the old one, and the push of a new one was refused for ever."""
+    (world.top / "refuse-2").unlink()
+    world.work()
+    world.work(edit="two", answers=ANSWER + "repaired finding-1; answer finding-2")
+    assert (world.closed, world.count("builds"), world.count("reads")) == (True, 3, 2), world.said
+    old = move_main(world)
+    world.work(edit="three", answers=ANSWER.replace("ASK-811 ", "ASK-811-again-2 ") + "repaired finding-1")
+    assert (world.head != old, world.armed, world.count("builds"), world.count("reads")) == (True, True, 5, 3), world.said
 
 
 def test_a_review_that_cannot_be_read_costs_nothing(world):

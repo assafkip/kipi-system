@@ -80,6 +80,25 @@ def gate(repo):
     return "\n".join(issue_runner._count_in_scope_pending(issue_runner.Paths(repo), "ASK-1")[1])
 
 
+AROUND = "a1\na2\na3\nBAD = 1\nb1\nb2\nb3\n"
+
+
+@pytest.mark.parametrize("now,open_place", [
+    ("new\n" + AROUND + "more\n", ""),                     # only moved: the answer still says it
+    (AROUND.replace("b2", "guard gone"), "a.py:4"),          # what the answer may rest on changed
+    (AROUND + AROUND, "a.py:11"),                            # one answer is not good for a second place
+], ids=["moved", "beside it", "copied"])
+def test_an_answer_stays_while_its_place_only_moves(repo, now, open_place):
+    write(repo, {"a.py": AROUND})
+    _commit(repo)
+    rec = ask(repo, path="a.py:4", places=[p.replace("a.py:1", "a.py:4") for p in ANSWERS])
+    ledger = _ledger(repo)
+    write(repo, {"a.py": now})
+    _commit(repo)
+    said = same_fault.unanswered(repo, rec, ledger) or ""
+    assert (open_place in said) if open_place else said == "", said
+
+
 GATE_REFUSALS = {
     "repaired-copy": ({"a.py": "ok = 1\n\nBAD = 1\n"}, True, [], "a.py:3"),
     "moved": ({"a.py": "x = 0\nBAD = 1\n"}, True, [], "a.py:2"),

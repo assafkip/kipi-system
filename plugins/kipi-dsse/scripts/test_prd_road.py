@@ -161,6 +161,22 @@ def test_only_the_orders_own_no_is_kept(tmp_path, monkeypatch, exc, kept):
     assert (repo / ".git/kipi-order-red" / _git(repo, "rev-parse", "HEAD").strip()).is_file() is kept
 
 
+def test_a_red_runtime_receipt_leaves_its_commit_too(tmp_path, monkeypatch):
+    """seal runs it after verify, so its no was the one an approved head could not repair."""
+    repo, _ = _setup(tmp_path, CHANGE)
+    (repo / ".prd-os/issues").mkdir(parents=True, exist_ok=True)
+    (repo / ".prd-os/issues/ASK-999.md").write_text("---\nid: ASK-999\ntitle: x\n---\n")
+    def no(*a, **k): raise exc
+    monkeypatch.setattr(prd_road, "_step", lambda *a, **k: "{}")
+    monkeypatch.setattr(prd_road, "_decide", lambda *a: None)
+    monkeypatch.setattr(prd_road.runtime_receipt, "claims_runtime_control", lambda title: True)
+    monkeypatch.setattr(prd_road, "_runtime_receipt", no)
+    left = repo / ".git/kipi-order-red" / _git(repo, "rev-parse", "HEAD").strip()
+    for exc, kept in ((prd_road.Machine("killed"), False), (prd_road.Stop("runtime receipt command failed, exit 1"), True)):
+        with pytest.raises(prd_road.Stop): prd_road.close_order(repo, "ASK-999", [], 1, "a/b")
+        assert left.is_file() is kept
+
+
 def test_an_order_written_before_the_build_still_needs_a_break(tmp_path):
     repo, payload = _setup(tmp_path, {})
     r, _ = _road(repo, "open", payload)
@@ -642,9 +658,9 @@ def _finding(repo, *args):
     return _run(repo, DSSE / "issue_findings.py", *args, env_extra={"CLAUDE_PROJECT_DIR": str(repo)})
 
 
-def _answer(repo, n, how="rejected"):
+def _answer(repo, n, how="rejected", order="ASK-999"):
     more = ["--search", r"return \d+", "--place", "scripts/tool.py:2=fixed: this is the repair"] if how == "accepted" else []
-    r = _finding(repo, "set-disposition", "ASK-999", f"finding-{n}", how, "--rationale", f"repaired in part {n}", *more)
+    r = _finding(repo, "set-disposition", order, f"finding-{n}", how, "--rationale", f"repaired in part {n}", *more)
     assert r.returncode == 0, r.stderr
 
 
@@ -700,6 +716,45 @@ def test_an_answer_reaches_the_close_in_another_tree(tmp_path, rounds):
     kept = json.loads(said := _git(repo, "show", f"HEAD:{RECORD}"))
     assert len([a for a in kept["answers"] if len(a["review"]) == 40]) == sum(map(len, ROUNDS[:rounds]))
     assert not [row for rnd in ROUNDS for row in rnd if row.split("|")[1] in said], "a finding's text is not public"
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["its places are as they were", "a place changed"])
+@pytest.mark.parametrize("kept", [True, False], ids=["same machine", "only the branch"])
+def test_the_next_order_takes_the_answers_of_the_first_one_over(tmp_path, kept, changed):
+    """Closed, then a repair opened -again-2, which asked for every old finding again: 10 builds, no merge (ASK-3829)."""
+    repo, box = _repaired(tmp_path)
+    tree, r, _ = _close(repo, None, tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    _commit(repo, {"tests/test_tool.py": CHANGE["tests/test_tool.py"] + "\n\ndef test_repair():\n    assert tool.answer() > 0\n",
+                   **({"scripts/tool.py": TOOL + "# repair 0\n# and more\n"} if changed else {})})
+    if not kept: next(repo.glob(".prd-os/**/ASK-999-findings.jsonl")).unlink()
+    if kept and not changed:   # the first order's change is on main: the next part of the ticket owes it no answer
+        main = _git(repo, "rev-parse", "origin/main")
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+        prd_road.issue_runner.issue_findings.take_over(repo, "ASK-999-again-2")
+        assert not list(repo.glob(".prd-os/**/ASK-999-again-2-findings.jsonl"))
+        _git(repo, "update-ref", "refs/remotes/origin/main", main)
+    more = ("--order", "ASK-999-again-2")
+    assert _road(repo, "open", tmp_path / "linear.json", more=more)[0].returncode == 0
+    due = [f["id"] for f in json.loads(_finding(repo, "unready", "ASK-999-again-2").stdout)]
+    assert due == (["finding-1"] if changed else []), "asked before the push, and only for what changed"
+    if changed:
+        _answer(repo, 1, "accepted", "ASK-999-again-2")
+        _keep(repo)
+    assert _road(repo, "verify", more=more)[0].returncode == 0
+    r, _ = _road(repo, "seal", env=_reviewed(repo, tmp_path, 1), more=more)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_an_open_order_in_a_new_checkout_still_asks_for_its_answers(tmp_path):
+    repo, _ = _repaired(tmp_path)
+    next(repo.glob(".prd-os/**/ASK-999-findings.jsonl")).unlink()
+    _commit(repo, {"scripts/tool.py": TOOL + "# repair again\n"})
+    prd_road.issue_runner.issue_findings.take_over(repo, "ASK-999")
+    ids = lambda verb: [f["id"] for f in json.loads(_finding(repo, verb, "ASK-999").stdout)]
+    assert (ids("unready"), len(ids("list"))) == (["finding-1"], len(ROUNDS[0]))
+    _refuse(repo, tmp_path, 1)
+    assert len(ids("list")) == len(ROUNDS[0]) + len(ROUNDS[1]), "a finding that is there is not read in again"
 
 
 @pytest.mark.parametrize("harm", ["missing", "another finding", "another review", "not json", "not committed"])
