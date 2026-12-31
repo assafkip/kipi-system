@@ -128,8 +128,8 @@ def test_no_answer_from_github_is_not_a_missing_part(fleet, tmp_path, monkeypatc
     git(proj, "remote", "set-url", "origin", "https://github.com/example/none.git")
     for says, ok in (("connection reset", None), ("HTTP 404: Branch not protected", False)):
         monkeypatch.setenv("GH_SAYS", says)
-        setup_parts.report(home, skel, [("proj", proj)])
-        assert state(home)["proj"]["review required"]["ok"] is ok, says
+        setup_parts.report(home, skel, [("brag", proj)])
+        assert state(home)["brag"]["main requires"]["ok"] is ok, says
 
 
 def test_a_part_nobody_could_read_never_counts_as_complete(fleet, monkeypatch):
@@ -235,3 +235,102 @@ def test_kipi_new_makes_a_project_with_every_file_part_and_the_check_on(tmp_path
         {"shared files here": True, "commit check": True, "test list": True, "PRD OS": True}
     (proj / ".git/hooks/pre-commit").unlink()
     assert setup_parts.parts(proj, skel)["commit check"][0] is False   # declared is not installed
+
+
+def protection(checks=(), admins=True, force=False, delete=False):
+    return {"required_status_checks": {"checks": [{"context": c.rsplit("@", 1)[0], "app_id": int(c.rsplit("@", 1)[1]) if "@" in c else None}
+        for c in checks]}, "enforce_admins": {"enabled": admins},
+        "allow_force_pushes": {"enabled": force}, "allow_deletions": {"enabled": delete}}
+
+@pytest.fixture
+def fake_gh(fleet, tmp_path, monkeypatch):
+    _home, _skel, proj = fleet
+    git(proj, "remote", "set-url", "origin", "https://github.com/example/proj.git")
+    put(tmp_path / "bin/gh", '#!/bin/sh\nprintf "%s\\n" "$*" >> "$GH_CALLS"\nif [ "$GH_RC" != 0 ]; then printf "%s\\n" "$GH_JSON" >&2; exit "$GH_RC"; fi\nprintf "%s\\n" "$GH_JSON"\n')
+    (tmp_path / "bin/gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    monkeypatch.setenv("GH_CALLS", str(tmp_path / "calls"))
+    monkeypatch.setenv("GH_RC", "0")
+    return proj, tmp_path / "calls"
+
+def required(repo, row, name="brag"):
+    return setup_parts._required(repo, "main", name, {name: row} if row is not None else {})
+
+@pytest.mark.parametrize("actual,ok,needle", [
+    (protection(["validate@15368", "kipi/reviewer-approved"]), True, "requires validate@15368"),
+    (protection(["validate@15368"]), False, "missing kipi/reviewer-approved"),
+    (protection(["validate@15368", "kipi/reviewer-approved", "foo"]), False, "not in the list: foo"),
+    (protection(["validate", "kipi/reviewer-approved"]), False, "pin differs: validate is unpinned, the list says 15368"),
+    (protection(["validate@15368", "kipi/reviewer-approved"], admins=False), False, "admins can pass"),
+    (protection(["validate@15368", "kipi/reviewer-approved"], force=True, delete=True), False, "force push is allowed; deletion is allowed"),
+])
+def test_main_protection_is_compared_field_by_field(fake_gh, monkeypatch, actual, ok, needle):
+    proj, calls = fake_gh
+    monkeypatch.setenv("GH_JSON", json.dumps(actual))
+    got, why = required(proj, {"checks": ["validate@15368", "kipi/reviewer-approved"], "admins": True})
+    assert got is ok and needle in why and "requires " in why
+    assert "branches/main/protection" in calls.read_text() and "required_status_checks" not in calls.read_text()
+
+def test_404_is_an_answer_but_500_is_an_unread_question_mark(fake_gh, monkeypatch):
+    proj, calls = fake_gh
+    monkeypatch.setenv("GH_RC", "1")
+    monkeypatch.setenv("GH_JSON", "HTTP 404: Branch not protected")
+    lines = setup_parts.report(Path(calls.parent / "home"), Path(calls.parent / "skel"), [("brag", proj)])
+    assert lines[-2:] == ["PROTECTION 0 of 1 as the list says", "  DIFF brag: missing kipi/reviewer-approved; admins can pass; requires nothing"]
+    monkeypatch.setenv("GH_JSON", "HTTP 500: silent")
+    lines = setup_parts.report(Path(calls.parent / "home"), Path(calls.parent / "skel"), [("brag", proj)])
+    assert lines[-2:] == ["PROTECTION 0 of 1 as the list says", "  ?    brag: GitHub did not answer"]
+    assert len(calls.read_text().splitlines()) == 2, "one GitHub read per run, none for the extra block"
+
+def test_no_remote_and_no_row_are_not_differences(fake_gh, monkeypatch):
+    proj, calls = fake_gh
+    git(proj, "remote", "remove", "origin")
+    assert setup_parts.parts(proj, proj.parent / "skel", project="brag")["main requires"][:2] == (None, "local hook only: no GitHub remote")
+    git(proj, "remote", "add", "origin", "https://github.com/example/proj.git")
+    monkeypatch.setenv("GH_JSON", json.dumps(protection(admins=False)))
+    assert required(proj, None) == (None, "not in main-requires.json; it requires nothing")
+    monkeypatch.setenv("GH_JSON", json.dumps(protection(["their-check"], admins=False)))
+    assert required(proj, {"none": "keeps its own rules"}) == (True, "keeps its own rules; requires their-check")
+
+def test_the_local_requirements_are_laid_over_and_bad_json_is_only_said(tmp_path):
+    home = tmp_path / "home"
+    put(home / ".config/kipi/main-requires.json", json.dumps({"projects": {"brag": {"none": "local"}}}))
+    rows, note = setup_parts._requirements(home)
+    assert rows["brag"] == {"none": "local"} and not note and rows["kipi-system"]["admins"] is True
+    put(home / ".config/kipi/main-requires.json", "{bad")
+    rows, note = setup_parts._requirements(home)
+    assert "unreadable" in note and rows["brag"]["checks"] == ["kipi/reviewer-approved"]
+
+def test_a_project_without_its_own_row_is_held_to_the_default(fake_gh, monkeypatch):
+    proj, _calls = fake_gh
+    monkeypatch.setenv("GH_JSON", json.dumps(protection(["validate@15368"])))
+    rows = {"*": {"checks": ["validate@15368", "kipi/road@15368"], "admins": True}, "own": {"checks": ["validate@15368"], "admins": True}}
+    assert setup_parts._required(proj, "main", "own", rows)[0] is True
+    got, why = setup_parts._required(proj, "main", "no-row", rows)
+    assert got is False and why.startswith("missing kipi/road@15368;")
+
+def test_the_committed_list_has_a_default_and_no_row_for_an_unknown_project():
+    rows = json.loads((ROOT / setup_parts.REQUIRES_REL).read_text())["projects"]
+    registry = json.loads((ROOT / "instance-registry.json").read_text())
+    assert "*" in rows and set(rows) <= {"*", "kipi-system", *(r["name"] for r in registry["instances"])}
+    for row in rows.values():
+        checks = set(row) in ({"checks", "admins"}, {"checks", "admins", "why"})
+        assert (checks and isinstance(row["checks"], list) and row["admins"] is True and all(isinstance(c, str) for c in row["checks"])) or (set(row) == {"none"} and isinstance(row["none"], str))
+
+def test_protection_alert_is_once_per_set_and_never_names_a_project(tmp_path, monkeypatch):
+    import runpy
+    ns = runpy.run_path(str(SCRIPTS / "new-setup-check.py"))
+    home, log, notify = tmp_path / "home", tmp_path / "sent", tmp_path / "notify"
+    put(notify, f'#!/bin/sh\nprintf "%s\\n" "$1" >> "{log}"\n')
+    notify.chmod(0o755)
+    monkeypatch.setenv("KIPI_NEW_SETUP_NOTIFY", str(notify))
+    alert = ns["alert_hooks_on_change"]
+    args = (ns["PROTECTION_STATE"], ns["PROTECTION_ALERT"])
+    alert(home, ["brag"], *args)
+    alert(home, ["brag"], *args)
+    assert not alert(home, [], *args, unread=["brag", "Alice"])  # None cannot add or remove
+    alert(home, [], *args)                       # recovery is recorded, not filed
+    assert len(log.read_text().splitlines()) == 1
+    sent = log.read_text()
+    assert "1" in sent and "the list is in new-setup-check.out.log" in sent and "brag" not in sent and str(tmp_path) not in sent
+    assert json.loads((home / ns["PROTECTION_STATE"]).read_text()) == {"broken": []}
