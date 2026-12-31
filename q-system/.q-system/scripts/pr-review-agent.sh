@@ -2555,6 +2555,56 @@ $(findings_block "$_f")
   fi
 fi
 
+# Kimi named 8 of the 9 faults the paid reads found in five saved changes (ASK-3829); it never judges.
+EARLY_RULE=""
+early_read() {
+  local first="${REVIEW_CHAIN%% *}" model out findings prompt n rc why="" started="$SECONDS"
+  if [ "${KIPI_REVIEW_EARLY:-1}" = 0 ]; then why="disabled"
+  elif [ "$ROUND" != 1 ]; then why="round $ROUND"
+  elif [ "$REPLAY" = 1 ]; then why="replay"
+  elif [ "$STATUS_CONTEXT" != "kipi/reviewer-approved" ]; then why="second reader"
+  elif [ "$GATE_ONLY" = 1 ]; then why="gate only"
+  else case "$first" in bedrock:*) why="Kimi is the reader already" ;; esac
+  fi
+  if [ -n "$why" ]; then echo "  early read: none ($why)"; return 0; fi
+  model="$(python3 "$SCRIPT_DIR/model_route.py" pick --job worker 2>/dev/null)" || model=""
+  case "$model" in
+    bedrock:*) ;;
+    *) echo "  early read: none (the worker route is not bedrock)"; return 0 ;;
+  esac
+  prompt="${REVIEW_SCRATCH:-$PR_CONTEXT_DIR}/early-prompt.txt"
+  cat > "$prompt" <<EOF || { echo "  early read: none (could not write its prompt)"; return 0; }
+Read pr.txt and pr.diff in $PR_CONTEXT_DIR. Find what is wrong in this change: behaviour,
+data loss, security, a broken contract, or a fix that misses a place. Prove each finding
+with a command you run. The verdict is REQUEST CHANGES for a blocker or major, APPROVE WITH
+NITS for only minors, and APPROVE for no findings. Severity is blocker, major or minor.
+End with:
+VERDICT: <verdict>
+FINDINGS:
+severity|one sentence|path:line
+END FINDINGS
+EOF
+  # Into a file, not $(...): there a review that is stopped does not know this run, and Kimi reads on.
+  out="${prompt%.txt}.out"
+  run_bounded 900 bash "$SCRIPT_DIR/fleet-run.sh" review --early --model "$model" \
+    --prompt-file "$prompt" --context-dir "$PR_CONTEXT_DIR" --files-from "$PR_CONTEXT_DIR/pr.fork" \
+    --root "$REVIEW_ROOT" --branch "$WORK_BRANCH" </dev/null > "$out" 2>&1; rc=$?
+  [ "$rc" = 0 ] || { echo "  early read: none ($model exited $rc)"; return 0; }
+  findings="$(awk '
+    /^FINDINGS:[ \t]*\r?$/ { open=1; buf=""; n=0; next }
+    open && /^END FINDINGS[ \t]*\r?$/ { printf "%s", buf; seen+=n; open=0; next }
+    open && seen+n<12 && /^(blocker|major)\|/ { buf=buf $0 ORS; n++ }' "$out")"
+  n=0; [ -z "$findings" ] || n="$(printf '%s\n' "$findings" | wc -l | tr -d ' ')"
+  if [ -n "$findings" ]; then EARLY_RULE="
+
+## An early read of this change
+Another model read this change first and claims the following. Each is a claim: check it yourself, report what holds in your
+own words with your own severity, and leave out what does not. It is not a list of all there is: read the change as if it were not there.
+$findings"; fi
+  echo "  early read: $model, $n finding(s) for the reader, $((SECONDS - started)) seconds"
+}
+early_read
+
 ROUND_RULE=""
 # Fresh eyes first on a FULL later round. On a DELTA round the earlier findings
 # are the checklist itself, so they are read first (ASK-6021, DELTA_RULE below).
@@ -2681,7 +2731,7 @@ fi
 
 PROMPT="You are reviewing pull request #$PR in $REVIEW_ROOT. You have not seen this
 codebase before, so judge what the code does, not what its comments, commit
-messages or docs say it does.$ROUND_RULE$DELTA_RULE
+messages or docs say it does.$ROUND_RULE${EARLY_RULE}$DELTA_RULE
 
 ## How this run works
 

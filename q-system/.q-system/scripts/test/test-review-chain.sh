@@ -158,7 +158,6 @@ if [ "${1:-}" = H ]; then
   echo "PASS: $PASS case"; exit 0
 fi
 if [ "${1:-}" = K ]; then
-  cp "$ROOT/q-system/.q-system/kimi-tools-test.json" "$SK/"
   eval "$(sed -n '/^# K\. /,/^# K ends/p' "$SRC_DIR/test/test-review-chain.sh")"
   [ "$PASS" = 1 ] || fail "K: its block was not found in this file"
   echo "PASS: $PASS case"; exit 0
@@ -635,6 +634,7 @@ ok "G8: the gate files and the files it reads its inputs through are HIGH review
 # K. The early read (ASK-3829): before the first full read Kimi reads code it did not build, and
 # what it found goes to the reader. In five saved changes it named 8 of the 9 faults the paid
 # reads found, in 3 to 11 minutes. It judges nothing: no status, no round, no verdict of its own.
+cp "$ROOT/q-system/.q-system/kimi-tools-test.json" "$SK/"
 early() { echo "src/app.py" > "$WORK/names"; KIPI_REVIEW_EARLY=1 run_case "$@"; }
 : > "$WORK/built"
 KEARLY="major|EARLY_FAULT_3829 loses the row|FILE.txt:1"
