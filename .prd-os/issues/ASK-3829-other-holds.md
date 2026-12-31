@@ -11,11 +11,13 @@ allowed_files:
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-kipi-update-holds.sh.json
   - q-system/.q-system/capability/skeleton_only/q-system__.q-system__scripts__test__test-kipi-update-holds.sh.json
   - q-system/.q-system/test-seconds.json
+  - q-system/.q-system/tests/separation/test_update_propagation.py
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-kipi-update-holds.sh
   - bash q-system/.q-system/scripts/test/test-kipi-update-plugin-excludes.sh
   - python3 q-system/.q-system/scripts/test/test-update-preservation-manifest.py
+  - python3 -m pytest -q q-system/.q-system/tests/separation/test_update_propagation.py
 required_reviews: []
 work_order: stated
 new_files:
