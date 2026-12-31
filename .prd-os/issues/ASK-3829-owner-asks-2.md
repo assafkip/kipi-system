@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-owner-asks-2
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -52,4 +52,21 @@ Live check: after the merge, a dry run of pr-owner.py on the live copy with the 
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-31T09:11:14Z
+Reason: round 1: a short hold is a mover, and its reader names it
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner-contract.py']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py']
+- disallowed_files: []
+- run_step: after the merge, a dry run of pr-owner.py on the live copy with the clock 49 hours on names a mover for each red PR on a worker branch and asks no rework
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/wait-has-consumer.py', 'q-system/.q-system/tests/test_wait_has_consumer.py', 'q-system/.q-system/scripts/test/test-worker-ready-json.sh']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'python3 -m pytest -q q-system/.q-system/tests/test_wait_has_consumer.py', 'bash q-system/.q-system/scripts/test/test-worker-ready-json.sh']
+- disallowed_files: []
+- run_step: after the merge, a dry run of pr-owner.py on the live copy with the clock 49 hours on names a mover for each red PR on a worker branch and asks no rework
