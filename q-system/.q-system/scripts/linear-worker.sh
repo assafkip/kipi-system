@@ -3280,10 +3280,10 @@ cut_too_big() {  # <issue> <branch> <sha> <why> [pr]
       && git -C "$TARGET_REPO" rev-parse --verify -q "$sha^{commit}" >/dev/null 2>>"$LOG" || {
         say "WARN: $issue could not fetch $branch to read $sha; the next worker run counts again"; return 1; }
   fi
-  files="$(git -C "$TARGET_REPO" diff --numstat -M --diff-filter=d "origin/$DEFAULT_BRANCH...$sha" 2>>"$LOG" </dev/null |
-    awk -F '\t' '{a=$1; d=$2; p=$3; if (p ~ /^\.prd-os(\/|$)/) next; if (a=="-") a=0; if (d=="-") d=0; printf "%d %s (%d)\n",a+d,p,a+d}' |
-    sort -k1,1nr | awk 'BEGIN{ORS=""} NR<=5{if (NR>1) printf ", "; sub(/^[0-9]+ /,""); print}')" || {
-      say "WARN: $issue could not measure $sha; the next worker run counts again"; return 1; }
+  # The door's own list: a second count here named data files the limit leaves out (ASK-3829).
+  files="$(python3 "$SCRIPT_DIR/change-size.py" --pr-door --base "origin/$DEFAULT_BRANCH" --head "$sha" --repo-root "$TARGET_REPO" 2>>"$LOG" </dev/null)"
+  case "$files" in ''|unknown*) say "WARN: $issue could not measure $sha; the next worker run counts again"; return 1 ;; esac
+  files="$(cut -f4 <<<"$files")"
   say "$issue: cutting too-big change $sha on $branch: $why; largest files: ${files:-none}"
   # The join keeps every old commit reachable but gives the next run main's tree without a force push.
   if ! join="$(git -C "$TARGET_REPO" commit-tree "origin/$DEFAULT_BRANCH^{tree}" -p "$sha" -p "origin/$DEFAULT_BRANCH" -m "$CUT_SUBJECT ($issue)" -m "Cut by worker process $$." 2>>"$LOG" </dev/null)"; then

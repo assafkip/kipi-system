@@ -411,12 +411,13 @@ size_run() {  # size_run <run> <issue> <build script>: one worker run, OUT3 is a
   run_worker "$WORK/$1/kipi-system" "$WORK/$1/state" "$WORK/$1/out"
   OUT3="$(cat "$WORK/$1/out")"
 }
-BIG='seq 400 > big.txt; git add big.txt; git commit -qm "big build"; git rev-parse HEAD > "'"$WORK"'/pr-head"'
+BIG='seq 400 > big.txt; mkdir -p data; (echo "["; seq 899 | sed "s/$/,/"; echo 900; echo "]") > data/rows.json; git add big.txt data; git commit -qm "big build"; git rev-parse HEAD > "'"$WORK"'/pr-head"'
 is_cut() {  # is_cut <run> <issue>: label, note, drafter, and main's tree on top of the kept commits
   local o="$WORK/$1/origin.git" b sha; b="${3:-sana/$(tr 'A-Z' 'a-z' <<<"$2")}"; sha="$(cat "$WORK/pr-head")"
   grep '"op": "issueUpdate"' "$OPS" | grep "$2" | grep -q lid-needs-scope || { WHY="no needs-scope label"; return 1; }
   grep commentCreate "$OPS" | grep 'Refused as unexecutable' | grep "$sha" | grep '400 changed lines' \
     | grep -q 'big.txt (400)' || { WHY="the note lacks the sha, the count or the largest file"; return 1; }
+  ! grep commentCreate "$OPS" | grep -q 'rows.json (' || { WHY="the note names a data file the limit does not count"; return 1; }
   grep -q -- "--issue $2 .*--apply" "$WORK/drafter.calls" || { WHY="the drafter was not started"; return 1; }
   git -C "$o" merge-base --is-ancestor "$sha" "$b" || { WHY="the commits left the branch"; return 1; }
   git -C "$o" diff --quiet main "$b" || { WHY="the branch still holds the big change"; return 1; }
