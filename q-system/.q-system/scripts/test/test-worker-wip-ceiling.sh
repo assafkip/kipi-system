@@ -82,6 +82,7 @@ TICKETS.append(issue("ASK-911", "started", 1))       # THE LANE RACE: an hour ol
 TICKETS.append(issue("ASK-921", "started", 1))       # a lane on a slug branch
 TICKETS.append(issue("ASK-942", "started", MONTH, labels=("owner:sana", "needs-scope")))
 TICKETS.append(issue("ASK-922", "started", MONTH))     # a STALE lane: a month old, no ledger row
+TICKETS.append(issue("ASK-926", "started", MONTH, ("owner:sana", "owner:assaf")))   # the same, and hands off
 # ASK-4111, 2026-11-09T01:07:45Z: 12 open sana/ PRs, every one lane work. Six on
 # sana/<id> branches whose tickets a lane started 2h ago (no attempts-ledger row:
 # the fleet never ran them), five lanes started 2h ago, and one lane started a
@@ -140,6 +141,8 @@ class H(BaseHTTPRequestHandler):
                 nodes += ARMED_TICKETS
             return self.reply({"data": {"issues": {"nodes": nodes,
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}})
+        if "updatedAt" in q and os.path.exists(ARMED + ".quiet"):   # cases 4d and 4e: quiet for a month
+            return self.reply({"data": {"issue": {"updatedAt": ago(MONTH)}}})
         return self.reply({"errors": [{"message": "fixture: unknown query"}]})
 
 
@@ -482,11 +485,19 @@ review 922 "REQUEST CHANGES" 3; cp -R "$STATE" "$WORK/state4d"   # its own state
 git -C "$SKEL" push -q origin HEAD:refs/heads/sana/ask-922-lane-slug
 python3 "$REPO_SCRIPTS/review-rounds.py" refuse --dir "$WORK/state4d/pr-reviews" --slug "$SLUG" --pr 922 --head "$(printf '%040d' 922)" \
   --reason "too big: 2375 changed lines, the limit is 300 (tests count)" --next-actor linear-worker.sh
+: > "$ARMED_FLAG_FILE.quiet"
 WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4b.prs" "$WORK/s4d.out" --limit 1
-grep -q 'next actor ASK-922: handoff -- PR #922 .* is too big: this run cuts the ticket' "$WORK/s4d.out" \
+grep -q 'next actor ASK-922: cut -- PR #922 .* is too big: this run cuts the ticket' "$WORK/s4d.out" \
   && [ "$(picks "$WORK/s4d.out")" = "ASK-922 " ] \
   && ok "case 4d: a lane PR refused as too big is offered for its cut" \
   || bad "case 4d: a too big lane PR has no mover" "picks: $(picks "$WORK/s4d.out"). $(grep 'ASK-922\|#922' "$WORK/s4d.out")"
+python3 "$REPO_SCRIPTS/review-rounds.py" refuse --dir "$WORK/state4d/pr-reviews" --slug "$SLUG" --pr 926 --head "$(printf '%040d' 926)" \
+  --reason "too big: 2375 changed lines, the limit is 300 (tests count)" --next-actor linear-worker.sh
+prs "$WORK/s4e.prs" "926:sana/ask-926-lane-slug:01"; printf '%040d\n' 926 > "$GHDIR/head-926"
+WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4e.prs" "$WORK/s4e.out" --limit 1; mv "$ARMED_FLAG_FILE.quiet" "$WORK/quiet-was"
+! grep -q 'rework PR #926' "$WORK/s4e.out" && grep -q '#926.*lane branch' "$WORK/s4e.out" \
+  && ok "case 4e: the same PR of a ticket no worker may take stays where it is" \
+  || bad "case 4e: a hands-off ticket is cut" "picks: $(picks "$WORK/s4e.out"). $(grep '926' "$WORK/s4e.out")"
 
 # ============================================================================
 # 5. GitHub does not answer: an outage, not a count

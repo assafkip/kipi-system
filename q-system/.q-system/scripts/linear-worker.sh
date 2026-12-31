@@ -2179,6 +2179,8 @@ if os.environ.get("WIP_OWN_RC", "") != "":
             r["kind"], r["hold"] = "", ""
         elif not r["issue"]:
             r["kind"], r["hold"] = lane_hold(r["ticket"])
+            # The shell cuts a too big lane PR, but only for a ticket the worker may take.
+            r["cut"] = r["kind"] == "lane" and not rework_hold(r["ticket"], r["url"])[1]
         else:
             r["kind"], r["hold"] = rework_hold(r["issue"], r["url"])
         r["state"] = ((by_ident.get(r["ticket"]) or {}).get("state") or {}).get("type") or "-"
@@ -3303,6 +3305,7 @@ cut_too_big() {  # <issue> <branch> <sha> <why> [pr]
     say "WARN: $issue could not push the cut join; nothing was cut and the next worker run counts again"
     return 1
   fi
+  python3 "$LEDGER" "$ATTEMPTS" clear-flag "$issue" count >>"$LOG" 2>&1 </dev/null || true   # its parts are new work
   hand_to_drafter "$issue" "$why" "the built change is too big for one PR." "Sha: $sha. Branch: $branch. Why: $why. Largest files: ${files:-none}. The commits stay in the branch's history; a part may take files from them with \`git show <sha>:<path>\`. Next: linear-dor-drafter.py cuts the ticket into parts that each fit one PR, now or in its 03:00 run; no action from the founder."
   say "$issue: too-big cut finished for $sha on $branch; linear-dor-drafter.py writes the parts"
   return 0
@@ -3934,10 +3937,10 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   if ap="$(approved_head_why "$pr")"; then due="$(road_due "$pr" "$issue")" || printf '%s' "${due:-$ap}"; return 0; fi
   ap="$(approved_conflict_why "$pr")" && ! restack_conflicted "$pr" && { printf '%s' "$ap"; return 0; }
   n="$(attempts_for "$issue")"
+  if too_big_refused "$pr" "$(pr_head_sha "$pr")"; then return 0; fi   # the cut needs no build and no review, so no cap holds it
   if [ "$n" -ge "$MAX_ATTEMPTS" ]; then
     printf 'attempts|%s/%s attempts spent, terminal' "$n" "$MAX_ATTEMPTS"; return 0
   fi
-  if too_big_refused "$pr" "$(pr_head_sha "$pr")"; then return 0; fi   # the cut needs no review round, so no cap holds it
   # find -name, the quote-safe form review_round uses; the reviewer counts the
   # same <key>-*.md set with the same review_is_usable predicate. -H because the
   # reviewer counts with a glob, which follows a symlinked reviews dir, and plain
@@ -4153,7 +4156,7 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
   # An unread head on an approved PR falls back as rework_gate says (above). Past
   # here every answer names the head, so without one nobody can be named.
   if [ -z "$current" ]; then _who unknown 'the head of PR #%s could not be read' "$pr"; return 0; fi
-  if too_big_refused "$pr" "$current"; then _who handoff 'PR #%s at head %s is too big: this run cuts the ticket, no build' "$pr" "$head"; return 0; fi
+  if too_big_refused "$pr" "$current"; then _who cut 'PR #%s at head %s is too big: this run cuts the ticket, no build' "$pr" "$head"; return 0; fi
   # The review cap is wip_move_why's own answer (work-keyed, ladder raises counted).
   cap="$(wip_move_why "$issue" "$pr")"
   case "$cap" in
@@ -4326,7 +4329,7 @@ for r in w.get("own") or []:
     print("\t".join(["pr", clean(r["pr"]), clean(r.get("issue") or "-"), clean(r.get("state") or "-"),
                      clean(r["branch"]), clean(r.get("kind") or "-"), clean(r.get("ticket") or "-"),
                      clean(r.get("created_at") or "-"), clean(r.get("hold") or "-"),
-                     clean(r.get("live") or "-")]))
+                     clean(r.get("live") or "-"), "cut" if r.get("cut") else "-"]))
 ' 2>/dev/null)"
 WIP_REPLACE=0; WIP_FEED=""; WIP_FRONT=1
 if [ -n "$WIP_ROWS" ]; then
@@ -4381,7 +4384,7 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
     WIP_EXITS="$(wip_exit_rows)"
     [ -n "$WIP_EXITS" ] || say "WARN: no exit table at $WIP_EXITS_FILE (wip_release.kinds), so no PR is closed this run"
     WIP_PICKED=0; WIP_PASSED=""; WIP_REL=""
-    while IFS=$'\t' read -r _wk w_pr w_issue w_state w_branch w_kind w_ticket _w_created w_hold w_live; do
+    while IFS=$'\t' read -r _wk w_pr w_issue w_state w_branch w_kind w_ticket _w_created w_hold w_live w_cut; do
       [ "$_wk" = "pr" ] || continue
       # LIVE FIRST, BEFORE ANY KIND (ASK-4111). A PR whose ticket has live
       # evidence is not a candidate for a rework or a close, whatever its
@@ -4390,7 +4393,7 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
       [ "$w_live" != "-" ] && continue
       if [ "$w_issue" = "-" ]; then w_label="#$w_pr ($w_branch)"; else w_label="#$w_pr ($w_issue)"; fi
       # A lane PR gets no rework here, but nobody else cuts one that is too big (Chief PR 1054, consulting PR 1215).
-      if [ "$w_kind" = lane ] && too_big_refused "$w_pr" "$(pr_head_sha "$w_pr")"; then w_issue="$w_ticket"; w_hold="-"; fi
+      if [ "$w_cut" = cut ] && too_big_refused "$w_pr" "$(pr_head_sha "$w_pr")"; then w_issue="$w_ticket"; w_hold="-"; fi
       if [ "$w_hold" != "-" ]; then
         w_why="$w_kind|$w_hold"
         # AN APPROVED PR IS NOT CLOSED UNDER A COMPLETED TICKET (ASK-3866, ASK-7814):
@@ -4500,7 +4503,7 @@ while IFS= read -r ISSUE; do
   [ "$DONE" -ge "$LIMIT" ] && break
 
   N="$(attempts_for "$ISSUE")"
-  if [ "$N" -ge "$MAX_ATTEMPTS" ]; then
+  if [ "$N" -ge "$MAX_ATTEMPTS" ] && [[ "$(next_actor "$ISSUE")" != "cut|"* ]]; then
     # NOTHING IS TERMINAL WITHOUT A NAMED HUMAN ACTION (sp-58f0ec83).
     #
     # This branch said "a human decides next" to a LOG FILE and continued, every
@@ -4620,7 +4623,7 @@ print(next((i.get("finish_list") for i in rows if i.get("id") == sys.argv[1]), N
   NEXT_ACTOR="$(next_actor "$ISSUE")"
   say "next actor $ISSUE: ${NEXT_ACTOR%%|*} -- ${NEXT_ACTOR#*|}"
   case "${NEXT_ACTOR%%|*}" in
-    worker|worker-resume|worker-red|reviewer|handoff) ;;
+    worker|worker-resume|worker-red|reviewer|handoff|cut) ;;
     *) say "skip $ISSUE: the next step is ${NEXT_ACTOR%%|*}'s, not a worker build: ${NEXT_ACTOR#*|}"
        continue ;;
   esac
