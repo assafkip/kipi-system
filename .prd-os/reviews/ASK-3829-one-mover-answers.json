@@ -133,6 +133,70 @@
       "resolved_at": "2026-12-31T04:49:49Z",
       "review": "e1fe54d8c214f5a1c0ffe821a7d42988d55409b2",
       "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "c1b2244bcf869481d0c1538e56add70360ceed41d630b5a6fd1494414f645e56",
+      "id": "finding-5",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: cap-ladder.py _no_mover_after_rung now knows a green head nobody read whose one review start is spent: the ladder takes the next step, and that step reads the head first. Red first in case_unread_start; on the real ladder state PR 1204 with green checks answers True, main answers False.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4188",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the ladder it names now reads this head itself",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4188",
+            "sha": "570a39baef00870b0ad897f85f2bf9a76426f838",
+            "text": "if [ -n \"$red\" ]; then _red \"$why\"; else _unread \"$why\"; fi"
+          },
+          {
+            "answer": "not the same: clear_caps gives the drift rounds back, so the worker takes the next round, as the reviewer says too",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4196",
+            "sha": "570a39baef00870b0ad897f85f2bf9a76426f838",
+            "text": "_unread \"is $verdict at ${reviewed:0:8} but its head is $head after $n/$MAX_DRIFT_ROUNDS drift round(s)\""
+          }
+        ],
+        "search": "_unread \""
+      },
+      "resolved_at": "2026-12-31T05:28:49Z",
+      "review": "2c2712cc5b642d9d710e62e9344da8376e52962c",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "e540e75fdb06ebf7f494b6ff7aa97dfd4bba601820abcdd50a4fb430462509c9",
+      "id": "finding-6",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The walk asks ladder_hold after every exemption, so a held ticket is passed over with its reason. Case 4h of test-worker-wip-ceiling.sh, red first.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4419",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: a lane PR goes through the same ladder_hold check below",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4397",
+            "sha": "570a39baef00870b0ad897f85f2bf9a76426f838",
+            "text": "if [ \"$w_cut\" = cut ] && too_big_refused \"$w_pr\" \"$(pr_head_sha \"$w_pr\")\" && [[ \"$(next_actor \"$w_ticket\")\" = \"cut|\"* ]]; then w_issue=\"$w_ticket\"; w_hold=\"-\"; fi"
+          },
+          {
+            "answer": "fixed: the ladder_hold check stands right after this line",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4419",
+            "sha": "570a39baef00870b0ad897f85f2bf9a76426f838",
+            "text": "case \"${w_why%%|*}\" in unreviewed|drift) [[ \"$(next_actor \"$w_issue\" </dev/null)\" != \"worker-red|\"* ]] || w_why=\"\" ;; esac"
+          }
+        ],
+        "search": "next_actor \"\\$w_"
+      },
+      "resolved_at": "2026-12-31T05:28:49Z",
+      "review": "2c2712cc5b642d9d710e62e9344da8376e52962c",
+      "severity": "minor"
     }
   ],
   "order": "ASK-3829-one-mover"
