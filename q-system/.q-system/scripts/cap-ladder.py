@@ -1525,7 +1525,8 @@ def ledger(op: list) -> bool:
 def clear_caps(issue: str, draft: bool = True) -> bool:
     """False only when a spent ticket did not get its draft: the cap stays and the clear runs again."""
     for op in (["clear-capout", issue], ["clear-flag", issue, "count"],
-               ["clear-flag", issue, "stuck_paged"], ["clear-conflict", issue]):
+               ["clear-flag", issue, "stuck_paged"], ["clear-conflict", issue],
+               ["clear-drift", issue]):   # without it the worker hands the PR back at once: chief PR 1023 (ASK-3829)
         ledger(op)
     if draft and issue in SPENT_ISSUES:
         try:

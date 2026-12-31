@@ -121,3 +121,18 @@ def test_only_a_red_required_check_starts_a_round(world):
         set_checks(world, checks)
         assert world.work() == 0, world.said
         assert world.count("builds") == builds, world.said
+
+
+def test_a_red_head_nobody_read_is_repaired(world):
+    """Chief PR 1202: no verdict, its one review start spent, `validate` red. The reviewer refuses a red head, the
+    worker named review-redrive.py, and that one refused the same red: nobody moved the PR."""
+    world.work()
+    old, path = world.head, world.state / "linear-worker-attempts.json"
+    for f in (world.state / "pr-reviews").iterdir():
+        f.unlink()
+    ledger = json.loads(path.read_text())
+    path.write_text(json.dumps({**ledger, "ASK-811": {**ledger.get("ASK-811", {}), f"gate20_review_pr7_{old[:12]}": True}}))
+    set_checks(world, {"verify": "fail"}, old)
+    builds, reads = world.count("builds"), world.count("reads")
+    world.work(edit="repaired\n")
+    assert (world.count("builds"), world.count("reads")) == (builds + 1, reads + 1) and world.head != old, world.said

@@ -197,6 +197,24 @@ def case_kept_attempts(script: Path) -> bool:
         return ok
 
 
+def case_drift_rounds(script: Path) -> bool:
+    """Chief #1023: the rung's clear left "2 of 2 drift rounds", so the worker named another job and the ladder
+    waited for the worker, run after run. The rung gives them back, and so does the clear it runs again."""
+    with tempfile.TemporaryDirectory() as td:
+        env = setup(td, [pr(1356, "CLOSED"), pr(1387, "OPEN")], real_row(1), cap_on=1387)
+        ledger, left = Path(env["CAP_LADDER_ATTEMPTS"]), []
+        for day in (0, 1):
+            T.reset(env)
+            T.at(env, day)
+            ledger.write_text(json.dumps({"ASK-7323": {"drift_rounds": 2, "drift_paged": True, "last_drift": "x"}}))
+            out = ladder(env, script)
+            left += [k for k in json.loads(ledger.read_text()).get("ASK-7323") or {} if "drift" in k]
+        ok = not left and state(td).get("rung") == 2
+        if script == LADDER:
+            check("the rung gives the drift rounds back, and so does the clear it runs again", ok, (out, left))
+        return ok
+
+
 def case_kept_moved(script: Path) -> bool:
     """The kept PR got its round at the rung; a cap at its new head is the next rung, no second raise."""
     with tempfile.TemporaryDirectory() as td:
@@ -1233,7 +1251,7 @@ CASES = [case_pending_close_unread_refusal, case_pending_close_failed_cancel_sam
          case_refold_unreadable_parent_comments,
          case_closed_list_garbage, case_arrival_gh_fault, case_arrival_old_raises, case_arrival_at_rung_head,
          case_round_head_other_pr, case_legacy_round_head, case_legacy_row_moved, case_legacy_row_unmoved, case_legacy_row_no_record, case_head_moved_unit,
-         case_rung_records_handled_head, case_suffix_lane_closed_head, case_other_ticket_closed_head, case_ticket_list_fault, case_round_then_fix, case_1399_reviewed_new_work, case_new_head_attempts, case_1399_spent_round, case_head_fault, case_other_branch, case_1408, case_1412, case_kept, case_kept_attempts, case_kept_moved, case_new_head,
+         case_rung_records_handled_head, case_suffix_lane_closed_head, case_other_ticket_closed_head, case_ticket_list_fault, case_round_then_fix, case_1399_reviewed_new_work, case_new_head_attempts, case_1399_spent_round, case_head_fault, case_other_branch, case_1408, case_1412, case_kept, case_kept_attempts, case_drift_rounds, case_kept_moved, case_new_head,
          case_old_head_pr, case_sweep_wired]
 
 

@@ -3837,13 +3837,13 @@ PY
 }
 
 ladder_owner_why() {
-  python3 - "$SCRIPT_DIR/cap-ladder.py" "$TARGET_SLUG" "$2" "sana/$(echo "$1" | tr 'A-Z' 'a-z')" "$STATE_DIR" 2>>"$LOG" <<'PY' || true
+  python3 - "$SCRIPT_DIR/cap-ladder.py" "$TARGET_SLUG" "$2" "sana/$(echo "$1" | tr 'A-Z' 'a-z')" "$STATE_DIR" "${3:-}" 2>>"$LOG" <<'PY' || true
 import importlib.util, sys
-path, slug, pr, branch, state = sys.argv[1:6]
+path, slug, pr, branch, state, head = sys.argv[1:7]
 spec = importlib.util.spec_from_file_location("cap_ladder", path)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-print(mod.ladder_owns(slug, int(pr), branch, state) or "")
+print(mod.ladder_owns(slug, int(pr), branch, state, head=head or None) or "")
 PY
 }
 
@@ -4047,6 +4047,17 @@ next_actor() {
   # A helper, not a bare printf of the actor and a bar: the WIP exit lint
   # (test-worker-wip-liveness.sh L11) reads that shape as a WIP hold kind.
   _who() { local a="$1" f="$2"; shift 2; printf "%s|$f" "$a" "$@"; }
+  # review-redrive.py makes one try per head and then hands over. Naming it after that made a circle: chief PR
+  # 1023 waited on it, cap-ladder.py waited on this worker, and nobody moved the PR (ASK-3829).
+  _unread() {
+    local own; own="$(ladder_owner_why "$issue" "$pr" "$current")"
+    if [ -n "$own" ]; then _who cap-ladder '%s; %s' "$1" "$own"; else _who review-redrive '%s; review-redrive.py re-offers it for review' "$1"; fi
+  }
+  _red() {  # _red <state>: a required check is red, and no review and no arm makes it green
+    if red_answered "$issue" "$current"; then
+      _who next-merge 'PR #%s %s, red on %s, and the last round found nothing to change: the worker takes main in once main has moved, and that push runs the checks again' "$pr" "$1" "$red"
+    else _who worker-red 'PR #%s %s and a required check is red there: %s' "$pr" "$1" "$red"; fi
+  }
   local issue="$1" branch pr out rc=0 rec verdict reviewed current merge gate cap n rounds head lane finish_branch finish_rc red order
   branch="sana/$(echo "$issue" | tr 'A-Z' 'a-z')"
   # A refolded ticket keeps its PR on the finish branch, not sana/<id>. This is
@@ -4114,10 +4125,7 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
         # CI is also red while an armed PR holds an open order (ASK-4947): closing it is the cure, not a build.
         if [ -n "$red" ] && [ "$(road_mode "$TARGET_SLUG")" = on ] && { ! order="$(road_open_order "$issue" "$current")" || [ -n "$order" ]; }; then
           _who handoff 'PR #%s is approved at its head %s (%s), red on %s, and its order %s is open: this run closes the order first, no build' "$pr" "$head" "$verdict" "$red" "${order:-(unread)}"
-        elif [ -n "$red" ] && red_answered "$issue" "$current"; then
-          _who next-merge 'PR #%s is approved at its head %s (%s), red on %s, and the last round found nothing to change: the worker takes main in once main has moved, and that push runs the checks again' "$pr" "$head" "$verdict" "$red"
-        elif [ -n "$red" ]; then
-          _who worker-red 'PR #%s is approved at its head %s (%s) and a required check is red there: %s' "$pr" "$head" "$verdict" "$red"
+        elif [ -n "$red" ]; then _red "is approved at its head $head ($verdict)"
         elif [ "$(drift_rounds_for "$issue")$(conflict_rounds_for "$issue")" != "00" ]; then
           _who handoff 'PR #%s is approved at its head %s (%s) with a drift or conflict streak still counted: this run ends the streak, no build' "$pr" "$head" "$verdict"
         elif [ "$(pr_armed "$pr")" != "true" ]; then
@@ -4170,7 +4178,9 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
     20) if waits_on_second_reader "$rec" "$current"; then
           _who cap-ladder 'the second reader gave no verdict on PR #%s at its head %s; cap-ladder.py starts it again (com.kipi.cap-ladder, every 2h)' "$pr" "$head"
         elif [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "gate20_review_pr${pr}_$(printf '%s' "$current" | cut -c1-12)" "" 2>/dev/null)" = "True" ]; then
-          _who review-redrive 'PR #%s has no verdict and its one review start at head %s is spent; review-redrive.py re-offers it, a push earns the next start' "$pr" "$head"
+          red="$(required_red "$pr")"
+          if [ -n "$red" ]; then _red "has no verdict at its head $head and its review start is spent"
+          else _unread "PR #$pr has no verdict and its one review start at head $head is spent"; fi
         else
           _who reviewer 'PR #%s has no verdict at its head %s: the worker starts its review (gate 20), no build' "$pr" "$head"
         fi ;;
@@ -4178,7 +4188,7 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
         if [ "${n:-0}" -ge "$MAX_DRIFT_ROUNDS" ] && [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" drift_paged "" 2>/dev/null)" != "True" ]; then
           _who handoff 'PR #%s is %s at %s, its head %s still unreviewed after %s of %s drift rounds: this run records the drift cap, no build' "$pr" "$verdict" "${reviewed:0:8}" "$head" "$n" "$MAX_DRIFT_ROUNDS"
         elif [ "${n:-0}" -ge "$MAX_DRIFT_ROUNDS" ]; then
-          _who review-redrive 'PR #%s is %s at %s but its head is %s after %s/%s drift round(s) -- review-redrive.py re-offers it for review' "$pr" "$verdict" "${reviewed:0:8}" "$head" "$n" "$MAX_DRIFT_ROUNDS"
+          _unread "PR #$pr is $verdict at ${reviewed:0:8} but its head is $head after $n/$MAX_DRIFT_ROUNDS drift round(s)"
         else
           _who worker 'PR #%s is %s at %s, its head %s is unreviewed: a drift round' "$pr" "$verdict" "${reviewed:0:8}" "$head"
         fi ;;
@@ -4744,11 +4754,11 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
     if [ "$GATE" != "40" ] && [ -n "$REVIEWED_SHA" ] && [ -n "$CURRENT_SHA" ]; then
       clear_drift_rounds "$ISSUE"
     fi
+    # A red required check is repaired before the close, the arm or a review can skip it again (ASK-3829).
+    if [ "${NEXT_ACTOR%%|*}" = "worker-red" ]; then RED_ROUND=1; GATE=10; fi
     if [ "$GATE" = "10" ]; then
-      # Red CI gets the approved diff repaired before the close or arm can skip it again; the review has no finding to answer (ASK-3829).
-      if [ "${NEXT_ACTOR%%|*}" = "worker-red" ]; then
-        RED_ROUND=1
-        ROAD_REFUSED=$'\n\n## A REQUIRED CHECK IS RED\n'"${NEXT_ACTOR#*|}"$'\nThis is the whole task; the review approved this change, so it has no finding to answer.\nRead the log with `gh pr checks '"$EXISTING_PR"$'` and `gh run view --log-failed`; repair the cause and nothing else.\nWhen the cause is not in this change, change nothing, and write the commands you ran and their real output on the issue and to .sana-already-done in the top folder of your tree. In this round that file closes nothing: it holds the next build until main has moved.'
+      if [ -n "$RED_ROUND" ]; then
+        ROAD_REFUSED=$'\n\n## A REQUIRED CHECK IS RED\n'"${NEXT_ACTOR#*|}"$'\nThis is the whole task; no review has a finding to answer here.\nRead the log with `gh pr checks '"$EXISTING_PR"$'` and `gh run view --log-failed`; repair the cause and nothing else.\nWhen the cause is not in this change, change nothing, and write the commands you ran and their real output on the issue and to .sana-already-done in the top folder of your tree. In this round that file closes nothing: it holds the next build until main has moved.'
       else
       # ARM BEFORE THE SKIP (PR #33 review round 3, finding 1 -- major). This
       # branch is the population the issue is named for: approved, clean, pinned
