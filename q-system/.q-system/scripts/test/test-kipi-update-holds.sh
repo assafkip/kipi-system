@@ -58,7 +58,9 @@ stale() { grep -qx old "$1/in/$SQ" && grep -qx old "$1/in/$SP" || fail "an unhel
 
 case_a() { local w; w=$(mktemp -d); build "$w"; run "$w"; refused "$w"; same "$w"; stale "$w"; echo 'PASS a: no hold keeps the guard and all bytes'; }
 case_b() {
-  local w head; w=$(mktemp -d); build "$w"; holds "$w/sk" ASK_AI_consultant "$Q" "$P"; head=$(G -C "$w/in" rev-parse HEAD); run "$w"
+  local w head own; w=$(mktemp -d); build "$w"; own=q-system/.q-system/scripts/test-own.sh
+  printf 'own\n' >"$w/in/$own"; (cd "$w/in" && G add -A && G commit -qm 'today: a test only the project has')
+  holds "$w/sk" ASK_AI_consultant "$Q" "$P" "$own"; head=$(G -C "$w/in" rev-parse HEAD); run "$w"
   grep -q 'Updated: 1' "$w/out" && grep -q 'Failed:  0' "$w/out" || fail "held run failed: $(tail -25 "$w/out")"
   same "$w"; [ "$(mode_of "$w/in/$Q")" = 750 ] && [ "$(mode_of "$w/in/$P")" = 640 ] || fail "held mode changed"
   grep -qx newer "$w/in/$SQ" && grep -qx newer "$w/in/$SP" || fail "unheld stale files did not sync: q=$(cat "$w/in/$SQ") p=$(cat "$w/in/$SP")"
@@ -66,7 +68,8 @@ case_b() {
   grep -qx "$SQ" "$w/committed" && grep -qx "$SP" "$w/committed" || fail "sync commits did not land"
   ! grep -Ex "$Q|$P" "$w/committed" || fail "a sync commit named a held path"
   grep -F "held: $Q (reviewed project edit)" "$w/out" >/dev/null && grep -F "held: $P (reviewed project edit)" "$w/out" >/dev/null && ! grep -E "instance ahead: ($Q|$P)" "$w/out" >/dev/null || fail "held lines missing, or a hold was instance-ahead"
-  grep -F 'HELD: 2 file(s) kept as the project has them (kipi-update-holds.json)' "$w/out" >/dev/null || fail "HELD summary missing"
+  grep -F 'HELD: 3 file(s) kept as the project has them (kipi-update-holds.json)' "$w/out" >/dev/null || fail "HELD summary missing"
+  grep -qx own "$w/in/$own" || fail "the sync deleted a held file only the project has"
   echo 'PASS b: both holds preserve bytes/modes, sync the rest, and are reported'
 }
 case_c() { local w; w=$(mktemp -d); build "$w"; holds "$w/sk" ASK_AI_consultant "$Q"; run "$w"; refused "$w"; grep -q "$P" "$w/out" || fail "unheld plugin not named"; same "$w"; stale "$w"; echo 'PASS c: one hold does not excuse the other file'; }

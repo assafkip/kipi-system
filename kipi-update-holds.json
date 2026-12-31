@@ -2,6 +2,7 @@
   "schema_version": 1,
   "_doc": "Reviewed per-project files to keep as the project has them while every other shared file syncs. Remove a row after its edit lands in kipi-system; since is the review date (YYYY-MM-DD).",
   "holds": [
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/scripts/test/test-worker-stop-report.sh","reason":"written in the project by ASK-7495; not in kipi-system yet","since":"2026-12-30"},
     {"project":"ASK_AI_consultant","path":"q-system/.q-system/model-routing.json","reason":"edited in the project; not in kipi-system yet","since":"2026-12-30"},
     {"project":"ASK_AI_consultant","path":"q-system/.q-system/terminal-states.json","reason":"edited in the project by ASK-7962; not in kipi-system yet","since":"2026-12-30"},
     {"project":"ASK_AI_consultant","path":"q-system/.q-system/verify_select.py","reason":"edited in the project; not in kipi-system yet","since":"2026-12-30"},
