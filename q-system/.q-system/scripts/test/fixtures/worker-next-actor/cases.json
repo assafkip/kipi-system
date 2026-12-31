@@ -55,6 +55,14 @@
    "want": "worker-red", "red_on_main": true
   },
   {
+   "row": "PR 1975 review: approved at an old head, both drift rounds spent, a required check red: the redrive refuses a red head",
+   "issue": "ASK-8134", "pr": "1023", "verdict": "APPROVE", "reviewed": "e08da366b5b470d8983ecc6e48fc3c354a9964bf",
+   "head": "7d2575c3edcbfee445a4f791ac0666061be6f321", "merge": "BLOCKED", "rounds": 1,
+   "ledger": {"drift_rounds": 2, "drift_paged": true},
+   "checks": [{"name": "validate", "bucket": "fail"}],
+   "want": "worker-red", "red_on_main": true
+  },
+  {
    "row": "chief PR #1204: no verdict, its start and its one redrive spent: the ladder has it",
    "issue": "ASK-7749", "pr": "1204", "verdict": "", "reviewed": "",
    "head": "8605e7b24dd0bb39b749e48375070d624bd6a946", "merge": "BLOCKED", "rounds": 0,

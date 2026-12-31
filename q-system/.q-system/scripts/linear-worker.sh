@@ -4055,16 +4055,18 @@ next_actor() {
   _who() { local a="$1" f="$2"; shift 2; printf "%s|$f" "$a" "$@"; }
   # review-redrive.py makes one try per head and then hands over. Naming it after that made a circle: chief PR
   # 1023 waited on it, cap-ladder.py waited on this worker, and nobody moved the PR (ASK-3829).
-  _unread() {
+  _unread() {  # _unread <state>
     local own; own="$(ladder_owner_why "$issue" "$pr" "$current")"
-    if [ -n "$own" ]; then _who cap-ladder '%s; %s' "$1" "$own"; else _who review-redrive '%s; review-redrive.py re-offers it for review' "$1"; fi
+    if [ -n "$own" ]; then _who cap-ladder 'PR #%s %s; %s' "$pr" "$1" "$own"
+    elif red="$(required_red "$pr")"; [ -n "$red" ]; then _red "$1"
+    else _who review-redrive 'PR #%s %s -- review-redrive.py re-offers it for review' "$pr" "$1"; fi
   }
   _red() {  # _red <state>: a required check is red, and no review and no arm makes it green
     if red_answered "$issue" "$current"; then
       _who next-merge 'PR #%s %s, red on %s, and the last round found nothing to change: the worker takes main in once main has moved, and that push runs the checks again' "$pr" "$1" "$red"
     else _who worker-red 'PR #%s %s and a required check is red there: %s' "$pr" "$1" "$red"; fi
   }
-  local issue="$1" branch pr out rc=0 rec verdict reviewed current merge gate cap n rounds head lane finish_branch finish_rc red order
+  local issue="$1" branch pr out rc=0 rec verdict reviewed current merge gate cap n rounds head lane finish_branch finish_rc red order why
   branch="sana/$(echo "$issue" | tr 'A-Z' 'a-z')"
   # A refolded ticket keeps its PR on the finish branch, not sana/<id>. This is
   # the issue loop's own reader; a failed read is not "no finish".
@@ -4182,9 +4184,8 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
     20) if waits_on_second_reader "$rec" "$current"; then
           _who cap-ladder 'the second reader gave no verdict on PR #%s at its head %s; cap-ladder.py starts it again (com.kipi.cap-ladder, every 2h)' "$pr" "$head"
         elif [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "gate20_review_pr${pr}_$(printf '%s' "$current" | cut -c1-12)" "" 2>/dev/null)" = "True" ]; then
-          red="$(required_red "$pr")"
-          if [ -n "$red" ]; then _red "has no verdict at its head $head and its review start is spent"
-          else _unread "PR #$pr has no verdict and its one review start at head $head is spent"; fi
+          red="$(required_red "$pr")"; why="has no verdict and its one review start at head $head is spent"
+          if [ -n "$red" ]; then _red "$why"; else _unread "$why"; fi
         else
           _who reviewer 'PR #%s has no verdict at its head %s: the worker starts its review (gate 20), no build' "$pr" "$head"
         fi ;;
@@ -4192,7 +4193,7 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
         if [ "${n:-0}" -ge "$MAX_DRIFT_ROUNDS" ] && [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" drift_paged "" 2>/dev/null)" != "True" ]; then
           _who handoff 'PR #%s is %s at %s, its head %s still unreviewed after %s of %s drift rounds: this run records the drift cap, no build' "$pr" "$verdict" "${reviewed:0:8}" "$head" "$n" "$MAX_DRIFT_ROUNDS"
         elif [ "${n:-0}" -ge "$MAX_DRIFT_ROUNDS" ]; then
-          _unread "PR #$pr is $verdict at ${reviewed:0:8} but its head is $head after $n/$MAX_DRIFT_ROUNDS drift round(s)"
+          _unread "is $verdict at ${reviewed:0:8} but its head is $head after $n/$MAX_DRIFT_ROUNDS drift round(s)"
         else
           _who worker 'PR #%s is %s at %s, its head %s is unreviewed: a drift round' "$pr" "$verdict" "${reviewed:0:8}" "$head"
         fi ;;
@@ -4393,7 +4394,7 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
       [ "$w_live" != "-" ] && continue
       if [ "$w_issue" = "-" ]; then w_label="#$w_pr ($w_branch)"; else w_label="#$w_pr ($w_issue)"; fi
       # A lane PR gets no rework here, but nobody else cuts one that is too big (Chief PR 1054, consulting PR 1215).
-      if [ "$w_cut" = cut ] && too_big_refused "$w_pr" "$(pr_head_sha "$w_pr")"; then w_issue="$w_ticket"; w_hold="-"; fi
+      if [ "$w_cut" = cut ] && too_big_refused "$w_pr" "$(pr_head_sha "$w_pr")" && [[ "$(next_actor "$w_ticket")" = "cut|"* ]]; then w_issue="$w_ticket"; w_hold="-"; fi
       if [ "$w_hold" != "-" ]; then
         w_why="$w_kind|$w_hold"
         # AN APPROVED PR IS NOT CLOSED UNDER A COMPLETED TICKET (ASK-3866, ASK-7814):
@@ -4414,6 +4415,8 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
         case "${w_why%%|*}" in conflict|drift)
           [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$w_issue" "${w_why%%|*}_paged" "" 2>/dev/null </dev/null)" = "True" ] || w_why="" ;;
         esac
+        # A red head nobody may read is the worker's repair, not the redrive's wait (chief PRs 1202 and 1204).
+        case "${w_why%%|*}" in unreviewed|drift) [[ "$(next_actor "$w_issue" </dev/null)" != "worker-red|"* ]] || w_why="" ;; esac
         # THE OFFER HONOURS THE SET-ASIDE LIST (ASK-3993, PR #651 round 1, major): a
         # set-aside issue came straight back as the pick and the dispatcher refused it
         # every tick. Asked LAST, of a PR every other check calls movable (round 2,
@@ -6680,7 +6683,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     if [ -n "$CONFLICT_HELD" ]; then
       say "$ISSUE NOT converged: PR #$PR_NUM still conflicts with $DEFAULT_BRANCH: $CONFLICT_HELD"
     elif [ "$RED_ROUND" = "still" ]; then
-      say "$ISSUE NOT converged: PR #$PR_NUM is approved, but $ROAD_HELD. At $MAX_ATTEMPTS attempts cap-ladder.py takes it"
+      say "$ISSUE NOT converged: PR #$PR_NUM (${FINAL_VERDICT:-no verdict}): $ROAD_HELD. At $MAX_ATTEMPTS attempts cap-ladder.py takes it"
     elif [ "$FINAL_GATE" = "40" ]; then
       say "$ISSUE NOT converged: PR #$PR_NUM still reads '$FINAL_VERDICT' recorded at $FINAL_REVIEWED_SHA while the head is $FINAL_CURRENT_SHA -- this round's review wrote no record, so the code at the head is still unreviewed. Re-review next run ($(drift_rounds_for "$ISSUE")/$MAX_DRIFT_ROUNDS drift round(s) spent)."
     else

@@ -246,8 +246,10 @@ cat > "$STUBS/gh" <<'GH'
 printf '%s\n' "$*" >> "$WIP_GH_DIR/calls.log"
 A="$*"
 case "$A" in
-  *"pr list"*headRefOid*) printf '[{"number":922,"headRefName":"sana/ask-922-lane-slug","headRefOid":"%040d"}]' 922; exit 0 ;;
+  *"pr list"*headRefOid*) [ ! -s "$WIP_GH_DIR/heads" ] || { cat "$WIP_GH_DIR/heads"; exit 0; }; printf '[{"number":922,"headRefName":"sana/ask-922-lane-slug","headRefOid":"%040d"}]' 922; exit 0 ;;
   *"pr list"*"--head sana/ask-922-lane-slug "*) echo 922; exit 0 ;;
+  *"pr list"*"--head sana/ask-952 "*) echo 952; exit 0 ;;
+  *"pr checks"*) cat "$WIP_GH_DIR/checks" 2>/dev/null; exit 0 ;;
   *"pr list"*"--state open"*)
     if [ "${WIP_GH_FAIL:-0}" = "1" ]; then echo "gh: HTTP 502: Bad Gateway" >&2; exit 1; fi
     cat "$WIP_PRS_FILE" 2>/dev/null; exit 0 ;;
@@ -494,7 +496,21 @@ grep -q 'next actor ASK-922: cut -- PR #922 .* is too big: this run cuts the tic
 python3 "$REPO_SCRIPTS/review-rounds.py" refuse --dir "$WORK/state4d/pr-reviews" --slug "$SLUG" --pr 926 --head "$(printf '%040d' 926)" \
   --reason "too big: 2375 changed lines, the limit is 300 (tests count)" --next-actor linear-worker.sh
 prs "$WORK/s4e.prs" "926:sana/ask-926-lane-slug:01"; printf '%040d\n' 926 > "$GHDIR/head-926"
-WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4e.prs" "$WORK/s4e.out" --limit 1; mv "$ARMED_FLAG_FILE.quiet" "$WORK/quiet-was"
+WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4e.prs" "$WORK/s4e.out" --limit 1
+# PR 1975 review: with a PR on sana/<id> too, the ticket's next step is that one, so the one offer is not spent here.
+printf '[{"number":922,"headRefName":"sana/ask-922-lane-slug","headRefOid":"%040d"},{"number":923,"headRefName":"sana/ask-922","headRefOid":"1"}]' 922 > "$GHDIR/heads"
+WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4b.prs" "$WORK/s4f.out" --limit 1
+: > "$GHDIR/heads"; mv "$ARMED_FLAG_FILE.quiet" "$WORK/quiet-was"
+[ "$(picks "$WORK/s4f.out")" = "ASK-902 " ] && ok "case 4f: a too big lane PR beside sana/<id> does not use up the offer" \
+  || bad "case 4f: the offer goes to a PR the run skips" "picks: $(picks "$WORK/s4f.out"). $(grep '922' "$WORK/s4f.out")"
+# PR 1975 review: the walk passed a red head nobody read over as unreviewed, so worker-red was never asked (chief PR 1202).
+git -C "$SKEL" push -q origin HEAD:refs/heads/sana/ask-952; prs "$WORK/s4g.prs" "952:sana/ask-952:01"
+echo '[{"name":"validate","bucket":"fail"}]' > "$GHDIR/checks"
+python3 "$REPO_SCRIPTS/attempts-ledger.py" "$WORK/state4d/linear-worker-attempts.json" claim-flag ASK-952 "gate20_review_pr952_$(printf '%040d' 952 | cut -c1-12)" >/dev/null
+WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4g.prs" "$WORK/s4g.out" --limit 1; : > "$GHDIR/checks"
+grep -q 'next actor ASK-952: worker-red' "$WORK/s4g.out" && [ "$(picks "$WORK/s4g.out")" = "ASK-952 " ] \
+  && ok "case 4g: a red head nobody read is offered for its repair" \
+  || bad "case 4g: a red unread PR has no mover" "picks: $(picks "$WORK/s4g.out"). $(grep '952' "$WORK/s4g.out")"
 ! grep -q 'rework PR #926' "$WORK/s4e.out" && grep -q '#926.*lane branch' "$WORK/s4e.out" \
   && ok "case 4e: the same PR of a ticket no worker may take stays where it is" \
   || bad "case 4e: a hands-off ticket is cut" "picks: $(picks "$WORK/s4e.out"). $(grep '926' "$WORK/s4e.out")"
