@@ -1560,6 +1560,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                 "reason": f"{why}; {more}" if more else why}
     if open_ticket:
         if worker_branch_issue(pr["branch"]) == ticket["id"]:
+            # NO CLOCK OF OUR OWN (ASK-3829): it closed chief #1118, which no worker had been offered.
             nxt = worker_next_actor(pr, ticket["id"])
             if nxt is None:
                 return {"action": "hold", "ticket": ticket,
