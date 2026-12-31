@@ -320,7 +320,7 @@ def judge(root, slug: str, reviews: Path, branch: str, new: str, old: str) -> tu
                       named_grave_finding(root, old, new, base) or order_finding(root, old, new, base))
                or order_red(root, slug, old) or answers_out_of_date(root, old, new, changed))
         if not why:
-            return False, f"PR {number} is approved at {old[:12]}; minors go into the next change or a follow-up on the same ticket."
+            return False, f"PR {number} is approved at {old[:12]}; a minor is not repaired here, its order rejects it with the reason (set-disposition ... rejected --after-approval)."
         return True, f"PR {number} is approved at {old[:12]}, and the push goes through: {why}."
     return True, ""
 
