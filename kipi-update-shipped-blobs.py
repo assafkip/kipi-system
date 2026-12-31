@@ -17,18 +17,19 @@ merge whose blob exists on no side is still a shipped blob. `--no-renames` keeps
 moved path's blob under its new name, as `rev-parse <commit>:<path>` saw it.
 """
 import os
+import re
 import subprocess
 import sys
 
 ZERO = set("0")
 
 
-def shipped_entries(repo: str, ref: str) -> set[tuple[str, str, str]]:
+def shipped_entries(repo: str, *revs: str) -> set[tuple[str, str, str]]:
     """(path, mode, blob) for every version the history ever wrote. skeleton_bytes.py needs
     the mode: an instance's chmod is an edit too (PR #1488 round 1)."""
     out = subprocess.run(
         ["git", "-C", repo, "log", "-m", "--raw", "--no-renames", "--no-abbrev",
-         "--format=", "-z", ref],
+         "--format=", "-z", *revs],
         check=True, capture_output=True,
     ).stdout.decode("utf-8", "surrogateescape")
     parts = out.split("\0")
@@ -52,6 +53,44 @@ def shipped_entries(repo: str, ref: str) -> set[tuple[str, str, str]]:
 
 def build_map(repo: str, ref: str) -> list[str]:
     return sorted({f"{path}\t{blob}" for path, _mode, blob in shipped_entries(repo, ref)})
+
+
+def _git_lines(repo: str, *args: str) -> list[str]:
+    return subprocess.run(["git", "-C", repo, *args], check=True,
+                          capture_output=True).stdout.decode("utf-8", "replace").splitlines()
+
+
+def merged_pr_refs(repo: str, ref: str) -> list[str]:
+    """The pull request heads this clone holds whose merge is a commit on `ref`.
+
+    A squash merge leaves the branch's own blobs unreachable from `ref` (ASK-8119). The
+    merge commit on `ref` is the proof; an open or rejected pull request has none.
+    """
+    subjects = _git_lines(repo, "log", "--first-parent", "--format=%s", ref)
+    merged = {m.group(1) for m in (re.search(r"\(#(\d+)\)$", s) for s in subjects) if m}
+    heads = _git_lines(repo, "for-each-ref", "--format=%(refname)", "refs/remotes/pr")
+    return [head for head in heads if head.rsplit("/", 1)[-1] in merged]
+
+
+def merged_main(argv: list[str]) -> int:
+    """`merged <repo> <ref> <path>`: the map of `path` over the merged pull requests.
+
+    Empty output with exit 0 means this clone holds none: nothing more was shipped.
+    """
+    if len(argv) != 5:
+        print("usage: kipi-update-shipped-blobs.py merged <repo> <ref> <path>", file=sys.stderr)
+        return 2
+    repo, ref, path = argv[2:]
+    try:
+        heads = merged_pr_refs(repo, ref)
+        # --full-history: with a path, git log drops the side of a merge that changed nothing.
+        entries = shipped_entries(repo, "--full-history", *heads, "--", path) if heads else set()
+    except subprocess.CalledProcessError as exc:
+        print(f"git failed: {exc.stderr.decode(errors='replace').strip()}", file=sys.stderr)
+        return 1
+    lines = sorted({f"{name}\t{blob}\n" for name, _mode, blob in entries})
+    sys.stdout.write("".join(lines))
+    return 0
 
 
 def tracked_paths(root: str) -> set[str]:
@@ -152,6 +191,8 @@ def filter_main(argv: list[str]) -> int:
 def main(argv: list[str]) -> int:
     if len(argv) > 1 and argv[1] == "filter":
         return filter_main(argv)
+    if len(argv) > 1 and argv[1] == "merged":
+        return merged_main(argv)
     if len(argv) != 3:
         print("usage: kipi-update-shipped-blobs.py <repo> <ref>", file=sys.stderr)
         return 2

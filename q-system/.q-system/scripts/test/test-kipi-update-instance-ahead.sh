@@ -245,6 +245,65 @@ assert_a_shipped_then_removed_engine_file_still_propagates() {
   echo "PASS: a skeleton-shipped, later-removed engine file is deleted by the sync, not refused"
 }
 
+# A squash merge leaves the pull request's own blobs unreachable from the fan-out ref, so
+# an instance that got the engine from that branch read as ahead of the skeleton (ASK-8119).
+# The proof is a MERGED pull request, never "some ref in this clone holds the bytes": the
+# clone also holds open and rejected pull requests, work branches and stashes.
+# $2 = merged | open | branch: what became of the branch that holds the bytes.
+make_an_engine_blob_on_a_branch() {
+  local work="$1" fate="$2" sk="$1/skel" inst="$1/inst"
+  build "$work"; add_voiceloop "$work" older
+  ( cd "$sk" && G checkout -q -b carried
+    printf 'RULE = 2\nCARRIED = True\n' > plugins/kipi-core/voiceloop/engine.py
+    G add -A -f plugins && G commit -qm carried
+    G checkout -q main
+    [ "$fate" = "branch" ] || { G update-ref refs/remotes/pr/7 carried; G branch -q -D carried; }
+    [ "$fate" != "merged" ] || G commit -q --allow-empty -m 'Carry the engine (#7)' )
+  printf 'RULE = 2\nCARRIED = True\n' > "$inst/plugins/kipi-core/voiceloop/engine.py"
+  ( cd "$inst" && G add -A -f plugins && G commit -qm inst-carried )
+}
+
+engine_is_refused() { grep -q 'voiceloop engine in this instance is ahead' "$1"; }
+
+assert_an_engine_file_from_a_merged_pull_request_syncs() {
+  local work; work="$(mktemp -d)"
+  make_an_engine_blob_on_a_branch "$work" merged
+  bash "$work/skel/kipi-update.sh" --dry-run >"$work/out" 2>&1 || true
+  if engine_is_refused "$work/out"; then
+    fail "an engine file the skeleton shipped from a merged pull request was refused"
+  fi
+  grep -q 'Updated: 1' "$work/out" || fail "the instance did not reach the sync: $(tail -5 "$work/out")"
+  echo "PASS: an engine file from a merged pull request is not ahead"
+}
+
+assert_an_engine_file_from_an_unmerged_branch_is_refused() {
+  local work fate
+  for fate in open branch; do
+    work="$(mktemp -d)"
+    make_an_engine_blob_on_a_branch "$work" "$fate"
+    bash "$work/skel/kipi-update.sh" --dry-run >"$work/out" 2>&1 || true
+    engine_is_refused "$work/out" || \
+      fail "an engine file that only an unmerged branch ($fate) holds was treated as shipped"
+  done
+  echo "PASS: an engine file on an open pull request or a work branch is still refused"
+}
+
+# A deletion takes the only copy, so a merged pull request is no proof for it.
+assert_an_engine_file_is_never_deleted_on_a_pull_requests_word() {
+  local work; work="$(mktemp -d)"
+  build "$work"; add_voiceloop "$work" older
+  ( cd "$work/skel" && G checkout -q -b carried
+    printf 'EXTRA = 1\n' > plugins/kipi-core/voiceloop/extra.py
+    G add -A -f plugins && G commit -qm carried && G checkout -q main
+    G update-ref refs/remotes/pr/7 carried
+    G commit -q --allow-empty -m 'Carry the engine (#7)' )
+  printf 'EXTRA = 1\n' > "$work/inst/plugins/kipi-core/voiceloop/extra.py"
+  ( cd "$work/inst" && G add -A -f plugins && G commit -qm inst-extra )
+  bash "$work/skel/kipi-update.sh" --dry-run >"$work/out" 2>&1 || true
+  engine_is_refused "$work/out" || fail "an instance-only engine file would be deleted"
+  echo "PASS: an instance-only engine file is refused, also when a merged pull request once held it"
+}
+
 # ASK-6783. The updater commits the sync to the running checkout and, until
 # this, nothing carried it to origin: consulting's 2026-12-13 syncs (0cab2f4d,
 # d4e6ee3c, a722264e) went straight onto its checkout's main, skipped review
@@ -444,3 +503,6 @@ assert_an_ahead_engine_file_refuses_without_any_flag
 assert_a_behind_engine_file_still_syncs
 assert_an_instance_only_engine_file_refuses_instead_of_being_deleted
 assert_a_shipped_then_removed_engine_file_still_propagates
+assert_an_engine_file_from_a_merged_pull_request_syncs
+assert_an_engine_file_from_an_unmerged_branch_is_refused
+assert_an_engine_file_is_never_deleted_on_a_pull_requests_word
