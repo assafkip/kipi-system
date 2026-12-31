@@ -283,6 +283,16 @@ def run_model(prompt, claude_bin, timeout=TIMEOUT_SECONDS, runner=None,
                        bot=os.environ.get("CHIEF_BOT") or "voiceloop",
                        job=os.environ.get("CHIEF_JOB") or caller, model=active_model)
                 return text
+            # A non-zero OpenCode exit is a FAILED provider call, not a reason
+            # to spend a second, ungated one. Fall through here used to invoke
+            # Claude under the same single gate admission and left the failed
+            # OpenCode attempt with no ledger row (PR #72 review). Refuse the
+            # operation instead: one admitted call, one provider, one row.
+            _meter(usage_ledger.failure_row, f"opencode exit {result.returncode}",
+                   stdout=result.stdout, stderr=result.stderr,
+                   bot=os.environ.get("CHIEF_BOT") or "voiceloop",
+                   job=os.environ.get("CHIEF_JOB") or caller, model=active_model)
+            return None
         except (subprocess.SubprocessError, OSError) as exc:
             _meter(usage_ledger.failure_row, f"opencode:{type(exc).__name__}", stderr=str(exc),
                    bot=os.environ.get("CHIEF_BOT") or "voiceloop",
