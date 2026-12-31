@@ -5,7 +5,7 @@
   "q-system/.q-system/road-files.json",
   "q-system/.q-system/scripts/road-repair.py",
   "q-system/.q-system/scripts/skeleton_bytes.py",
-  "kipi-update-shipped-blobs.py",
+  "kipi-update-shipped-blobs.py", "kipi-settings-merge.py", "q-system/.q-system/project-road.yml",
   "q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py",
   "q-system/.q-system/scripts/spec-merge-gate.py",
   "q-system/.q-system/scripts/test/test-spec-merge-gate.py",

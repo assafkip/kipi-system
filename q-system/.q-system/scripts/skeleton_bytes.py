@@ -40,6 +40,8 @@ SKELETON = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.pa
 # How far back carry-ok looks for the one commit a carry copies. A carry is rebuilt daily.
 MAX_COMMITS = 300
 SETTINGS = ".claude/settings.json"
+# In a project the first path holds what kipi-system keeps at the second; its own road.yml is another workflow.
+ROAD = (".github/workflows/road.yml", "q-system/.q-system/project-road.yml")
 _CLAUDE_MD = re.compile(r"\.claude/(agents|output-styles|rules)/[^/]+\.md")
 _GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
 
@@ -90,7 +92,11 @@ def shipped(skeleton: str) -> dict[str, frozenset]:
         raise RuntimeError(f"git log in {skeleton} failed") from exc
     out: dict[str, set] = {}
     for path, mode, blob in entries:
+        if path == ROAD[0]:
+            continue        # the skeleton's own judge is not the template a project receives
         out.setdefault(path, set()).add(f"{mode} {blob}")
+        if path == ROAD[1]:
+            out.setdefault(ROAD[0], set()).add(f"{mode} {blob}")
     return {p: frozenset(b) for p, b in out.items()}
 
 
@@ -129,23 +135,31 @@ def edited(repo: str, base: str, paths: list[str], skeleton: str = SKELETON) -> 
     return [p for p in paths if is_edited(at, p, skeleton)]
 
 
-def made_again(repo: str, base: str, head: str, skeleton: str, commit: str) -> bool:
-    """Is the PR's settings.json what the updater makes from the base's own file and that commit?
-
-    kipi-settings-merge.py writes this file anew for each project, so its bytes are never
-    kipi-system's. 6 of the 12 open sync PRs were no exact copy for that one file, and each
-    redone merge gave exactly the PR's file (measured 2026-12-24, ASK-7405)."""
+def same_merge(skeleton: str, commit: str, old: str, new: str) -> bool:
+    template = "settings-template.json"
+    if template not in blobs_at(skeleton, commit):
+        return False
+    # Outside the try: on GitHub's runner this read goes to the network, and a lost one is no answer.
+    template = git(skeleton, "show", f"{commit}:{template}")
     spec = importlib.util.spec_from_file_location("ksm", os.path.join(SKELETON, "kipi-settings-merge.py"))
     merge = importlib.util.module_from_spec(spec)
     try:
         spec.loader.exec_module(merge)
-        template = json.loads(git(skeleton, "show", f"{commit}:settings-template.json"))
-        old, new = (json.loads(git(repo, "show", f"{ref}:{SETTINGS}")) for ref in (base, head))
+        template, old, new = (json.loads(x) for x in (template, old, new))
         # As text: in Python True == 1, so a changed type passed as the merge (PR 1717 review).
         made = merge.merge_settings(template, old)
         return json.dumps(made, sort_keys=True) == json.dumps(new, sort_keys=True)
     except (RuntimeError, OSError, ValueError, AttributeError, TypeError, KeyError):
         return False        # a file that is new, gone or unreadable is no copy, and gets a review
+
+
+def made_again(repo: str, base: str, head: str, skeleton: str, commit: str) -> bool:
+    """6 of 12 sync PRs held this per-project merge, so a byte-only judge held them for ever."""
+    try:
+        old, new = (git(repo, "show", f"{ref}:{SETTINGS}") for ref in (base, head))
+    except (RuntimeError, OSError):
+        return False
+    return same_merge(skeleton, commit, old, new)
 
 
 def copy_of(old: dict[str, str], new: dict[str, str], at_base: dict[str, str],
@@ -164,13 +178,13 @@ def copy_of(old: dict[str, str], new: dict[str, str], at_base: dict[str, str],
                     + ", ".join(lost[:5]))
     # MAX_COMMITS reaches back before a file existed, so a plain deletion matched an old commit.
     today = blobs_at(skeleton, main_ref(skeleton))
-    deleted = [p for p in changed if p not in new and p in today]
+    deleted = [p for p in changed if p not in new and (ROAD[1] if p == ROAD[0] else p) in today]
     if deleted:
         return "", f"it deletes {len(deleted)} file(s) that kipi-system still has: " + ", ".join(deleted[:5])
     best = None
     for c in git(skeleton, "rev-list", "--first-parent", f"--max-count={MAX_COMMITS}", main_ref(skeleton)).split():
         at = blobs_at(skeleton, c)
-        off = [p for p in changed if new.get(p) != at.get(p)]
+        off = [p for p in changed if new.get(p) != at.get(ROAD[1] if p == ROAD[0] else p)]
         if not off and merged and not remade(c):
             best = [SETTINGS + " (it is not the updater's merge of the project's own file)"]
             continue        # the reason to give: no commit can come closer than this one file
