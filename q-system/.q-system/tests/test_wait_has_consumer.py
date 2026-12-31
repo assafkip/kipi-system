@@ -621,12 +621,22 @@ def test_an_owned_job_goes_on_after_its_starter_and_a_named_script_takes_the_nex
     assert not (tmp_path / "told").exists()
 
 
-def test_a_next_step_that_fails_is_told_once(tmp_path):
-    guard = _guard_dir(tmp_path, 1, "never asked")
-    (tmp_path / "next.sh").write_text("exit 3\n")
-    assert _door(tmp_path, guard, "--then", f"bash {tmp_path / 'next.sh'}", "--", "true")[0].returncode == 0
-    assert _until(tmp_path / "told")
-    assert "next.sh" in (tmp_path / "told").read_text()
+@pytest.mark.parametrize("args", [("--then", "bash {}", "--", "true"), ("ASK-1", "--", "bash", "{}")],
+                         ids=["the next step", "a job with a consumer"])
+def test_a_script_that_fails_is_told_once_by_its_name(tmp_path, args):
+    guard, told = _guard_dir(tmp_path, 0, "pr-owner.py owns it"), []
+    spec = importlib.util.spec_from_file_location("alert_to_linear", SCRIPTS / "alert-to-linear.py")
+    alert = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(alert)
+    for name in ("merge.sh", "send.sh"):
+        (tmp_path / name).write_text("exit 3\n")
+        (tmp_path / "told").unlink(missing_ok=True)
+        assert _door(tmp_path, guard, *(a.format(tmp_path / name) for a in args))[0].returncode == 0
+        assert _until(tmp_path / "told")
+        time.sleep(0.3)
+        told.append((tmp_path / "told").read_text())
+        assert told[-1].count("wait-guard: ") == 1 and f"{name[:-3]} exited 3" in told[-1]
+    assert alert.fingerprint(told[0]) != alert.fingerprint(told[1]), "two scripts are two tickets (PR 1965)"
 
 
 @pytest.mark.parametrize("then", ["echo done", "true", "bash /nowhere/next.sh", "bash 'open"])

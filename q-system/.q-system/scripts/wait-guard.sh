@@ -15,7 +15,7 @@
 # WHY IT STARTS THE JOB (ASK-3829): a job in the harness's own background holds the agent that
 # started it, so two agents spent about 200,000 tokens each on looking at one (2026-12-30). Here
 # the job has a session of its own and the agent may end. The next step gets JOB_RC and JOB_LOG;
-# when it fails, slack-notify.sh says so, because nobody is left who would see it.
+# when it fails, or a job with a consumer does, slack-notify.sh says so: nobody is left who would see it.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 usage() {
@@ -106,21 +106,18 @@ with open(path, "a") as log:
         rc = 127
     log.write("wait-guard: job ended rc=%d\n" % rc)
     log.flush()
+    words = job
     if next_command:
         env = dict(os.environ, JOB_RC=str(rc), JOB_LOG=path)
-        next_rc = subprocess.call(["bash", "-c", next_command], stdin=subprocess.DEVNULL,
-                                  stdout=log, stderr=subprocess.STDOUT, env=env)
-        if next_rc:
-            try:
-                notify = shlex.split(os.environ.get("KIPI_NOTIFY") or "")
-            except ValueError:
-                notify = []
-            if not notify:
-                notify = ["bash", os.path.join(here, "slack-notify.sh")]
-            message = "wait-guard: next step %s exited %d; log: %s" % (next_command, next_rc, path)
-            message = " ".join(message.splitlines())
-            subprocess.call(notify + [message], stdin=subprocess.DEVNULL,
-                            stdout=log, stderr=subprocess.STDOUT)
+        words = shlex.split(next_command)
+        rc = subprocess.call(["bash", "-c", next_command], stdin=subprocess.DEVNULL,
+                             stdout=log, stderr=subprocess.STDOUT, env=env)
+    if rc:   # the last thing that ran: the next step, or a job whose consumer never sees its exit code
+        # By name alone: alert-to-linear.py takes paths and file names out, and two scripts were one ticket (PR 1965).
+        name = os.path.basename(next((w for w in words if w.endswith((".py", ".sh"))), words[0])).split(".")[0]
+        told = shlex.split(os.environ.get("KIPI_NOTIFY") or "") or ["bash", os.path.join(here, "slack-notify.sh")]
+        subprocess.call(told + ["wait-guard: %s exited %d and nobody waits for it. Log: %s" % (name, rc, path)],
+                        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 '''
 try:
     with open(log_path, "a") as output:
