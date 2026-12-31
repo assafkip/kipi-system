@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-owner-asks
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -50,4 +50,36 @@ Live check: after the merge, a dry run of pr-owner.py on the live copy with the 
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-31T07:51:31Z
+Reason: lands in three parts, each under 300 lines
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'q-system/.q-system/scripts/test/test-worker-next-actor.sh']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'bash q-system/.q-system/scripts/test/test-worker-next-actor.sh']
+- disallowed_files: []
+- run_step: after the merge, a dry run of pr-owner.py on the live copy says for Chief PR 1202 who takes it, and names no 48 hour wait
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'q-system/.q-system/scripts/test/test-worker-ready-json.sh']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'bash q-system/.q-system/scripts/test/test-worker-ready-json.sh']
+- disallowed_files: []
+- run_step: after the merge, a dry run of pr-owner.py on the live copy with the clock 49 hours on names the mover of each PR that has a strike, and closes none that has one
+
+### 2026-12-31T08:12:25Z
+Reason: the liveness suite reads the changed worker
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'q-system/.q-system/scripts/test/test-worker-ready-json.sh']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'bash q-system/.q-system/scripts/test/test-worker-ready-json.sh']
+- disallowed_files: []
+- run_step: after the merge, a dry run of pr-owner.py on the live copy with the clock 49 hours on names the mover of each PR that has a strike, and closes none that has one
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'q-system/.q-system/scripts/test/test-worker-ready-json.sh']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'bash q-system/.q-system/scripts/test/test-worker-ready-json.sh', 'bash q-system/.q-system/scripts/test/test-worker-wip-liveness.sh']
+- disallowed_files: []
+- run_step: after the merge, a dry run of pr-owner.py on the live copy with the clock 49 hours on names the mover of each PR that has a strike, and closes none that has one
