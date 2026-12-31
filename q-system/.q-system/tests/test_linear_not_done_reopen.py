@@ -373,3 +373,65 @@ def test_a_good_record_is_read_as_is(tmp_path):
     p = tmp_path / "acted.json"
     p.write_text(json.dumps({"ASK-297": [PR]}))
     assert mod.load_acted_or_recover(p) == ({"ASK-297": [PR]}, False)
+
+
+# --- a ticket closes with its proof, and only with it (ASK-8277) ------------------------------
+
+LIST = "## The work is finished when\n1. The gate refuses it. Seen 2026-12-30: exit 2\n2. The report prints it."
+SEEN = LIST + " Seen 2026-12-31: 24 of 24"
+ORDER = [".prd-os/issues/ASK-297.md", "a.py"]
+RECEIPT = [*ORDER, ".prd-os/receipts.d/x.jsonl"]
+
+
+def merged(description="", state=("started", "In Review"), files=RECEIPT, open_pr="", done_at="2027-01-02T00:00:00Z", label="owner:sana"):
+    issue = {**ask297(labels=((label, "o1"),)), "description": description, "completedAt": done_at,
+             "state": {"type": state[0], "name": state[1]}}
+    if open_pr:
+        issue["attachments"]["nodes"].append({"url": PR[:-2] + "21", "createdAt": "2026-11-08T18:00:00.000Z",
+                                              "metadata": {"status": open_pr, "branch": "sana/ask-297-b"}})
+    d = mod.decide(issue, {}, pr_files={PR: files})
+    return "close" if d.get("close") else "back" if d["reopen"] else "stays"
+
+
+@pytest.mark.parametrize("want,kw", [
+    ("close", {"files": RECEIPT}), ("close", {"files": ["a.py"]}),   # a repo without orders closes as before
+    ("back", {"files": ORDER}), ("stays", {"files": None}),
+    # chief's live_close_gate.py holds it there until its live check passed (ASK-8268, review of PR 1960).
+    ("stays", {"label": "needs-live-check"}), ("stays", {"label": "needs-live-check", "files": ORDER}),
+    ("stays", {"label": "needs-live-check", "files": ORDER, "state": ("completed", "Done")}),
+    ("close", {"description": SEEN}), ("back", {"description": LIST}),
+    ("stays", {"open_pr": "draft"}), ("stays", {"open_pr": "open", "description": LIST}),
+    # A Done set by hand goes back too, but only from the day of the switch on.
+    ("back", {"state": ("completed", "Done"), "files": ORDER}), ("back", {"state": ("completed", "Done"), "description": LIST}),
+    ("stays", {"state": ("completed", "Done"), "files": ORDER, "done_at": "2026-12-01T00:00:00Z"}),
+    ("stays", {"state": ("completed", "Done")}),
+])
+def test_after_a_merge_the_proof_decides(want, kw):
+    """ASK-3829 went to Done 8 times in 8 days, by merges of one of its many parts."""
+    assert merged(**kw) == want
+    assert f'{{completedAt:{{gte:"{mod.SWITCHED}"}}}}' in mod.UNCHECKED_QUERY   # or a Done by hand is never read
+
+
+def test_the_ticket_moves_to_done_once_and_says_nothing(tmp_path):
+    f, issue = Fake(), {**ask297(), "id": "uuid-297"}
+    d = {"identifier": "ASK-297", "reopen": False, "close": True, "merge": {"url": PR}, "why": "", "label": None}
+    assert mod.apply_one(f, issue, d, "BACKLOG", tmp_path / "p.json", tmp_path / "a.json", done_id="DONE") == "closed"
+    assert f.calls == [("state", "DONE")]
+
+
+def test_a_project_completes_when_every_line_is_seen():
+    writes = []
+
+    def graphql(q, v):
+        if "projectUpdate" in q:
+            writes.append((v["id"], v["input"]))
+            return {"projectUpdate": {"success": True}}
+        if "projectStatuses" in q:
+            return {"projectStatuses": {"nodes": [{"id": "s1", "type": "started"}, {"id": "s9", "type": "completed"}]}}
+        return {"projects": {"nodes": [
+            {"id": "a", "name": "A", "content": SEEN}, {"id": "b", "name": "B", "content": LIST},
+            {"id": "c", "name": "C", "content": "## The work is finished when\nNo finish line known."},
+            {"id": "d", "name": "D", "content": None}], "pageInfo": {"hasNextPage": False}}}
+    sync = type("S", (), {"graphql": staticmethod(graphql)})
+    assert mod.finish_projects(sync, apply=False) == ["A"] and not writes
+    assert mod.finish_projects(sync, apply=True) == ["A"] and writes == [("a", {"statusId": "s9"})]

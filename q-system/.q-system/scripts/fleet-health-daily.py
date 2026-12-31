@@ -433,13 +433,11 @@ CLOSE_COMMENT = ("Closed by {filer}: `{label}` last exit is now {now} "
                  "({why}). If it fails again, the same key reopens this ticket.")
 
 
-def _done_state_id(ls, team_id: str) -> str:
+def _done_state_id(ls, team_id: str, proof: str) -> str:
     """The team's first `completed` state (Done), or "" when it has none."""
     nodes = (((ls.graphql(ls.TEAM_STATES_QUERY, {"teamId": team_id}).get("team") or {})
               .get("states") or {}).get("nodes") or [])
-    done = sorted((n for n in nodes if n.get("type") == "completed"),
-                  key=lambda n: n.get("position") or 0)
-    return done[0]["id"] if done else ""
+    return _exec_ticket_gate().done_state(nodes, proof)
 
 
 def parse_launchctl_print(text: str) -> tuple:
@@ -565,7 +563,7 @@ def close_recovered_launchd(apply: bool, filer: str = "fleet-health-daily.py",
             if not apply:
                 result["closed"] += 1  # would close
                 continue
-            state_id = _done_state_id(ls, tracked.get("team_id") or team_id)
+            state_id = _done_state_id(ls, tracked.get("team_id") or team_id, f"{filer} saw it run clean")
             if not state_id:
                 continue
             ls.graphql(ls.COMMENT_CREATE, {"input": {
@@ -3466,7 +3464,7 @@ def close_recovered_sweep(apply: bool, filer: str = "fleet-health-daily.py", lin
             if not apply:
                 result["closed"] += 1  # would close
                 continue
-            state_id = _done_state_id(ls, tracked.get("team_id") or team_id)
+            state_id = _done_state_id(ls, tracked.get("team_id") or team_id, f"{filer} saw it run clean")
             if not state_id:
                 continue
             ls.graphql(ls.COMMENT_CREATE, {"input": {
@@ -4180,7 +4178,7 @@ def _retire_state_id(ls, team_id: str) -> str:
                or {}).get("states") or {}).get("nodes") or [])
     closed = [n for n in nodes if n.get("type") in ("canceled", "duplicate")]
     if not closed:
-        return _done_state_id(ls, team_id)
+        return _done_state_id(ls, team_id, "retired: per-job tickets replace it")
     rank = {"canceled": 0, "duplicate": 1}
     closed.sort(key=lambda n: (rank.get((n.get("name") or "").lower(), 2),
                                n.get("position") or 0))
