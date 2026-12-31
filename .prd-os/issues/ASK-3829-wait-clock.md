@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-wait-clock
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -44,4 +44,21 @@ Live check: the tests of PR 1967 are green on GitHub
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-31T02:25:29Z
+Reason: the order's own check file belongs to its files: seal wants a check that runs one of them
+
+Before:
+- allowed_files: ['q-system/.q-system/hold-label-consumers.json']
+- required_checks: ['python3 -m pytest q-system/.q-system/tests/test_hold_label_consumers.py -q -k clock']
+- disallowed_files: []
+- run_step: the tests of PR 1967 are green on GitHub
+
+After:
+- allowed_files: ['q-system/.q-system/hold-label-consumers.json', 'q-system/.q-system/tests/test_hold_label_consumers.py']
+- required_checks: ['python3 -m pytest q-system/.q-system/tests/test_hold_label_consumers.py -q -k clock']
+- disallowed_files: []
+- run_step: the tests of PR 1967 are green on GitHub
