@@ -102,13 +102,13 @@ def _git(repo: Path, *args: str) -> str:
     return r.stdout.strip()
 
 
-def _run(argv: list[str], tree: Path, env: dict | None = None) -> subprocess.CompletedProcess:
+def _run(argv: list[str], tree: Path, env: dict | None = None, seconds=None) -> subprocess.CompletedProcess:
     """subprocess.run, with the whole process group killed when this is stopped. A check runs under
     a shell under the runner; killing only the runner leaves the check writing in the copy."""
     p = subprocess.Popen(argv, cwd=str(tree), env=env, text=True, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, start_new_session=True)
     try:
-        out, err = p.communicate()
+        out, err = p.communicate(timeout=seconds)
     except BaseException:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(p.pid, signal.SIGKILL)
@@ -435,6 +435,8 @@ def build_order(tree, ticket, *, pr=None, repo=None, order=None, state_dir=None)
         if type(exc) is not Stop or "findings" not in exc.more:
             raise
         findings = exc.more["findings"]
+    if done := [f["id"] for f in findings if "is not committed in" in f["why"]]:
+        raise Usage(f"{', '.join(done)}: answered already, commit the answers first; the builder would repair them again")
     _, fm, text = issue_runner._load_spec(issue_runner.Paths(tree), order)
     checks = fm.get("required_checks") or []
     prompt = text + "\n\nOpen review findings:\n" + "\n".join(
@@ -450,26 +452,32 @@ def build_order(tree, ticket, *, pr=None, repo=None, order=None, state_dir=None)
     if routed.returncode or not routed.stdout.strip():
         raise Machine(f"model_route: exit {routed.returncode}: {routed.stderr[-600:].strip()}")
     model = routed.stdout.strip().splitlines()[-1]
-    door = os.environ.get("KIPI_FLEET_RUN") or scripts / "fleet-run.sh"
+    door = os.environ.get("KIPI_BUILD_DOOR") or scripts / "fleet-run.sh"
     more = {"built_by": model, "edited": [], "findings": ids}
     tail = lambda r: "\n".join((r.stdout + r.stderr).splitlines()[-8:])
+    changed = lambda: {row.split(maxsplit=1)[1] for row in _git(
+        tree, "status", "--porcelain", "--no-renames", "--untracked-files=all", "--", ".", ":!.claude/state").splitlines()}
+    before, limit = changed(), 2 * int(os.environ.get("KIPI_BUILD_SECONDS") or 1800)   # two builders, one after the other
     try:
-        r = _run(["bash", str(door), "build", "--model", model, "--dir", str(tree), "--", prompt], tree, _env())
+        r = _run(["bash", str(door), "build", "--model", model, "--dir", str(tree), "--", prompt], tree, _env(), limit)
+        print(r.stdout + r.stderr, file=sys.stderr, flush=True)   # what was dropped (NOT KEPT) is said only there
         took = re.search(r"(?m)^fleet-run: built on (\S+) after: (.*)$", r.stdout)
         more["built_by"] = took[1] if took else model
-        dirty = _git(tree, "status", "--porcelain", "--no-renames", "--untracked-files=all", "--", ".", ":!.prd-os", ":!.claude/state")
-        more["edited"] = sorted(row.split(maxsplit=1)[1] for row in dirty.splitlines())
-        if r.returncode == 75 and not more["edited"]:
-            raise Machine(f"the builder ended with exit 75 and made no edit:\n{tail(r)}")
-        if r.returncode:
-            raise Stop(f"the builder ended with exit {r.returncode}")
-        if not more["edited"]:
-            raise Stop("the builder made no edit")
+        more["edited"] = sorted(changed() - before)
+        if r.returncode in (2, 75) and not more["edited"]:   # 2: the door itself could not start
+            raise Machine(f"the builder ended with exit {r.returncode} and made no edit:\n{tail(r)}")
+        if r.returncode or not more["edited"]:
+            raise Stop((f"the builder ended with exit {r.returncode}" if r.returncode else "the builder made no edit")
+                       + f"; the repair is now by hand:\n{tail(r)}")
         for command in checks:
             done = _run(["bash", "-c", command], tree, _env())
+            if done.returncode < 0 or done.returncode in KILLED:
+                raise Machine(f"a required check was stopped from outside (exit {done.returncode}): {command}")
             if done.returncode:
                 raise Stop(f"required check failed (exit {done.returncode}): {command}\n{tail(done)}\n"
                            "the repair is now by hand: a second builder on the same edits hides who wrote what")
+    except subprocess.TimeoutExpired as exc:
+        raise Machine(f"the builder did not end in {limit} seconds", **{**more, "edited": sorted(changed() - before)}) from exc
     except Stop as exc:
         exc.more = {**exc.more, **more}
         raise
