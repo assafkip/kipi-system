@@ -1,0 +1,57 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/wait-guard.sh",
+      "disposition": "accepted",
+      "finding": "abb8f3cdc427b94fbacbc872418e59efb9bf4ff47b9d51547a1aab40a79f2a8a",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: a job that fails is told in both forms of the door, not only the next step",
+            "path": "q-system/.q-system/scripts/wait-guard.sh:109",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the branch only picks what runs last; the telling moved behind it and holds for both forms",
+            "path": "q-system/.q-system/scripts/wait-guard.sh:110",
+            "sha": "6e27c5687822b9761da0f567b481390dd4349dac",
+            "text": "if next_command:"
+          }
+        ],
+        "search": "if next_command:"
+      },
+      "resolved_at": "2026-12-31T01:38:42Z",
+      "review": "db52657682b5cf130a3387d5730afaba1f483e64",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/wait-guard.sh",
+      "disposition": "accepted",
+      "finding": "904d938e4d75d590a122f6206c624da561648f7dd183b88c50b54fd73fbcc59e",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: the alert names the script without path and ending, so two scripts keep two fingerprints; the test asks alert-to-linear.py itself",
+            "path": "q-system/.q-system/scripts/wait-guard.sh:120",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: this is the one alert of the door, it now carries the script's name",
+            "path": "q-system/.q-system/scripts/wait-guard.sh:119",
+            "sha": "6e27c5687822b9761da0f567b481390dd4349dac",
+            "text": "subprocess.call(told + [\"wait-guard: %s exited %d and nobody waits for it. Log: %s\" % (name, rc, path)],"
+          }
+        ],
+        "search": "wait-guard: .*exited %d"
+      },
+      "resolved_at": "2026-12-31T01:38:58Z",
+      "review": "db52657682b5cf130a3387d5730afaba1f483e64",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-wait-door"
+}

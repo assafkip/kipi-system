@@ -222,6 +222,8 @@ def reason_text(blocking, outputs, n):
         " . Check the result. If it is not done yet, wait again the same way. Then continue your work.\n"
         "2. If you no longer need it, or it can never end on its own (a loop with no deadline, a"
         " `pgrep -f` that matches its own command line, an expired watch), stop it with TaskStop.\n"
+        "Next time, when a script takes the next step, start the job with q-system/.q-system/scripts/wait-guard.sh"
+        " --then \"<next script>\" -- <job>: it holds nobody.\n"
         "This is refusal %d of %d. After %d refusals the stop is allowed and an alert is logged."
         % (FG_WAIT_HINT_SECONDS, n, MAX_REFUSALS, MAX_REFUSALS)
     )
