@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """PreToolUse(Bash) guard: a hand-rolled PR wait loop must use pr-progress-watch.sh (ASK-5842).
 
+A second clause refuses a wait over 240 seconds in a model's own Bash command.
+Its boundary is textual: time.sleep in python, a script file's waits, and a sleep with
+a variable duration are not seen.
+
 Pairs with q-system/.q-system/scripts/pr-progress-watch.sh, the one watcher that
 exits on MERGED, CLOSED, a stall or a deadline.
 
@@ -33,7 +37,10 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import sys
+
+LIMIT = 240
 
 # why `do` after a `;` or newline: a bare `for` matched English in a comment and refused a one-shot
 # `sleep 120; gh pr checks 904` (round 1). Requiring `do` on the SAME line then let every
@@ -73,6 +80,84 @@ def blocked(command: str) -> bool:
     return bool(LOOP_RE.search(command) and GH_RE.search(command) and SLEEP_RE.search(command))
 
 
+WAIT_MESSAGE = (
+    "BLOCKED: a wait over 240 seconds in a model's command is refused; a script waits instead.\n"
+    '  bash q-system/.q-system/scripts/wait-guard.sh --then "<next script>" -- <job>\n'
+    "(or a ticket or PR in place of --then), after which the turn may end.\n"
+    "For one PR, use q-system/.q-system/scripts/pr-progress-watch.sh.\n"
+    "One look after up to 240 seconds is fine.\n"
+)
+
+def words(text):
+    text = re.sub(r"(<<-?\s*(['\"]?)([A-Za-z_]\w*)\2[^\n]*\n).*?^[ \t]*\3[ \t]*(?:\n|$)", r"\1", text, flags=re.S | re.M)
+    text = re.sub(r"^[ \t]*#.*(?:\n|$)", "", text, flags=re.M)
+    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
+    lex.whitespace_split = True; lex.whitespace = " \t\r"
+    return list(lex)
+
+def rounds(kind, text):
+    if kind == "for":
+        head = text.split(" do ", 1)[0]
+        m = re.search(r"\bseq\s+(-?\d+)(?:\s+(-?\d+))?\b", head)
+        if m:
+            a, b = m.groups()
+            return abs(int(b) - int(a)) + 1 if b else int(a)
+        m = re.search(r"\{(-?\d+)\.\.(-?\d+)\}", head)
+        if m: return abs(int(m[2]) - int(m[1])) + 1
+        m = re.search(r"\bin\s+(.*?)(?:\s+do\b|;)", text)
+        if not m or any(re.search(r"[$*`]", word) for word in m[1].split()): return None
+        return len(m[1].split()) or None
+    if not ("++" in text or "+=" in text or re.search(r"=\$\s*\(\(\s*\w+\s*\+\s*1", text)): return None
+    m = re.search(r"-(?:gt|ge|lt|le)\s+\$?(\d+)", text)
+    return int(m[1]) if m else None
+
+def seconds(tokens, deadline):
+    stack = [["", 0, 0.0]]; command = True; i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if re.fullmatch(r"[;&|()<>\n]+", token): command = True; i += 1; continue
+        if token in ("do", "then", "else", "elif", "!", "{"): command = True; i += 1; continue
+        if not command: i += 1; continue
+        command = False
+        if token == "done" and len(stack) > 1:
+            kind, start, subtotal = stack.pop()
+            text = " ".join(tokens[start:i + 1]); count = rounds(kind, text)
+            timed = re.search(r"\bSECONDS\b|-(?:ge|gt|lt|le)\s+\$[A-Za-z_]", text)
+            if deadline is not None and subtotal and timed: subtotal = deadline
+            elif count is not None: subtotal *= count
+            elif subtotal: subtotal = float("inf")
+            stack[-1][2] += subtotal
+        elif token in ("for", "while", "until"): stack.append([token, i, 0.0])
+        else:
+            k = i
+            while k < len(tokens) and (re.match(r"^[A-Za-z_]\w*=", tokens[k]) or tokens[k] in ("nohup", "time", "command", "sudo")): k += 1
+            name = tokens[k] if k < len(tokens) else ""
+            if name in ("sleep", "/bin/sleep"):
+                j = k + 1
+                while j < len(tokens) and not re.fullmatch(r"[;&|()<>\n]+", tokens[j]): j += 1
+                if j == len(tokens) or tokens[j] != "&":
+                    for value in tokens[k + 1:j]:
+                        m = re.fullmatch(r"(\d+(?:\.\d+)?)([smhd]?)", value)
+                        if m: stack[-1][2] += float(m[1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m[2] or "s"]
+            elif name in ("bash", "sh", "zsh") and k + 2 < len(tokens) and tokens[k + 1] in ("-c", "-lc"):
+                stack[-1][2] += seconds(words(tokens[k + 2]), None)
+        i += 1
+    return stack[0][2]
+
+def long_wait(tool_input):
+    command = tool_input["command"]
+    if BYPASS_RE.search(command): return False
+    m = re.search(r"SECONDS\s*\+\s*(\d+)", command)
+    m = m or re.search(r"date\s+\+%s.*?\+\s*(\d+)", command)
+    m = m or re.search(r"\$SECONDS\s+-(?:ge|gt|lt|le)\s+(\d+)", command)
+    deadline = int(m[1]) if m else None
+    try: total = seconds(words(command), deadline)
+    except ValueError: return False
+    if total == float("inf"):
+        return tool_input.get("run_in_background") is True or tool_input.get("timeout", 0) > 240000
+    return total > LIMIT
+
+
 def main() -> int:
     try:
         data = json.loads(sys.stdin.read() or "{}")
@@ -82,10 +167,15 @@ def main() -> int:
         return 0
     tool_input = data.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
-    if not isinstance(command, str) or not blocked(command):
+    if not isinstance(command, str):
         return 0
-    sys.stderr.write(MESSAGE)
-    return 2
+    if blocked(command):
+        sys.stderr.write(MESSAGE)
+        return 2
+    if long_wait(tool_input):
+        sys.stderr.write(WAIT_MESSAGE)
+        return 2
+    return 0
 
 
 if __name__ == "__main__":
