@@ -41,7 +41,7 @@ set -uo pipefail
 PART="${1:-refusal}"
 case "$PART" in
   refusal) WANT=16 ;;
-  cut) WANT=11 ;;
+  cut) WANT=12 ;;
   join) WANT=8 ;;
   *) printf 'unknown part %s; expected refusal, cut or join\n' "$PART" >&2; exit 2 ;;
 esac
@@ -220,7 +220,8 @@ cat > "$STUB/gh" <<'SH'
 W="$(dirname "$(dirname "$0")")"; echo "$*" >> "$W/gh.calls"
 # With a pr-branch file the PR is on that branch only: a question for another one finds nothing.
 if [ -s "$W/pr-branch" ]; then B="$(cat "$W/pr-branch")"; case "$*" in
-  "pr list"*headRefOid*) [ ! -s "$W/pr-number" ] || printf '[{"number":%s,"headRefName":"%s","headRefOid":"%s"}]' "$(cat "$W/pr-number")" "$B" "$(cat "$W/pr-head")"; exit 0 ;;
+  "pr list"*headRefOid*) [ ! -s "$W/pr-list" ] || { cat "$W/pr-list"; exit 0; }
+    [ ! -s "$W/pr-number" ] || printf '[{"number":%s,"headRefName":"%s","headRefOid":"%s"}]' "$(cat "$W/pr-number")" "$B" "$(cat "$W/pr-head")"; exit 0 ;;
   "pr list"*"--head $B "*) ;;
   "pr list"*"--head "*) exit 0 ;;
 esac; fi
@@ -459,7 +460,14 @@ check "without another build" test ! -e "$WORK/built"
 
 # Chief PR 1054 and consulting PR 1215: refused as too big on sana/<id>-<suffix>. The worker asked for
 # sana/<id>, found no PR and would build again beside it; the ladder waited 35 runs for "agent sana".
+# Its three attempts are spent: that cap waited for the ladder, and the ladder waited for this cut.
 refused_pr run13 sana/ask-823-shown-per-bot 83
+printf '[{"number":83,"headRefName":"sana/ask-823-shown-per-bot","headRefOid":"%s"},{"number":84,"headRefName":"sana/ask-823","headRefOid":"1"}]' \
+  "$(cat "$WORK/pr-head")" > "$WORK/pr-list"
+check "a PR on sana/<id> keeps its ticket: the too big one beside it is not named" sh -c '[ -z "$(PATH="$1:$PATH" KIPI_STATE_DIR="$2" CAP_LADDER_STATE="$2/none.json" \
+  python3 "$3" finish-branch --issue ASK-823 --slug "")" ]' _ "$STUB" "$WORK/run13/state" "$REPO_SCRIPTS/cap_states.py"
+: > "$WORK/pr-list"
+for _ in 1 2 3; do python3 "$REPO_SCRIPTS/attempts-ledger.py" "$WORK/run13/state/linear-worker-attempts.json" bump-attempt ASK-823 "no PR" >/dev/null; done
 size_run run13 ASK-823 "echo built > $WORK/built"
 check "a PR refused on a branch with a suffix is cut there" is_cut run13 ASK-823 sana/ask-823-shown-per-bot
 check "that PR is closed, and nothing is built beside it" sh -c 'grep -q "pr close 83" "$1" && [ ! -e "$2" ]' _ "$WORK/gh.calls" "$WORK/built"

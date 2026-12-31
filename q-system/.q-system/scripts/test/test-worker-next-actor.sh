@@ -180,7 +180,7 @@ if [ "$MODE" = new ]; then
     bad "next_actor runs before the dry pick line" "call=${CALL:-none} dry=${DRY:-none}"
   fi
   BLOCK="$(awk '/^  NEXT_ACTOR="\$\(next_actor/ {on=1} on {print} on && /^  esac$/ {exit}' "$WORKER")"
-  grep -qxF '    worker|worker-resume|worker-red|reviewer|handoff) ;;' <<<"$BLOCK" \
+  grep -qxF '    worker|worker-resume|worker-red|reviewer|handoff|cut) ;;' <<<"$BLOCK" \
     && grep -q 'continue ;;' <<<"$BLOCK" \
     && ok "only worker and reviewer pass; every other actor is said and skipped" \
     || bad "the call site passes only worker and reviewer" "$BLOCK"

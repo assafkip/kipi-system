@@ -304,6 +304,8 @@ def too_big_branch(issue: str, slug: str) -> tuple[int, str]:
         spec.loader.exec_module(rounds)
     except (OSError, ValueError, KeyError, TypeError):
         return 3, ""
+    if any(pr["headRefName"].lower() == f"sana/{issue.lower()}" for pr in prs):
+        return 1, ""   # that one is the worker's next step; the big one beside it waits
     for pr in prs:
         if (str(pr["number"]) in refused and pr["headRefName"].lower().startswith(f"sana/{issue.lower()}-")
                 and rounds.read_refusal(str(folder), slug, str(pr["number"]), pr["headRefOid"])):

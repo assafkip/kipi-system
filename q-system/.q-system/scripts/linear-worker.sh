@@ -2181,6 +2181,8 @@ if os.environ.get("WIP_OWN_RC", "") != "":
             r["kind"], r["hold"] = "", ""
         elif not r["issue"]:
             r["kind"], r["hold"] = lane_hold(r["ticket"])
+            # The shell cuts a too big lane PR, but only for a ticket the worker may take.
+            r["cut"] = r["kind"] == "lane" and not rework_hold(r["ticket"], r["url"])[1]
         else:
             r["kind"], r["hold"] = rework_hold(r["issue"], r["url"])
         r["state"] = ((by_ident.get(r["ticket"]) or {}).get("state") or {}).get("type") or "-"
@@ -3305,6 +3307,7 @@ cut_too_big() {  # <issue> <branch> <sha> <why> [pr]
     say "WARN: $issue could not push the cut join; nothing was cut and the next worker run counts again"
     return 1
   fi
+  python3 "$LEDGER" "$ATTEMPTS" clear-flag "$issue" count >>"$LOG" 2>&1 </dev/null || true   # its parts are new work
   hand_to_drafter "$issue" "$why" "the built change is too big for one PR." "Sha: $sha. Branch: $branch. Why: $why. Largest files: ${files:-none}. The commits stay in the branch's history; a part may take files from them with \`git show <sha>:<path>\`. Next: linear-dor-drafter.py cuts the ticket into parts that each fit one PR, now or in its 03:00 run; no action from the founder."
   say "$issue: too-big cut finished for $sha on $branch; linear-dor-drafter.py writes the parts"
   return 0
@@ -3839,13 +3842,13 @@ PY
 }
 
 ladder_owner_why() {
-  python3 - "$SCRIPT_DIR/cap-ladder.py" "$TARGET_SLUG" "$2" "sana/$(echo "$1" | tr 'A-Z' 'a-z')" "$STATE_DIR" 2>>"$LOG" <<'PY' || true
+  python3 - "$SCRIPT_DIR/cap-ladder.py" "$TARGET_SLUG" "$2" "sana/$(echo "$1" | tr 'A-Z' 'a-z')" "$STATE_DIR" "${3:-}" 2>>"$LOG" <<'PY' || true
 import importlib.util, sys
-path, slug, pr, branch, state = sys.argv[1:6]
+path, slug, pr, branch, state, head = sys.argv[1:7]
 spec = importlib.util.spec_from_file_location("cap_ladder", path)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-print(mod.ladder_owns(slug, int(pr), branch, state) or "")
+print(mod.ladder_owns(slug, int(pr), branch, state, head=head or None) or "")
 PY
 }
 
@@ -3934,10 +3937,10 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   if ap="$(approved_head_why "$pr")"; then due="$(road_due "$pr" "$issue")" || printf '%s' "${due:-$ap}"; return 0; fi
   ap="$(approved_conflict_why "$pr")" && ! restack_conflicted "$pr" && { printf '%s' "$ap"; return 0; }
   n="$(attempts_for "$issue")"
+  if too_big_refused "$pr" "$(pr_head_sha "$pr")"; then return 0; fi   # the cut needs no build and no review, so no cap holds it
   if [ "$n" -ge "$MAX_ATTEMPTS" ]; then
     printf 'attempts|%s/%s attempts spent, terminal' "$n" "$MAX_ATTEMPTS"; return 0
   fi
-  if too_big_refused "$pr" "$(pr_head_sha "$pr")"; then return 0; fi   # the cut needs no review round, so no cap holds it
   # find -name, the quote-safe form review_round uses; the reviewer counts the
   # same <key>-*.md set with the same review_is_usable predicate. -H because the
   # reviewer counts with a glob, which follows a symlinked reviews dir, and plain
@@ -4050,7 +4053,20 @@ next_actor() {
   # A helper, not a bare printf of the actor and a bar: the WIP exit lint
   # (test-worker-wip-liveness.sh L11) reads that shape as a WIP hold kind.
   _who() { local a="$1" f="$2"; shift 2; printf "%s|$f" "$a" "$@"; }
-  local issue="$1" branch pr out rc=0 rec verdict reviewed current merge gate cap n rounds head lane finish_branch finish_rc red order
+  # review-redrive.py makes one try per head and then hands over. Naming it after that made a circle: chief PR
+  # 1023 waited on it, cap-ladder.py waited on this worker, and nobody moved the PR (ASK-3829).
+  _unread() {  # _unread <state>
+    local own; own="$(ladder_owner_why "$issue" "$pr" "$current")"
+    if [ -n "$own" ]; then _who cap-ladder 'PR #%s %s; %s' "$pr" "$1" "$own"
+    elif red="$(required_red "$pr")"; [ -n "$red" ]; then _red "$1"
+    else _who review-redrive 'PR #%s %s -- review-redrive.py re-offers it for review' "$pr" "$1"; fi
+  }
+  _red() {  # _red <state>: a required check is red, and no review and no arm makes it green
+    if red_answered "$issue" "$current"; then
+      _who next-merge 'PR #%s %s, red on %s, and the last round found nothing to change: the worker takes main in once main has moved, and that push runs the checks again' "$pr" "$1" "$red"
+    else _who worker-red 'PR #%s %s and a required check is red there: %s' "$pr" "$1" "$red"; fi
+  }
+  local issue="$1" branch pr out rc=0 rec verdict reviewed current merge gate cap n rounds head lane finish_branch finish_rc red order why
   branch="sana/$(echo "$issue" | tr 'A-Z' 'a-z')"
   # A refolded ticket keeps its PR on the finish branch, not sana/<id>. This is
   # the issue loop's own reader; a failed read is not "no finish".
@@ -4117,10 +4133,7 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
         # CI is also red while an armed PR holds an open order (ASK-4947): closing it is the cure, not a build.
         if [ -n "$red" ] && [ "$(road_mode "$TARGET_SLUG")" = on ] && { ! order="$(road_open_order "$issue" "$current")" || [ -n "$order" ]; }; then
           _who handoff 'PR #%s is approved at its head %s (%s), red on %s, and its order %s is open: this run closes the order first, no build' "$pr" "$head" "$verdict" "$red" "${order:-(unread)}"
-        elif [ -n "$red" ] && red_answered "$issue" "$current"; then
-          _who next-merge 'PR #%s is approved at its head %s (%s), red on %s, and the last round found nothing to change: the worker takes main in once main has moved, and that push runs the checks again' "$pr" "$head" "$verdict" "$red"
-        elif [ -n "$red" ]; then
-          _who worker-red 'PR #%s is approved at its head %s (%s) and a required check is red there: %s' "$pr" "$head" "$verdict" "$red"
+        elif [ -n "$red" ]; then _red "is approved at its head $head ($verdict)"
         elif [ "$(drift_rounds_for "$issue")$(conflict_rounds_for "$issue")" != "00" ]; then
           _who handoff 'PR #%s is approved at its head %s (%s) with a drift or conflict streak still counted: this run ends the streak, no build' "$pr" "$head" "$verdict"
         elif [ "$(pr_armed "$pr")" != "true" ]; then
@@ -4145,7 +4158,7 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
   # An unread head on an approved PR falls back as rework_gate says (above). Past
   # here every answer names the head, so without one nobody can be named.
   if [ -z "$current" ]; then _who unknown 'the head of PR #%s could not be read' "$pr"; return 0; fi
-  if too_big_refused "$pr" "$current"; then _who handoff 'PR #%s at head %s is too big: this run cuts the ticket, no build' "$pr" "$head"; return 0; fi
+  if too_big_refused "$pr" "$current"; then _who cut 'PR #%s at head %s is too big: this run cuts the ticket, no build' "$pr" "$head"; return 0; fi
   # The review cap is wip_move_why's own answer (work-keyed, ladder raises counted).
   cap="$(wip_move_why "$issue" "$pr")"
   case "$cap" in
@@ -4171,7 +4184,8 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
     20) if waits_on_second_reader "$rec" "$current"; then
           _who cap-ladder 'the second reader gave no verdict on PR #%s at its head %s; cap-ladder.py starts it again (com.kipi.cap-ladder, every 2h)' "$pr" "$head"
         elif [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "gate20_review_pr${pr}_$(printf '%s' "$current" | cut -c1-12)" "" 2>/dev/null)" = "True" ]; then
-          _who review-redrive 'PR #%s has no verdict and its one review start at head %s is spent; review-redrive.py re-offers it, a push earns the next start' "$pr" "$head"
+          red="$(required_red "$pr")"; why="has no verdict and its one review start at head $head is spent"
+          if [ -n "$red" ]; then _red "$why"; else _unread "$why"; fi
         else
           _who reviewer 'PR #%s has no verdict at its head %s: the worker starts its review (gate 20), no build' "$pr" "$head"
         fi ;;
@@ -4179,7 +4193,7 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
         if [ "${n:-0}" -ge "$MAX_DRIFT_ROUNDS" ] && [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" drift_paged "" 2>/dev/null)" != "True" ]; then
           _who handoff 'PR #%s is %s at %s, its head %s still unreviewed after %s of %s drift rounds: this run records the drift cap, no build' "$pr" "$verdict" "${reviewed:0:8}" "$head" "$n" "$MAX_DRIFT_ROUNDS"
         elif [ "${n:-0}" -ge "$MAX_DRIFT_ROUNDS" ]; then
-          _who review-redrive 'PR #%s is %s at %s but its head is %s after %s/%s drift round(s) -- review-redrive.py re-offers it for review' "$pr" "$verdict" "${reviewed:0:8}" "$head" "$n" "$MAX_DRIFT_ROUNDS"
+          _unread "is $verdict at ${reviewed:0:8} but its head is $head after $n/$MAX_DRIFT_ROUNDS drift round(s)"
         else
           _who worker 'PR #%s is %s at %s, its head %s is unreviewed: a drift round' "$pr" "$verdict" "${reviewed:0:8}" "$head"
         fi ;;
@@ -4316,7 +4330,7 @@ for r in w.get("own") or []:
     print("\t".join(["pr", clean(r["pr"]), clean(r.get("issue") or "-"), clean(r.get("state") or "-"),
                      clean(r["branch"]), clean(r.get("kind") or "-"), clean(r.get("ticket") or "-"),
                      clean(r.get("created_at") or "-"), clean(r.get("hold") or "-"),
-                     clean(r.get("live") or "-")]))
+                     clean(r.get("live") or "-"), "cut" if r.get("cut") else "-"]))
 ' 2>/dev/null)"
 WIP_REPLACE=0; WIP_FEED=""; WIP_FRONT=1
 if [ -n "$WIP_ROWS" ]; then
@@ -4371,7 +4385,7 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
     WIP_EXITS="$(wip_exit_rows)"
     [ -n "$WIP_EXITS" ] || say "WARN: no exit table at $WIP_EXITS_FILE (wip_release.kinds), so no PR is closed this run"
     WIP_PICKED=0; WIP_PASSED=""; WIP_REL=""
-    while IFS=$'\t' read -r _wk w_pr w_issue w_state w_branch w_kind w_ticket _w_created w_hold w_live; do
+    while IFS=$'\t' read -r _wk w_pr w_issue w_state w_branch w_kind w_ticket _w_created w_hold w_live w_cut; do
       [ "$_wk" = "pr" ] || continue
       # LIVE FIRST, BEFORE ANY KIND (ASK-4111). A PR whose ticket has live
       # evidence is not a candidate for a rework or a close, whatever its
@@ -4380,7 +4394,7 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
       [ "$w_live" != "-" ] && continue
       if [ "$w_issue" = "-" ]; then w_label="#$w_pr ($w_branch)"; else w_label="#$w_pr ($w_issue)"; fi
       # A lane PR gets no rework here, but nobody else cuts one that is too big (Chief PR 1054, consulting PR 1215).
-      if [ "$w_kind" = lane ] && too_big_refused "$w_pr" "$(pr_head_sha "$w_pr")"; then w_issue="$w_ticket"; w_hold="-"; fi
+      if [ "$w_cut" = cut ] && too_big_refused "$w_pr" "$(pr_head_sha "$w_pr")" && [[ "$(next_actor "$w_ticket")" = "cut|"* ]]; then w_issue="$w_ticket"; w_hold="-"; fi
       if [ "$w_hold" != "-" ]; then
         w_why="$w_kind|$w_hold"
         # AN APPROVED PR IS NOT CLOSED UNDER A COMPLETED TICKET (ASK-3866, ASK-7814):
@@ -4401,6 +4415,8 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
         case "${w_why%%|*}" in conflict|drift)
           [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$w_issue" "${w_why%%|*}_paged" "" 2>/dev/null </dev/null)" = "True" ] || w_why="" ;;
         esac
+        # A red head nobody may read is the worker's repair, not the redrive's wait (chief PRs 1202 and 1204).
+        case "${w_why%%|*}" in unreviewed|drift) [[ "$(next_actor "$w_issue" </dev/null)" != "worker-red|"* ]] || w_why="" ;; esac
         # THE OFFER HONOURS THE SET-ASIDE LIST (ASK-3993, PR #651 round 1, major): a
         # set-aside issue came straight back as the pick and the dispatcher refused it
         # every tick. Asked LAST, of a PR every other check calls movable (round 2,
@@ -4490,7 +4506,7 @@ while IFS= read -r ISSUE; do
   [ "$DONE" -ge "$LIMIT" ] && break
 
   N="$(attempts_for "$ISSUE")"
-  if [ "$N" -ge "$MAX_ATTEMPTS" ]; then
+  if [ "$N" -ge "$MAX_ATTEMPTS" ] && [[ "$(next_actor "$ISSUE")" != "cut|"* ]]; then
     # NOTHING IS TERMINAL WITHOUT A NAMED HUMAN ACTION (sp-58f0ec83).
     #
     # This branch said "a human decides next" to a LOG FILE and continued, every
@@ -4610,7 +4626,7 @@ print(next((i.get("finish_list") for i in rows if i.get("id") == sys.argv[1]), N
   NEXT_ACTOR="$(next_actor "$ISSUE")"
   say "next actor $ISSUE: ${NEXT_ACTOR%%|*} -- ${NEXT_ACTOR#*|}"
   case "${NEXT_ACTOR%%|*}" in
-    worker|worker-resume|worker-red|reviewer|handoff) ;;
+    worker|worker-resume|worker-red|reviewer|handoff|cut) ;;
     *) say "skip $ISSUE: the next step is ${NEXT_ACTOR%%|*}'s, not a worker build: ${NEXT_ACTOR#*|}"
        continue ;;
   esac
@@ -4747,11 +4763,11 @@ print(next((i.get("part_note") or "" for i in json.load(sys.stdin).get("ready", 
     if [ "$GATE" != "40" ] && [ -n "$REVIEWED_SHA" ] && [ -n "$CURRENT_SHA" ]; then
       clear_drift_rounds "$ISSUE"
     fi
+    # A red required check is repaired before the close, the arm or a review can skip it again (ASK-3829).
+    if [ "${NEXT_ACTOR%%|*}" = "worker-red" ]; then RED_ROUND=1; GATE=10; fi
     if [ "$GATE" = "10" ]; then
-      # Red CI gets the approved diff repaired before the close or arm can skip it again; the review has no finding to answer (ASK-3829).
-      if [ "${NEXT_ACTOR%%|*}" = "worker-red" ]; then
-        RED_ROUND=1
-        ROAD_REFUSED=$'\n\n## A REQUIRED CHECK IS RED\n'"${NEXT_ACTOR#*|}"$'\nThis is the whole task; the review approved this change, so it has no finding to answer.\nRead the log with `gh pr checks '"$EXISTING_PR"$'` and `gh run view --log-failed`; repair the cause and nothing else.\nWhen the cause is not in this change, change nothing, and write the commands you ran and their real output on the issue and to .sana-already-done in the top folder of your tree. In this round that file closes nothing: it holds the next build until main has moved.'
+      if [ -n "$RED_ROUND" ]; then
+        ROAD_REFUSED=$'\n\n## A REQUIRED CHECK IS RED\n'"${NEXT_ACTOR#*|}"$'\nThis is the whole task; no review has a finding to answer here.\nRead the log with `gh pr checks '"$EXISTING_PR"$'` and `gh run view --log-failed`; repair the cause and nothing else.\nWhen the cause is not in this change, change nothing, and write the commands you ran and their real output on the issue and to .sana-already-done in the top folder of your tree. In this round that file closes nothing: it holds the next build until main has moved.'
       else
       # ARM BEFORE THE SKIP (PR #33 review round 3, finding 1 -- major). This
       # branch is the population the issue is named for: approved, clean, pinned
@@ -6667,7 +6683,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     if [ -n "$CONFLICT_HELD" ]; then
       say "$ISSUE NOT converged: PR #$PR_NUM still conflicts with $DEFAULT_BRANCH: $CONFLICT_HELD"
     elif [ "$RED_ROUND" = "still" ]; then
-      say "$ISSUE NOT converged: PR #$PR_NUM is approved, but $ROAD_HELD. At $MAX_ATTEMPTS attempts cap-ladder.py takes it"
+      say "$ISSUE NOT converged: PR #$PR_NUM (${FINAL_VERDICT:-no verdict}): $ROAD_HELD. At $MAX_ATTEMPTS attempts cap-ladder.py takes it"
     elif [ "$FINAL_GATE" = "40" ]; then
       say "$ISSUE NOT converged: PR #$PR_NUM still reads '$FINAL_VERDICT' recorded at $FINAL_REVIEWED_SHA while the head is $FINAL_CURRENT_SHA -- this round's review wrote no record, so the code at the head is still unreviewed. Re-review next run ($(drift_rounds_for "$ISSUE")/$MAX_DRIFT_ROUNDS drift round(s) spent)."
     else
