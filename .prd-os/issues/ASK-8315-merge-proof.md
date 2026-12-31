@@ -1,7 +1,7 @@
 ---
 id: ASK-8315-merge-proof
 title: The sync takes an engine file from a merged pull request as shipped, and only that
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-8315
 allowed_files:
@@ -46,4 +46,4 @@ Live check: after the merge, a live copy at the merge commit still takes the scr
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] The sync takes an engine file from a merged pull request as shipped, and only that
+- [x] The sync takes an engine file from a merged pull request as shipped, and only that
