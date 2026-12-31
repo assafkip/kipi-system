@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'bash q-system/.q-system/scripts/test/test-review-chain.sh K'",
+  "output": "  ok: K: Kimi reads first what it did not build, the reader gets its findings, and nothing else changes\nPASS: 1 case\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-31T02:58:53+00:00"
+}

@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-early-read
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -48,4 +48,21 @@ Live check: after the merge, the next real first review shows the early read's l
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-31T02:50:06Z
+Reason: the repair of PR 1970: the door's own test joins the order, because a check has to run model_route.py itself
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/fleet-run.sh', 'q-system/.q-system/scripts/model_route.py', 'q-system/.q-system/scripts/test/test-review-chain.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-review-chain.sh K']
+- disallowed_files: []
+- run_step: after the merge, the next real first review shows the early read's line in its log and has one verdict, one round
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/fleet-run.sh', 'q-system/.q-system/scripts/model_route.py', 'q-system/.q-system/scripts/test/test-review-chain.sh', 'q-system/.q-system/tests/test_ticket_route.py']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-review-chain.sh K', 'python3 -m pytest q-system/.q-system/tests/test_ticket_route.py -q -k review_door']
+- disallowed_files: []
+- run_step: after the merge, the next real first review shows the early read's line in its log and has one verdict, one round
