@@ -20,6 +20,7 @@ required_checks:
   - bash q-system/.q-system/scripts/test/test-kipi-update-instance-ahead.sh
   - python3 -m pytest -q q-system/.q-system/tests/test_road_repair.py
   - python3 q-system/.q-system/scripts/test/test-pr-owner.py
+  - python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py
 required_reviews: []
 work_order: stated
 new_files:

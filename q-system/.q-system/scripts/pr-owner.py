@@ -883,7 +883,7 @@ def no_workflows(slug: str, base: str) -> bool:
 def ask_unread_road(slug, path, raw, state, now, apply):
     """Start the road judge again where the tests ended and no answer came. True: this run failed at it (ASK-3829).
     A project's road.yml names its own tests workflows; kipi-system's starts after any and reads verify.
-    A project with no tests (KIPI_ROAD_ALONE) has only the road workflow's own job to end; elsewhere it is SKIPPED."""
+    With no tests there (KIPI_ROAD_ALONE) the road workflow's own job is what ends; elsewhere that job is SKIPPED."""
     named = re.search(r"(?m)^    workflows: \[([^\]]+)\]", Path(path, ".github/workflows/road.yml").read_text(encoding="utf-8"))
     tests = {n.strip().strip("\"'") for n in named[1].split(",")} - {"**"} if named else set()
     tests, unread = tests | {"road"} if tests else {"verify"}, []
