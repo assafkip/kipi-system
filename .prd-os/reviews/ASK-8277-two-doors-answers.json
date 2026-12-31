@@ -1,0 +1,83 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "68bc1eb2f51ded15464a7ea9b3e93a2534403f134f57eb9f8ceeaec3d05f7806",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: the dry run offers a ticket without a list; the real run hands it to the drafter and builds nothing",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4596",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the skip and the hand-over run only in the real run, so the dry run offers the ticket and the dispatcher starts it",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4596",
+            "sha": "9c12ade25e88353672ee1a208012271eed481dc2",
+            "text": "hand_to_drafter \"$ISSUE\" \"the ticket does not say when its work is finished\" \"it does not say when the work is finished.\" \"Next: linear-dor-drafter.py writes the Outcome line, now or in its 03:00 run."
+          }
+        ],
+        "search": "hand_to_drafter \"\\$ISSUE\" \"the ticket"
+      },
+      "resolved_at": "2026-12-30T22:49:55Z",
+      "review": "75ac67093a95f4c4aa078a4d77337bdb327409ed",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/exec_ticket_gate.py",
+      "disposition": "accepted",
+      "finding": "2fcc6e6ee4f974e1a2fd00d51bb270f3b69c1a68a83f8c693a68c7c7718c5e5d",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: all three places read through it; run on the real board by id and by name",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:1077",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: one reader for a project, by id or by name; the state is matched by id, name or type",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:1051",
+            "sha": "ac7577fb36335e834a6320a62ad7d083bc8091f3",
+            "text": "return _linear(_PROJECT_Q, {\"f\": {key: {\"eq\": ident}}})[\"projects\"][\"nodes\"][0]"
+          }
+        ],
+        "search": "_linear\\(_PROJECT"
+      },
+      "resolved_at": "2026-12-30T22:49:55Z",
+      "review": "75ac67093a95f4c4aa078a4d77337bdb327409ed",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "plugins/prd-os/scripts/prd_split.py",
+      "disposition": "accepted",
+      "finding": "4b5a1042c30c86bec221da7c72c3857d5a6b70c89032a5e02810f1dddeab5b04",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: a test has a line that starts with 24 next to a proven line 2",
+            "path": "plugins/prd-os/scripts/prd_split.py:759",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: a number is only a line number, words are only a prefix",
+            "path": "plugins/prd-os/scripts/prd_split.py:762",
+            "sha": "f2b34b73456f7c5ce5b0fb4d3f32e0c4a4cc7a0d",
+            "text": "hits = [w for w in left.values() if named is None or words and gate._words(w).startswith(words)]"
+          }
+        ],
+        "search": "startswith\\(words\\)"
+      },
+      "resolved_at": "2026-12-30T22:49:56Z",
+      "review": "75ac67093a95f4c4aa078a4d77337bdb327409ed",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-8277-two-doors"
+}

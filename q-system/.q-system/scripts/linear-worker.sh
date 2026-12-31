@@ -2191,6 +2191,7 @@ print(json.dumps({
                "why": pick_why(i),
                # Step 0 reads what the ticket asks for (ticket_step0.py, ASK-5802).
                "text": step0_text(i),
+               "finish_list": bool(gate.served_lines(i.get("description") or "")),
                "part_note": gate.part_note(i.get("description") or "")}
               for i in pool],
     "started_held": started_held,
@@ -4585,6 +4586,17 @@ print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) i
     else
       say "skip $ISSUE: stopped at step 0, already built; labelled step0:already-built with the file named (its line above says whether the label landed), nothing canceled"
     fi
+    continue
+  fi
+
+  FINISH_LIST="$(printf '%s' "$PICKED" | python3 -c 'import json
+import sys
+rows = json.load(sys.stdin).get("ready", [])
+print(next((i.get("finish_list") for i in rows if i.get("id") == sys.argv[1]), None))' "$ISSUE" 2>/dev/null)"
+  # Only in the real run: the dispatcher starts what the dry run offers, so a dry skip would strand it.
+  if [ "$APPLY" = "1" ] && [ "$FINISH_LIST" = "False" ]; then
+    say "skip $ISSUE: it does not say when its work is finished; linear-dor-drafter.py writes the list"
+    hand_to_drafter "$ISSUE" "the ticket does not say when its work is finished" "it does not say when the work is finished." "Next: linear-dor-drafter.py writes the Outcome line, now or in its 03:00 run."
     continue
   fi
 

@@ -41,6 +41,9 @@ TICKET_TOOLS = {
     "UpdateIssue": "update",
     "BulkUpdateIssue": "bulk",
     "RestoreIssue": "restore",
+    "CreateProject": "project-create",
+    "UpdateProject": "project-edit",
+    "save_project": "project-legacy",
     "CreateAutomation": "automation-create",
     "EditAutomation": "automation-edit",
 }
@@ -50,7 +53,7 @@ TICKET_TOOLS = {
 _OTHER_WRITES = """
 AddTeamMember BulkAddTeamMember CreateAttachmentFromUpload CreateDocument CreateDocumentTemplate
 CreateFile CreateInitiative CreateInitiativeLabel CreateInitiativeUpdate CreateInitiativeView
-CreateIssueLabel CreateIssueTemplate CreateIssueView CreateProject CreateProjectLabel
+CreateIssueLabel CreateIssueTemplate CreateIssueView CreateProjectLabel
 CreateProjectMilestone CreateProjectSlackChannel CreateProjectTemplate CreateProjectUpdate
 CreateProjectView CreateRelease CreateReleaseNote CreateTeam CreateTeamResource CreateUserSkill
 CreateWorkspaceResource DeleteAttachment DeleteAutomation DeleteComment DeleteDocument
@@ -67,7 +70,7 @@ RetireIssueLabel RetireProjectLabel RetryPullRequestCheck RunAutomation SaveRevi
 SetReminder ShareDocument StopCodingSession SubmitPullRequestReview SubmitToolFeedback
 UpdateAttachment UpdateAutomation UpdateCycle UpdateDocument UpdateDocumentTemplate
 UpdateInboxNotification UpdateInitiative UpdateInitiativeLabel UpdateInitiativeUpdate
-UpdateInitiativeView UpdateIssueLabel UpdateIssueTemplate UpdateIssueView UpdateProject
+UpdateInitiativeView UpdateIssueLabel UpdateIssueTemplate UpdateIssueView
 UpdateProjectLabel UpdateProjectMilestone UpdateProjectTemplate UpdateProjectUpdate
 UpdateProjectView UpdatePullRequest UpdatePullRequestReviewFinding UpdateRelease UpdateReleaseNote
 UpdateRiskAssessment UpdateTeam UpdateTeamMemberRole UpdateTeamResource UpdateUserSkill
@@ -82,7 +85,7 @@ delete_status_update mark_notification merge_diff prepare_attachment_upload prep
 request_linear_review resolve_diff_thread restore_initiative_label restore_issue_label
 restore_project_label retire_initiative_label retire_issue_label retire_project_label save_comment
 save_diff_comment save_document save_home_pin save_home_section save_initiative
-save_initiative_label save_issue_label save_milestone save_project save_project_label save_release
+save_initiative_label save_issue_label save_milestone save_project_label save_release
 save_release_note save_review_criterion save_status_update share_document share_issue
 submit_diff_review unshare_document unshare_issue update_diff update_diff_finding
 """.split()
