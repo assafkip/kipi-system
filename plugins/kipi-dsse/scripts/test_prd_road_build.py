@@ -2,6 +2,9 @@
 import json
 import os
 import shlex
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -13,7 +16,7 @@ def _door(tmp_path, body):
     door = tmp_path / "door.sh"
     door.write_text("#!/bin/bash\npython3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' \"$@\" >> "
                     f"{shlex.quote(str(tmp_path / 'asked'))}\n{body}\n")
-    return {"KIPI_FLEET_RUN": str(door), "KIPI_STATE_DIR": str(tmp_path / "state")}
+    return {"KIPI_BUILD_DOOR": str(door), "KIPI_FLEET_RUN": "1", "KIPI_STATE_DIR": str(tmp_path / "state")}
 
 
 def _asked(tmp_path):
@@ -67,7 +70,11 @@ def test_a_down_kimi_goes_to_ergo_with_one_reason(tmp_path):
 @pytest.mark.parametrize("body, code, why", [
     ("sed -i.bak 's/42/41/' scripts/tool.py; rm scripts/tool.py.bak", 3, "by hand"),   # the order's check is red
     ("echo nothing to do", 3, "no edit"),
+    ("echo nothing to do", 3, "by hand"),
     ("echo '# half' >> scripts/tool.py; exit 1", 3, "ended with exit 1"),
+    ("echo 'Error: context window exceeded'; exit 1", 3, "context window exceeded"),
+    ("echo 'fleet-run: no state folder'; exit 2", 75, "no state folder"),
+    ("printf 'import os\\nos.kill(os.getpid(), 9)\\n' > tests/test_tool.py", 75, "stopped from outside"),
     ("echo 'bedrock is unreachable'; exit 75", 75, "bedrock is unreachable")])
 def test_what_is_no_repair_says_whose_turn_it_is(tmp_path, body, code, why):
     repo = _opened(tmp_path)
@@ -86,3 +93,28 @@ def test_nothing_is_built_without_an_open_order_or_onto_an_edit_that_is_not_comm
     (repo / "scripts/tool.py").write_text("half of an edit\n")
     assert _road(repo, "build", env=env)[0].returncode == 2
     assert _asked(tmp_path) == []
+
+
+def test_a_builder_without_an_end_is_stopped(tmp_path):
+    repo = _opened(tmp_path)
+    r, out = _road(repo, "build", env={**_door(tmp_path, "echo '# half' >> scripts/tool.py; sleep 60"), "KIPI_BUILD_SECONDS": "3"})
+    assert r.returncode == 75 and "did not end in 6 seconds" in out["why"] and out["edited"] == ["scripts/tool.py"], r.stdout + r.stderr
+
+
+def test_an_edit_of_the_order_is_named_and_the_builders_own_words_are_shown(tmp_path):
+    repo = _opened(tmp_path)
+    r, out = _road(repo, "build", env=_door(tmp_path, "echo >> .prd-os/issues/ASK-999.md; echo NOT KEPT: .claude/x"))
+    assert r.returncode == 0 and out["edited"] == [".prd-os/issues/ASK-999.md"] and "NOT KEPT: .claude/x" in r.stderr, r.stdout + r.stderr
+
+
+def test_a_finding_that_is_answered_already_is_not_built_again(tmp_path):
+    repo = _verified(tmp_path)
+    _keep(repo, "the order")
+    env = {**_reviewed(repo, tmp_path, 1, "failure", CHANGES_BODY), **_door(tmp_path, "echo '# repair' >> scripts/tool.py")}
+    more = ("--pr", str(PR), "--repo", REPO)
+    due = _road(repo, "findings", env=env, more=more)[1]["findings"]
+    r = subprocess.run([sys.executable, str(Path(__file__).with_name("issue_findings.py")), "set-disposition", "ASK-999", due[0]["id"],
+                        "rejected", "--rationale", "not a fault: the caller checks it"], cwd=repo, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    r, out = _road(repo, "build", env=env)
+    assert r.returncode == 2 and due[0]["id"] in out["why"] and _asked(tmp_path) == [], r.stdout + r.stderr

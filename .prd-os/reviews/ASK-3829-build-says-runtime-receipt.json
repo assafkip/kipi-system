@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest plugins/kipi-dsse/scripts/test_prd_road_build.py -q'",
+  "output": "...............                                                          [100%]\n15 passed in 80.66s (0:01:20)\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-31T02:47:48+00:00"
+}
