@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-one-tests-answer
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: open
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -64,4 +64,4 @@ Live check: after the merge the live light_ci_state and no_ci_here answer none f
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
