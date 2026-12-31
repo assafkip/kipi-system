@@ -507,7 +507,12 @@ WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4b.prs" "$WORK/s4f.out" -
 git -C "$SKEL" push -q origin HEAD:refs/heads/sana/ask-952; prs "$WORK/s4g.prs" "952:sana/ask-952:01"
 echo '[{"name":"validate","bucket":"fail"}]' > "$GHDIR/checks"
 python3 "$REPO_SCRIPTS/attempts-ledger.py" "$WORK/state4d/linear-worker-attempts.json" claim-flag ASK-952 "gate20_review_pr952_$(printf '%040d' 952 | cut -c1-12)" >/dev/null
-WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4g.prs" "$WORK/s4g.out" --limit 1; : > "$GHDIR/checks"
+WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4g.prs" "$WORK/s4g.out" --limit 1
+python3 "$REPO_SCRIPTS/attempts-ledger.py" "$WORK/state4d/linear-worker-attempts.json" claim-flag ASK-952 ladder_hold >/dev/null
+WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4g.prs" "$WORK/s4h.out" --limit 1; : > "$GHDIR/checks"
+! grep -q 'offers a rework of PR #952' "$WORK/s4h.out" && grep -q '#952.*held by cap-ladder.py' "$WORK/s4h.out" \
+  && ok "case 4h: a ticket the ladder holds does not use up the offer" \
+  || bad "case 4h: the offer goes to a held ticket" "$(grep '952' "$WORK/s4h.out")"
 grep -q 'next actor ASK-952: worker-red' "$WORK/s4g.out" && [ "$(picks "$WORK/s4g.out")" = "ASK-952 " ] \
   && ok "case 4g: a red head nobody read is offered for its repair" \
   || bad "case 4g: a red unread PR has no mover" "picks: $(picks "$WORK/s4g.out"). $(grep '952' "$WORK/s4g.out")"
