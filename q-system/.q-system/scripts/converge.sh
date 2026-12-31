@@ -1248,7 +1248,7 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   # later round that really failed.
   python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" already_done_no_pr >>"$LOG" 2>&1 \
     || say "note: could not clear the stale already-done marker for $ISSUE; see $LOG"
-  STEP0_BEFORE="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" step0_labelled "" 2>/dev/null)"
+  STEP0_OLD_FLAG="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" step0_labelled "" 2>/dev/null)"
   $WORKER_CMD --apply --limit 1 --issue "$ISSUE" >>"$LOG" 2>&1
   WRC=$?
 
@@ -1335,7 +1335,7 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     fi
     # STEP 0 LABELLED IT IN THIS ROUND (ASK-3829). The dry pick asks no model, so the first "already
     # built" answer comes only here. An older flag means the label was taken off: that round is charged.
-    if [ -z "$STEP0_BEFORE" ] && [ -n "$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" step0_labelled "" 2>/dev/null)" ]; then
+    if [ -z "$STEP0_OLD_FLAG" ] && [ -n "$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" step0_labelled "" 2>/dev/null)" ]; then
       say "DONE exit-0: $ISSUE stopped at step 0, its label and comment name the code that does it already. No attempt charged and no page."
       exit 0
     fi
