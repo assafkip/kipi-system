@@ -1,0 +1,4 @@
+{
+ "path": "plugins/kipi-dsse/scripts/test_prd_road_build.py",
+ "runner": "pytest"
+}
