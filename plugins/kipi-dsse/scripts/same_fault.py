@@ -68,6 +68,18 @@ def search(root, pattern, *where, spec=":(top)"):
     return rows
 
 
+def _submodules_of_main(top):
+    """{path: commit} of the submodules where this branch left main. Their code is another repository's:
+    no change here can repair it. One that this branch adds or moves is not in it, so it stays refused."""
+    names = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"]
+    known = os.fsdecode(_git(top, "for-each-ref", "--format=%(refname)", *names)).split()
+    upstream = next((name for name in names if name in known), None)
+    base = upstream and os.fsdecode(_git(top, "merge-base", "HEAD", upstream)).strip()
+    rows = _git(top, "ls-tree", "-r", "-z", base).split(b"\0") if base else []
+    split = (row.split(b"\t", 1) for row in rows if row.startswith(b"160000 "))
+    return {os.fsdecode(name): header.split()[2] for header, name in split}
+
+
 def hits(root, pattern, ledger):
     """Bind each answer to committed content, not merely to bytes on the disk.
     A guard added on the disk and never committed made the gate say yes for a commit without the guard.
@@ -75,13 +87,15 @@ def hits(root, pattern, ledger):
     the search, so the close was refused as "changed on the disk", the tick was committed, and the
     receipt then named a commit that no reviewer had approved."""
     top = os.fsdecode(_git(root, "rev-parse", "--show-toplevel")).removesuffix("\n")
-    committed = {}
+    committed, theirs = {}, None
     listing = _git(top, "ls-tree", "-r", "-z", "HEAD")
     for entry in filter(None, listing.split(b"\0")):
         header, name = entry.split(b"\t", 1)
         kind, blob = header.split()[1:]
         path = os.fsdecode(name)
         if kind == b"commit":
+            theirs = _submodules_of_main(top) if theirs is None else theirs
+            if theirs.get(path) == blob: continue
             raise ValueError(f"the search cannot look inside submodule {path}")
         committed[path] = os.fsdecode(blob)
     rows = search(top, pattern) + search(top, pattern, "HEAD")
