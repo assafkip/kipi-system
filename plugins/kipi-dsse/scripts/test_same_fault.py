@@ -183,6 +183,28 @@ def test_after_an_answer_the_gate_refuses_submodule(repo):
     assert "could not run" in gate(repo)
 
 
+@pytest.mark.parametrize("upstream", ["main", "master"])
+@pytest.mark.parametrize("harm", [None, "moved", "added"])
+def test_a_submodule_main_already_has_is_another_repos_code_and_a_new_one_is_refused(repo, upstream, harm):
+    """A project with one submodule could never answer a finding, though no change of it can repair that code."""
+    def sub(name):
+        write(repo / name, {})
+        (repo / name).mkdir(exist_ok=True)
+        _git(repo / name, "init", "-q", "-b", "main")
+        write(repo / name, {"a.py": FAULT})
+        _commit(repo / name)
+    sub("sub")
+    _commit(repo)
+    _git(repo, "update-ref", f"refs/remotes/origin/{upstream}", "HEAD")
+    answered(repo)
+    assert gate(repo) == ""
+    if harm is None: return
+    if harm == "added": sub("more")
+    else: write(repo / "sub", {"b.py": FAULT}); _commit(repo / "sub")
+    _commit(repo)
+    assert "cannot look inside submodule" in gate(repo)
+
+
 SET_REFUSALS = {
     "no-line": ({}, {"places": [fixed("a.py")]}, "path:line"),
     "folder-place": ({}, {"places": [fixed("sub/")]}, "path:line"),
