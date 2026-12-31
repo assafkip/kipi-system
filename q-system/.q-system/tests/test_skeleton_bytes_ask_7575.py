@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 SRC = Path(__file__).resolve().parents[1] / "scripts" / "skeleton_bytes.py"
 _spec = importlib.util.spec_from_file_location("skeleton_bytes", SRC)
@@ -53,6 +54,29 @@ def test_an_exact_carry_is_ok_including_a_deletion(repos):
     head = commit(inst, {"a.py": "a2\n", "b.py": "b2\n", "gone.py": None})
     ok, why = sb.carry_ok(str(inst), base, head, str(sk))
     assert ok and "3 file(s) identical" in why, why
+
+
+def test_road_carry_compares_the_project_path_with_the_template(repos):
+    sk, inst, base = repos
+    road, source = ".github/workflows/road.yml", "q-system/.q-system/project-road.yml"
+    own = (Path(sb.SKELETON) / road).read_text()
+    template = "name: project road\n"
+    own_commit = commit(sk, {road: own})   # an older commit has no template: no match there
+    commit(sk, {source: template})
+    assert not sb.is_skeletons(str(sk), road, sb.blobs_at(str(sk), own_commit)[road])
+
+    def carry(body, at=base):
+        git(inst, "checkout", "-q", "--detach", at)
+        return sb.carry_ok(str(inst), at, commit(inst, {road: body}), str(sk))
+
+    assert carry(template)[0]
+    assert not carry(own)[0]
+    assert not carry(template + "# one changed byte\n")[0]
+    git(inst, "checkout", "-q", "--detach", base)
+    edited = commit(inst, {road: "name: a project's own judge\n"})
+    ok, why = carry(template, edited)
+    assert not ok and "overwrites" in why and road in why
+    assert not carry(None, git(inst, "rev-parse", "HEAD"))[0]   # the template still exists: no deletion
 
 
 def test_versions_from_two_commits_are_not_one_carry(repos):
@@ -129,7 +153,8 @@ def test_unlanded_names_what_the_next_sync_would_write_over_or_delete(tmp_path):
     mine = dict.fromkeys((shared, md, ".claude/settings.json", ".claude/rules/ours.md", "app/x.py",
                           "q-system/.q-system/scripts/ours.py", "q-system/memory/m.md",
                           "q-system/.q-system/scripts/retired.py", ".claude/rules/retired.md",
-                          "plugins/kipi-core/ours.py", "plugins/our-own-plugin/x.py"), "100644 " + "0" * 40)
+                          "plugins/kipi-core/ours.py", "plugins/our-own-plugin/x.py",
+                          ".github/workflows/road.yml"), "100644 " + "0" * 40)
     assert sb.unlanded(mine, str(sk)) == [md, "plugins/kipi-core/ours.py", shared,
                                              "q-system/.q-system/scripts/retired.py"]
 
@@ -184,7 +209,7 @@ def test_a_file_the_skeleton_still_has_is_not_dropped_as_an_old_version(repos):
 class Road:
     """The judge as GitHub's runner has it: a shallow checkout of kipi-system, the project only through GitHub."""
     CODE = ("q-system/.q-system/scripts/spec-merge-gate.py", "q-system/.q-system/scripts/skeleton_bytes.py",
-            "kipi-update-shipped-blobs.py", "plugins/kipi-dsse/scripts", "plugins/prd-os/scripts")
+            "kipi-update-shipped-blobs.py", "kipi-settings-merge.py", "plugins/kipi-dsse/scripts", "plugins/prd-os/scripts")
 
     def __init__(self, tmp_path, sk, inst):
         self.sk, self.inst, self.ids = sk, inst, {"o/kipi": "1", "{owner}/{repo}": "2"}
@@ -213,6 +238,8 @@ class Road:
             ref = path[10:].split("?")[0]
             rows = [x.split(None, 3) for x in git(self.inst, "ls-tree", "-r", self.base if ref == "HEAD" else ref).splitlines()]
             return json.dumps({"truncated": False, "tree": [dict(zip(("mode", "type", "sha", "path"), r)) for r in rows]})
+        if path.startswith("git/blobs/"):
+            return git(self.inst, "cat-file", "blob", path[10:])
         return self.ids[path] + "\n"
 
     def says(self, base, files):
@@ -245,7 +272,7 @@ def test_the_road_judge_keeps_the_normal_rule_for_anything_else(repos, tmp_path,
 
 
 def test_the_road_judge_refuses_an_edit_on_the_base_and_the_updaters_merge(repos, tmp_path):
-    """The reviewer's lane may pass that merge, because it makes it again. The judge passes bytes only."""
+    """An edit on the base still waits; both lanes share the remade-merge proof."""
     sk, inst, base = repos
     commit(sk, {"settings-template.json": "{}"})
     road, own = Road(tmp_path, sk, inst), hooks("own.sh")
@@ -256,7 +283,59 @@ def test_the_road_judge_refuses_an_edit_on_the_base_and_the_updaters_merge(repos
     base = commit(inst, {"a.py": "a1\n", "b.py": "b1\n", ".claude/settings.json": json.dumps(own)})
     rc, line = road.says(base, {"a.py": "a2\n", "b.py": "b2\n", ".claude/settings.json": json.dumps(own, indent=1)})
     assert sb.carry_ok(str(inst), base, road.head, str(sk))[0], "the sample is no merge of the updater"
+    assert rc == 0 and "exact copy" in line, line
+    changed = {"a.py": "a2\n", "b.py": "b2\n",
+               ".claude/settings.json": json.dumps(hooks("own.sh", "one-more.sh"))}
+    rc, line = road.says(base, changed)
     assert rc == 2 and "exact copy" not in line, line
+    real = road.judge.gh
+    def lost_blob(args, cwd, until=None):
+        if any("/git/blobs/" in a for a in args):
+            raise road.judge.CannotTell("lost blob")
+        return real(args, cwd, until)
+    road.judge.gh = lost_blob
+    assert road.judge.road("7", ".")[0] == 3
+
+
+def test_a_template_that_could_not_be_read_is_no_answer(repos, monkeypatch):
+    sk, _, _ = repos
+    at, real = commit(sk, {"settings-template.json": "{}"}), sb.git
+    assert not sb.same_merge(str(sk), at + "~1", "{}", "{}")   # a commit without a template: no merge
+    def lost(repo, *args):
+        if args[0] == "show": raise RuntimeError("lost fetch")
+        return real(repo, *args)
+    monkeypatch.setattr(sb, "git", lost)
+    with pytest.raises(RuntimeError):
+        sb.same_merge(str(sk), at, "{}", "{}")
+
+
+def test_project_road_checks_out_only_the_public_judge():
+    root = Path(sb.SKELETON)
+    project = yaml.safe_load((root / "q-system/.q-system/project-road.yml").read_text())
+    model = yaml.safe_load((root / ".github/workflows/road.yml").read_text())
+    triggers = project[True]
+    assert set(triggers) == {"workflow_run", "pull_request_target", "workflow_dispatch"}
+    assert triggers["workflow_run"] == {"workflows": ["validate", "PRD + Issue gates"], "types": ["completed"]}
+    assert triggers["pull_request_target"] == {"types": ["opened", "synchronize", "reopened"]}
+    assert set(triggers["workflow_dispatch"]["inputs"]) == {"what"} and triggers["workflow_dispatch"]["inputs"]["what"]["options"] == ["ask-open"]
+    assert set(project["jobs"]) == {"button", "road"}   # no per-minute schedule, replay or look
+    button, road = (project["jobs"][j] for j in ("button", "road"))
+    for field in ("runs-on", "permissions", "outputs"):
+        assert button[field] == model["jobs"]["button"][field]
+    assert "inputs.what == 'ask-open'" in button["if"]
+    assert button["steps"][1] == model["jobs"]["button"]["steps"][-1]
+    assert road["steps"][1:] == model["jobs"]["road"]["steps"][1:] and (road["name"], road["permissions"]) == (model["jobs"]["road"]["name"], model["jobs"]["road"]["permissions"])
+    for job in project["jobs"].values():
+        assert "github.event.pull_request." not in json.dumps(job["steps"])
+        assert all("title" not in s.get("run", "") for s in job["steps"])
+        for step in (s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@")):
+            assert step["timeout-minutes"] == 2
+            assert step["with"] == {"repository": "assafkip/kipi-system", "ref": "main", "persist-credentials": False}
+    condition = " ".join(road["if"].split())
+    for text in ("needs.button.outputs.heads", "github.event.workflow_run.event == 'pull_request'",
+                 "github.event.workflow_run.conclusion != 'cancelled'", "vars.KIPI_ROAD_ALONE == '1'"):
+        assert text in condition
+    assert "github.event.workflow_run.head_sha || github.event.pull_request.head.sha" in road["strategy"]["matrix"]["head"]
 
 
 @pytest.mark.parametrize("fault", ["kipi-system itself", "no id", "no history", "no main"])

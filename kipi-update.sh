@@ -108,12 +108,23 @@ SYNC_CARRY_HANDOFF=""
 SYNC_CARRY_OPENED=""
 carry_unlanded_sync() {
   local path="$1" name="$2" mode="$3" prefix="$4" cur remote merge base up tmp tree branch n
-  local skipped edits sha url tip tip_tree rurl may=0
+  local skipped edits sha url tip tip_tree rurl blob may=0
   local -a parents repo_arg
   cur="$(git -C "$path" symbolic-ref -q --short HEAD)" || return 0
-  remote="$(git -C "$path" config --get "branch.$cur.remote")" || return 0
-  merge="$(git -C "$path" config --get "branch.$cur.merge")" || return 0
-  base="${merge#refs/heads/}"
+  # A case branch that was never pushed has no upstream; its sync is carried too.
+  remote="$(git -C "$path" config --get "branch.$cur.remote")" || remote=origin
+  git -C "$path" remote get-url "$remote" >/dev/null 2>&1 || return 0
+  merge="$(git -C "$path" config --get "branch.$cur.merge")" || merge=""
+  # A case branch's sync PR still goes to main; otherwise main may never get one.
+  base="$(git -C "$path" symbolic-ref -q --short "refs/remotes/$remote/HEAD" 2>/dev/null)" || base=""
+  base="${base#"$remote"/}"
+  [ -n "$base" ] || base="$(GIT_TERMINAL_PROMPT=0 git -C "$path" ls-remote --symref "$remote" HEAD 2>/dev/null |
+    sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD$|\1|p')" || base=""
+  if [ -z "$base" ]; then
+    base="${merge#refs/heads/}"
+    echo "  WARN: sync carry: could not read the default branch of $remote for $name; next: ${base:-the next kipi-update.sh run retries}"
+    [ -n "$base" ] || return 0
+  fi
   up="$(git -C "$path" rev-parse -q --verify "refs/remotes/$remote/$base^{commit}")" || return 0
   tmp="$(mktemp -d)"
   git -C "$path" log --no-merges --fixed-strings --grep='[no-issue: fleet updater skeleton sync]' \
@@ -158,6 +169,26 @@ for meta, p in zip(f[0::2], f[1::2]):
         out.write(m[1] + b" " + m[3] + b"\t" + p + b"\0")
 ' "$tmp/sync" "$tmp/other" "$tmp/raw" "$prefix" "$tmp/skipped" "$tmp/edited" "${INSTANCE_OWNED_SUBTREES[@]}" |
         GIT_INDEX_FILE="$tmp/index" git -C "$path" update-index -z --index-info &&
+      # The checkout may stand on an old branch, and its merge has no hook that main got since. So it is made on main's file.
+      { GIT_INDEX_FILE="$tmp/index" git -C "$path" diff --cached --quiet "$up" -- .claude/settings.json ||
+        ! git -C "$path" show "$up:.claude/settings.json" > "$tmp/settings.json" 2>/dev/null || {
+        git -C "$SCRIPT_DIR" show HEAD:settings-template.json > "$tmp/template.json" &&
+        python3 "$SCRIPT_DIR/kipi-settings-merge.py" "$tmp/template.json" "$tmp/settings.json" >/dev/null &&
+        blob="$(git -C "$path" hash-object -w "$tmp/settings.json")" &&
+        GIT_INDEX_FILE="$tmp/index" git -C "$path" update-index --cacheinfo 100644 "$blob" .claude/settings.json
+      }; } &&
+      { ! git -C "$SCRIPT_DIR" show HEAD:q-system/.q-system/project-road.yml > "$tmp/road.yml" 2>/dev/null || {
+        printf '.github/workflows/road.yml\0' |
+          python3 "$SCRIPT_DIR/q-system/.q-system/scripts/skeleton_bytes.py" edited --repo "$path" \
+            --base "$up" --skeleton "$SCRIPT_DIR" > "$tmp/road-edited" &&
+        if ! git -C "$path" cat-file -e "$up:.github/workflows/road.yml" 2>/dev/null || [ ! -s "$tmp/road-edited" ]; then
+          blob="$(git -C "$path" hash-object -w "$tmp/road.yml")" &&
+          GIT_INDEX_FILE="$tmp/index" git -C "$path" update-index --add --cacheinfo 100644 "$blob" ".github/workflows/road.yml"
+        else
+          edits="$(cat "$tmp/edited.txt")"
+          printf '%s' "${edits:+$edits, }.github/workflows/road.yml" > "$tmp/edited.txt"
+        fi
+      }; } &&
       tree="$(GIT_INDEX_FILE="$tmp/index" git -C "$path" write-tree)"; }; then
     rm -r -- "$tmp"
     echo "  WARN: sync carry: could not build the carry tree for $name"
@@ -254,7 +285,7 @@ for meta, p in zip(f[0::2], f[1::2]):
     echo "  sync carry: updated the open PR for $branch: $url"
   elif url="$(cd "$path" && gh pr create ${repo_arg[@]+"${repo_arg[@]}"} --base "$base" --head "$branch" \
       --title "chore: carry skeleton sync to $base [no-issue: fleet updater skeleton sync carry]" \
-      --body "kipi-update.sh carried $n synced file(s) from the running checkout of $name so origin, worktrees and CI run the synced plugin (ASK-6783). Only paths touched by skeleton sync commits, by no other commit, and outside instance-owned subtrees are included." \
+      --body "kipi-update.sh carried $n synced file(s) from the running checkout of $name so origin, worktrees and CI run the synced plugin (ASK-6783). Only paths touched by skeleton sync commits, by no other commit, and outside instance-owned subtrees are included. One file comes on top, unless the project edited its own: .github/workflows/road.yml, the road judge. It runs the main of kipi-system and may write checks and commit statuses." \
       2>&1)"; then
     echo "  sync carry: opened PR for $n file(s): $(printf '%s\n' "$url" | tail -n 1)"
     SYNC_CARRY_OPENED="$SYNC_CARRY_OPENED $name"
