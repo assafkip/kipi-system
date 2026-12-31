@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-other-held-untracked
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -47,4 +47,21 @@ Live check: after the merge, kipi-update.sh --dry-run --only ASK_AI_consultant f
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-31T03:56:07Z
+Reason: Review of PR 1974: a hold covers committed bytes only
+
+Before:
+- allowed_files: ['kipi-update.sh', 'q-system/.q-system/scripts/test/test-kipi-update-holds.sh', 'q-system/output/rca/rca-ask3829-sync-road-yml-three-rounds-2026-12-30.md']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-kipi-update-holds.sh']
+- disallowed_files: []
+- run_step: after the merge, kipi-update.sh --dry-run --only ASK_AI_consultant from the live copy still says HELD and is not refused
+
+After:
+- allowed_files: ['kipi-update.sh', 'q-system/.q-system/scripts/test/test-kipi-update-holds.sh', 'q-system/output/rca/rca-ask3829-sync-road-yml-three-rounds-2026-12-30.md']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-kipi-update-holds.sh']
+- disallowed_files: []
+- run_step: after the merge, kipi-update.sh --dry-run --only ASK_AI_consultant from the live copy still says HELD and is not refused

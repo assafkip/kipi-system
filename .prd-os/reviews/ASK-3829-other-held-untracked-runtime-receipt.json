@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'bash q-system/.q-system/scripts/test/test-kipi-update-holds.sh'",
+  "output": "PASS a: no hold keeps the guard and all bytes\nPASS b: both holds preserve bytes/modes, sync the rest, and are reported\nPASS c: one hold does not excuse the other file\nPASS d: dry run previews holds without writing\nPASS e: project names scope holds\nPASS f: broken JSON and .. fail closed without a write\nPASS g: shipped or absent files are not held\nPASS h: the local list adds rows, and a broken one refuses\nPASS i: a hold covers committed bytes under q-system/ and plugins/ only\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-31T04:24:01+00:00"
+}
