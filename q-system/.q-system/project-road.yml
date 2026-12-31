@@ -1,0 +1,74 @@
+name: road
+
+# workflow_run uses the default branch's judge. Its token can write, so only a commit id crosses
+# the event boundary: every checkout is the public judge's main, never the pull request.
+# No schedule, replay or look job: a private project pays for every started minute.
+on:
+  workflow_run:
+    workflows: [validate, "PRD + Issue gates"]
+    types: [completed]
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      what:
+        description: Ask every open pull request again
+        type: choice
+        options: [ask-open]
+        default: ask-open
+
+# No concurrency group: cancelling a run would leave a CANCELLED check on the pull request.
+permissions: {contents: read}
+env: {GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}"}
+
+jobs:
+  button:
+    if: github.event_name == 'workflow_dispatch' && inputs.what == 'ask-open'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {contents: read, pull-requests: read, actions: read}
+    outputs: {heads: "${{ steps.ask.outputs.heads }}"}
+    steps:
+      - uses: actions/checkout@v6
+        timeout-minutes: 2
+        with: {repository: assafkip/kipi-system, ref: main, persist-credentials: false}
+      - if: github.event_name == 'workflow_dispatch' && inputs.what == 'ask-open'
+        id: ask
+        run: heads=$(python3 q-system/.q-system/scripts/road-repair.py --heads) && echo "heads=$heads" >> "$GITHUB_OUTPUT"
+  road:
+    needs: button
+    # Without a tests workflow nothing ends to ask the judge. KIPI_ROAD_ALONE opts in; a skipped job costs nothing.
+    if: >-
+      !cancelled() && (needs.button.outputs.heads || (github.event_name == 'workflow_run'
+      && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled')
+      || (github.event_name == 'pull_request_target' && vars.KIPI_ROAD_ALONE == '1'))
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        head: ${{ fromJSON(needs.button.outputs.heads || format('["{0}"]', github.event.workflow_run.head_sha || github.event.pull_request.head.sha)) }}
+    # One job per head; the last step runs only after the judge wrote green.
+    name: road ${{ matrix.head }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # actions: test results. checks: road reports. statuses: kipi/road.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      checks: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@v6
+        # A cut answer is asked again with ask-open; the judge may take 200 seconds.
+        timeout-minutes: 2
+        with: {repository: assafkip/kipi-system, ref: main, persist-credentials: false}
+      - id: judge
+        # No GitHub answer is red here but not a failed test job.
+        continue-on-error: true
+        run: python3 q-system/.q-system/scripts/road-repair.py --run-head "$HEAD_SHA"
+        env:
+          HEAD_SHA: ${{ matrix.head }}
+      - name: kipi/road is green
+        if: steps.judge.outputs.green == 'true'
+        run: echo "the judge wrote a green kipi/road for this head"

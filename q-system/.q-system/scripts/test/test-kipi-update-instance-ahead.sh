@@ -256,6 +256,9 @@ assert_the_sync_is_carried_to_origin_through_a_pr_not_main() {
   work="$(mktemp -d)"; sk="$work/skel"; inst="$work/inst"; origin="$work/origin.git"
   build "$work"
   G init -q --bare -b main "$origin"
+  mkdir -p "$sk/q-system/.q-system"
+  printf 'name: project road\n' > "$sk/q-system/.q-system/project-road.yml"
+  G -C "$sk" add q-system/.q-system/project-road.yml && G -C "$sk" commit -qm road-template
   # Round 2: a tracked file in an instance-owned subtree, dirty at sync time,
   # is swept into the sync commit by its `git add -u`; it must not be carried.
   mkdir -p "$inst/q-system/canonical"
@@ -279,6 +282,9 @@ assert_the_sync_is_carried_to_origin_through_a_pr_not_main() {
   G -C "$inst" add -A -f && G -C "$inst" commit -qm "seed steady (ASK-3)"
   G -C "$inst" remote add origin "$origin"
   G -C "$inst" push -q -u origin main
+  G -C "$inst" checkout -q -b case
+  G -C "$inst" push -q -u origin case
+  G -C "$inst" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
   # Founder work on the same checkout, not on origin: it must never ride along.
   printf 'founder notes\n' > "$inst/notes.md"
   G -C "$inst" add notes.md && G -C "$inst" commit -qm "founder notes (ASK-1)"
@@ -318,6 +324,8 @@ GH
   # steady.txt: origin held the skeleton's own older version, so the sync is carried.
   [ "$(G -C "$origin" rev-parse "$branch:q-system/.q-system/scripts/steady.txt")" = "$(G -C "$sk" rev-parse "HEAD:q-system/.q-system/scripts/steady.txt")" ] || \
     fail "the carry branch does not hold the skeleton's synced steady.txt: $(grep -i 'carry\|skeleton_bytes' "$work/out")"
+  [ "$(G -C "$origin" rev-parse "$branch:.github/workflows/road.yml")" = \
+    "$(G -C "$sk" rev-parse HEAD:q-system/.q-system/project-road.yml)" ] || fail "the carry did not add the road template"
   # gate.py: origin holds a def the skeleton never shipped (ASK-7575). Consulting PR #1086
   # put the skeleton's version over 16 such files. It stays, and the line names it.
   [ "$(G -C "$origin" rev-parse "$branch:q-system/.q-system/scripts/gate.py")" = \
@@ -354,6 +362,11 @@ GH
   local tip1; tip1="$(G -C "$origin" rev-parse "$branch")"
   PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out2" 2>&1 || true
   [ "$(G -C "$origin" rev-parse "$branch")" = "$tip1" ] || fail "a re-run with nothing new moved the carry branch"
+  G clone -q "$origin" "$work/editor"
+  mkdir -p "$work/editor/.github/workflows"
+  printf 'name: project edit\n' > "$work/editor/.github/workflows/road.yml"
+  G -C "$work/editor" add .github/workflows/road.yml && G -C "$work/editor" commit -qm "project road edit"
+  G -C "$work/editor" push -q origin main && G -C "$inst" fetch -q origin main
   # Round 1: the skeleton moves between two daily runs. The same branch must
   # fast-forward and the open PR be reused, not a second branch and PR.
   printf 'skeleton v3++\n' > "$sk/q-system/.q-system/scripts/steady.txt"
@@ -363,6 +376,10 @@ GH
     fail "a moved skeleton made a second carry branch: $(G -C "$origin" for-each-ref 'refs/heads/kipi-sync/*')"
   [ "$(G -C "$origin" show "$branch:q-system/.q-system/scripts/steady.txt")" = "skeleton v3++" ] || \
     fail "the carry branch did not take the newer sync: $(grep 'sync carry' "$work/out3")"
+  [ "$(G -C "$origin" show "$branch:.github/workflows/road.yml")" = "name: project edit" ] || \
+    fail "the carry replaced the project's own road judge"
+  grep -q 'port the edit to the skeleton: .*\.github/workflows/road\.yml' "$work/out3" || \
+    fail "the project's road judge is not named as left out: $(grep 'sync carry' "$work/out3")"
   G -C "$origin" merge-base --is-ancestor "$tip1" "$branch" || fail "the carry branch was rewritten, not fast-forwarded"
   [ "$(grep -c 'pr create' "$work/gh.log")" = "1" ] || fail "a re-run opened a second PR: $(cat "$work/gh.log")"
   grep -q 'updated the open PR' "$work/out3" || fail "the re-run did not reuse the open PR: $(grep 'sync carry' "$work/out3")"

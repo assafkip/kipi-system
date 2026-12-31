@@ -108,12 +108,15 @@ SYNC_CARRY_HANDOFF=""
 SYNC_CARRY_OPENED=""
 carry_unlanded_sync() {
   local path="$1" name="$2" mode="$3" prefix="$4" cur remote merge base up tmp tree branch n
-  local skipped edits sha url tip tip_tree rurl may=0
+  local skipped edits sha url tip tip_tree rurl road may=0
   local -a parents repo_arg
   cur="$(git -C "$path" symbolic-ref -q --short HEAD)" || return 0
   remote="$(git -C "$path" config --get "branch.$cur.remote")" || return 0
   merge="$(git -C "$path" config --get "branch.$cur.merge")" || return 0
-  base="${merge#refs/heads/}"
+  # A case branch's sync PR still goes to main; otherwise main may never get one.
+  base="$(git -C "$path" symbolic-ref -q --short "refs/remotes/$remote/HEAD" 2>/dev/null)" || base=""
+  base="${base#"$remote"/}"
+  [ -n "$base" ] || base="${merge#refs/heads/}"
   up="$(git -C "$path" rev-parse -q --verify "refs/remotes/$remote/$base^{commit}")" || return 0
   tmp="$(mktemp -d)"
   git -C "$path" log --no-merges --fixed-strings --grep='[no-issue: fleet updater skeleton sync]' \
@@ -158,6 +161,18 @@ for meta, p in zip(f[0::2], f[1::2]):
         out.write(m[1] + b" " + m[3] + b"\t" + p + b"\0")
 ' "$tmp/sync" "$tmp/other" "$tmp/raw" "$prefix" "$tmp/skipped" "$tmp/edited" "${INSTANCE_OWNED_SUBTREES[@]}" |
         GIT_INDEX_FILE="$tmp/index" git -C "$path" update-index -z --index-info &&
+      { [ ! -f "$SCRIPT_DIR/q-system/.q-system/project-road.yml" ] || {
+        printf '.github/workflows/road.yml\0' |
+          python3 "$SCRIPT_DIR/q-system/.q-system/scripts/skeleton_bytes.py" edited --repo "$path" \
+            --base "$up" --skeleton "$SCRIPT_DIR" > "$tmp/road-edited" &&
+        if ! git -C "$path" cat-file -e "$up:.github/workflows/road.yml" 2>/dev/null || [ ! -s "$tmp/road-edited" ]; then
+          road="$(git -C "$path" hash-object -w "$SCRIPT_DIR/q-system/.q-system/project-road.yml")" &&
+          GIT_INDEX_FILE="$tmp/index" git -C "$path" update-index --add --cacheinfo 100644 "$road" ".github/workflows/road.yml"
+        else
+          edits="$(cat "$tmp/edited.txt")"
+          printf '%s' "${edits:+$edits, }.github/workflows/road.yml" > "$tmp/edited.txt"
+        fi
+      }; } &&
       tree="$(GIT_INDEX_FILE="$tmp/index" git -C "$path" write-tree)"; }; then
     rm -r -- "$tmp"
     echo "  WARN: sync carry: could not build the carry tree for $name"
