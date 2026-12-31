@@ -3701,6 +3701,8 @@ refusal_line_for() {  # <pr> <head> -> "refused: <reason>" when the record is li
     --pr "$1" --head "$2" 2>/dev/null
 }
 
+too_big_refused() { case "$(refusal_line_for "$1" "$2")" in *"too big: "*) return 0 ;; esac; return 1; }  # <pr> <head>
+
 # 1 means only "this PR was not refused as too big". A cut that failed answers 0 as well: read as
 # "not too big", it sent the same run on to a review and a second cut, which closed and opened
 # the PR twice (ASK-4617). cut_too_big has said why it failed; the next run tries again.
@@ -3935,6 +3937,7 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   if [ "$n" -ge "$MAX_ATTEMPTS" ]; then
     printf 'attempts|%s/%s attempts spent, terminal' "$n" "$MAX_ATTEMPTS"; return 0
   fi
+  if too_big_refused "$pr" "$(pr_head_sha "$pr")"; then return 0; fi   # the cut needs no review round, so no cap holds it
   # find -name, the quote-safe form review_round uses; the reviewer counts the
   # same <key>-*.md set with the same review_is_usable predicate. -H because the
   # reviewer counts with a glob, which follows a symlinked reviews dir, and plain
@@ -4142,9 +4145,7 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
   # An unread head on an approved PR falls back as rework_gate says (above). Past
   # here every answer names the head, so without one nobody can be named.
   if [ -z "$current" ]; then _who unknown 'the head of PR #%s could not be read' "$pr"; return 0; fi
-  case "$(refusal_line_for "$pr" "$current")" in
-    *"too big: "*) _who handoff 'PR #%s at head %s is too big: this run cuts the ticket, no build' "$pr" "$head"; return 0 ;;
-  esac
+  if too_big_refused "$pr" "$current"; then _who handoff 'PR #%s at head %s is too big: this run cuts the ticket, no build' "$pr" "$head"; return 0; fi
   # The review cap is wip_move_why's own answer (work-keyed, ladder raises counted).
   cap="$(wip_move_why "$issue" "$pr")"
   case "$cap" in
@@ -4378,6 +4379,8 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
       # in Backlog after a failed run; a lane moved it back 14 minutes later.
       [ "$w_live" != "-" ] && continue
       if [ "$w_issue" = "-" ]; then w_label="#$w_pr ($w_branch)"; else w_label="#$w_pr ($w_issue)"; fi
+      # A lane PR gets no rework here, but nobody else cuts one that is too big (Chief PR 1054, consulting PR 1215).
+      if [ "$w_kind" = lane ] && too_big_refused "$w_pr" "$(pr_head_sha "$w_pr")"; then w_issue="$w_ticket"; w_hold="-"; fi
       if [ "$w_hold" != "-" ]; then
         w_why="$w_kind|$w_hold"
         # AN APPROVED PR IS NOT CLOSED UNDER A COMPLETED TICKET (ASK-3866, ASK-7814):

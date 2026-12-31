@@ -41,7 +41,7 @@ set -uo pipefail
 PART="${1:-refusal}"
 case "$PART" in
   refusal) WANT=16 ;;
-  cut) WANT=9 ;;
+  cut) WANT=11 ;;
   join) WANT=8 ;;
   *) printf 'unknown part %s; expected refusal, cut or join\n' "$PART" >&2; exit 2 ;;
 esac
@@ -218,6 +218,12 @@ cat > "$STUB/gh" <<'SH'
 #!/usr/bin/env bash
 # No PR exists until a run writes pr-number (the size runs below); every call is recorded.
 W="$(dirname "$(dirname "$0")")"; echo "$*" >> "$W/gh.calls"
+# With a pr-branch file the PR is on that branch only: a question for another one finds nothing.
+if [ -s "$W/pr-branch" ]; then B="$(cat "$W/pr-branch")"; case "$*" in
+  "pr list"*headRefOid*) [ ! -s "$W/pr-number" ] || printf '[{"number":%s,"headRefName":"%s","headRefOid":"%s"}]' "$(cat "$W/pr-number")" "$B" "$(cat "$W/pr-head")"; exit 0 ;;
+  "pr list"*"--head $B "*) ;;
+  "pr list"*"--head "*) exit 0 ;;
+esac; fi
 case "$*" in
   "pr close"*) cp "$W/pr-number" "$W/pr-was"; : > "$W/pr-number"; [ ! -s "$W/on-close.sh" ] || . "$W/on-close.sh" ;;
   "pr reopen"*) cp "$W/pr-was" "$W/pr-number" ;;
@@ -395,7 +401,7 @@ printf '#!/bin/sh\necho "$*" >> "%s/drafter.calls"\n' "$WORK" > "$STUB/drafter"
 cat > "$STUB/door" <<SH
 #!/bin/sh
 python3 "$REPO_SCRIPTS/review-rounds.py" refuse --dir "\$KIPI_STATE_DIR/pr-reviews" --slug "" --pr "\$1" \
-  --head "\$(cat "$WORK/pr-head")" --reason "too big: 400 changed lines, the limit is 300 (tests count)" --next-actor "agent sana"
+  --head "\$(cat "$WORK/pr-head")" --reason "too big: 400 changed lines, the limit is 300 (tests count)" --next-actor "linear-worker.sh"
 exit 14
 SH
 chmod +x "$STUB/drafter" "$STUB/door"
@@ -407,7 +413,7 @@ size_run() {  # size_run <run> <issue> <build script>: one worker run, OUT3 is a
 }
 BIG='seq 400 > big.txt; git add big.txt; git commit -qm "big build"; git rev-parse HEAD > "'"$WORK"'/pr-head"'
 is_cut() {  # is_cut <run> <issue>: label, note, drafter, and main's tree on top of the kept commits
-  local o="$WORK/$1/origin.git" b sha; b="sana/$(tr 'A-Z' 'a-z' <<<"$2")"; sha="$(cat "$WORK/pr-head")"
+  local o="$WORK/$1/origin.git" b sha; b="${3:-sana/$(tr 'A-Z' 'a-z' <<<"$2")}"; sha="$(cat "$WORK/pr-head")"
   grep '"op": "issueUpdate"' "$OPS" | grep "$2" | grep -q lid-needs-scope || { WHY="no needs-scope label"; return 1; }
   grep commentCreate "$OPS" | grep 'Refused as unexecutable' | grep "$sha" | grep '400 changed lines' \
     | grep -q 'big.txt (400)' || { WHY="the note lacks the sha, the count or the largest file"; return 1; }
@@ -423,7 +429,7 @@ unsaid() { ! said "$1"; }
 # A PR refused in an earlier run is cut by the next one, with no build.
 refused_pr() {  # refused_pr <run> <branch> <pr>: an open PR with 400 lines and a refusal at its head
   ( cd "$(new_skel "$WORK/$1")" && git checkout -qb "$2" && eval "$BIG" && git push -q origin "$2" && git checkout -q main )
-  echo "$3" > "$WORK/pr-number"; KIPI_STATE_DIR="$WORK/$1/state" "$STUB/door" "$3"
+  echo "$3" > "$WORK/pr-number"; echo "$2" > "$WORK/pr-branch"; KIPI_STATE_DIR="$WORK/$1/state" "$STUB/door" "$3"
 }
 
 run_cut() {
@@ -449,6 +455,13 @@ refused_pr run5 sana/ask-814 78
 size_run run5 ASK-814 "echo built > $WORK/built"
 check "a PR refused earlier is cut by the next run" is_cut run5 ASK-814
 check "without another build" test ! -e "$WORK/built"
+
+# Chief PR 1054 and consulting PR 1215: refused as too big on sana/<id>-<suffix>. The worker asked for
+# sana/<id>, found no PR and would build again beside it; the ladder waited 35 runs for "agent sana".
+refused_pr run13 sana/ask-823-shown-per-bot 83
+size_run run13 ASK-823 "echo built > $WORK/built"
+check "a PR refused on a branch with a suffix is cut there" is_cut run13 ASK-823 sana/ask-823-shown-per-bot
+check "that PR is closed, and nothing is built beside it" sh -c 'grep -q "pr close 83" "$1" && [ ! -e "$2" ]' _ "$WORK/gh.calls" "$WORK/built"
 }
 
 run_join() {

@@ -332,7 +332,7 @@ road() {  # road <label> <arguments> [env...]
   refused "$T" && ok "too big: $label" || bad "too big: $label got through (rc=$(cat "$T/rc")): $(tail -3 "$T/run.out")"
 }
 road "linear-worker.sh" "--issue ASK-1 --post --engine claude" KIPI_REVIEW_INVOKER=worker
-[ "$(grep -c 'pr comment' "$T/gh.log")" = 1 ] && grep -q '"next_actor": "agent sana"' "$RV/assafkip_sized__pr-1.refused.json" \
+[ "$(grep -c 'pr comment' "$T/gh.log")" = 1 ] && grep -q '"next_actor": "linear-worker.sh"' "$RV/assafkip_sized__pr-1.refused.json" \
   && ok "it says so on the PR once, and its record names the agent that cuts it" || bad "no comment, or no next actor"
 road "review-redrive.py through kipi-dispatch.sh" "--issue ASK-1 --post" KIPI_REVIEW_INVOKER=dispatcher
 grep -q 'pr comment' "$T/gh.log" && bad "a second comment at the same head" || ok "the same head gets no second comment"

@@ -10,6 +10,7 @@ Linear or model call.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shlex
@@ -222,7 +223,19 @@ def _ladder_state_path() -> Path:
 NO_FINISH = 4    # the finish-branch verb's exit code for "no finish is pending"
 
 
-def finish_branch(issue: str, slug: str) -> tuple[int, str]:
+def _gh_pr_list(slug: str, *more: str) -> tuple[int, str]:
+    """0 and gh's answer, or 3 when GitHub could not be read."""
+    args = shlex.split(os.environ.get("CAP_LADDER_GH", "")) or ["gh"]
+    args += ["pr", "list"]
+    args += ["-R", slug] if slug else shlex.split(os.environ.get("KIPI_GH_REPO_ARGS", ""))
+    try:
+        proc = subprocess.run(args + list(more), capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return 3, ""
+    return (3, "") if proc.returncode else (0, proc.stdout.strip())
+
+
+def _finish_row_branch(issue: str, slug: str) -> tuple[int, str]:
     """The finish branch for this issue, when its state row and an open PR agree.
 
     0 and the branch: the ladder row holds finish.branch and GitHub shows an
@@ -248,23 +261,51 @@ def finish_branch(issue: str, slug: str) -> tuple[int, str]:
     branch = finish.get("branch")
     if not isinstance(branch, str) or not branch:
         return 1, ""
-    args = shlex.split(os.environ.get("CAP_LADDER_GH", "")) or ["gh"]
-    args += ["pr", "list"]
-    if slug:
-        args += ["-R", slug]
-    else:
-        args += shlex.split(os.environ.get("KIPI_GH_REPO_ARGS", ""))
-    args += ["--head", branch, "--state", "open", "--json", "number",
-             "-q", ".[0].number"]
-    try:
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return 3, ""
-    if proc.returncode != 0:
-        return 3, ""
-    if not proc.stdout.strip():
-        return 1, ""
+    code, out = _gh_pr_list(slug, "--head", branch, "--state", "open", "--json", "number", "-q", ".[0].number")
+    if code or not out:
+        return code or 1, ""
     return 0, branch
+
+
+def finish_branch(issue: str, slug: str) -> tuple[int, str]:
+    """The branch this ticket's next run works on when it is not sana/<id>, as (code, branch).
+
+    The ladder's finish row first, then an open PR that waits for its cut."""
+    code, branch = _finish_row_branch(issue, slug)
+    return too_big_branch(issue, slug) if code == 1 else (code, branch)
+
+
+def too_big_branch(issue: str, slug: str) -> tuple[int, str]:
+    """The ticket's sana/<id>-<suffix> branch whose open PR was refused as too big at its head.
+
+    Chief PR 1054 stood still from 2026-12-28: every reader asked for sana/ask-7259, found no open PR, and
+    the ladder waited 35 runs for the cut. GitHub is asked only in a repo that holds such a refusal."""
+    folder = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".config/kipi") / "pr-reviews"
+    refused = {}
+    for path in folder.glob("*.refused.json"):
+        try:
+            rec = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and rec.get("slug") == slug and str(rec.get("reason")).startswith("too big: "):
+            refused[str(rec.get("pr"))] = rec
+    if not refused:
+        return 1, ""
+    code, out = _gh_pr_list(slug, "--state", "open", "--limit", "200", "--json", "number,headRefName,headRefOid")
+    if code:
+        return code, ""
+    spec = importlib.util.spec_from_file_location("review_rounds_for_cap_states", HERE / "review-rounds.py")
+    rounds = importlib.util.module_from_spec(spec)
+    try:
+        prs = sorted(json.loads(out or "[]"), key=lambda p: p["number"])
+        spec.loader.exec_module(rounds)
+    except (OSError, ValueError, KeyError, TypeError):
+        return 3, ""
+    for pr in prs:
+        if (str(pr["number"]) in refused and pr["headRefName"].lower().startswith(f"sana/{issue.lower()}-")
+                and rounds.read_refusal(str(folder), slug, str(pr["number"]), pr["headRefOid"])):
+            return 0, pr["headRefName"]
+    return 1, ""
 
 
 def _iso_epoch(value):
