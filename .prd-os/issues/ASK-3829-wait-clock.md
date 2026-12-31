@@ -6,6 +6,7 @@ priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
   - q-system/.q-system/hold-label-consumers.json
+  - q-system/.q-system/tests/test_hold_label_consumers.py
 disallowed_files: []
 required_checks:
   - python3 -m pytest q-system/.q-system/tests/test_hold_label_consumers.py -q -k clock
