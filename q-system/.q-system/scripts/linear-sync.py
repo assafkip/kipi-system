@@ -1248,8 +1248,7 @@ def cmd_done(args) -> int:
             return EXIT_USAGE
         nodes = (((graphql(TEAM_STATES_QUERY, {"teamId": (issue.get("team") or {}).get("id") or ""})
                    .get("team") or {}).get("states") or {}).get("nodes") or [])
-        done = sorted((n for n in nodes if n.get("type") == "completed"),
-                      key=lambda n: n.get("position") or 0)
+        done = _exec_ticket_gate().done_state(nodes, evidence)
         if not done:
             print(f"BLOCK: {ident}: the team has no completed state", file=sys.stderr)
             return EXIT_USAGE
@@ -1260,7 +1259,12 @@ def cmd_done(args) -> int:
         # The evidence says which; this line must not claim the first for all three.
         new_desc, part_text, open_left = _exec_ticket_gate().land_part(issue.get("description") or "")
         back = open_left > 0
-        target_id = requeue_state_id((issue.get("team") or {}).get("id") or "") if back else done[0]["id"]
+        target_id = requeue_state_id((issue.get("team") or {}).get("id") or "") if back else done
+        if not back:
+            new_desc = _exec_ticket_gate().land_seen(new_desc, evidence, stamp[:10])
+            if why := _exec_ticket_gate().close_refusal(new_desc, [], {}, ran=evidence):
+                print(f"BLOCK: {ident}: {why}. Write `Line N: <what the run showed>` for each", file=sys.stderr)
+                return EXIT_USAGE
         if back and not target_id:
             print(f"BLOCK: {ident}: the team has no Backlog or Todo state", file=sys.stderr)
             return EXIT_USAGE
@@ -1273,7 +1277,7 @@ def cmd_done(args) -> int:
         if not (made.get("commentCreate") or {}).get("success"):
             print(f"BLOCK: {ident}: the evidence comment did not post, nothing moved. Raw: {made}", file=sys.stderr)
             return EXIT_USAGE
-        update = {"stateId": target_id, **({"description": new_desc} if part_text else {})}
+        update = {"stateId": target_id, **({"description": new_desc} if new_desc != issue.get("description") else {})}
         res = (graphql(ISSUE_UPDATE, {"id": issue["id"], "input": update}) or {})
         if not (res.get("issueUpdate") or {}).get("success"):
             print(f"BLOCK: {ident}: evidence posted but Linear did not move it. Raw: {res}", file=sys.stderr)
@@ -1284,7 +1288,7 @@ def cmd_done(args) -> int:
         print(f"BLOCK: {exc}", file=sys.stderr)
         return EXIT_USAGE
     print(f"{ident}: {moved}" if back else
-          f"{ident}: moved to {done[0].get('name') or 'Done'} (verified already done)")
+          f"{ident}: moved to Done (verified already done)")
     return EXIT_OK
 
 

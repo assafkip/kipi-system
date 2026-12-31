@@ -2801,13 +2801,11 @@ RECOVER_COMMENT = ("Recovered. The emitter reported this alert's condition has "
                    "--recovered (ASK-2551). If it fires again, {again}.")
 
 
-def _done_state_id(ln, team_id: str) -> str:
+def _done_state_id(ln, team_id: str, proof: str) -> str:
     """The team's first `completed` state (Done), or "" when it has none."""
     nodes = (((ln.graphql(ln.TEAM_STATES_QUERY, {"teamId": team_id}).get("team")
                or {}).get("states") or {}).get("nodes") or [])
-    done = sorted((n for n in nodes if n.get("type") == "completed"),
-                  key=lambda n: n.get("position") or 0)
-    return done[0]["id"] if done else ""
+    return _gate().done_state(nodes, proof)
 
 
 def _retire_state_id(ln, team_id: str) -> str:
@@ -2821,7 +2819,7 @@ def _retire_state_id(ln, team_id: str) -> str:
                or {}).get("states") or {}).get("nodes") or [])
     closed = [n for n in nodes if n.get("type") in ("canceled", "duplicate")]
     if not closed:
-        return _done_state_id(ln, team_id)
+        return _done_state_id(ln, team_id, "retired: per-job tickets replace it")
     rank = {"canceled": 0, "duplicate": 1}
     closed.sort(key=lambda n: (rank.get((n.get("name") or "").lower(), 2),
                                n.get("position") or 0))
@@ -2996,7 +2994,7 @@ def recover_alert(message: str, evidence: str = "",
                 nodes = ((ln.graphql(TEAM_QUERY, {"key": TEAM_KEY}) or {})
                          .get("teams") or {}).get("nodes") or []
                 team_id = nodes[0]["id"] if nodes else ""
-            state_id = _done_state_id(ln, team_id) if team_id else ""
+            state_id = _done_state_id(ln, team_id, message) if team_id else ""
             if not state_id:
                 return EXIT_FAILED, (f"recovery NOT applied: no completed state on team "
                                      f"{TEAM_KEY}; ticket left open: {message}")

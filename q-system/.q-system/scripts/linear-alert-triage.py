@@ -444,7 +444,7 @@ def do_close(ls, issue: dict, reason: str, apply: bool) -> Outcome:
     teams = (ls.graphql(STATES_Q, {"k": TEAM_KEY}) or {}).get("teams") or {}
     states = (((teams.get("nodes") or [{}])[0]).get("states") or {}).get("nodes") or []
     done = [s for s in states if s.get("type") == "canceled"] or \
-           [s for s in states if s.get("type") == "completed"]
+           [s for s in states if s["id"] == ls._exec_ticket_gate().done_state(states, reason)]
     if not done:
         raise RuntimeError("no canceled/completed state on the team")
 

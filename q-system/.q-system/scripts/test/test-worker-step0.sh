@@ -59,6 +59,9 @@ BOARD = [
 # Linear shows it after that --apply run.
 if os.environ.get("FIXTURE_BOARD") in ("built-only", "labelled"):
     BOARD = BOARD[:1]
+if os.environ.get("FIXTURE_BOARD") == "no-list":
+    BOARD = BOARD[1:]
+    BOARD[0]["description"] = "## Definition of Ready\n\n* **Files:** a.py\n"
 if os.environ.get("FIXTURE_BOARD") == "labelled":
     BOARD[0]["labels"]["nodes"].append({"name": "step0:already-built"})
 
@@ -195,6 +198,19 @@ OUTL="$(run_worker 5)"
 grep -q 'worker: 1 issue(s) held at step0:already-built .*ASK-961' <<<"$OUTL" \
   && ok "the run line counts the step-0 hold, like every other hold bucket" \
   || bad "the run line counts the step-0 hold" "$(printf '%s\n' "$OUTL" | grep -E 'held at' | head -3)"
+
+# ASK-8277: no builder starts on a ticket that does not say when its work is finished.
+kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
+FIXTURE_BOARD=no-list python3 "$WORK/fixture-server.py" > "$WORK/port5" 2> "$WORK/server5.err" &
+SRV_PID=$!
+for _ in $(seq 1 100); do PORT="$(cat "$WORK/port5" 2>/dev/null)"; [ -n "${PORT:-}" ] && break; sleep 0.1; done
+OUTN="$(run_worker 5)"
+# The dispatcher starts only what the dry run offers, so the dry run offers it and the real run hands it over.
+printf '#!/bin/sh\necho "$@" >> "%s/drafted"\n' "$WORK" > "$WORK/drafter"; chmod +x "$WORK/drafter"
+KIPI_DOR_DRAFTER="$WORK/drafter" apply_worker > "$WORK/no-list.out" 2>&1
+[ "$(picks "$OUTN")" = "ASK-962 " ] && grep -q -- '--issue ASK-962' "$WORK/drafted" && [ ! -e "$WORK/claude-called" ] \
+  && ok "a ticket without a finish list is offered, goes to the drafter and is not built" \
+  || bad "a ticket without a finish list goes to the drafter" "picks [$(picks "$OUTN")] $(grep ASK-962 "$WORK/no-list.out" | head -3)"
 
 # The label removed: step 0 stands down (step0_labelled) and the ticket is picked.
 kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
