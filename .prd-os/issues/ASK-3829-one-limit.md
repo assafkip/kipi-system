@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-one-limit
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -58,4 +58,36 @@ Live check: after the merge, cap_states.py limits on the live copy prints 3 3, a
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-31T06:08:28Z
+Reason: The minor of PR 1975 round 3 is repaired here, not on the approved head
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/cap_states.py', 'q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/merge-survival.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/spillover-linear-check.py', 'q-system/.q-system/scripts/test/test-linear-worker-refusal.sh', 'q-system/.q-system/scripts/test/test-pr-review-light-lane.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-linear-worker-refusal-cut.sh', 'bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'python3 -m pytest -q q-system/.q-system/scripts/test/test_merge_survival.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py']
+- disallowed_files: []
+- run_step: after the merge, cap_states.py limits on the live copy prints 3 3, and linear-worker.sh starts a dry run with it
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/cap_states.py', 'q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/merge-survival.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/spillover-linear-check.py', 'q-system/.q-system/scripts/test/test-linear-worker-refusal.sh', 'q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-linear-worker-refusal-cut.sh', 'bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'python3 -m pytest -q q-system/.q-system/scripts/test/test_merge_survival.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py']
+- disallowed_files: []
+- run_step: after the merge, cap_states.py limits on the live copy prints 3 3, and linear-worker.sh starts a dry run with it
+
+### 2026-12-31T06:33:13Z
+Reason: CI: test-worker-usage-brake.sh runs a lone copy of the worker, which now asks cap_states.py
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/cap_states.py', 'q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/merge-survival.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/spillover-linear-check.py', 'q-system/.q-system/scripts/test/test-linear-worker-refusal.sh', 'q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-linear-worker-refusal-cut.sh', 'bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'python3 -m pytest -q q-system/.q-system/scripts/test/test_merge_survival.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py']
+- disallowed_files: []
+- run_step: after the merge, cap_states.py limits on the live copy prints 3 3, and linear-worker.sh starts a dry run with it
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/cap-ladder.py', 'q-system/.q-system/scripts/cap_states.py', 'q-system/.q-system/scripts/change-size.py', 'q-system/.q-system/scripts/merge-survival.py', 'q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/spillover-linear-check.py', 'q-system/.q-system/scripts/test/test-linear-worker-refusal.sh', 'q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'q-system/.q-system/scripts/test/test-worker-usage-brake.sh', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-linear-worker-refusal-cut.sh', 'bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh', 'python3 -m pytest -q q-system/.q-system/scripts/test/test_merge_survival.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py']
+- disallowed_files: []
+- run_step: after the merge, cap_states.py limits on the live copy prints 3 3, and linear-worker.sh starts a dry run with it
