@@ -332,6 +332,20 @@ LONG_WAITS = [
     ("no-bound-long-timeout", "until [ -e $D/rc ]; do sleep 5; done", {"timeout": 600000}, 2),
     ("no-bound-background", "until [ -e $D/rc ]; do sleep 5; done", {"run_in_background": True}, 2),
     ("unreadable-quote-allows", "echo 'open; sleep 600", {}, 0),
+    # review round 1 of PR 1967: words read wrong, in both directions
+    ("short-with-a-comment", "sleep 5 # let it settle\ntail -n 300 " + LOG, {}, 0),
+    ("long-after-a-comment", "echo hi # it's a note\nsleep 600", {}, 2),
+    ("hash-inside-a-word", "echo ${F#/tmp/}; sleep 600", {}, 2),
+    ("under-timeout", "timeout 1500 bash -c 'until grep -q rc $F; do sleep 30; done'", {}, 2),
+    ("sleep-is-the-condition", "while sleep 60; do grep -q rc $F && break; done", {"run_in_background": True}, 2),
+    ("watchdog-group", "python3 job.py & P=$!; (sleep 600; kill $P) & wait $P", {}, 0),
+    ("watchdog-braces", "{ sleep 300; kill $P; } & wait $P", {}, 0),
+    ("group-in-front", "(cd /x; sleep 600); echo done", {}, 2),
+    ("loop-put-behind", "for i in $(seq 1 80); do sleep 15; done & echo $!", {}, 0),
+    ("seq-to-a-variable", "N=80; for i in $(seq 1 $N); do sleep 15; done", {"run_in_background": True}, 2),
+    ("seq-with-a-step", "for i in $(seq 0 5 300); do sleep 30; done", {}, 2),
+    ("the-counters-own-limit", "until [ $(grep -c rc $F) -ge 1 ]; do n=$((n+1)); [ $n -gt 60 ] && break; sleep 30; done", {}, 2),
+    ("c-style-50-seconds", "for ((i=0;i<10;i++)); do sleep 5; done", {"run_in_background": True}, 0),
     ("bypass", "sleep 600 # pr-watch-skip: a test of the clock itself", {}, 0),
 ]
 

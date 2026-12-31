@@ -85,12 +85,14 @@ WAIT_MESSAGE = (
     '  bash q-system/.q-system/scripts/wait-guard.sh --then "<next script>" -- <job>\n'
     "(or a ticket or PR in place of --then), after which the turn may end.\n"
     "For one PR, use q-system/.q-system/scripts/pr-progress-watch.sh.\n"
-    "One look after up to 240 seconds is fine.\n"
+    "One look after up to 240 seconds is fine. No wait at all? Add `pr-watch-skip: <why>`, 10 characters or more.\n"
 )
 
 def words(text):
     text = re.sub(r"(<<-?\s*(['\"]?)([A-Za-z_]\w*)\2[^\n]*\n).*?^[ \t]*\3[ \t]*(?:\n|$)", r"\1", text, flags=re.S | re.M)
     text = re.sub(r"^[ \t]*#.*(?:\n|$)", "", text, flags=re.M)
+    # shlex takes a # inside a word for a comment, and a comment takes its newline along: two lines were one (PR 1967).
+    text = re.sub(r"(?<=[^\s;&|()])#", "_", text).replace("\n", "\n\n")
     lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
     lex.whitespace_split = True; lex.whitespace = " \t\r"
     return list(lex)
@@ -98,51 +100,65 @@ def words(text):
 def rounds(kind, text):
     if kind == "for":
         head = text.split(" do ", 1)[0]
-        m = re.search(r"\bseq\s+(-?\d+)(?:\s+(-?\d+))?\b", head)
+        m = re.search(r"\bseq\s+([^)`;|]*)", head)
         if m:
-            a, b = m.groups()
-            return abs(int(b) - int(a)) + 1 if b else int(a)
+            try: a = [int(word) for word in m[1].split()]
+            except ValueError: return None
+            return abs(a[-1] - (a[0] if a[1:] else 1)) // abs(a[1] if a[2:] else 1) + 1 if a and a[1:2] != [0] else None
+        m = re.search(r"\(\(.*?<\s*=?\s*(\d+)", head)
+        if m: return int(m[1])
         m = re.search(r"\{(-?\d+)\.\.(-?\d+)\}", head)
         if m: return abs(int(m[2]) - int(m[1])) + 1
         m = re.search(r"\bin\s+(.*?)(?:\s+do\b|;)", text)
         if not m or any(re.search(r"[$*`]", word) for word in m[1].split()): return None
         return len(m[1].split()) or None
     if not ("++" in text or "+=" in text or re.search(r"=\$\s*\(\(\s*\w+\s*\+\s*1", text)): return None
-    m = re.search(r"-(?:gt|ge|lt|le)\s+\$?(\d+)", text)
-    return int(m[1]) if m else None
+    return max(map(int, re.findall(r"-(?:gt|ge|lt|le)\s+\$?(\d+)", text)), default=None)   # the counter's, not a `-ge 1`
+
+def detached(tokens, i): return i < len(tokens) and re.match(r"&(?!&)", tokens[i]) is not None
 
 def seconds(tokens, deadline):
     stack = [["", 0, 0.0]]; command = True; i = 0
     while i < len(tokens):
         token = tokens[i]
-        if re.fullmatch(r"[;&|()<>\n]+", token): command = True; i += 1; continue
-        if token in ("do", "then", "else", "elif", "!", "{"): command = True; i += 1; continue
+        if re.fullmatch(r"[;&|()<>\n]+", token) or token == "}" and command:
+            # A group put in the background, such as a watchdog around a job, holds nobody.
+            for n, char in enumerate(token):
+                if char == "(": stack.append(["(", i, 0.0])
+                elif char in ")}" and stack[-1][0] == {")": "(", "}": "{"}[char]:
+                    subtotal = stack.pop()[2]
+                    if not detached([token[n + 1:] or "", *tokens[i + 1:i + 2]], 0 if token[n + 1:] else 1): stack[-1][2] += subtotal
+            command = True; i += 1; continue
+        if token == "{" and command: stack.append(["{", i, 0.0]); i += 1; continue
+        if token in ("do", "then", "else", "elif", "!"): command = True; i += 1; continue
         if not command: i += 1; continue
         command = False
-        if token == "done" and len(stack) > 1:
+        if token == "done" and stack[-1][0] in ("for", "while", "until"):
             kind, start, subtotal = stack.pop()
             text = " ".join(tokens[start:i + 1]); count = rounds(kind, text)
             timed = re.search(r"\bSECONDS\b|-(?:ge|gt|lt|le)\s+\$[A-Za-z_]", text)
             if deadline is not None and subtotal and timed: subtotal = deadline
             elif count is not None: subtotal *= count
             elif subtotal: subtotal = float("inf")
-            stack[-1][2] += subtotal
-        elif token in ("for", "while", "until"): stack.append([token, i, 0.0])
+            if not detached(tokens, i + 1): stack[-1][2] += subtotal
+        elif token in ("for", "while", "until"): stack.append([token, i, 0.0]); command = token != "for"
         else:
-            k = i
+            k = i; cap = float("inf")
             while k < len(tokens) and (re.match(r"^[A-Za-z_]\w*=", tokens[k]) or tokens[k] in ("nohup", "time", "command", "sudo")): k += 1
+            if tokens[k:k + 1] == ["timeout"] and k + 2 < len(tokens) and (m := re.fullmatch(r"(\d+)([smh]?)", tokens[k + 1])):
+                cap = int(m[1]) * {"": 1, "s": 1, "m": 60, "h": 3600}[m[2]]; k += 2
             name = tokens[k] if k < len(tokens) else ""
             if name in ("sleep", "/bin/sleep"):
                 j = k + 1
                 while j < len(tokens) and not re.fullmatch(r"[;&|()<>\n]+", tokens[j]): j += 1
-                if j == len(tokens) or tokens[j] != "&":
+                if not detached(tokens, j):
                     for value in tokens[k + 1:j]:
                         m = re.fullmatch(r"(\d+(?:\.\d+)?)([smhd]?)", value)
                         if m: stack[-1][2] += float(m[1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m[2] or "s"]
             elif name in ("bash", "sh", "zsh") and k + 2 < len(tokens) and tokens[k + 1] in ("-c", "-lc"):
-                stack[-1][2] += seconds(words(tokens[k + 2]), None)
+                stack[-1][2] += min(cap, seconds(words(tokens[k + 2]), None))
         i += 1
-    return stack[0][2]
+    return sum(row[2] for row in stack)
 
 def long_wait(tool_input):
     command = tool_input["command"]
