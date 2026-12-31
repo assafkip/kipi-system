@@ -289,6 +289,8 @@ def test_no_remote_and_no_row_are_not_differences(fake_gh, monkeypatch):
     git(proj, "remote", "add", "origin", "https://github.com/example/proj.git")
     monkeypatch.setenv("GH_JSON", json.dumps(protection(admins=False)))
     assert required(proj, None) == (None, "not in main-requires.json; it requires nothing")
+    monkeypatch.setenv("GH_JSON", json.dumps(protection(["their-check"], admins=False)))
+    assert required(proj, {"none": "keeps its own rules"}) == (True, "keeps its own rules; requires their-check")
 
 def test_the_local_requirements_are_laid_over_and_bad_json_is_only_said(tmp_path):
     home = tmp_path / "home"

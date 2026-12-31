@@ -152,6 +152,8 @@ def _required(repo: Path, branch: str, project: str = "", requires: dict | None 
     row = rows.get(project or repo.name, rows.get("*"))
     if row is None:
         return None, "not in main-requires.json; it " + state
+    if "none" in row:      # its own rules, whatever they are: nothing to compare, nothing to file
+        return True, f"{row['none']}; {state}"
     want = {c.rsplit("@", 1)[0]: c.rsplit("@", 1)[1] if "@" in c else None
             for c in row.get("checks") or []}
     diff = []
