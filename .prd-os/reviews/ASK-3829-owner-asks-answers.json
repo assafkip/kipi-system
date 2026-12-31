@@ -1,0 +1,81 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "3d3c351200a98c8537112fadcec32ca7575e8f286cdca55cd3cd82ad455c94fa",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The actor word goes in as a value, so lint L11 does not read it as a WIP hold kind. test-worker-wip-liveness.sh is a required check of the order now.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4345",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the bare printf is gone, the answer is chosen here",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4345",
+            "sha": "67a5da4af0592e3a2f8eefd1f7072127b703bc67",
+            "text": "case \"$w_says\" in"
+          },
+          {
+            "answer": "fixed: unknown is passed as a value",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4349",
+            "sha": "67a5da4af0592e3a2f8eefd1f7072127b703bc67",
+            "text": "*\"could not be read\"*|*\"is unknown\"*) printf '%s|%s' unknown \"$w_says\" >&9 ;;"
+          },
+          {
+            "answer": "fixed: held is passed as a value",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4350",
+            "sha": "67a5da4af0592e3a2f8eefd1f7072127b703bc67",
+            "text": "*) printf '%s|%s' held \"$w_says\" >&9 ;;"
+          }
+        ],
+        "search": "w_says\""
+      },
+      "resolved_at": "2026-12-31T08:26:40Z",
+      "review": "b753b950ac6476de6fbfb1441d44b36da858b5c8",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "bdf768f8db14575f52e4432be99100c3ca8e2ba9c715076eb03620a6498fa7d0",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A failed Linear read prints unknown, which pr-owner.py holds on; both texts of linear-sync.py that mean a failed read are named. The test sends the 500 case.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4345",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the hold's text is looked at first",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4345",
+            "sha": "67a5da4af0592e3a2f8eefd1f7072127b703bc67",
+            "text": "case \"$w_says\" in"
+          },
+          {
+            "answer": "fixed: a failed read is no answer",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4349",
+            "sha": "67a5da4af0592e3a2f8eefd1f7072127b703bc67",
+            "text": "*\"could not be read\"*|*\"is unknown\"*) printf '%s|%s' unknown \"$w_says\" >&9 ;;"
+          },
+          {
+            "answer": "not the same: a hold that Linear did answer",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4350",
+            "sha": "67a5da4af0592e3a2f8eefd1f7072127b703bc67",
+            "text": "*) printf '%s|%s' held \"$w_says\" >&9 ;;"
+          }
+        ],
+        "search": "w_says\""
+      },
+      "resolved_at": "2026-12-31T08:26:40Z",
+      "review": "b753b950ac6476de6fbfb1441d44b36da858b5c8",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-owner-asks"
+}

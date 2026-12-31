@@ -4341,8 +4341,14 @@ for r in w.get("own") or []:
 ' 2>/dev/null)"
 if [ -n "$MOVER_OF" ]; then
   # The walk below spends one offer a pass, so it cannot answer for one named PR. The hold is the picker's.
-  w_hold="$(printf '%s\n' "$WIP_ROWS" | awk -F'\t' -v b="sana/$(echo "$MOVER_OF" | tr 'A-Z' 'a-z')" '$1 == "pr" && $5 == b { print $9; exit }')"
-  case "$w_hold" in "") ;; -) next_actor "$MOVER_OF" >&9 ;; *) printf 'held|%s' "$w_hold" >&9 ;; esac
+  w_says="$(awk -F'\t' -v b="sana/$(echo "$MOVER_OF" | tr 'A-Z' 'a-z')" '$1 == "pr" && $5 == b { print $9; exit }' <<<"$WIP_ROWS")"
+  case "$w_says" in
+    "") ;;
+    -) next_actor "$MOVER_OF" >&9 ;;
+    # linear-sync.py started_hold_reason: Linear did not answer, so nothing says the ticket is held.
+    *"could not be read"*|*"is unknown"*) printf '%s|%s' unknown "$w_says" >&9 ;;
+    *) printf '%s|%s' held "$w_says" >&9 ;;
+  esac
   exit 0
 fi
 WIP_REPLACE=0; WIP_FEED=""; WIP_FRONT=1
