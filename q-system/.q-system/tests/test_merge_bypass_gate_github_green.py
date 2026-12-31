@@ -313,7 +313,7 @@ def _order(tmp_path, status, url="https://github.com/o/r.git"):
     subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", url], check=True)
     s = _green_scenario()
     s["pr view 701 --json"].update(number=701, headRefName="b", title="t", body="")
-    s["api --paginate repos/{owner}/{repo}/pulls/701/files"] = "modified\t.prd-os/issues/ASK-9.md"
+    s["api repos/{owner}/{repo}/pulls/701/files?per_page=100&page=1"] = "modified\t.prd-os/issues/ASK-9.md"
     s["api repos/{owner}/{repo}/contents/.prd-os/issues?ref="] = "ASK-9.md"
     s["api -H Accept: application/vnd.github.raw repos/{owner}/{repo}/contents/.prd-os/issues/ASK-9.md"] = (
         f"---\nid: ASK-9\nstatus: {status}\n---\n")
@@ -345,7 +345,7 @@ def test_an_order_that_another_pr_closed_does_not_cover_this_one(tmp_path):
     """PRs 1513 and 1558 merged like this. Only a session is asked, so the hook has to say it is one."""
     s = _order(tmp_path, "closed")
     s["pr view 701 --json"].update(title="Something else (ASK-9)")
-    s["api --paginate repos/{owner}/{repo}/pulls/701/files"] = "modified\tq-system/x.py"
+    s["api repos/{owner}/{repo}/pulls/701/files?per_page=100&page=1"] = "modified\tq-system/x.py"
     decision, out, _ = _run(tmp_path, s, ARM)
     assert decision == "deny" and "another PR closed it" in out, out
 
@@ -373,7 +373,7 @@ def test_pr_owner_gets_no_word_from_the_hook_about_an_order(tmp_path, monkeypatc
     spec.loader.exec_module(po)
     s = _order(tmp_path, status)
     s["pr view 701 --json"].update(title="Something else (ASK-9)")
-    s["api --paginate repos/{owner}/{repo}/pulls/701/files"] = "modified\tq-system/x.py"
+    s["api repos/{owner}/{repo}/pulls/701/files?per_page=100&page=1"] = "modified\tq-system/x.py"
     s["__sleep__"] = slow
     _run(tmp_path, s, "true")   # writes the fake gh and its scenario
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
