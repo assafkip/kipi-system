@@ -14,12 +14,15 @@ allowed_files:
   - q-system/.q-system/scripts/spillover-linear-check.py
   - q-system/.q-system/scripts/test/test-linear-worker-refusal.sh
   - q-system/.q-system/scripts/test/test-pr-review-light-lane.sh
+  - q-system/.q-system/scripts/test/test_cap_ladder.py
+  - q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-linear-worker-refusal-cut.sh
   - bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh
   - python3 -m pytest -q q-system/.q-system/scripts/test/test_merge_survival.py
   - python3 q-system/.q-system/scripts/test/test_cap_ladder_review_caps.py
+  - python3 q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py
 required_reviews: []
 work_order: stated
 run_step: "after the merge, cap_states.py limits on the live copy prints 3 3, and linear-worker.sh starts a dry run with it"
@@ -36,7 +39,7 @@ Parent PRD: `https://linear.app/ask-consulting/issue/ASK-3829`
 
 ## Acceptance
 
-The attempts limit and the review-round limit stand in one place each, and the worker, the ladder, the spillover check and the survival report ask for them. The size door names linear-worker.sh, the script that cuts, and the cut's note takes the door's file list. Proven by the tests test-linear-worker-refusal-cut.sh, test-pr-review-light-lane.sh, test_merge_survival.py and test_cap_ladder_review_caps.py. Structure step 10 and the rest of step 1. Builder: Sana by hand, a few lines in seven existing files.
+The attempts limit and the review-round limit stand in one place each, and the worker, the ladder, the spillover check and the survival report ask for them. The size door names linear-worker.sh, the script that cuts, and the cut's note takes the door's file list. Proven by the tests test-linear-worker-refusal-cut.sh, test-pr-review-light-lane.sh, test_merge_survival.py and test_cap_ladder_review_caps.py. Also the minor of PR 1975: the ladder reads an unread head with no checks or a red check that is not required, held by test_cap_ladder_no_same_head.py. Structure step 10 and the rest of step 1. Builder: Sana by hand, a few lines in seven existing files.
 
 The PR stays under 300 changed lines, tests counted. When a review names a fault, look for the same fault
 everywhere and answer each place.

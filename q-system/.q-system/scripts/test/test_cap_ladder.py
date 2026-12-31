@@ -91,6 +91,8 @@ elif a[:2] == ["pr", "list"] and "closed" in a:            # ASK-7787: a closed 
     print(json.dumps(rows[:int(a[a.index("--limit") + 1])] if "--limit" in a else rows))
 elif a[:2] == ["pr", "list"]:
     print(json.dumps([p for p in w.get(slug, []) if p["state"] == "OPEN"]))
+elif a[:2] == ["pr", "checks"]:
+    print(json.dumps(w.get("required_checks", [])))
 elif a[:2] == ["pr", "view"]:
     p = [p for p in w.get(slug, []) if str(p["number"]) == a[2]]
     if "--json" in a:

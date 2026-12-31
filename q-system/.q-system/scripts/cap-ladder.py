@@ -2550,10 +2550,21 @@ def close_gate(issue: str, pr: dict | None, slug: str, row: dict, rung_no: int,
 
 
 def _read_start_spent(issue: str, slug: str, pr: dict) -> bool:
-    """A green head nobody read, and the worker's one review start there is used: chief PR 1204 (ASK-3829)."""
-    head = pr["headRefOid"]
-    return ((read_ledger().get(issue) or {}).get(f"gate20_review_pr{pr['number']}_{head[:12]}") is True
-            and _approved_waits().ci_word(pr.get("statusCheckRollup")) == "green" and not head_read(slug, head))
+    """A head nobody read, and the worker's one review start there is used: chief PR 1204 (ASK-3829).
+
+    A red REQUIRED check is the worker's repair (its next_actor asks the same); any other red one is nobody's.
+    """
+    head, ci = pr["headRefOid"], _approved_waits().ci_word(pr.get("statusCheckRollup"))
+    if (read_ledger().get(issue) or {}).get(f"gate20_review_pr{pr['number']}_{head[:12]}") is not True \
+            or ci == "pending" or head_read(slug, head):
+        return False
+    if ci != "red":
+        return True
+    try:
+        rows = json.loads(run(GH + ["pr", "checks", str(pr["number"]), "-R", slug, "--required", "--json", "bucket"])[1])
+        return not any(r["bucket"] in ("fail", "cancel") for r in rows)
+    except (ValueError, TypeError, KeyError):
+        return False
 
 
 def _no_mover_after_rung(issue: str, pr: dict | None, row: dict, sigs: list, slug: str = "") -> bool:
