@@ -140,6 +140,20 @@ def _save(path, result):
         os.replace(temporary, path)
 
 
+def for_step0(repo, ref, text):
+    """answer(), kept as the one that decides the ticket: the sweep does not know the repository,
+    and a question about another one must not stop the ticket or let it through."""
+    result = answer(repo, ref, text)
+    if result["answer"] != "not checked":
+        _save(Path(f"{_stem(text)}.json"), result)
+    return result
+
+
+def saved(text):
+    """The answer step 0 kept for this text; no model is asked."""
+    return _read(Path(f"{_stem(text)}.json"))
+
+
 def _in_a_test():
     marked = os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("KIPI_TEST") == "1"
     return marked or os.path.realpath(Path.home()) != os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)

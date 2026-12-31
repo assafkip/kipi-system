@@ -21,6 +21,7 @@
 #                        review, arm or receipt. Also --dry, which does nothing.
 #                        Also a verified no-op (ASK-7448): the worker set
 #                        already_done_no_pr and moved the issue to Done.
+#                        Also a step 0 stop labelled in this round (ASK-3829).
 #   1 goal met        -> verdict record reads APPROVE / APPROVE WITH NITS
 #   2 turn cap        -> MAX_ROUNDS (default 4), the ceiling on rounds
 #   5 no progress     -> same verdict AND no new commit on the branch two rounds
@@ -1247,6 +1248,7 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   # later round that really failed.
   python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" already_done_no_pr >>"$LOG" 2>&1 \
     || say "note: could not clear the stale already-done marker for $ISSUE; see $LOG"
+  STEP0_OLD_FLAG="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" step0_labelled "" 2>/dev/null)"
   $WORKER_CMD --apply --limit 1 --issue "$ISSUE" >>"$LOG" 2>&1
   WRC=$?
 
@@ -1329,6 +1331,12 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     DONE_MARK="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" already_done_no_pr "" 2>/dev/null || echo "")"
     if [ -n "$DONE_MARK" ] && [ "$DONE_MARK" != "None" ]; then
       say "DONE exit-0: $ISSUE verified already done by the worker (no diff, no PR); it moved the issue to Done with the evidence. No attempt charged and no page."
+      exit 0
+    fi
+    # STEP 0 LABELLED IT IN THIS ROUND (ASK-3829). The dry pick asks no model, so the first "already
+    # built" answer comes only here. An older flag means the label was taken off: that round is charged.
+    if [ -z "$STEP0_OLD_FLAG" ] && [ -n "$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" step0_labelled "" 2>/dev/null)" ]; then
+      say "DONE exit-0: $ISSUE stopped at step 0, its label and comment name the code that does it already. No attempt charged and no page."
       exit 0
     fi
     # A BASE-RED HOLD IS NOT A FAILED ATTEMPT, EVEN ON A LATER DISPATCH (ASK-7908).

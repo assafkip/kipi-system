@@ -8,6 +8,8 @@ import tempfile
 from pathlib import Path
 
 S = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(S))
+import code_ask  # noqa: E402
 FAILS = []
 TEXT = "Light a lamp again when it goes out\n\nNobody notices today."
 CODE = '"""Looks after the lamps."""\n\n\ndef relight(lamp):\n    """Lights a lamp that went out."""\n    return lamp.on()\n'
@@ -48,6 +50,12 @@ def ask(w, env, *more, repo=None, text=TEXT):
     return p.returncode, p.stdout.strip()
 
 
+def step0(env, *more):
+    out = subprocess.run([sys.executable, str(S / "ticket_step0.py"), "--issue", "ASK-1", *more], input=TEXT + "\n",
+                         capture_output=True, text=True, env=env, timeout=60)
+    return out.returncode, json.loads(out.stdout)
+
+
 PICK = {"new": True, "candidates": [{"file": "lamps.py", "function": "relight"}]}
 
 
@@ -64,6 +72,15 @@ def main():
         check("the list comes first, the question last, and then the code itself with line numbers",
               0 < one.find("Lights a lamp that went out") < one.find("Nobody notices today") and "6:     return lamp.on()" in two)
         check("the same text is answered from the saved answer", ask(w, env) == (rc, out) and (w / "calls").read_text() == "call\n" * 2)
+        check("an answer another caller asked for, maybe about another repository, decides no ticket", step0(env)[0] == 0)
+        step0(env, "--ask", str(w / "repo"), "--ref", "main")
+        rc, got = step0(env)
+        check("step 0 stops on the saved answer without a question, so the sweep keeps the label",
+              rc == 3 and got["cites"] == ["lamps.py:6"] and "lamps.py:6" in got["comment"]
+              and (w / "calls").read_text() == "call\n" * 2, got)
+        os.environ["KIPI_STATE_DIR"] = env["KIPI_STATE_DIR"]
+        check("another script reads the saved answer, also when the text ends otherwise",
+              (code_ask.saved(TEXT + "\n") or {}).get("answer") == "does" and code_ask.saved("Another text") is None)
         check("a ref that is not there gets no saved answer", ask(w, env, "--ref", "gone")[0] == 75)
         ask(w, env, repo=world(td)[0] / "repo")
         check("the same text about another repository is asked again", (w / "calls").read_text().count("call") > 2)
@@ -77,6 +94,15 @@ def main():
 
         w, env = world(td, PICK, hit("part"))
         check("a part is called a part, with its place", ask(w, env) == (0, "part\npart lamps.py:6 maybe related, look before you build: nothing"), ask(w, env))
+
+        w, env = world(td, PICK, hit("part"))
+        rc, got = step0(env, "--ask", str(w / "repo"), "--ref", "main")
+        check("step 0 asks; a part stops nothing and is a hint for the builder",
+              rc == 0 and got["hint"] == "Maybe related, look before you build: lamps.py:6" and not got["comment"], got)
+        w, env = world(td, PICK, hit())
+        (w / "down").write_text("")
+        rc, got = step0(env, "--ask", str(w / "repo"), "--ref", "main")
+        check("Kimi down: the ticket goes on and the line says so", rc == 0 and "not checked: bedrock" in got["line"], got)
 
         w, env = world(td, {"new": False, "candidates": []})
         check("a ticket that changes existing code is asked once only",

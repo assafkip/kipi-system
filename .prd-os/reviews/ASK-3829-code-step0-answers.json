@@ -1,0 +1,127 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/code_ask.py",
+      "disposition": "accepted",
+      "finding": "fa1c3f13aed3e833ee35fe3a65ee7a80325cffb74b2f85575a7b0c23174f81b2",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Step 0 keeps its own answer (for_step0). The dry pick, the sweep and the ladder read only that one, so a question about another repository decides no ticket. Red first in test_code_ask.py.",
+            "path": "q-system/.q-system/scripts/code_ask.py:145",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: saved() now returns only the answer step 0 kept for itself, never the newest of all repositories",
+            "path": "q-system/.q-system/scripts/ticket_step0.py:213",
+            "sha": "4f2e2fe3765a977e779fbec8bfd850aea888c5ce",
+            "text": "found = code_ask.saved(text) or {}"
+          },
+          {
+            "answer": "not the same: a test that reads the answer step 0 kept, after step 0 asked",
+            "path": "q-system/.q-system/scripts/test/test_code_ask.py:83",
+            "sha": "07c3f99abc020e9017d6f5845151c9084cacf64b",
+            "text": "(code_ask.saved(TEXT + \"\\n\") or {}).get(\"answer\") == \"does\" and code_ask.saved(\"Another text\") is None)"
+          }
+        ],
+        "search": "_stem\\(text\\)\\.name|code_ask\\.saved\\("
+      },
+      "resolved_at": "2026-12-31T01:19:51Z",
+      "review": "69ec5b47c2de500b619d9cd529554e85aab1811f",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/ticket_step0.py",
+      "disposition": "accepted",
+      "finding": "514191d70cb729499d2aba2f24acdde8d256287a52debe59fc84fb5bb0bb5b2d",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The one fixture that copies ticket_step0.py also gets code_ask.py and code_list.py. test_cap_ladder_retry_stamp.py is green and is a required check now.",
+            "path": "q-system/.q-system/scripts/ticket_step0.py:76",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the import stays, the fixture that copies this file now copies both scripts it needs",
+            "path": "q-system/.q-system/scripts/ticket_step0.py:76",
+            "sha": "4f2e2fe3765a977e779fbec8bfd850aea888c5ce",
+            "text": "import code_ask  # noqa: E402"
+          },
+          {
+            "answer": "not the same: the test runs in the repository, beside the script it imports",
+            "path": "q-system/.q-system/scripts/test/test_code_ask.py:12",
+            "sha": "07c3f99abc020e9017d6f5845151c9084cacf64b",
+            "text": "import code_ask  # noqa: E402"
+          }
+        ],
+        "search": "import code_ask"
+      },
+      "resolved_at": "2026-12-31T01:19:52Z",
+      "review": "69ec5b47c2de500b619d9cd529554e85aab1811f",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "a8b8edcb0a7a22c45171296e1bd37df11ff16aa1184bd7bd5942fc0b74cd7dd3",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: converge.sh reads the flag that step 0 writes with its label. New in this round: exit 0, no attempt charged, no page. An older flag still charges a failed round. Red first in test-converge.sh, both cases.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4566",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the worker still asks only on apply, and converge.sh now takes the stop that follows as a correct end",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4566",
+            "sha": "1079f1b3591ac2c6cee645cf7683affe78f088f9",
+            "text": "[ \"$APPLY\" = \"1\" ] && STEP0_ARGS+=(--apply --ask \"$TARGET_REPO\" --ref \"origin/$DEFAULT_BRANCH\")"
+          }
+        ],
+        "search": "STEP0_ARGS\\+=\\(--apply"
+      },
+      "resolved_at": "2026-12-31T01:19:53Z",
+      "review": "69ec5b47c2de500b619d9cd529554e85aab1811f",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/ticket_step0.py",
+      "disposition": "accepted",
+      "finding": "b05a04e21bc5129709fc03e2ad0069f6ad0591d0faf27a2b64a9532cd6012dea",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The one fixture that copies ticket_step0.py also gets code_ask.py and code_list.py. test_cap_ladder_retry_stamp.py is green and is a required check now.",
+            "path": "q-system/.q-system/scripts/ticket_step0.py:76",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the import stays, the fixture that copies this file now copies both scripts it needs",
+            "path": "q-system/.q-system/scripts/ticket_step0.py:76",
+            "sha": "4f2e2fe3765a977e779fbec8bfd850aea888c5ce",
+            "text": "import code_ask  # noqa: E402"
+          },
+          {
+            "answer": "not the same: the test runs in the repository, beside the script it imports",
+            "path": "q-system/.q-system/scripts/test/test_code_ask.py:12",
+            "sha": "07c3f99abc020e9017d6f5845151c9084cacf64b",
+            "text": "import code_ask  # noqa: E402"
+          }
+        ],
+        "search": "import code_ask"
+      },
+      "resolved_at": "2026-12-31T01:19:52Z",
+      "review": "69ec5b47c2de500b619d9cd529554e85aab1811f",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-code-step0"
+}
