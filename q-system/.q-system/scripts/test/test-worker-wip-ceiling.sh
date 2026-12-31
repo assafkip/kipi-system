@@ -243,6 +243,8 @@ cat > "$STUBS/gh" <<'GH'
 printf '%s\n' "$*" >> "$WIP_GH_DIR/calls.log"
 A="$*"
 case "$A" in
+  *"pr list"*headRefOid*) printf '[{"number":922,"headRefName":"sana/ask-922-lane-slug","headRefOid":"%040d"}]' 922; exit 0 ;;
+  *"pr list"*"--head sana/ask-922-lane-slug "*) echo 922; exit 0 ;;
   *"pr list"*"--state open"*)
     if [ "${WIP_GH_FAIL:-0}" = "1" ]; then echo "gh: HTTP 502: Bad Gateway" >&2; exit 1; fi
     cat "$WIP_PRS_FILE" 2>/dev/null; exit 0 ;;
@@ -474,6 +476,17 @@ run_worker "$WORKER" "$WORK/s4b.prs" "$WORK/s4b.out" --limit 1
 grep -q '\[dry\] would work ASK-902 .*-- rework PR #902' "$WORK/s4b.out" && ! grep -q 'would release' "$WORK/s4b.out" \
   && ok "case 4c: a stale sana/ lane PR is never the rework pick and is not closed" \
   || bad "case 4c: a stale lane PR" "picks: $(picks "$WORK/s4b.out"). Output: $(flat "$WORK/s4b.out")"
+
+# Chief PR 1054: at the review cap too, and still the one PR only a worker can cut.
+review 922 "REQUEST CHANGES" 3; cp -R "$STATE" "$WORK/state4d"   # its own state: the later cases have no refusal
+git -C "$SKEL" push -q origin HEAD:refs/heads/sana/ask-922-lane-slug
+python3 "$REPO_SCRIPTS/review-rounds.py" refuse --dir "$WORK/state4d/pr-reviews" --slug "$SLUG" --pr 922 --head "$(printf '%040d' 922)" \
+  --reason "too big: 2375 changed lines, the limit is 300 (tests count)" --next-actor linear-worker.sh
+WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4b.prs" "$WORK/s4d.out" --limit 1
+grep -q 'next actor ASK-922: handoff -- PR #922 .* is too big: this run cuts the ticket' "$WORK/s4d.out" \
+  && [ "$(picks "$WORK/s4d.out")" = "ASK-922 " ] \
+  && ok "case 4d: a lane PR refused as too big is offered for its cut" \
+  || bad "case 4d: a too big lane PR has no mover" "picks: $(picks "$WORK/s4d.out"). $(grep 'ASK-922\|#922' "$WORK/s4d.out")"
 
 # ============================================================================
 # 5. GitHub does not answer: an outage, not a count
