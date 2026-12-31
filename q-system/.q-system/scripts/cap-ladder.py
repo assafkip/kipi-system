@@ -115,9 +115,9 @@ def _load_linear_registry():
 linear_registry = _load_linear_registry()
 
 
-def _load_cap_states():
+def _load_cap_states(name: str = "cap_states"):
     import importlib.util as _ilu
-    _spec = _ilu.spec_from_file_location("cap_states", HERE / "cap_states.py")
+    _spec = _ilu.spec_from_file_location(name, HERE / f"{name}.py")
     _mod = _ilu.module_from_spec(_spec)
     _spec.loader.exec_module(_mod)
     return _mod
@@ -2561,8 +2561,8 @@ def _read_start_spent(issue: str, slug: str, pr: dict) -> bool:
     if ci != "red":
         return True
     try:
-        rows = json.loads(run(GH + ["pr", "checks", str(pr["number"]), "-R", slug, "--required", "--json", "bucket"])[1])
-        return not any(r["bucket"] in ("fail", "cancel") for r in rows)
+        rows = json.loads(run(GH + ["pr", "checks", str(pr["number"]), "-R", slug, "--required", "--json", "name,bucket"])[1])
+        return not _load_cap_states("ci_red").any_ci_red({r["name"]: r["bucket"] for r in rows})   # as required_red does
     except (ValueError, TypeError, KeyError):
         return False
 

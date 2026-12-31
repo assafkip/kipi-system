@@ -224,7 +224,8 @@ def case_unread_start(script: Path) -> bool:
             rollup = [{"__typename": "CheckRun", "name": "validate", "conclusion": conclusion,
                        "status": "COMPLETED" if conclusion else "IN_PROGRESS"}] if conclusion != "none" else []
             env = setup(td, [pr(1356, "CLOSED"), dict(pr(1387, "OPEN"), statusCheckRollup=rollup)], real_row(1))
-            T.world(env, required_checks=[{"name": "validate", "bucket": required}])
+            T.world(env, required_checks=[{"name": "validate", "bucket": required},   # the floor posts the next one red
+                                          {"name": "kipi/reviewer-approved", "bucket": "fail"}])
             st = json.loads(Path(td, "state/state.json").read_text())
             st["ASK-7323"]["history"][-1].update(pr=1387, new_pr="", head=E9)
             Path(td, "state/state.json").write_text(json.dumps(st))
