@@ -194,12 +194,12 @@ fi
 # consulting #1086: 673 files, all kipi-system's own, got a model review that asked for a
 # change to skeleton code. 40 app lines here, so only the carry lane can make these light.
 carry() {  # carry <name> <file> <where the skeleton gets its copy: same|none> [env...]
-  local n="$1" f="$2" sk="$3"; shift 3
+  local n="$1" f="$2" sk="$3" to="${SK:-$2}"; shift 3
   mk_target "$n" "$f" "${LINES_N:-40}" >/dev/null
   if [ "$sk" = same ]; then
-    mkdir -p "$(dirname "$W/skel/$f")"
-    git -C "$W/$n" show origin/main:"$f" > "$W/skel/$f"; G -C "$W/skel" add -A; G -C "$W/skel" commit -q -m "v1 $n"
-    cp "$W/$n/$f" "$W/skel/$f"; G -C "$W/skel" add -A; G -C "$W/skel" commit -q -m "v2 $n"
+    mkdir -p "$(dirname "$W/skel/$to")"
+    git -C "$W/$n" show origin/main:"$f" > "$W/skel/$to"; G -C "$W/skel" add -A; G -C "$W/skel" commit -q -m "v1 $n"
+    cp "$W/$n/$f" "$W/skel/$to"; G -C "$W/skel" add -A; G -C "$W/skel" commit -q -m "v2 $n"
   fi
   run "$n" "$GREEN" "$@"
 }
@@ -313,6 +313,11 @@ if ! light_status "$T" >/dev/null && [ "$(cat "$T/rc")" = 9 ]; then
 else
   bad "a gh error was read as a repo with no checks: rc $(cat "$T/rc")"
 fi
+# The sync that brings road.yml to a project with no tests: no check will ever come, so waiting for one is exit 9 every day.
+SK=q-system/.q-system/project-road.yml carry croad .github/workflows/road.yml same CARRY="kipi-sync/main false main" CI=NONE
+T="$W/croad"
+light_status "$T" >/dev/null && [ "$(cat "$T/rc")" = 0 ] && ok "the sync that brings road.yml to a project with no tests: approved" \
+  || bad "the sync that brings road.yml waits for tests that do not exist: rc $(cat "$T/rc")"
 carry cwf .github/workflows/x.yml same CARRY="kipi-sync/main false main" CI=NONE
 T="$W/cwf"
 if ! light_status "$T" >/dev/null && [ "$(cat "$T/rc")" = 9 ]; then

@@ -410,7 +410,7 @@ def exact_copy(hub, now) -> str:
     """The kipi-system commit whose files this PR copies, or "" for the normal rule.
 
     skeleton_bytes.py owns the answer, for the reviewer's lane too. Without this every sync PR of kipi-update.sh
-    waited in a project with "no order of its own" (sp-472c13e9). The updater's merge of settings.json is no copy.
+    waited in a project with "no order of its own" (sp-472c13e9). Its settings.json merge is remade through hub.text.
     What fails here is raised, so it is no answer (3) and is asked again: as WAITING (2) one lost call to
     GitHub held a good copy for good (PR 1952, round 1)."""
     sb = runpy.run_path(os.path.join(os.path.dirname(__file__), "skeleton_bytes.py"))
@@ -428,8 +428,13 @@ def exact_copy(hub, now) -> str:
         git(root, "fetch", "-q", "--unshallow", "--filter=blob:none", "origin", "+refs/heads/main:refs/remotes/origin/main")
     # Without this ref skeleton_bytes.py reads HEAD, which nobody may have merged.
     git(root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}")
+    def remade(commit):
+        pair = now[0].get(sb["SETTINGS"], (None, None))
+        if not all(pair): return False   # a new or deleted settings.json is no merge
+        old, new = (hub.text(entry) for entry in pair)   # a lost call escapes: no answer, never WAITING or GREEN
+        return sb["same_merge"](root, commit, old, new)
     old, new = ({p: " ".join(pair[i]) for p, pair in now[0].items() if pair[i]} for i in (0, 1))
-    return sb["copy_of"](old, new, {p: " ".join(entry) for p, entry in hub.tree(hub.main).items()}, root)[0]
+    return sb["copy_of"](old, new, {p: " ".join(entry) for p, entry in hub.tree(hub.main).items()}, root, remade)[0]
 
 def judge_at_head(n: str, cwd: str, main: str = "HEAD") -> tuple[int, str, str]:
     """road(), and the head it judged. "" when GitHub did not name one."""
