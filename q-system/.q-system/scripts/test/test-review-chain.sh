@@ -685,9 +685,9 @@ KIPI_REVIEW_EARLY=1; SCRIPT_DIR="$(dirname "$1")"; PR_CONTEXT_DIR="$2"; REVIEW_S
 REVIEW_ROOT="$2"; WORK_BRANCH="pr-branch"
 python3() { echo bedrock:kimi; }
 run_bounded() { SECONDS=$((SECONDS + 900)); printf 'VERDICT: APPROVE\nFINDINGS:\nEND FINDINGS\n'; }
-eval "$(sed -n '/^early_read() {/,/^}/p' "$1")"
+eval "$(sed -n '/^EARLY_RULE=""; READ_SECONDS=/p;/^early_read() {/,/^}/p' "$1")"
 early_read >/dev/null
-echo "$TIMEOUT_SECONDS"
+echo "$READ_SECONDS"
 EOF
 [ "$(K_START=2400 bash "$WORK/k-budget.sh" "$AGENT" "$WORK")" = 1500 ] || fail "K6: 900s early did not leave 1500s for the paid read"
 [ "$(K_START=300 bash "$WORK/k-budget.sh" "$AGENT" "$WORK")" = 300 ] || fail "K6: charging the early read broke the paid read's 300s floor"

@@ -10,9 +10,13 @@ allowed_files:
   - q-system/.q-system/scripts/model_route.py
   - q-system/.q-system/scripts/test/test-review-chain.sh
   - q-system/.q-system/tests/test_ticket_route.py
+  - q-system/.q-system/scripts/test/test-severity-floor.sh
+  - q-system/.q-system/scripts/test/test-pr-review-scratch.sh
+  - q-system/.q-system/scripts/test/test-review-late-verdict.sh
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-review-chain.sh K
+  - bash q-system/.q-system/scripts/test/test-pr-review-cap-and-test-bound.sh
   - python3 -m pytest q-system/.q-system/tests/test_ticket_route.py -q -k review_door
 required_reviews: []
 work_order: stated

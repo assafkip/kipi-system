@@ -2556,7 +2556,7 @@ $(findings_block "$_f")
 fi
 
 # Kimi named 8 of the 9 faults the paid reads found in five saved changes (ASK-3829); it never judges.
-EARLY_RULE=""
+EARLY_RULE=""; READ_SECONDS="$TIMEOUT_SECONDS"
 early_read() {
   local first="${REVIEW_CHAIN%% *}" model out findings prompt n rc why="" started="$SECONDS"
   if [ "${KIPI_REVIEW_EARLY:-1}" = 0 ]; then why="disabled"
@@ -2594,8 +2594,9 @@ EOF
     --root "$REVIEW_ROOT" --branch "$WORK_BRANCH" </dev/null > "$out" 2>&1; rc=$?
   # pr-owner stops the whole review at 2700s. Keep the early and paid reads inside the old 2400s
   # model budget, leaving its 300s for setup and cleanup; a failed early read spends that time too.
-  TIMEOUT_SECONDS=$((TIMEOUT_SECONDS - (SECONDS - started)))
-  [ "$TIMEOUT_SECONDS" -ge 300 ] || TIMEOUT_SECONDS=300
+  # The cap itself is never set again (test-pr-review-cap-and-test-bound.sh); the paid read has a number of its own.
+  READ_SECONDS=$((TIMEOUT_SECONDS - (SECONDS - started)))
+  [ "$READ_SECONDS" -ge 300 ] || READ_SECONDS=300
   [ "$rc" = 0 ] || { echo "  early read: none ($model exited $rc)"; return 0; }
   findings="$(awk '
     /^FINDINGS:[ \t]*\r?$/ { open=1; buf=""; n=0; next }
@@ -3207,7 +3208,7 @@ LATE_SECONDS=300
 late_verdict() {   # late_verdict <destination-file> -> 0 when the review is in it now
   local late="$1.late" why ask
   ask="$(python3 "$SCRIPT_DIR/bedrock_review.py" limit 2>/dev/null)" && [ -n "$ask" ] || return 1
-  echo "$(TS) the ${TIMEOUT_SECONDS}s are over; asking the same session once for its verdict (bounded at ${LATE_SECONDS}s)" >&2
+  echo "$(TS) the ${READ_SECONDS}s are over; asking the same session once for its verdict (bounded at ${LATE_SECONDS}s)" >&2
   KIPI_BLOCKED_CLAIM_LINT_MODE=advisory run_bounded "$LATE_SECONDS" bash -c \
     "cd '$REVIEW_ROOT' && ${REVIEW_LEAN_ENV}KIPI_AGENT=pr-reviewer $FLEET_CLAUDE -p --model '$CLAUDE_MODEL' \"\$1\" --resume '$REVIEW_SESSION' --disallowedTools Bash${REVIEW_LEAN_FLAGS} </dev/null > '$late' 2>&1" _ "$ask"
   if ! review_is_usable "$late"; then why="it is not a usable review"
@@ -3257,12 +3258,12 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
     # review_lean_args at the top; both are empty when lean is off. The arm stays main's
     # text apart from those two splices, so call_sites.py and every test that reads this
     # file still see the call (ASK-4796).
-    claude) KIPI_BLOCKED_CLAIM_LINT_MODE=advisory run_bounded "$TIMEOUT_SECONDS" bash -c \
+    claude) KIPI_BLOCKED_CLAIM_LINT_MODE=advisory run_bounded "$READ_SECONDS" bash -c \
               "cd '$REVIEW_ROOT' && ${REVIEW_LEAN_ENV}KIPI_AGENT=pr-reviewer $FLEET_CLAUDE -p --model '$CLAUDE_MODEL' \"\$1\" --disallowedTools 'Bash(git clone:*)' 'Bash(gh:*)' 'Bash(curl:*)' --session-id '$REVIEW_SESSION'${REVIEW_LEAN_FLAGS} </dev/null > '$2' 2>&1" _ "$PROMPT" ;;
     # The single-login arm: it runs only when the table gives no chain (CHAIN_TRIED=0),
     # so it keeps main's codex call and CODEX_HOME. Routing it through the door's login
     # check made 3 suites with an isolated HOME exit 76 and go DEGRADED (CI run 50533057162).
-    codex)  run_bounded "$TIMEOUT_SECONDS" bash -c \
+    codex)  run_bounded "$READ_SECONDS" bash -c \
               "bash '$SCRIPT_DIR/fleet-run.sh' codex-exec -- --ignore-user-config --skip-git-repo-check $CODEX_SANDBOX --model '$CODEX_MODEL' -C '$REVIEW_ROOT' \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT" ;;
     # One chain link through fleet-run.sh (ASK-7393). The door picks the Codex login
     # by CODEX_HOME or runs Kimi through Bedrock Converse; this script never names a
@@ -3271,15 +3272,15 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
     link)   if [ "${3%%:*}" = "bedrock" ]; then
               printf '%s' "$PROMPT" > "$REVIEW_SCRATCH/chain-prompt.txt"
               # PR 1111: the head branch finds its builder; $1 keeps it out of the bash -c program.
-              run_bounded "$TIMEOUT_SECONDS" bash -c \
+              run_bounded "$READ_SECONDS" bash -c \
                 "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --prompt-file '$REVIEW_SCRATCH/chain-prompt.txt' --context-dir '$PR_CONTEXT_DIR' --files-from '$PR_CONTEXT_DIR/pr.fork' --root '$REVIEW_ROOT' --branch \"\$1\" </dev/null > '$2' 2>&1" _ "$WORK_BRANCH"
             else
-              run_bounded "$TIMEOUT_SECONDS" bash -c \
+              run_bounded "$READ_SECONDS" bash -c \
                 "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' --sandbox '$CODEX_CHAIN_SANDBOX' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT"
             fi ;;
   esac
   _rc=$?
-  if [ "$1" = claude ] && [ "$_rc" != 0 ] && [ "$((SECONDS - _t0))" -ge "$TIMEOUT_SECONDS" ]; then
+  if [ "$1" = claude ] && [ "$_rc" != 0 ] && [ "$((SECONDS - _t0))" -ge "$READ_SECONDS" ]; then
     late_verdict "$2" && _rc=0
   fi
   command rm -f -- "$_live" 2>/dev/null || true
@@ -3403,7 +3404,7 @@ if [ "$ENGINE" = "codex" ] && [ -n "${HEAD_SHA:-}" ]; then
   # Kimi gave the first read: it is not asked for the second one.
   case "$_first_by" in bedrock:*) REVIEW_CHAIN="${REVIEW_CHAIN//$_first_by /}"; REVIEW_CHAIN="${REVIEW_CHAIN:-claude:seat}" ;; esac
 fi
-echo "$(TS) running the $ENGINE reviewer (bounded at ${TIMEOUT_SECONDS}s)..."
+echo "$(TS) running the $ENGINE reviewer (bounded at ${READ_SECONDS}s)..."
 # WALK THE CHAIN BEFORE THE CLAUDE SEAT (RULE-2026-12-19-ROUTE, ASK-7393). Founder,
 # 2026-12-19: "if one is out of credit, you gotta switch to the other account", and
 # 2026-12-23: "if codex is down, you switch to opus." Each link
