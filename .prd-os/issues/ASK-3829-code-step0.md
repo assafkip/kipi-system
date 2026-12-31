@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-code-step0
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -55,4 +55,36 @@ Live check: after the merge, step 0 of the live copy is asked about two real tic
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-31T01:09:00Z
+Reason: Review round 1 found that test_cap_ladder.py copies step 0 without the two scripts it now imports; the fixture gets them and its test is a required check
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/code_ask.py', 'q-system/.q-system/scripts/ticket_step0.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/test/test_code_ask.py', 'q-system/.q-system/scripts/test/test-worker-step0.sh']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_code_ask.py', 'python3 q-system/.q-system/scripts/test/test_ticket_step0.py', 'bash q-system/.q-system/scripts/test/test-worker-step0.sh']
+- disallowed_files: []
+- run_step: after the merge, step 0 of the live copy is asked about two real tickets from the queue, dry, and nothing is labelled
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/code_ask.py', 'q-system/.q-system/scripts/ticket_step0.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/test/test_code_ask.py', 'q-system/.q-system/scripts/test/test-worker-step0.sh', 'q-system/.q-system/scripts/test/test_cap_ladder.py']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_code_ask.py', 'python3 q-system/.q-system/scripts/test/test_ticket_step0.py', 'bash q-system/.q-system/scripts/test/test-worker-step0.sh', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py']
+- disallowed_files: []
+- run_step: after the merge, step 0 of the live copy is asked about two real tickets from the queue, dry, and nothing is labelled
+
+### 2026-12-31T01:13:27Z
+Reason: Review round 1, second reader: converge.sh charged and paged a correct step 0 stop; converge.sh, its test and the list of end states join the scope
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/code_ask.py', 'q-system/.q-system/scripts/ticket_step0.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/test/test_code_ask.py', 'q-system/.q-system/scripts/test/test-worker-step0.sh', 'q-system/.q-system/scripts/test/test_cap_ladder.py']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_code_ask.py', 'python3 q-system/.q-system/scripts/test/test_ticket_step0.py', 'bash q-system/.q-system/scripts/test/test-worker-step0.sh', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py']
+- disallowed_files: []
+- run_step: after the merge, step 0 of the live copy is asked about two real tickets from the queue, dry, and nothing is labelled
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/code_ask.py', 'q-system/.q-system/scripts/ticket_step0.py', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/test/test_code_ask.py', 'q-system/.q-system/scripts/test/test-worker-step0.sh', 'q-system/.q-system/scripts/test/test_cap_ladder.py', 'q-system/.q-system/scripts/converge.sh', 'q-system/.q-system/scripts/test/test-converge.sh', 'q-system/.q-system/terminal-states.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_code_ask.py', 'python3 q-system/.q-system/scripts/test/test_ticket_step0.py', 'bash q-system/.q-system/scripts/test/test-worker-step0.sh', 'python3 q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py', 'bash q-system/.q-system/scripts/test/test-converge.sh']
+- disallowed_files: []
+- run_step: after the merge, step 0 of the live copy is asked about two real tickets from the queue, dry, and nothing is labelled
