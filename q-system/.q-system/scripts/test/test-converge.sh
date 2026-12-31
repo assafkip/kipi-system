@@ -246,7 +246,7 @@ case "$*" in
   "pr view "*"--json number,headRefOid,headRefName,title,body"*)
     echo '{"number": 2, "headRefOid": "feedface", "headRefName": "sana/ask-143", "title": "t", "body": ""}' ;;
   # FAKE_SPEC_HELD set: the PR edits held-spec.md and it reads in-progress (exit 2).
-  "api --paginate "*"/files"*)
+  "api --paginate "*"/files"*|"api repos/"*"/files?per_page="*)
     [ -n "${FAKE_SPEC_HELD:-}" ] && printf 'modified\t.prd-os/issues/held-spec.md\n' ; : ;;
   "api repos/"*"contents/.prd-os/issues?"*)
     [ -n "${FAKE_SPEC_HELD:-}" ] && echo held-spec.md ; : ;;

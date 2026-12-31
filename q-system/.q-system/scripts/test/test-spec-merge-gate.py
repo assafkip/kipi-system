@@ -201,12 +201,13 @@ if args[:2] == ["pr", "view"] and "autoMergeRequest" in joined:
     print("true" if st.get("armed") else "false"); sys.exit(0)
 if args[:2] == ["pr", "view"]:
     print(json.dumps({{"number": 395, "headRefOid": "a75249aa0000", "headRefName": st["branch"],
-                      "title": "t", "body": ""}})); sys.exit(0)
+                      "title": "t", "body": "", "changedFiles": len(st["files"])}})); sys.exit(0)
 if args[:2] == ["pr", "merge"]:
     st["armed"] = "--disable-auto" not in args
     json.dump(st, open({str(state)!r}, "w")); sys.exit(0)
 if args[0] == "api" and "/files" in joined:
-    for s, f in st["files"]: print(s + "\\t" + f)
+    page = int(joined.split("&page=")[1].split()[0])
+    for s, f in st["files"][100 * page - 100:100 * page]: print(s + "\\t" + f)
     sys.exit(0)
 if args[0] == "api" and "contents/.prd-os/issues?" in joined:
     for k in st["specs"]: print(k + ".md")
@@ -314,6 +315,33 @@ finally:
     g.gh = real_gh
 check("the view and the files, then the order at both ends, are asked side by side and once",
       (rc, alone, len(seen) - len(set(seen))), (2, [], 0))
+
+print("-- a PR of 350 files, its order on the last page (sync PRs of 1302 and 2519 files, 2026-12-31)")
+setup("in-progress")
+st = json.loads(state.read_text())
+st["files"] = [["added", f"q-system/f{i}.md"] for i in range(349)] + [["modified", ".prd-os/issues/gs-runtime-checkout.md"]]
+state.write_text(json.dumps(st))
+late, apart = threading.Barrier(3), []
+
+
+def paged_gh(args, cwd, until=None):
+    page = " ".join(args).partition("&page=")[2].split(" ")[0]
+    if page in ("2", "3", "4"):
+        try:
+            late.wait(timeout=10)
+        except threading.BrokenBarrierError:
+            apart.append(page)
+    return subprocess.run([str(bindir / "gh")] + args, capture_output=True, text=True, env=env, cwd=cwd).stdout
+
+
+g.gh = paged_gh
+try:
+    rc, said = g.check("395", str(repo))
+finally:
+    g.gh = real_gh
+asked_pages = calls.read_text().count("/files?")
+check("pages 2 to 4 are asked side by side, each page once", (apart, asked_pages), ([], 4))
+check("... and the order on page 4 holds the merge", (rc, "reads status: in-progress" in said), (2, True))
 calls.write_text("")
 p = subprocess.run([sys.executable, str(GATE), "395", "--dir", str(nospec)], capture_output=True, text=True, env=env)
 check("a checkout with no .prd-os/issues is allowed with no gh call",

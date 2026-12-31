@@ -197,6 +197,9 @@ def gh(args: list[str], cwd: str, until: float | None = None) -> str:
     return p.stdout
 
 
+FILE_PAGES = 30   # GitHub lists the first 3000 files of a PR, a hundred a page, and no more
+
+
 def check(n: str, cwd: str, own_order: bool = False, until: float | None = None) -> tuple[int, str]:
     """(exit code, line). `until` is a time.monotonic() at which every call to GitHub ends, for
     merge-bypass-gate.py, which has five seconds for everything."""
@@ -210,7 +213,7 @@ def check(n: str, cwd: str, own_order: bool = False, until: float | None = None)
     # SIDE BY SIDE (ASK-4947). One call after the other took 3.6 to 4.6 s at load 73 on 2026-12-23,
     # and merge-bypass-gate.py had 4 s for everything: it let five real PRs with an open order
     # through, each time because this gate had not answered yet.
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=FILE_PAGES)
     asked: dict = {}
 
     def ask(*args: str):
@@ -219,15 +222,24 @@ def check(n: str, cwd: str, own_order: bool = False, until: float | None = None)
         return asked[args]
 
     try:
-        files_at = ask("api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{n}/files",
+        def files_at(page: int):
+            return ask("api", f"repos/{{owner}}/{{repo}}/pulls/{n}/files?per_page=100&page={page}",
                        "--jq", ".[] | [.status, .filename] | @tsv")
-        view = json.loads(ask("pr", "view", n, "--json", "number,headRefOid,headRefName,title,body,baseRefName")
-                          .result() or "{}")
+
+        files_at(1)
+        view = json.loads(ask("pr", "view", n, "--json",
+                              "number,headRefOid,headRefName,title,body,baseRefName,changedFiles").result() or "{}")
+        # ALL PAGES AT ONCE. `--paginate` reads them one after the other: 10 s for the 2519 files of a
+        # sync PR on 2026-12-31, over merge-bypass-gate.py's 3.2 s, so no big sync PR could merge.
+        pages = min(FILE_PAGES, max(1, -(-int(view.get("changedFiles") or 0) // 100)))
+        for page in range(2, pages + 1):
+            files_at(page)
         head = view.get("headRefOid") or ""
         if not head:
             raise CannotTell(f"gh pr view {n} gave no head commit")
         listing_at = ask("api", f"repos/{{owner}}/{{repo}}/contents/.prd-os/issues?ref={head}", "--jq", ".[].name")
-        files = [tuple(line.split("\t", 1)) for line in files_at.result().splitlines() if "\t" in line]
+        files = [tuple(line.split("\t", 1)) for page in range(1, pages + 1)
+                 for line in files_at(page).result().splitlines() if "\t" in line]
 
         def text_at(path: str, ref: str):
             return ask("api", "-H", "Accept: application/vnd.github.raw",
