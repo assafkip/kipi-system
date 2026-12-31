@@ -9,17 +9,12 @@ allowed_files:
   - q-system/.q-system/scripts/test/test-pr-owner.py
   - q-system/.q-system/scripts/test/test-pr-owner-contract.py
   - q-system/.q-system/terminal-states.json
-  - q-system/.q-system/scripts/linear-worker.sh
   - q-system/.q-system/scripts/wait-has-consumer.py
-  - q-system/.q-system/tests/test_wait_has_consumer.py
-  - q-system/.q-system/scripts/test/test-worker-ready-json.sh
 disallowed_files: []
 required_checks:
   - python3 q-system/.q-system/scripts/test/test-pr-owner.py
   - python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py
   - python3 -m pytest -q q-system/.q-system/tests/test_wait_has_consumer.py
-  - bash q-system/.q-system/scripts/test/test-worker-ready-json.sh
-  - bash q-system/.q-system/scripts/test/test-worker-wip-liveness.sh
 required_reviews: []
 work_order: stated
 run_step: "after the merge, a dry run of pr-owner.py on the live copy with the clock 49 hours on gives the same answer for every PR as part 2 did"
@@ -36,14 +31,14 @@ Parent PRD: `https://linear.app/ask-consulting/issue/ASK-3829`
 
 ## Acceptance
 
-pr-owner.py holds no second answer to who goes next any more: the rework block of act(), its strikes and its own reading of the worker's queue states are gone, and for every red PR on a worker's branch it asks linear-worker.sh. A Triage ticket's PR takes the same way: the worker leaves it alone, so it closes after 96 quiet hours in place of 48. Proven by the tests test-pr-owner.py and test-pr-owner-contract.py. Two minors of part 1 are repaired here: wait-has-consumer.py names the mover that decide() waits for, and a hold that its own window ends is a mover, not a close. Part 3 of 3 of structure step 9.
+pr-owner.py holds no second answer to who goes next any more: the rework block of act(), its strikes and its own reading of the worker's queue states are gone, and for every red PR on a worker's branch it asks linear-worker.sh. A Triage ticket's PR takes the same way: the worker leaves it alone, so it closes after 96 quiet hours in place of 48. Proven by the tests test-pr-owner.py and test-pr-owner-contract.py. Part 3 of 3 of structure step 9.
 
 The PR stays under 300 changed lines, tests counted. When a review names a fault, look for the same fault
 everywhere and answer each place.
 
 ## Work order
 
-Outcome: pr-owner.py holds no second answer to who goes next any more: the rework block of act(), its strikes and its own reading of the worker's queue states are gone, and for every red PR on a worker's branch it asks linear-worker.sh. A Triage ticket's PR takes the same way: the worker leaves it alone, so it closes after 96 quiet hours in place of 48. Proven by the tests test-pr-owner.py and test-pr-owner-contract.py. Two minors of part 1 are repaired here: wait-has-consumer.py names the mover that decide() waits for, and a hold that its own window ends is a mover, not a close. Part 3 of 3 of structure step 9.
+Outcome: pr-owner.py holds no second answer to who goes next any more: the rework block of act(), its strikes and its own reading of the worker's queue states are gone, and for every red PR on a worker's branch it asks linear-worker.sh. A Triage ticket's PR takes the same way: the worker leaves it alone, so it closes after 96 quiet hours in place of 48. Proven by the tests test-pr-owner.py and test-pr-owner-contract.py. Part 3 of 3 of structure step 9.
 Readers: searched strikes, _QUEUE_RE, worker_queue_states, ticket_note, note_write, then who reads the state file; found ticket_note and note_write (still used by the close), no reader of strikes outside pr-owner.py; missing: nothing, this only takes away
 Writers: pr-owner.py writes one map less in its state file (strikes)
 Callers: com.kipi.pr-owner, hourly, runs pr-owner.py; its decide() asks the worker for a red PR on sana/<id>
