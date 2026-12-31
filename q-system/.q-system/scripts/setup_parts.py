@@ -214,7 +214,7 @@ def parts(repo: Path, skel: Path, own: bool = False, project: str = "", requirem
         (repo / ".verify-suites").is_file() or (repo / "q-system/.q-system/capability/expected_tests").is_dir() and own,
         ".verify-suites"))
     part("PRD OS", PROJECT_PR, lambda: ((repo / ".prd-os/config.json").is_file(), ".prd-os/config.json"))
-    part("main requires", "the setting, by a person with admin rights; the list is q-system/.q-system/main-requires.json",
+    part("main requires", "Sana switches the GitHub setting; the list is q-system/.q-system/main-requires.json",
          lambda: _required(repo, "", project, requirements))
     return out
 
