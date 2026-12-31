@@ -379,18 +379,18 @@ def test_a_slow_test_stays_off_a_change_that_cannot_reach_it(cs):
 def test_a_slow_test_runs_when_what_it_reaches_changes(cs, test):
     # The hour the lists were measured, PR 1950 gave cap-ladder.py one more script to load. So a covered
     # script that starts to use a neighbour brings it into the list, or this is red on that same change.
-    # Not asked when the test names the script itself: then the picker's one step out finds the neighbour.
+    # Not asked when the picker's one step out finds the neighbour: the test names the script, and both are
+    # code. For a test helper or a data file it takes no such step (review of PR 1961).
     root = Path(__file__).resolve().parents[3]
     declared, _, covers = cs.read_declared(root)
     covered = lambda path: path == test or any(cs.covers_matches(p, path) for p in covers.get(test, []))
     assert covered(SLOW_TESTS[test])
     missing = set()
     for script in (p for p in covers[test] if p.endswith((".sh", ".py")) and "*" not in p):
-        if cs.mentions(declared[test], script):
-            continue
+        one_step = cs.is_code(script) and cs.mentions(declared[test], script)
         for sourced, module, opened in _USES_RE.findall(cs.executable_text((root / script).read_text())):
             used = str(Path(script).with_name(sourced or opened or module + ".py"))
-            if (root / used).is_file() and not covered(used):
+            if (root / used).is_file() and not covered(used) and not (one_step and cs.is_code(used)):
                 missing.add(f"{script} uses {used}")
     assert not missing
 
