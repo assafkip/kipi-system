@@ -211,7 +211,7 @@ ok "--apply still pages and exits 9 on a failed fetch"
 # --- 7. --next-actor: the same silence, for one ticket's open PR (ASK-3829) --
 # "held" is the picker's own word, a ticket with no PR here gets no line, and a
 # founder-routed ticket stays unflagged: a flag set with no page mutes it for ever.
-picker_stub '{"ready":[],"total_open":1,"project_known":true,"founder_routed":1,"founder_routed_ids":["ASK-FFF"],"wip":{"asked":true,"known":true,"count":1,"own":[{"pr":7,"issue":"","branch":"sana/ask-aaa","hold":"ticket held: a lane"},{"pr":8,"issue":"","branch":"sana/ask-ccc","hold":"ticket held: its PRs could not be read (HTTP 500)"}]}}'
+picker_stub '{"ready":[],"total_open":1,"project_known":true,"founder_routed":1,"founder_routed_ids":["ASK-FFF"],"wip":{"asked":true,"known":true,"count":1,"own":[{"pr":7,"issue":"","branch":"sana/ask-aaa","hold":"ticket held: a lane"},{"pr":8,"issue":"","branch":"sana/ask-ccc","hold":"ticket held: its PRs could not be read (HTTP 500)"},{"pr":9,"issue":"","branch":"sana/ask-ddd","hold":"ticket held: the fleet started it 0.5h ago, inside the 2h a run takes"}]}}'
 git -C "$WORK/skel" update-ref refs/remotes/origin/main HEAD
 git -C "$WORK/skel" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 run_worker state1b "$WORK/breaker-pause.sh" --next-actor ASK-AAA; RC=$?
@@ -221,6 +221,8 @@ run_worker state1b "$WORK/breaker-pause.sh" --next-actor ASK-AAA; RC=$?
 grep -q "ASK-FFF" "$WORK/err.txt" || fail "fixture: the founder-routed block did not run"
 run_worker state1b "$WORK/breaker-pause.sh" --next-actor ASK-CCC
 grep -q '^unknown|' "$WORK/out.txt" || fail "a failed Linear read must not read as held: $(cat "$WORK/out.txt")"
+run_worker state1b "$WORK/breaker-pause.sh" --next-actor ASK-DDD
+grep -q '^lane|' "$WORK/out.txt" || fail "a hold that ends by itself is a mover: $(cat "$WORK/out.txt")"
 run_worker state1b "$WORK/breaker-pause.sh" --next-actor ASK-BBB
 [ ! -s "$WORK/out.txt" ] || fail "--next-actor answered for a ticket with no open PR: $(cat "$WORK/out.txt")"
 ok "--next-actor prints the hold on stdout alone, pages nobody and keeps no flag"

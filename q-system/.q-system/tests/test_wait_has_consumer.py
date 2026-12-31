@@ -583,6 +583,8 @@ def test_a_pr_pr_owner_decide_will_act_on_passes(wc, monkeypatch):
     ok, text = wc.consumer_for("assafkip/kipi-system#9")
     assert ok
     assert "decide(): review" in text
+    monkeypatch.setattr(po, "decide", lambda *a, **k: {"action": "wait", "mover": "worker-red", "reason": "x"})
+    assert wc.consumer_for("assafkip/kipi-system#9")[1].startswith("worker-red takes open PR")
 
 
 # --- wait-guard.sh -- <job>: the script waits, the agent may end (ASK-3829, step S6) ---

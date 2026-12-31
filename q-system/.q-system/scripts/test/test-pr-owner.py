@@ -182,7 +182,7 @@ for said, want, tell in (
         ((0, "", ""), "hold", "gave no answer"), ((9, "worker|x\n", ""), "hold", "gave no answer")):
     was, NEXT_ACTOR[0] = NEXT_ACTOR[0], said
     d = act_of(dict(brag, pushed=NOW - 97 * H), t3036)
-    check(f"quiet 97h, the worker says {said[:2]} -> {want}", (d["action"], tell in d["reason"]), (want, True))
+    check(f"quiet 97h, the worker says {said[:2]} -> {want}", (d["action"], tell in d["reason"], "mover" in d), (want, True, want == "wait"))
     if want == "close-requeue":
         check("... and at 95h it waits", act_of(dict(brag, pushed=NOW - 95 * H), t3036)["action"], "wait")
     NEXT_ACTOR[0] = was
@@ -264,7 +264,7 @@ check("approved at head, no ticket in the branch -> wait, not close-comment", ac
 sup_aw = verdict_file(pr(number=1307, branch="lessons/weekly-2026-12-21", title="chore(lessons)", reviewer=capped,
                          ci="running", ci_names=["validate"], touches_ledger=True, lessons={"batch": 3, "on_base": 3}))
 check("approved at head, CI running, lessons all on base -> wait, not close-superseded", act_of(sup_aw)["action"], "wait")
-check("control: approved at an OLDER head, cap -> red as today (the worker is next)",
+check("control: approved at an OLDER head, cap -> red as today (a rework round)",
       act_of(verdict_file(pr(number=1308, branch="sana/ask-7323", title="x", reviewer=capped), head="f" * 40),
              {"ASK-7323": ticket("ASK-7323")})["action"], "wait")
 check("control: approved at head but CI red -> red as today (the worker is next)",

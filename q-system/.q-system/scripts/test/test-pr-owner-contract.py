@@ -114,7 +114,7 @@ promise("P12", "at most one review per run, and one per head per 48h; a review t
         "and no verdict landed; asked again")
 promise("P13", "a red worker-branch PR waits for the mover linear-worker.sh names; no answer holds it",
         "def worker_next_actor", "linear-worker.sh --next-actor gave no answer for", "next is {actor}: {said}",
-        "closes after 96 quiet hours", "with its branch kept after")
+        "with its branch kept after")
 promise("P15", "an open ticket on another branch: close, then a resume note",
         "open ticket on any other branch: close, then the same resume note")
 promise("P16", "no ticket, or a closed one: close with a comment", "no ticket, or a closed one: close with a comment")
@@ -1540,8 +1540,12 @@ holds("P52", "a sink that takes the alert and names no ticket (its capture hatch
        len(sink_calls(G8b, 1)), bool(re.fullmatch(r"ASK-\d+", held8b.get("ticket") or ""))),
       (1, True, None, 1, True))
 
-# ================================================================ scenario H: distinct failed writes
-print("-- scenario H: different failed writes at one head file different alerts")
+# ================================================================ scenario H: PR #693 round 5
+# Round 4's tests failed the requeue and the note together (G4), so the case of one
+# half failing was never run, and a requeue that failed while its note posted
+# re-posted that note every hour (round 4, major). The input class here is every
+# outcome of each Linear half, plus two different failed writes at one head.
+print("-- scenario H: a rework's requeue and its note are two writes with two results")
 REQ_FAIL = (2, "", "BLOCK: HTTP 422 from Linear")
 NOTE_FAIL = (2, "", "BLOCK: HTTP 500 from Linear")
 

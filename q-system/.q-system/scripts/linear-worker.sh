@@ -4347,6 +4347,8 @@ if [ -n "$MOVER_OF" ]; then
     -) next_actor "$MOVER_OF" >&9 ;;
     # linear-sync.py started_hold_reason: Linear did not answer, so nothing says the ticket is held.
     *"could not be read"*|*"is unknown"*) printf '%s|%s' unknown "$w_says" >&9 ;;
+    # Its own window ends such a hold, and a run may be on the ticket now: a mover, never a close.
+    *" ago, inside the "*) printf '%s|%s' lane "$w_says" >&9 ;;
     *) printf '%s|%s' held "$w_says" >&9 ;;
   esac
   exit 0

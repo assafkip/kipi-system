@@ -1595,15 +1595,14 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                         "reason": f"{why}; {ticket['id']} is {ticket['state_name'] or ticket['state_type']}, "
                                   f"which linear-worker.sh does not pick (it picks {', '.join(queue)}), "
                                   f"so no rework round is asked"}
-            # NO CLOCK OF OUR OWN (ASK-3829). It closed chief #1118 on 2026-12-30 while no worker
-            # had been offered it. The one answer to who goes next is linear-worker.sh next_actor.
+            # NO CLOCK OF OUR OWN (ASK-3829): it closed chief #1118, which no worker had been offered.
             nxt = worker_next_actor(pr, ticket["id"])
             if nxt is None:
                 return {"action": "hold", "ticket": ticket,
                         "reason": f"{why}; linear-worker.sh --next-actor gave no answer for {ticket['id']}"}
             actor, said = nxt
             if actor != "held":
-                return {"action": "wait", "ticket": ticket, "reason": f"{why}; next is {actor}: {said}"}
+                return {"action": "wait", "ticket": ticket, "mover": actor, "reason": f"{why}; next is {actor}: {said}"}
             return {"action": "wait" if quiet < 2 * AGE_S else "close-requeue", "ticket": ticket,
                     "reason": f"{why}; the worker leaves {ticket['id']} alone: {said}; "
                               f"the PR closes with its branch kept after {hours(2 * AGE_S)} without a push"}

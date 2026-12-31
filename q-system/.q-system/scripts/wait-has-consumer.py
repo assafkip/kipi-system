@@ -500,6 +500,8 @@ def _consumer_for_pr(m, waiter: str = "") -> tuple:
         d = po.decide(pr, now, state, po.read_ticket, 1)
         if d["action"] in PR_OWNER_ACTS:
             return True, f"pr-owner.py (hourly, com.kipi.pr-owner) owns open PR {slug}#{number} (its decide(): {d['action']})"
+        if d.get("mover"):
+            return True, f"{d['mover']} takes open PR {slug}#{number}, as linear-worker.sh --next-actor says ({d['reason']})"
         lane = _lane_for_pr(po, pr)
         if lane:
             return True, f"{lane} drives open PR {slug}#{number}; pr-owner.py would not act ({d['action']}: {d['reason']})"
