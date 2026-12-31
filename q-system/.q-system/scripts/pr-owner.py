@@ -50,8 +50,8 @@ an agent pushed it and held its review on purpose. So it gates every write. Then
     three states gh merges at once (gh 2.103.2, isImmediatelyMergeable). UNSTABLE is allowed ONLY because our read of CI
     must be green first: round 1 of PR #659 caught a merge on UNSTABLE with CI red,
     and round 2 caught the over-fix, where dropping UNSTABLE sent an approved PR
-    whose only non-green status was the advisory kipi/codex-approved to rework
-    and then close. The CI read is the guard; GitHub's merge state is not.
+    whose only non-green status was the advisory kipi/codex-approved to the red
+    close table. The CI read is the guard; GitHub's merge state is not.
   * approved, CI green and conflict-free, but BEHIND its base: `gh pr
     update-branch`, asked again each run until GitHub moves the head (BEHIND IS
     UPDATED, NOT CLOSED, in decide()).
@@ -61,16 +61,14 @@ an agent pushed it and held its review on purpose. So it gates every write. Then
     per run, at most one per head per 48 hours.
   * red (CI failure, conflict, REQUEST CHANGES or BLOCK or no verdict, review cap,
     draft, approved but not mergeable, no check at a head whose base has workflows):
-      - open ticket whose worker branch sana/<id> this is, in a state the worker
-        picks: wait for the mover linear-worker.sh --next-actor names, hold when
-        it gives no answer. A ticket it leaves alone closes after 96 quiet hours.
-      - the same, in a state linear-worker.sh does not pick (Triage): close with
-        the resume note, as below. A rework round would wait 48h on nobody.
+      - open ticket whose worker branch sana/<id> this is: ask linear-worker.sh
+        --next-actor. A named mover means wait; no answer holds. A held ticket
+        waits 96 quiet hours, then closes with its branch kept and a resume note.
       - open ticket on any other branch: close, then the same resume note.
       - no ticket, or a closed one: close with a comment.
   * checks still running, or GitHub has not computed mergeability: wait.
   * a kipi-sync/ carry PR in the same repo: no 48h age and no 12h quiet, and never
-    closed or reworked. Red files one alert per head (is_sync_pr()).
+    closed. Red files one alert per head (is_sync_pr()).
 THE RED TABLE READS THE PR, NEVER OUR OWN WRITES (PR #693, its round-3 RCA). It
 reads what GitHub says about the PR, never pr-owner's record of its own writes. A
 write of pr-owner's own that fails or does not take (a gh call that errors, an
@@ -79,11 +77,10 @@ land, a requeue or note Linear does not take) is environmental,
 .claude/rules/self-healing-retry.md rule 5: it says nothing about the PR. So the
 run exits 2, one alert per PR, head and failed write goes to slack-notify.sh
 (HELD IS NOT RED, at held_alert()), and pr-owner never closes a PR because its own write failed.
-Asked again on a later run: a gh write, an update-branch, a review (after 48h),
-and a rework's note until it lands. Not asked again, so its alert is the record:
-a requeue that failed while its note landed (TWO WRITES, TWO RESULTS, at
-ticket_note()), and the note after a close, since a closed PR leaves the open
-list; that alert names the ticket and carries the resume line.
+Asked again on a later run: a gh write, an update-branch, or a review (after 48h).
+Not asked again, so its alert is the record: a requeue that failed while its note
+landed, and the note after a close, since a closed PR leaves the open list; that
+alert names the ticket and carries the resume line.
 A close never deletes the branch. Reopening the PR undoes it: a PR open at the
 head pr-owner closed it at is left alone until a new push (state["closed"]).
 The close comment says "Reopen this PR within 30 days to undo", and the ticket
@@ -92,8 +89,8 @@ note says "reopen the PR within 30 days to undo": after that the record is prune
 
 A FORK IS NEVER ACTED ON (PR #659 round 1, major). On a public repo the branch
 name and the title are strings the PR's author chose, and both bind a PR to a
-ticket here. A stranger's PR on `sana/ask-2540` would have moved a live lane's
-ticket to Backlog 48 hours later. So provenance is read before any ticket is,
+ticket here. A stranger's PR on `sana/ask-2540` would otherwise drive a live
+lane's ticket. So provenance is read before any ticket is,
 through ci-redrive.py's head_provenance (the rule review-redrive.py imports too),
 and a fork or an unstated head gets `outside`: no read of Linear, no comment, no
 close. It waits behind the same 48h age and 12h quiet as every PR (round 3,
@@ -107,7 +104,7 @@ major): see outside_alert() for why exit 0 is not that proof.
 A PR THE CAP LADDER OWNS IS YIELDED (ASK-3824). cap-ladder.py (com.kipi.cap-ladder,
 every 2h, PR #662) is the one consumer of every cap: a capout, 3 attempts, a
 paged conflict, an escalated review, a review round cap. Two writers on one PR
-is how it gets reworked by one job while the other splits its ticket. So any PR
+is how one job closes it while the other splits its ticket. So any PR
 its ladder_owns() claims gets `ladder`, nothing else. Before PR #662 is in this
 checkout, pr-owner yields every PR the ladder COULD own (see ladder_check).
 
@@ -117,8 +114,8 @@ as linear-worker.sh lane_hold, same race (ASK-3826 trap 1): the orchestrator mov
 a lane's ticket to In Progress by hand, and a lane reworking an old PR can go hours
 before its first push.
 
-ONE WRITER. The state file ~/.local/state/kipi/pr-owner/state.json (strikes,
-review attempts, closes, fork alerts, updates and held alerts, per PR and head) is written only here, under a lock, as a temp
+ONE WRITER. The state file ~/.local/state/kipi/pr-owner/state.json (review attempts,
+closes, fork alerts, updates and held alerts, per PR and head) is written only here, under a lock, as a temp
 file plus rename. Linear writes go through linear-sync.py requeue and progress,
 the same two writers wip_release uses, and a fork's one alert and a held PR's one
 alert go through slack-notify.sh to alert-to-linear.py.
@@ -215,7 +212,7 @@ KEEP_S = KEEP_DAYS * 86400
 LIST_LIMIT = 200
 # ASK-3829: owed is not pruned here: that forgets a PR 30 days after it leaves the open list,
 # while its repair row remains, so the same owed case would be told again.
-PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held", "stall_handoffs", "orders", "road_asked")
+PER_PR_MAPS = ("closed", "reviews", "outside", "updates", "held", "stall_handoffs", "orders", "road_asked")
 # EXIT 9 IS THE MACHINE, NOT THE PR. pr-review-agent.sh exits 9 when no review ran
 # for a reason of the machine (disk floor, GitHub unreachable, the runner out of
 # usage) and says "the next run reviews it". Read as a crash, it was not asked
@@ -250,8 +247,8 @@ def state_path() -> Path:
     """Where this run reads and writes its record.
 
     THE LIVE RECORD IS ONLY FOR THE JOB'S OWN RUN. On 2026-12-24 a hand-made stand-in loaded
-    this file, called act() with a record of its own, and that replaced the live one: every
-    strike was gone and three rework notes went out twice. A loaded copy has to name a file.
+    this file, called act() with a record of its own, and that replaced the live one: its
+    review and close records were gone. A loaded copy has to name a file.
     """
     named = os.environ.get("KIPI_PR_OWNER_STATE")
     if not named and __name__ != "__main__":
@@ -885,24 +882,8 @@ def ask_unread_road(slug, path, raw, state, now, apply):
     return bool(rc or again)
 
 
-# ONE SOURCE, the floor_desc() rule. linear-worker.sh picks a ticket in these state
-# types and no other (plus a started one it releases), so a rework round promised to any
-# other state is a promise to nobody. Read from the worker's own line; a copy here
-# would drift the day the worker learns a new state. () when it cannot be read.
+# The worker's read-only door is the one answer for a red PR on its own branch.
 WORKER_SH = SCRIPTS / "linear-worker.sh"
-_QUEUE_RE = re.compile(r"^QUEUE_STATES = \(([^)]*)\)", re.M)
-_QUEUE: dict = {}
-
-
-def worker_queue_states() -> tuple:
-    key = str(WORKER_SH)
-    if key not in _QUEUE:
-        try:
-            m = _QUEUE_RE.search(WORKER_SH.read_text())
-        except OSError:
-            m = None
-        _QUEUE[key] = tuple(re.findall(r'"([a-z_]+)"', m.group(1))) if m else ()
-    return _QUEUE[key]
 
 
 def worker_next_actor(pr, issue):
@@ -959,7 +940,7 @@ def in_live_lane(pr, ticket, now) -> bool:
 def worker_branch_issue(branch: str) -> str:
     # sana/ask-901 -> ASK-901, linear-worker.sh's rule. A lane branch
     # (sana/ask-901-slug) gives "": the worker commits only onto sana/<id>, so a
-    # rework request for a lane PR would land on a branch no PR is on.
+    # lane branch never asks --next-actor for that ticket.
     tail = branch[len(OWN_PREFIX):] if branch.startswith(OWN_PREFIX) else ""
     head, _sep, num = tail.partition("-")
     return (head.upper() + "-" + num) if head.isalpha() and num.isdigit() else ""
@@ -1082,8 +1063,8 @@ def approved_gate(merge_state: str) -> int:
     """pr-verdict-lib.sh rework_gate on an approval: 10 terminal, 30 a rebase round, else unknown.
 
     ASKED, NOT COPIED (PR #659 round 5, major). This file's own table sent an
-    approved, green PR that GitHub calls BLOCKED or UNKNOWN to rework and then
-    close. rework_gate is the repo's one reader of that field, and it calls both
+    approved, green PR that GitHub calls BLOCKED or UNKNOWN to the red close
+    table. rework_gate is the repo's one reader of that field, and it calls both
     terminal: BLOCKED is branch protection a rebase cannot fix, UNKNOWN is GitHub
     still computing. Rounds 1 and 2 moved one constant of this table twice; the
     RCA's lesson is to ask the other side's code, so this runs it. A local read
@@ -1262,8 +1243,8 @@ def held_alert(pr: dict, d: dict, what: str, write: str, state: dict, now: int) 
     so a sink that did not file is asked again at the next failure.
 
     ONE ALERT PER FAILED WRITE (PR #693 round 4, minor). The record was keyed on
-    the PR and head, so a review that crashed and then a rework comment that failed
-    at one head filed one alert between them, and Sana's ticket named the first.
+    the PR and head, so a review that crashed and then a close that failed at one
+    head filed one alert between them, and Sana's ticket named the first.
     Now the key is the action and the write that did not take: a second, different
     failure at that head files its own, and the same failure asked again files none.
     "filed" holds the few action/write pairs of the current head; a new head starts it empty.
@@ -1318,13 +1299,13 @@ def restack_done(pr: dict, state: dict) -> bool:
 
 
 def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=()) -> dict:
-    """What to do with one open PR. Pure apart from load_ticket, which a test fakes.
+    """Decide one open PR; only load_ticket and the read-only worker door are external.
 
     Returns {"action", "reason", "ticket"?, "held"?, "held_write"?}. "held" names a write
     of ours at this head that did not take; main() counts it failed and files its alert.
     "held_write" names that write by the name act() gives its failure, so a review that
     crashed and then gave no verdict is one alert, not two. Actions: skip, reopened, young, wait, outside,
-    outside-filed, ladder, hold, sync-red, restack, take-in, seal, merge, update, review, close-superseded, rework,
+    outside-filed, ladder, hold, sync-red, restack, take-in, seal, merge, update, review, close-superseded,
     close-requeue, close-comment.
     """
     key = f"{pr['slug']}#{pr['number']}"
@@ -1504,7 +1485,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         if gate == 10:
             return {"action": "wait",
                     "reason": f"approved and {ci_said}, but GitHub says merge state {pr['merge_state']}; "
-                              f"pr-verdict-lib.sh rework_gate calls that terminal, so it is never reworked or closed for it. "
+                              f"pr-verdict-lib.sh rework_gate calls that terminal, so it is never closed for it. "
                               f"pr-owner reads it again next hour; a mover for it is ASK-4061"}
         if gate != 30:
             return {"action": "hold", "reason": f"pr-verdict-lib.sh rework_gate could not answer (rc {gate}) for merge state {pr['merge_state']}"}
@@ -1565,7 +1546,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     if err:
         return {"action": "hold", "reason": err}
     open_ticket = bool(ticket) and ticket["state_type"] not in ("completed", "canceled")
-    # The close/rework table respects a claim even after its ticket is Done.
+    # The close table respects a claim even after its ticket is Done.
     if ticket and ticket.get("claim"):
         return {"action": "wait", "ticket": ticket, "reason": f"{word} ({why}), but {ticket['id']} has {ticket['claim']}"}
     if open_ticket and ticket["state_type"] == "started":
@@ -1579,24 +1560,6 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                 "reason": f"{why}; {more}" if more else why}
     if open_ticket:
         if worker_branch_issue(pr["branch"]) == ticket["id"]:
-            # A REWORK IS PROMISED ONLY TO A TICKET THE WORKER PICKS (ASK-4099). The
-            # rework comment says "so the worker reworks it", and for a Triage
-            # ticket nothing did: linear-worker.sh ready() returns False for it, and
-            # linear-sync.py requeue leaves every state but started alone. Waiting a rework
-            # round there is 48 hours on nobody, so it closes now with the resume
-            # note, the route a lane branch takes for the same reason.
-            queue = worker_queue_states()
-            if not queue:
-                return {"action": "hold", "ticket": ticket,
-                        "reason": f"{why}; no QUEUE_STATES in linear-worker.sh, so pr-owner cannot tell "
-                                  f"whether the worker picks {ticket['id']}"}
-            if ticket["state_type"] not in queue and not (ticket["state_type"] == "started" and "backlog" in queue):
-                return {"action": "close-requeue", "ticket": ticket,
-                        "reason": f"{why}; {ticket['id']} is {ticket['state_name'] or ticket['state_type']}, "
-                                  f"which linear-worker.sh does not pick (it picks {', '.join(queue)}), "
-                                  f"so no rework round is asked"}
-            # NO CLOCK OF OUR OWN (ASK-3829). It closed chief #1118 on 2026-12-30 while no worker
-            # had been offered it. The one answer to who goes next is linear-worker.sh next_actor.
             nxt = worker_next_actor(pr, ticket["id"])
             if nxt is None:
                 return {"action": "hold", "ticket": ticket,
@@ -1621,7 +1584,7 @@ def load_state(path: Path) -> dict:
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
-        # An unreadable state file would forget every strike and rework a PR forever.
+        # An unreadable state file would forget every close and review record.
         raise SystemExit(f"REFUSED: state file {path} is unreadable ({exc}); not running on a blank memory")
 
 
@@ -1635,9 +1598,9 @@ def save_state(path: Path, state: dict) -> None:
 def prune_state(state: dict, listed: dict, now: int) -> int:
     """Drop per-PR records whose PR left its repo's open list 30 days ago. Returns how many.
 
-    THE STATE FILE STAYS BOUNDED (ASK-4099). Every map here gained a key per PR;
-    strikes lost theirs on a close and the rest kept theirs for good, so the file
-    grew with every PR the fleet ever had. A record is dropped when its repo was listed in full this run,
+    THE STATE FILE STAYS BOUNDED (ASK-4099). Every map here gained a key per PR
+    and kept it for good, so the file grew with every PR the fleet ever had.
+    A record is dropped when its repo was listed in full this run,
     its PR is not in that list, and the record is KEEP_DAYS old. Open PRs are
     never pruned, so a reopened PR keeps its undo for as long as it stays open; a
     PR closed by pr-owner keeps it for 30 days, which is what its close comment
@@ -1681,25 +1644,11 @@ def latest_findings(slug: str, number: int) -> str:
 
 
 def ticket_note(ticket: dict, line: str) -> tuple[bool | None, bool, str]:
-    """(requeued, noted, what). Requeue a started ticket (linear-sync's one state writer), else a progress note.
+    """Requeue a started ticket, else post a note; return both write results.
 
-    requeued is None when no requeue was asked (the ticket is not started). A
-    requeue that moves the ticket posts the resume line as its own comment, so it
-    is the note too.
-
-    TWO WRITES, TWO RESULTS (PR #693 round 4, major). This returned one bool for
-    both halves. Its one reader was the run's exit code, until round 4 also stored
-    it as the strike's "noted": a requeue that failed while its note posted then
-    read as "the note did not land", the note was posted again every hour, and the
-    48h had no start, so the PR could not close. act() starts the 48h on noted and
-    counts a failure on requeued.
-
-    A FAILED REQUEUE IS NOT OK (PR #659 round 4, minor). It fell back to a
-    progress note and act() still said "rework asked": the ticket stayed In
-    Progress, so no worker picked it up, while the PR comment said it went back to
-    Backlog, and 48h later the PR closed as "still red". The note is still posted
-    so the resume line lands, and the run counts a failure and exits 2, which
-    launchd-health-check.py reads.
+    A successful requeue includes the resume line, so it is also the note. If the
+    requeue fails, still post that line as a progress note and report both results:
+    close-requeue needs the note even when its run must fail for the requeue.
     """
     sync = str(SCRIPTS / "linear-sync.py")
     requeued, lost = None, ""
@@ -2031,8 +1980,8 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
     if d["action"] == "update":
         # A FAILED CALL IS NOT A FAILED REBASE (PR #693 round 1, major). The record
         # was written before the call, as a review's is, so a 502 read next hour as
-        # "the head did not move" and sent an approved, green PR down the rework
-        # ladder to a close. Now the call's outcome is recorded after the call: a
+        # "the head did not move" and sent an approved, green PR to the red close
+        # table. Now the call's outcome is recorded after the call: a
         # failure as a count, an accepted call as "accepted".
         # A FAILURE IS HELD, NOT COUNTED TO A CLOSE (PR #693 rounds 2 to 4). Round 2
         # left a failure unrecorded, round 3 counted 3 and closed. A failure is a
@@ -2101,44 +2050,6 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
             return False, f"review process terminated by signal {sig}{name} (log {log}){detail}", "review-signal", False
         detail = f": {tail}" if tail else ""
         return False, f"review exited {rc} (log {log}){detail}", "review", False
-    if d["action"] == "rework":
-        ticket = d["ticket"]
-        line = (f"Resume from branch {branch} at {short}. pr-owner (ASK-3962): PR #{n} is red ({d['reason']}). "
-                f"It stays open once; still red at {short} after {hours(AGE_S)}, it closes with the branch kept.")
-        # THE COMMENT SAYS WHAT ticket_note() DOES (PR #659 contract test). Only a
-        # started ticket is requeued. A Backlog or Todo one is already in the
-        # worker's queue and gets the resume note; "goes back to Backlog" on a Todo
-        # ticket was a sentence nothing made true.
-        strike = (state.get("strikes") or {}).get(key) or {}
-        if not (strike.get("head") == head and strike.get("noted") is False):
-            where = (f"{ticket['id']} goes back to Backlog" if ticket["state_type"] == "started"
-                     else f"{ticket['id']} stays {ticket['state_name'] or ticket['state_type']} and gets a resume note")
-            body = (f"pr-owner (ASK-3962): this PR is red and nothing has pushed for {hours(now - (pr['pushed'] or now))}.\n\n"
-                    f"Why: {d['reason']}\n\n{where} so the worker reworks it on {branch}. "
-                    f"If the head is still {short} after {hours(AGE_S)}, this PR closes with the branch kept.")
-            rc, out, err = gh_write(["pr", "comment", n, "-R", slug, "--body", body])
-            if rc != 0:
-                return False, f"comment failed: {' '.join(err.split())[:160]}; no strike, the next run asks again", "comment", False
-            # Saved before the note, so a run that dies here asks the note, not a second comment.
-            strike = {"head": head, "at": now, "why": d["reason"][:200], "noted": False}
-            state.setdefault("strikes", {})[key] = strike
-            save_state(state_path(), state)
-        requeued, noted, what = ticket_note(ticket, line)
-        write = note_write(requeued, noted)
-        if noted:
-            strike.update({"at": now, "noted": True})
-            save_state(state_path(), state)
-        if not write:
-            return True, f"rework asked; {what}", "", True
-        if noted:
-            # The note landed, so the 48h start here. A requeue asked again would post
-            # the note again each hour (round 4, major), so its one alert is the exit:
-            # it names the ticket that is still started. A sink that cannot file it
-            # queues it, and alert-to-linear.py's next filing retries it (_queue_for_retry).
-            return False, (f"rework asked; {what}; the note landed, so the 48h start now. The requeue is not "
-                           f"asked again, since each ask would post the note again"), write, False
-        return False, (f"rework asked; {what}; the 48h start when the note lands, "
-                       f"so the next run asks the note again"), write, False
     if d["action"] in ("close-superseded", "close-requeue", "close-comment"):
         ticket = d.get("ticket")
         findings = latest_findings(slug, pr["number"])
@@ -2152,7 +2063,6 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
         rc, out, err = gh_write(["pr", "close", n, "-R", slug, "--comment", body])
         if rc != 0:
             return False, f"close failed: {' '.join(err.split())[:160]}", "close", False
-        (state.setdefault("strikes", {})).pop(key, None)
         state.setdefault("closed", {})[key] = {"head": head, "at": now, "action": d["action"]}
         save_state(state_path(), state)
         what, write = "closed, branch kept", ""
@@ -2174,7 +2084,7 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
 
 # ---------------------------------------------------------------- main
 
-WRITES = ("outside", "sync-red", "restack", "take-in", "seal", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
+WRITES = ("outside", "sync-red", "restack", "take-in", "seal", "merge", "update", "review", "close-superseded", "close-requeue", "close-comment")
 STALL_HANDOFFS = ("outside-filed", "ladder")
 RUNS = WRITES + STALL_HANDOFFS
 

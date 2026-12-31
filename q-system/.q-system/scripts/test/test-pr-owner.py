@@ -11,10 +11,9 @@ What it proves, all on fixtures, never on live data (the state file, the fleet a
 every gh and Linear call are faked; the state path is asserted to be under a temp
 dir before anything runs):
   * decide() on the three real shapes and on every rule of the design on ASK-3962.
-  * --apply sends a close with the branch kept, a merge pinned to the head, a review,
-    a rework comment and the ticket writes through linear-sync.py; a dry run sends
-    no write at all and leaves no state file; a reworked PR still red at the same
-    head one age later closes.
+  * --apply sends a close with the branch kept, a merge pinned to the head and a
+    review; a dry run sends no write and leaves no state file. A worker-branch PR
+    waits for the mover linear-worker.sh names; a held one closes after 96 quiet hours.
   * a fork alert runs through the REAL slack-notify.sh and alert-to-linear.py main()
     (only the Linear transport is fake), so each fork PR must get its own ticket
     and pr-owner records the ticket the sink named, never a bare exit 0 (PR #659
@@ -425,9 +424,8 @@ check("control: refused once, then the head moved -> restack",
 
 print("-- the live record is only for the job's own run (2026-12-24)")
 # At 02:28 PT a hand-made stand-in called act() with a record of its own and no
-# KIPI_PR_OWNER_STATE. save_state() put it over the live one: every strike and alert was gone,
-# three rework notes went out again and their 48 hours started over.
-LIVE = json.dumps({"last_run": {"at": "x"}, "strikes": {"o/r#1": {"head": "a" * 40, "at": 1}}})
+# KIPI_PR_OWNER_STATE. save_state() put it over the live one and lost its records.
+LIVE = json.dumps({"last_run": {"at": "x"}, "reviews": {"o/r#1": {"head": "a" * 40, "at": 1}}})
 PROBE = """import importlib.util, json, pathlib, sys
 spec = importlib.util.spec_from_file_location("probe", sys.argv[1])
 po = importlib.util.module_from_spec(spec); spec.loader.exec_module(po)
@@ -443,8 +441,6 @@ def ran(argv, *a, **k):
 
 
 po.run = po.run_logged = ran
-if sys.argv[2] == "note asked again":
-    state = {"strikes": {"o/fx#1306": {"head": pr["head"], "at": 1, "noted": False}}}
 po.act(pr, {"action": sys.argv[3], "reason": "x", "ticket": {"id": "ASK-1", "state_type": "started", "state_name": "x"}}, state, 1)
 """
 
@@ -462,10 +458,10 @@ def in_home(argv, live=LIVE):
         return p.returncode != 0, "KIPI_PR_OWNER_STATE" in p.stderr, f.read_text() == live, p.stdout, p.stderr
 
 
-# "rework" comments on GitHub or requeues in Linear before its first save, so a refusal at the
-# save came after the write (PR #1655 round 1). Nothing at all may run.
+# A close or requeue before its first save made a refusal come after the write
+# (PR #1655 round 1). Nothing at all may run.
 for how, action in (("bare", "restack"), ("loads", "restack"), ("reads the file itself", "restack"),
-                    ("bare", "rework"), ("note asked again", "rework"), ("bare", "outside")):
+                    ("bare", "close-requeue"), ("bare", "outside")):
     check(f"a stand-in that calls act() ({how}, {action}): refused, told what to set, live record untouched, nothing ran",
           in_home([sys.executable, "-c", PROBE, str(SUBJECT), how, action])[:4], (True, True, True, ""))
 check("control: the job's own run reads the live record",
@@ -1122,9 +1118,6 @@ def requeue_fails(argv, timeout=120, env=None, cwd=None):
 po.run = requeue_fails
 rq_state: dict = {}
 rq_pr = pr(slug="o/fx", number=2, branch="sana/ask-3036", head=SHA[2])
-got = try_call(po.act, rq_pr, {"action": "rework", "ticket": TICKETS["ASK-3036"], "reason": "CI red"}, rq_state, NOW)
-check("rework whose requeue fails -> not ok, and the failure is named",
-      (got[0], "requeue failed" in got[1]) if isinstance(got, tuple) else got, (False, True))
 got = try_call(po.act, rq_pr, {"action": "close-requeue", "ticket": TICKETS["ASK-3036"], "reason": "CI red"}, rq_state, NOW)
 check("close-requeue whose requeue fails -> not ok, and the failure is named",
       (got[0], "requeue failed" in got[1]) if isinstance(got, tuple) else got, (False, True))
