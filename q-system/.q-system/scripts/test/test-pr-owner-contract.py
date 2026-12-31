@@ -112,7 +112,9 @@ promise("P12", "at most one review per run, and one per head per 48h; a review t
         "`kipi review <n> --repo <path> --post`, at most one", "per run, at most one per head per 48 hours",
         "this run's one review is spent", "a review that crashes must not be", "EXIT 9 IS THE MACHINE, NOT THE PR",
         "and no verdict landed; asked again")
-promise("P13", "a rework leaves the PR open once; still red at that head 48h after its ticket note landed, it closes",
+promise("P13", "a rework leaves the PR open once; still red at that head 48h after its ticket note landed, it closes "
+        "when linear-worker.sh leaves the ticket alone, and waits for the mover it names",
+        "THE CLOCK DOES NOT CLOSE WHAT HAS A MOVER",
         "open once. Still red at the same head one age", "It stays open once",
         "THE 48 HOURS START WHEN THE NOTE LANDS", "so the note is asked again", "only the note is asked again")
 promise("P14", "the rework comment says the ticket goes back to Backlog only when it is requeued",
@@ -380,6 +382,7 @@ def slug_in(a):
 
 
 SPEC_RC = [0]
+NEXT_ACTOR = ["held|ticket held: a stand-in"]  # linear-worker.sh --next-actor, which leaves the ticket alone
 
 
 def fake_run(argv, timeout=120, env=None, cwd=None):
@@ -388,6 +391,8 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
     SENT.append(argv + ([f"{CWD_MARK}{cwd})"] if cwd is not None else []))
     if cwd is not None:
         CWD_ENVS.append(env)
+    if "--next-actor" in argv:
+        return 0, NEXT_ACTOR[0], ""
     # spec-merge-gate.py (ASK-4947) has its own suite; here it allows unless SPEC_RC says otherwise.
     if len(argv) > 2 and argv[1].endswith("spec-merge-gate.py"):
         return SPEC_RC[0], ("spec-merge-gate: REFUSED PR #" + argv[2] + " at x: stand-in") if SPEC_RC[0] else "", ""
@@ -845,6 +850,11 @@ holds("P12", "the next run does not ask the crashed review again; its one review
       [a[3] for a in reviews(B2)], ["8"])
 holds("P13", "#2 is not commented on again while its strike is under 48h",
       gh_writes(B1, FX, 2) + gh_writes(B2, FX, 2), [])
+NEXT_ACTOR[0], was = "worker-red|a required check is red", NEXT_ACTOR[0]
+run_main("B48", [], NOW + 49 * H)  # dry: a real run here would spend the review #4 waits for
+NEXT_ACTOR[0] = was
+holds("P13", "the 48 hours are over but linear-worker.sh names a mover: #2 waits for it",
+      ["next is worker-red: a required" in ln for ln in OUT["B48"].splitlines() if ln.startswith("wait o/fx#2 ")], [True])
 rc, B49 = run_main("B49", ["--apply"], NOW + 49 * H)
 c2 = gh_writes(B49, FX, 2, "close")
 holds("P13", "49h after the rework, still red at the same head, #2 is closed", len(c2), 1)
