@@ -290,7 +290,11 @@ printf 'VERDICT: REQUEST CHANGES\nFINDINGS:\nmajor|an old fault of the skeleton|
 capped ccap "REQUEST CHANGES"
 carry ccap plugins/j/x.py same CARRY="kipi-sync/main false main"; T="$W/ccap"
 [ "$(cat "$T/rc")" = 14 ] && ok "at the cap, a head that cannot be fetched is refused" || bad "an unread head got past the cap"
-git -C "$T" push -q origin HEAD:refs/pull/1/head; run ccap "$GREEN" CARRY="kipi-sync/main false main"
+git -C "$T" push -q origin HEAD:refs/pull/1/head
+# The refusal as the reviewer writes it, on this same head: the run must not hand it out again.
+printf '{"verdict":"REQUEST CHANGES","pr":1,"usable":true,"degraded":false,"reviewed_by":"opus","head_sha":"%s"}\n' \
+  "$(git -C "$T" rev-parse HEAD)" > "$W/home-ccap/.config/kipi/pr-reviews/assafkip_ccap__pr-1.verdict.json"
+run ccap "$GREEN" CARRY="kipi-sync/main false main"
 light_status "$T" >/dev/null && [ ! -f "$T/model-ran" ] && grep -q 'past the cap without a model: 3 rounds' "$T/run.out" \
   && ok "an exact carry at the round cap: approved without a model" || bad "the cap held an exact carry: $(tail -3 "$T/run.out")"
 for row in "ccapblock BLOCK same kipi-sync/main" "ccapown REQUEST#CHANGES none kipi-sync/main" "ccapwork REQUEST#CHANGES same sana/x"; do

@@ -2298,7 +2298,9 @@ esac
 # counter both key on those). --post re-posts through post_reviewer_status, the
 # one writer of the gate, with the record's own provenance, as the cap block's
 # ASK-5605 reuse does.
-if [ -n "$SAME_HEAD_REC" ] && [ "$REPLAY" != "1" ]; then
+# A proven copy past the cap (CARRY_PASS) skips this: it came here to answer that very record,
+# and handing the refusal out again would hold it for good (PR 1985 round 1).
+if [ -n "$SAME_HEAD_REC" ] && [ "$REPLAY" != "1" ] && [ "${CARRY_PASS:-}" != 1 ]; then
   _want_model="$CLAUDE_MODEL"; [ "$ENGINE" = "claude" ] || [ "$REVIEW_SEAT" = "claude" ] || _want_model="$CODEX_MODEL"
   _same_fields="$(python3 -c 'import json,sys
 try:
