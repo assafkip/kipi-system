@@ -342,6 +342,7 @@ ONLY_ISSUE=""
 TARGET_REPO_ARG=""
 RELEASE_ONLY=0
 ICEBOX_ONLY=0
+MOVER_OF=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -357,6 +358,10 @@ while [ $# -gt 0 ]; do
     # Print the pick list and exit, before anything with a side effect. The
     # daily API-credit report's only source for "tickets left" (ASK-4311).
     --ready-json) READY_JSON=1 ;;
+    # Print who goes next for one ticket's open PR, "<actor>|<why>", and exit: pr-owner.py's question.
+    # "held|<why>" is a ticket this worker leaves alone; no line is no answer. Its alerts FAIL, not
+    # succeed: a page that did not go out gives its once-only flag back to the next real run.
+    --next-actor) shift; MOVER_OF="${1:-}"; READY_JSON=1; NOTIFY=/usr/bin/false ;;
     *) echo "unknown arg: $1" >&2; exit 1 ;;
   esac
   shift || true
@@ -1102,7 +1107,7 @@ fi
 #
 # FAIL CLOSED. Guessing "main" is the defect being removed; with no answer the
 # run stops before any tree is cut, says why and pages, same as a failed fetch.
-if ready_only; then
+if ready_only && [ -z "$MOVER_OF" ]; then
   # Nothing below the pick runs in this mode, so no base is ever used. The three
   # lookups below, two of them network calls, buy nothing here, and the
   # fail-closed exit would page Sana from a run that only counted.
@@ -2247,7 +2252,7 @@ PY
 # resolution all sit above this line and all three page or exit non-zero, so each
 # is guarded there. Everything else above this line reads Linear, the registry
 # and `gh pr list`. Nothing above it writes, claims, pauses or pages.
-if ready_only; then
+if ready_only && [ -z "$MOVER_OF" ]; then
   printf '%s\n' "$PICKED" >&9
   exit 0
 fi
@@ -4334,6 +4339,18 @@ for r in w.get("own") or []:
                      clean(r.get("created_at") or "-"), clean(r.get("hold") or "-"),
                      clean(r.get("live") or "-"), "cut" if r.get("cut") else "-"]))
 ' 2>/dev/null)"
+if [ -n "$MOVER_OF" ]; then
+  # The walk below spends one offer a pass, so it cannot answer for one named PR. The hold is the picker's.
+  w_says="$(awk -F'\t' -v b="sana/$(echo "$MOVER_OF" | tr 'A-Z' 'a-z')" '$1 == "pr" && $5 == b { print $9; exit }' <<<"$WIP_ROWS")"
+  case "$w_says" in
+    "") ;;
+    -) next_actor "$MOVER_OF" >&9 ;;
+    # linear-sync.py started_hold_reason: Linear did not answer, so nothing says the ticket is held.
+    *"could not be read"*|*"is unknown"*) printf '%s|%s' unknown "$w_says" >&9 ;;
+    *) printf '%s|%s' held "$w_says" >&9 ;;
+  esac
+  exit 0
+fi
 WIP_REPLACE=0; WIP_FEED=""; WIP_FRONT=1
 if [ -n "$WIP_ROWS" ]; then
   IFS=$'\t' read -r _wk WIP_KNOWN WIP_COUNT WIP_ERR WIP_LIVE WIP_REWORK_LIVE <<<"$(printf '%s\n' "$WIP_ROWS" | head -1)"

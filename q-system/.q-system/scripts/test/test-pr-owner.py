@@ -84,12 +84,16 @@ BLOCKED: list[list[str]] = []
 # copy of slack-notify.sh. fake_run refuses any other path to it.
 REAL_RUN = po.run
 REAL_READ_TICKET = po.read_ticket
+# What linear-worker.sh --next-actor prints. "held" is a ticket it leaves alone, so the clock closes.
+NEXT_ACTOR = [(0, "held|ticket held: a stand-in\n", "")]
 
 
 def blocked_run(argv, timeout=120, env=None, cwd=None):
     argv = [str(a) for a in argv]
     if len(argv) > 2 and argv[1].endswith("stall-check.py") and argv[2] == "record":
         return 0, "recorded", ""
+    if "--next-actor" in argv:
+        return NEXT_ACTOR[0]
     BLOCKED.append(argv)
     return 1, "", "test: real subprocess blocked"
 
@@ -174,7 +178,17 @@ key = "assafkip/brag#2"
 s_same = {"strikes": {key: {"head": brag["head"], "at": NOW - 10 * H}}}
 check("strike 10h ago, same head -> wait", act_of(brag, t3036, s_same)["action"], "wait")
 s_old = {"strikes": {key: {"head": brag["head"], "at": NOW - 49 * H}}}
-check("strike 49h ago, same head -> close-requeue", act_of(brag, t3036, s_old)["action"], "close-requeue")
+check("strike 49h ago, same head, the worker leaves it alone -> close-requeue", act_of(brag, t3036, s_old)["action"], "close-requeue")
+# Chief #1118 was closed on this clock with no worker ever offered it, and #1202 stood next (2026-12-30).
+for said, want, tell in (
+        ((0, "worker-red|PR #2 has a required check red\n", ""), "wait", "next is worker-red: PR #2 has"),
+        ((0, "noise\ncut|over the size limit\n", ""), "wait", "next is cut: over the size"),
+        ((0, "unknown|gh gave no head\n", ""), "hold", "gave no answer for ASK-3036"),
+        ((0, "", ""), "hold", "gave no answer"), ((9, "worker|x\n", ""), "hold", "gave no answer")):
+    was, NEXT_ACTOR[0] = NEXT_ACTOR[0], said
+    d = act_of(brag, t3036, s_old)
+    check(f"strike 49h ago, the worker says {said[:2]} -> {want}", (d["action"], tell in d["reason"]), (want, True))
+    NEXT_ACTOR[0] = was
 s_moved = {"strikes": {key: {"head": "f" * 40, "at": NOW - 49 * H}}}
 check("strike on an older head (the worker pushed) -> rework again", act_of(brag, t3036, s_moved)["action"], "rework")
 
@@ -944,6 +958,8 @@ SPEC_REFUSE: set = set()
 def fake_run(argv, timeout=120, env=None, cwd=None):
     argv = [str(a) for a in argv]
     SENT.append(argv)
+    if "--next-actor" in argv:
+        return NEXT_ACTOR[0]
     ok = lambda obj: (0, json.dumps(obj), "")
     if argv[:3] == ["gh", "pr", "list"]:
         return ok(PRS)

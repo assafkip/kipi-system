@@ -65,7 +65,8 @@ an agent pushed it and held its review on purpose. So it gates every write. Then
         picks: rework. A PR comment, the ticket back to Backlog with "resume
         from branch X at sha Y", the PR left
         open once. Still red at the same head one age (48h) after its ticket
-        note lands: close.
+        note lands: wait for the mover linear-worker.sh --next-actor names, close
+        when the worker leaves the ticket alone, hold when it gives no answer.
       - the same, in a state linear-worker.sh does not pick (Triage): close with
         the resume note, as below. A rework round would wait 48h on nobody.
       - open ticket on any other branch: close, then the same resume note.
@@ -907,6 +908,15 @@ def worker_queue_states() -> tuple:
     return _QUEUE[key]
 
 
+def worker_next_actor(pr, issue):
+    """(actor, why) from linear-worker.sh --next-actor, the one answer to who goes next, or None.
+
+    "held" is a ticket the worker leaves alone. "unknown" is a read that failed there, so it is no answer."""
+    rc, out, _ = run(["bash", str(WORKER_SH), "--repo", str(pr["path"]), "--next-actor", issue], timeout=300)
+    actor, sep, said = (out.strip().splitlines() or [""])[-1].partition("|")
+    return (actor, said) if rc == 0 and sep and actor != "unknown" else None
+
+
 def reviewer_state(statuses, floor: str) -> tuple[str, str]:
     """("unreviewed"|"approved"|"rejected"|"cap"|"pending", description) for the head."""
     mine = [s for s in statuses or [] if s.get("context") == REVIEWER_CONTEXT]
@@ -1601,8 +1611,17 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                 if now - strike.get("at", now) < AGE_S:
                     return {"action": "wait", "ticket": ticket,
                             "reason": f"rework asked at {iso(strike['at'])}; waiting one age for a push"}
+                # THE CLOCK DOES NOT CLOSE WHAT HAS A MOVER (ASK-3829). It closed chief #1118 on
+                # 2026-12-30 while no worker had been offered it, and #1202 stood next.
+                nxt = worker_next_actor(pr, ticket["id"])
+                if nxt is None:
+                    return {"action": "hold", "ticket": ticket,
+                            "reason": f"{why}; linear-worker.sh --next-actor gave no answer for {ticket['id']}"}
+                if nxt[0] != "held":
+                    return {"action": "wait", "ticket": ticket, "reason": f"{why}; next is {nxt[0]}: {nxt[1]}"}
                 return {"action": "close-requeue", "ticket": ticket,
-                        "reason": f"{why}; rework asked at {iso(strike['at'])} and still red at the same head"}
+                        "reason": f"{why}; rework asked at {iso(strike['at'])} and still red at the same head; "
+                                  f"the worker leaves {ticket['id']} alone: {nxt[1]}"}
             return {"action": "rework", "ticket": ticket, "reason": why}
         return {"action": "close-requeue", "ticket": ticket, "reason": f"{why}; {ticket['id']} is open, on another branch"}
     tail = f"{ticket['id']} is {ticket['state_name'] or ticket['state_type']}" if ticket else "no ticket named in the branch or title"
