@@ -84,8 +84,7 @@ BLOCKED: list[list[str]] = []
 # copy of slack-notify.sh. fake_run refuses any other path to it.
 REAL_RUN = po.run
 REAL_READ_TICKET = po.read_ticket
-# What linear-worker.sh --next-actor prints. "held" is a ticket it leaves alone, so the clock closes.
-NEXT_ACTOR = [(0, "held|ticket held: a stand-in\n", "")]
+NEXT_ACTOR = [(0, "worker|a rework\n", "")]  # what linear-worker.sh --next-actor prints
 
 
 def blocked_run(argv, timeout=120, env=None, cwd=None):
@@ -153,8 +152,8 @@ brag = pr(slug="assafkip/brag", repo="brag", number=2, branch="sana/ask-3036", h
           created=NOW - 15 * 24 * H, pushed=NOW - 15 * 24 * H, title="brag: pace gates",
           reviewer=("rejected", "unstated: no verdict parsed from the review"))
 t3036 = {"ASK-3036": ticket("ASK-3036", "started", started_h=15 * 24)}
-check("brag #2: no verdict, worker branch, ticket started 15 days ago -> rework",
-      act_of(brag, t3036)["action"], "rework")
+check("brag #2: no verdict, worker branch, ticket started 15 days ago -> wait for its named mover",
+      act_of(brag, t3036)["action"], "wait")
 k8 = pr(slug="assafkip/acme-saas-product", repo="acme", number=8, branch="sana/ask-142",
         created=NOW - 7 * 24 * H, pushed=NOW - 0.1 * H, reviewer=("unreviewed", FLOOR))
 check("acme #8: pushed 6 minutes ago -> wait, even with a review owed", act_of(k8, review_left=1)["action"], "wait")
@@ -172,25 +171,21 @@ check("chief dev/some-change, 3 days old, green, no verdict -> review",
 check("... and a later APPROVE on it -> merge (automerge armed like every chief PR)",
       act_of(dict(dev, reviewer=("approved", "APPROVE"), merge_state="CLEAN"), review_left=1)["action"], "merge")
 
-# ---------------------------------------------------------------- the rework strike
-print("-- rework once, then close at the same head one age later")
-key = "assafkip/brag#2"
-s_same = {"strikes": {key: {"head": brag["head"], "at": NOW - 10 * H}}}
-check("strike 10h ago, same head -> wait", act_of(brag, t3036, s_same)["action"], "wait")
-s_old = {"strikes": {key: {"head": brag["head"], "at": NOW - 49 * H}}}
-check("strike 49h ago, same head, the worker leaves it alone -> close-requeue", act_of(brag, t3036, s_old)["action"], "close-requeue")
-# Chief #1118 was closed on this clock with no worker ever offered it, and #1202 stood next (2026-12-30).
+# ---------------------------------------------------------------- the worker's next actor
+print("-- linear-worker.sh names who goes next")
+# Chief #1118 was closed on a clock of our own with no worker ever offered it (2026-12-30).
 for said, want, tell in (
+        ((0, "held|a lane has it\n", ""), "close-requeue", "a lane has it"),
         ((0, "worker-red|PR #2 has a required check red\n", ""), "wait", "next is worker-red: PR #2 has"),
         ((0, "noise\ncut|over the size limit\n", ""), "wait", "next is cut: over the size"),
         ((0, "unknown|gh gave no head\n", ""), "hold", "gave no answer for ASK-3036"),
         ((0, "", ""), "hold", "gave no answer"), ((9, "worker|x\n", ""), "hold", "gave no answer")):
     was, NEXT_ACTOR[0] = NEXT_ACTOR[0], said
-    d = act_of(brag, t3036, s_old)
-    check(f"strike 49h ago, the worker says {said[:2]} -> {want}", (d["action"], tell in d["reason"]), (want, True))
+    d = act_of(dict(brag, pushed=NOW - 97 * H), t3036)
+    check(f"quiet 97h, the worker says {said[:2]} -> {want}", (d["action"], tell in d["reason"]), (want, True))
+    if want == "close-requeue":
+        check("... and at 95h it waits", act_of(dict(brag, pushed=NOW - 95 * H), t3036)["action"], "wait")
     NEXT_ACTOR[0] = was
-s_moved = {"strikes": {key: {"head": "f" * 40, "at": NOW - 49 * H}}}
-check("strike on an older head (the worker pushed) -> rework again", act_of(brag, t3036, s_moved)["action"], "rework")
 
 # ---------------------------------------------------------------- every other rule
 print("-- the rest of the rules")
@@ -269,12 +264,12 @@ check("approved at head, no ticket in the branch -> wait, not close-comment", ac
 sup_aw = verdict_file(pr(number=1307, branch="lessons/weekly-2026-12-21", title="chore(lessons)", reviewer=capped,
                          ci="running", ci_names=["validate"], touches_ledger=True, lessons={"batch": 3, "on_base": 3}))
 check("approved at head, CI running, lessons all on base -> wait, not close-superseded", act_of(sup_aw)["action"], "wait")
-check("control: approved at an OLDER head, cap -> red as today (a rework round)",
+check("control: approved at an OLDER head, cap -> red as today (the worker is next)",
       act_of(verdict_file(pr(number=1308, branch="sana/ask-7323", title="x", reviewer=capped), head="f" * 40),
-             {"ASK-7323": ticket("ASK-7323")})["action"], "rework")
-check("control: approved at head but CI red -> red as today (ci-redrive.py and the rework round own it)",
+             {"ASK-7323": ticket("ASK-7323")})["action"], "wait")
+check("control: approved at head but CI red -> red as today (the worker is next)",
       act_of(verdict_file(pr(number=1309, branch="sana/ask-7323", title="x", reviewer=capped, ci="red",
-                             ci_names=["validate=FAILURE"])), {"ASK-7323": ticket("ASK-7323")})["action"], "rework")
+                             ci_names=["validate=FAILURE"])), {"ASK-7323": ticket("ASK-7323")})["action"], "wait")
 d = act_of(verdict_file(pr(number=1310, mergeable="CONFLICTING", reviewer=capped)),
            {"ASK-2540": ticket("ASK-2540", "completed")})
 check("control: approved at head but CONFLICTING -> close-comment as today", d["action"], "close-comment")
@@ -409,8 +404,8 @@ def came_back(p, outcome="conflicted", **kw):
 for outcome in ("conflicted", "refused", "ran"):
     check(f"young worker PR, its restack {outcome} at the same two heads -> young, its worker's rebase round",
           act_of(done_w, {"ASK-7444": ticket("ASK-7444")}, state=came_back(done_w, outcome))["action"], "young")
-check("the same PR after 48h, its ticket open -> rework, which the worker reads",
-      act_of(dict(done_w, **OLD), {"ASK-7444": ticket("ASK-7444")}, state=came_back(done_w))["action"], "rework")
+check("the same PR after 48h, its ticket open -> wait for the worker's answer",
+      act_of(dict(done_w, **OLD), {"ASK-7444": ticket("ASK-7444")}, state=came_back(done_w))["action"], "wait")
 check("the same PR after 48h, its ticket done -> close-comment",
       act_of(dict(done_w, **OLD), {"ASK-7444": ticket("ASK-7444", "completed")}, state=came_back(done_w))["action"],
       "close-comment")
@@ -1054,12 +1049,10 @@ check("#1 (fix/, ticket in Backlog) is closed", len(close1), 1)
 check("#1's close keeps the branch", "--delete-branch" in (close1[0] if close1 else []), False)
 check("#1's ticket gets a progress note, not a requeue (it is in Backlog)",
       [a[2] for a in writes() if a[1].endswith("linear-sync.py") and a[3] == "ASK-2540"], ["progress"])
-check("#2 (worker branch) gets a rework comment, not a close",
-      (len(sent_for(2, "comment")), len(sent_for(2, "close"))), (1, 0))
+check("#2 (worker branch) waits for its named mover: no comment or close",
+      (len(sent_for(2, "comment")), len(sent_for(2, "close"))), (0, 0))
 req = [a for a in writes() if a[1].endswith("linear-sync.py") and a[3] == "ASK-3036"]
-check("#2's started ticket is requeued with the pr-owner exit and a resume line",
-      bool(req) and req[0][2] == "requeue" and req[0][5] == "pr-owner" and req[0][7].startswith("Resume from branch sana/ask-3036 at"),
-      True)
+check("#2's started ticket is left to the worker, not requeued", req, [])
 # The gate's shape puts the PR number last, not at argv[3] where sent_for() looks.
 merge3 = [a for a in writes() if a[:3] == ["gh", "pr", "merge"] and a[-1] == "3"]
 check("#3 is merged with the gate's one shape (PR #659 round 7, minor 3)",
@@ -1089,7 +1082,7 @@ check("#14, an old fork pushed an hour ago, gets no alert (the quiet gate reads 
       ("o/fx#14" in (st.get("outside") or {}), [i for i in issues if "PR #14 (" in i["description"]]), (False, []))
 check("#10 (cap-ladder owns ASK-777) gets no write at all",
       [a for a in writes() if "10" in a[3:4] or "ASK-777" in a], [])
-check("the strike on #2 is recorded at its head", st["strikes"]["o/fx#2"]["head"], SHA[2])
+check("no strike is recorded for #2", st.get("strikes") or {}, {})
 check("the review on #4 is recorded at its head", st["reviews"]["o/fx#4"]["head"], SHA[4])
 
 SENT.clear()
@@ -1099,7 +1092,7 @@ PRS[:] = [p for p in PRS if p["number"] in (1, 2, 4, 9, 11)]
 TICKETS.update({i["identifier"]: ticket(i["identifier"], "backlog") for i in issues})
 os.environ["KIPI_PR_OWNER_NOW"] = str(NOW + 49 * H)
 po.main(["--apply"])
-check("49h later, #2 still red at the same head is closed", len(sent_for(2, "close")), 1)
+check("49h later, #2 still waits for its named mover, not a strike-clock close", len(sent_for(2, "close")), 0)
 check("49h later, #1, reopened at the head pr-owner closed, gets no second close or comment",
       sent_for(1, "close") + sent_for(1, "comment"), [])
 fork_alert = lambda a: a[1].endswith("slack-notify.sh") and ("PR #9 (" in a[2] or "PR #11 (" in a[2])  # noqa: E731
@@ -1108,7 +1101,8 @@ check("49h later, neither fork's alert is filed a second time",
        linear_db()["comments"]), ([], 2, []))
 check("49h later, #4's review that never landed files its one held alert (PR #693 round 4)",
       len([a for a in writes() if a[1].endswith("slack-notify.sh") and "PR #4 (" in a[2]]), 1)
-check("... and its ticket gets the resume note", any(a[3] == "ASK-3036" for a in writes() if a[1].endswith("linear-sync.py")), True)
+check("... and #2's ticket still gets no pr-owner write",
+      [a for a in writes() if a[1].endswith("linear-sync.py") and a[3] == "ASK-3036"], [])
 check("49h later, #4 reviewed at this head with no verdict is reviewed again, never closed (PR #693 round 4)",
       (len(sent_for(4, "close")), len([a for a in writes() if len(a) > 2 and a[2] == "review"])), (0, 1))
 
@@ -1230,7 +1224,7 @@ _marker.write_text("{}")
 d = _old_lane_decision()
 check("a lane marker without an expiry fails closed", (d["action"], "names no expiry" in d["reason"]), ("wait", True))
 _marker.write_text(json.dumps({"agent": "session", "until": "2000-01-01T00:00:00Z"}))
-check("an ended lane marker does not hold the old ticket", _old_lane_decision()["action"], "rework")
+check("an ended lane marker leaves the old ticket to the worker's answer", _old_lane_decision()["action"], "wait")
 _marker.unlink()
 _claim.parent.mkdir(parents=True)
 _claim.write_text("{torn")
@@ -1254,7 +1248,7 @@ with contextlib.redirect_stdout(io.StringIO()) as buf:
     rc_lane_reader = po.main([])
 out_lane_reader = buf.getvalue()
 check("a raising claim reader holds its PR and the run decides the next PR",
-      (rc_lane_reader, "hold o/fx#1" in out_lane_reader, "[dry] would rework o/fx#13" in out_lane_reader),
+      (rc_lane_reader, "hold o/fx#1" in out_lane_reader, "wait o/fx#13" in out_lane_reader),
       (2, True, True))
 PRS[:] = _keep_prs
 REVIEWER.pop(13)

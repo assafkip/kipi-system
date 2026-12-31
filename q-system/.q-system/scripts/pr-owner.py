@@ -62,11 +62,8 @@ an agent pushed it and held its review on purpose. So it gates every write. Then
   * red (CI failure, conflict, REQUEST CHANGES or BLOCK or no verdict, review cap,
     draft, approved but not mergeable, no check at a head whose base has workflows):
       - open ticket whose worker branch sana/<id> this is, in a state the worker
-        picks: rework. A PR comment, the ticket back to Backlog with "resume
-        from branch X at sha Y", the PR left
-        open once. Still red at the same head one age (48h) after its ticket
-        note lands: wait for the mover linear-worker.sh --next-actor names, close
-        when the worker leaves the ticket alone, hold when it gives no answer.
+        picks: wait for the mover linear-worker.sh --next-actor names, hold when
+        it gives no answer. A ticket it leaves alone closes after 96 quiet hours.
       - the same, in a state linear-worker.sh does not pick (Triage): close with
         the resume note, as below. A rework round would wait 48h on nobody.
       - open ticket on any other branch: close, then the same resume note.
@@ -1598,31 +1595,18 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                         "reason": f"{why}; {ticket['id']} is {ticket['state_name'] or ticket['state_type']}, "
                                   f"which linear-worker.sh does not pick (it picks {', '.join(queue)}), "
                                   f"so no rework round is asked"}
-            strike = (state.get("strikes") or {}).get(key) or {}
-            if strike.get("head") == pr["head"]:
-                if strike.get("noted") is False:
-                    # THE 48 HOURS START WHEN THE NOTE LANDS (PR #693 round 4). The
-                    # rework round is the worker's, and a note Linear did not take told no
-                    # worker, so the 48h ran on nobody and ended in a close. The PR
-                    # comment is up already; only the note is asked again.
-                    return {"action": "rework", "ticket": ticket,
-                            "reason": f"{why}; the rework comment went up at {iso(strike['at'])}, but "
-                                      f"{ticket['id']}'s ticket note did not land, so the note is asked again"}
-                if now - strike.get("at", now) < AGE_S:
-                    return {"action": "wait", "ticket": ticket,
-                            "reason": f"rework asked at {iso(strike['at'])}; waiting one age for a push"}
-                # THE CLOCK DOES NOT CLOSE WHAT HAS A MOVER (ASK-3829). It closed chief #1118 on
-                # 2026-12-30 while no worker had been offered it, and #1202 stood next.
-                nxt = worker_next_actor(pr, ticket["id"])
-                if nxt is None:
-                    return {"action": "hold", "ticket": ticket,
-                            "reason": f"{why}; linear-worker.sh --next-actor gave no answer for {ticket['id']}"}
-                if nxt[0] != "held":
-                    return {"action": "wait", "ticket": ticket, "reason": f"{why}; next is {nxt[0]}: {nxt[1]}"}
-                return {"action": "close-requeue", "ticket": ticket,
-                        "reason": f"{why}; rework asked at {iso(strike['at'])} and still red at the same head; "
-                                  f"the worker leaves {ticket['id']} alone: {nxt[1]}"}
-            return {"action": "rework", "ticket": ticket, "reason": why}
+            # NO CLOCK OF OUR OWN (ASK-3829). It closed chief #1118 on 2026-12-30 while no worker
+            # had been offered it. The one answer to who goes next is linear-worker.sh next_actor.
+            nxt = worker_next_actor(pr, ticket["id"])
+            if nxt is None:
+                return {"action": "hold", "ticket": ticket,
+                        "reason": f"{why}; linear-worker.sh --next-actor gave no answer for {ticket['id']}"}
+            actor, said = nxt
+            if actor != "held":
+                return {"action": "wait", "ticket": ticket, "reason": f"{why}; next is {actor}: {said}"}
+            return {"action": "wait" if quiet < 2 * AGE_S else "close-requeue", "ticket": ticket,
+                    "reason": f"{why}; the worker leaves {ticket['id']} alone: {said}; "
+                              f"the PR closes with its branch kept after {hours(2 * AGE_S)} without a push"}
         return {"action": "close-requeue", "ticket": ticket, "reason": f"{why}; {ticket['id']} is open, on another branch"}
     tail = f"{ticket['id']} is {ticket['state_name'] or ticket['state_type']}" if ticket else "no ticket named in the branch or title"
     return {"action": "close-comment", "ticket": ticket, "reason": f"{why}; {tail}"}
