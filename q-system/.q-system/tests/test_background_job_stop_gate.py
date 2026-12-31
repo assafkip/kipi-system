@@ -101,6 +101,7 @@ def test_a_live_background_task_blocks_the_turn_end(tmp_path):
     assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
     assert "task_live" in p.stderr
     assert "still running" in p.stderr
+    assert "wait-guard.sh" in p.stderr   # the way to end a turn while a job runs (ASK-3829)
     assert "task_done" not in p.stderr
     assert "task_failed" not in p.stderr
 

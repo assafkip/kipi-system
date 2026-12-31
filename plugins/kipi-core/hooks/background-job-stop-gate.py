@@ -272,7 +272,9 @@ def main():
     more = "" if len(running) <= 8 else f" (+{len(running) - 8} more)"
     print(f"BACKGROUND JOB GATE: {len(running)} background task(s) still running: "
           f"{names}{more}. Wait for the task to finish and act on its result before "
-          "ending the turn; do not trust a wake-up alert.", file=sys.stderr)
+          "ending the turn; do not trust a wake-up alert. A job whose next step a script "
+          "takes is started with q-system/.q-system/scripts/wait-guard.sh --then "
+          "\"<next script>\" -- <job>; then the turn may end.", file=sys.stderr)
     return 2
 
 
