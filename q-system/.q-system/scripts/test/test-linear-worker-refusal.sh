@@ -401,7 +401,7 @@ printf '#!/bin/sh\necho "$*" >> "%s/drafter.calls"\n' "$WORK" > "$STUB/drafter"
 cat > "$STUB/door" <<SH
 #!/bin/sh
 python3 "$REPO_SCRIPTS/review-rounds.py" refuse --dir "\$KIPI_STATE_DIR/pr-reviews" --slug "" --pr "\$1" \
-  --head "\$(cat "$WORK/pr-head")" --reason "too big: 400 changed lines, the limit is 300 (tests count)" --next-actor "linear-worker.sh"
+  --head "\$(cat "$WORK/pr-head")" --reason "too big: 400 changed lines, the limit is 300 (tests count)" --next-actor "agent sana"
 exit 14
 SH
 chmod +x "$STUB/drafter" "$STUB/door"
