@@ -11,12 +11,16 @@ allowed_files:
   - q-system/.q-system/scripts/test/test_code_ask.py
   - q-system/.q-system/scripts/test/test-worker-step0.sh
   - q-system/.q-system/scripts/test/test_cap_ladder.py
+  - q-system/.q-system/scripts/converge.sh
+  - q-system/.q-system/scripts/test/test-converge.sh
+  - q-system/.q-system/terminal-states.json
 disallowed_files: []
 required_checks:
   - python3 q-system/.q-system/scripts/test/test_code_ask.py
   - python3 q-system/.q-system/scripts/test/test_ticket_step0.py
   - bash q-system/.q-system/scripts/test/test-worker-step0.sh
   - python3 q-system/.q-system/scripts/test/test_cap_ladder_retry_stamp.py
+  - bash q-system/.q-system/scripts/test/test-converge.sh
 required_reviews: []
 work_order: stated
 run_step: "after the merge, step 0 of the live copy is asked about two real tickets from the queue, dry, and nothing is labelled"

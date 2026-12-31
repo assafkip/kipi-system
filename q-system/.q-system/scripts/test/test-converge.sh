@@ -639,6 +639,18 @@ set -e
 grep -q 'verified already done' "$WORK/out" || fail "exit 0 on a verified no-op printed no operator line"
 ok "a verified no-op exits 0 and costs no attempt (ASK-7448)"
 
+# STEP 0 STOPPED IT IN THIS ROUND (ASK-3829): the dry pick asks no model, so the first "already built"
+# answer comes after converge has started. It is a correct end. The second run is the control: the
+# label was taken off, the flag is an old one, and a round with no PR is charged as before.
+sed 's/already_done_no_pr/step0_labelled/' "$WORK/bin/alreadydoneworker" > "$WORK/bin/step0worker"; chmod +x "$WORK/bin/step0worker"
+export ISSUE_UNDER_TEST=ASK-T3829
+for want in "0 0" "7 1"; do
+  echo "" > "$FAKE_PR_FILE"; echo "0" > "$FAKE_ROUND_FILE"; RC=0
+  KIPI_CONVERGE_WORKER="$WORK/bin/step0worker" bash "$CONV" --issue ASK-T3829 --max-rounds 4 >"$WORK/out" 2>&1 || RC=$?
+  [ "$RC $(att_count ASK-T3829)" = "$want" ] || fail "step 0 stop: want exit and attempts [$want], got [$RC $(att_count ASK-T3829)]: $(cat "$WORK/out")"
+done
+ok "a step 0 stop of this round exits 0 and costs no attempt; an old one hides no failure"
+
 # The stale-mark control: a mark left by an EARLIER round must not turn this
 # round's real failure into exit 0. converge clears it before the worker runs.
 python3 "$REAL_LEDGER" "$ATT" claim-flag ASK-T7449 already_done_no_pr >/dev/null 2>&1
