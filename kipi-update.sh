@@ -3036,6 +3036,7 @@ reject_untracked_config_collisions() {
       .claude/settings.json) counterpart=""; skeleton_rel="" ;;
       *) counterpart="$SCRIPT_DIR/$relative"; skeleton_rel="$relative" ;;
     esac
+    is_held_path "$relative" && continue
     if config_source_manages "$relative" &&
         is_instance_wip "$target/$relative" "$counterpart" clears-build-artifacts \
           "$skeleton_rel"; then

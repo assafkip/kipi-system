@@ -99,4 +99,10 @@ case_h() {
   printf '{' >"$w/home/.config/kipi/kipi-update-holds.json"; run "$w"
   grep -q 'invalid kipi-update-holds.json' "$w/out" || fail "a broken local list read as empty"; echo 'PASS h: the local list adds rows, and a broken one refuses'
 }
-for c in ${CASE:-a b c d e f g h}; do "case_$c"; done
+case_i() {
+  local w; w=$(mktemp -d); build "$w"; holds "$w/sk" ASK_AI_consultant "$Q" "$P"
+  (cd "$w/in" && G rm -q --cached -- "$P" "$Q" && G commit -qm 'both files untracked'); run "$w"
+  grep -q 'Updated: 1' "$w/out" && grep -q 'Failed:  0' "$w/out" || fail "an untracked held file refused the sync: $(tail -20 "$w/out")"
+  same "$w"; echo 'PASS i: a held file git does not track is kept too'
+}
+for c in ${CASE:-a b c d e f g h i}; do "case_$c"; done
