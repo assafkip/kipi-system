@@ -4561,7 +4561,9 @@ while IFS= read -r ISSUE; do
   # step0_labelled flag in this ledger makes step 0 stand down for it.
   STEP0_RC=0
   STEP0_ARGS=(--issue "$ISSUE" --attempts "$ATTEMPTS")
-  [ "$APPLY" = "1" ] && STEP0_ARGS+=(--apply)
+  STEP0_HINT=""
+  # A dry pick asks no model: it reads the saved answer of an earlier run (ASK-3829).
+  [ "$APPLY" = "1" ] && STEP0_ARGS+=(--apply --ask "$TARGET_REPO" --ref "origin/$DEFAULT_BRANCH")
   # A WIP REWORK ROW HAS NO "text" KEY (the WIP feed rewrites "ready", above):
   # its ticket was checked when first picked, so step 0 is skipped with a quiet
   # line. The loud NOT CHECKED line stays for a checker that could not run
@@ -4575,6 +4577,7 @@ print(next(("text" in i for i in json.load(sys.stdin).get("ready", []) if i.get(
 print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) if i.get("id") == sys.argv[1]), ""))' "$ISSUE" 2>/dev/null \
     | python3 "$SCRIPT_DIR/ticket_step0.py" "${STEP0_ARGS[@]}" 2>>"$LOG")" || STEP0_RC=$?
   STEP0_LINE="$(printf '%s' "$STEP0_OUT" | python3 -c 'import json,sys;print(json.load(sys.stdin)["line"])' 2>/dev/null)"
+  STEP0_HINT="$(printf '%s' "$STEP0_OUT" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("hint",""))' 2>/dev/null)"
   say "${STEP0_LINE:-step 0 $ISSUE: NOT CHECKED (ticket_step0.py exited $STEP0_RC with no line); the ticket proceeds unchecked}"
   fi
   if [ "$STEP0_RC" = "3" ] || [ "$STEP0_RC" = "4" ]; then
@@ -5462,6 +5465,7 @@ Three git lessons (ASK-6069):
 Anything real you find and are not fixing: capture it, never just mention it:
   python3 $SKEL/plugins/prd-os/scripts/prd_runner.py spillover add --source $ISSUE --severity <medium|high|major|blocker> --desc \"...\" (a minor is fixed now or rejected, never queued)"
 
+  [ -z "$STEP0_HINT" ] || PROMPT="$PROMPT"$'\n\n'"$STEP0_HINT"
   if [ -n "$FINISH_BRANCH" ]; then
     PROMPT="$PROMPT
 

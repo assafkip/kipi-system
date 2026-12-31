@@ -753,6 +753,21 @@
       }
     },
     {
+      "id": "converge-step0-stopped",
+      "source": "converge",
+      "class": "done",
+      "marker": "DONE exit-0: $ISSUE stopped at step 0",
+      "sites": 1,
+      "what": "exit 0. No PR: step 0 found in this round that existing code already does the ticket, and labelled it step0:already-built with one comment (ASK-3829). No attempt is charged and nothing pages.",
+      "terminal": true,
+      "rationale": "converge has nothing left to drive. The label holds the ticket, and its own row step0-already-built names who reads the label and how it comes off. Only a flag written in this round counts, so a ticket whose label was taken off is still charged for a failed build.",
+      "evidence": {
+        "path": "q-system/.q-system/scripts/ticket_step0.py",
+        "marker": "LABELLED_FLAG = \"step0_labelled\"",
+        "why": "label_stop() claims the flag only after the comment and the label landed; test-converge.sh runs the stop and the old-flag control."
+      }
+    },
+    {
       "id": "converge-no-pr-opened",
       "source": "converge",
       "class": "counted-retry",
