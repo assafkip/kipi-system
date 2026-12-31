@@ -279,6 +279,7 @@
   "q-system/.q-system/scripts/test/test-kipi-rollback.sh": 1.2,
   "q-system/.q-system/scripts/test/test-kipi-update-build-artifacts.sh": 2.5,
   "q-system/.q-system/scripts/test/test-kipi-update-dry-final-state.sh": 28.3,
+  "q-system/.q-system/scripts/test/test-kipi-update-holds.sh": 11.7,
   "q-system/.q-system/scripts/test/test-kipi-update-hook-contract.sh": 22.9,
   "q-system/.q-system/scripts/test/test-kipi-update-instance-ahead.sh": 30.3,
   "q-system/.q-system/scripts/test/test-kipi-update-leak-preflight.sh": 3.3,
