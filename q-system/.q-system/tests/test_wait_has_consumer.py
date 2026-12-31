@@ -18,8 +18,10 @@ harness that refuses everything would pass the refusal cases and fail the contro
 """
 import importlib.util
 import json
+import os
 import pathlib
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -581,3 +583,80 @@ def test_a_pr_pr_owner_decide_will_act_on_passes(wc, monkeypatch):
     ok, text = wc.consumer_for("assafkip/kipi-system#9")
     assert ok
     assert "decide(): review" in text
+
+
+# --- wait-guard.sh -- <job>: the script waits, the agent may end (ASK-3829, step S6) ---
+
+def _door(tmp_path, guard, *args):
+    import subprocess
+    env = {**os.environ, "HOME": str(tmp_path), "KIPI_STATE_DIR": str(tmp_path / "state"),
+           "KIPI_NOTIFY": f"{sys.executable} {tmp_path / 'notify.py'}"}
+    (tmp_path / "notify.py").write_text(f"import sys\nopen({str(tmp_path / 'told')!r}, 'a').write(sys.argv[1])\n")
+    began = time.monotonic()
+    # capture_output: a job that still held these pipes would keep this call open until it ends
+    r = subprocess.run(["bash", str(guard), *args], capture_output=True, text=True, env=env, timeout=20)
+    return r, time.monotonic() - began
+
+
+def _until(path, seconds=15):
+    end = time.monotonic() + seconds
+    while not path.exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    return path.exists()
+
+
+def test_an_owned_job_goes_on_after_its_starter_and_a_named_script_takes_the_next_step(tmp_path):
+    guard = _guard_dir(tmp_path, 1, "never asked")
+    (tmp_path / "next step.py").write_text(
+        "import os, sys\nopen(sys.argv[1], 'w').write(os.environ['JOB_RC'] + open(os.environ['JOB_LOG']).read())\n")
+    seen = tmp_path / "seen"
+    r, took = _door(tmp_path, guard, "--then", f"{sys.executable} '{tmp_path / 'next step.py'}' {seen}",
+                    "--", "bash", "-c", "sleep 2; echo 'the answer'; exit 7")
+    assert r.returncode == 0 and took < 2, (r.stderr, took)
+    assert "next step.py" in r.stdout and "You may end" in r.stdout
+    assert not seen.exists()
+    assert _until(seen)
+    time.sleep(0.2)
+    assert seen.read_text().startswith("7") and "the answer" in seen.read_text()
+    assert not (tmp_path / "told").exists()
+
+
+@pytest.mark.parametrize("args", [("--then", "bash {}", "--", "true"), ("ASK-1", "--", "bash", "{}")],
+                         ids=["the next step", "a job with a consumer"])
+def test_a_script_that_fails_is_told_once_by_its_name(tmp_path, args):
+    guard, told = _guard_dir(tmp_path, 0, "pr-owner.py owns it"), []
+    spec = importlib.util.spec_from_file_location("alert_to_linear", SCRIPTS / "alert-to-linear.py")
+    alert = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(alert)
+    for name in ("merge.sh", "send.sh"):
+        (tmp_path / name).write_text("exit 3\n")
+        (tmp_path / "told").unlink(missing_ok=True)
+        assert _door(tmp_path, guard, *(a.format(tmp_path / name) for a in args))[0].returncode == 0
+        assert _until(tmp_path / "told")
+        time.sleep(0.3)
+        told.append((tmp_path / "told").read_text())
+        assert told[-1].count("wait-guard: ") == 1 and f"{name[:-3]} exited 3" in told[-1]
+    assert alert.fingerprint(told[0]) != alert.fingerprint(told[1]), "two scripts are two tickets (PR 1965)"
+
+
+@pytest.mark.parametrize("then", ["echo done", "true", "bash /nowhere/next.sh", "bash 'open"])
+def test_a_next_step_that_is_no_script_on_disk_starts_nothing(tmp_path, then):
+    guard, ran = _guard_dir(tmp_path, 0, "x"), tmp_path / "ran"
+    r, _ = _door(tmp_path, guard, "--then", then, "--", "touch", str(ran))
+    assert r.returncode == 1 and "DO NOT WAIT" in r.stderr
+    time.sleep(0.5)
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize("rc", [0, 1, 2])
+def test_a_job_for_a_ref_starts_only_when_a_consumer_is_named(tmp_path, rc):
+    guard, ran = _guard_dir(tmp_path, rc, "pr-owner.py owns it"), tmp_path / "ran"
+    r, _ = _door(tmp_path, guard, "ASK-1", "--", "touch", str(ran))
+    assert r.returncode == rc
+    assert _until(ran, 15 if rc == 0 else 0.5) is (rc == 0)
+
+
+def test_a_door_without_a_job_is_bad_usage(tmp_path):
+    guard = _guard_dir(tmp_path, 0, "x")
+    assert _door(tmp_path, guard, "ASK-1", "--")[0].returncode == 64
+    assert _door(tmp_path, guard, "--then", f"bash {guard}")[0].returncode == 64
