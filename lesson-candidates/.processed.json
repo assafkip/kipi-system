@@ -3861,5 +3861,11 @@
     "status": "published",
     "date": "2026-12-29",
     "lesson_id": "a-new-anti-forgery-rule-can-silently-starve-an-older-legitim"
+  },
+  "55d1dfeeba74b9ec": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-31",
+    "lesson_id": "when-a-recurring-resource-alarm-keeps-coming-back-fix-the-re"
   }
 }
