@@ -1566,7 +1566,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                         "reason": f"{why}; linear-worker.sh --next-actor gave no answer for {ticket['id']}"}
             actor, said = nxt
             if actor != "held":
-                return {"action": "wait", "ticket": ticket, "reason": f"{why}; next is {actor}: {said}"}
+                return {"action": "wait", "ticket": ticket, "mover": actor, "reason": f"{why}; next is {actor}: {said}"}
             return {"action": "wait" if quiet < 2 * AGE_S else "close-requeue", "ticket": ticket,
                     "reason": f"{why}; the worker leaves {ticket['id']} alone: {said}; "
                               f"the PR closes with its branch kept after {hours(2 * AGE_S)} without a push"}

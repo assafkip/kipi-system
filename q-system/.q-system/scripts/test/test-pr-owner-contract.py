@@ -141,7 +141,7 @@ promise("P26", "a PR cap-ladder.py owns gets no write and no Linear read",
 promise("P27", "once cap-ladder.py is in the tree, ladder_owns() answers and the fallback is unused",
         "Once cap-ladder.py is in the pinned tree this path is")
 promise("P28", "a cap-ladder.py that cannot answer holds the PR", '"could not ask" is not "the ladder does not own it"')
-promise("P29", "a live lane is never closed", "A LIVE LANE IS NEVER CLOSED")
+promise("P29", "a live lane is never closed or reworked", "A LIVE LANE IS NEVER CLOSED")
 promise("P30", "one writer: the state file is written under a lock, as a temp file plus rename",
         "is written only here, under a lock", "another pr-owner run holds the lock")
 promise("P31", "Linear writes go through linear-sync.py requeue and progress, and the fork alert's sink",
@@ -220,7 +220,7 @@ promise("P59", "no day wait on a moved head: whatever the outcome, only the same
         '"refused" if outcome == "refused"', "was refused (", '{nxt}"), "refused"',
         "a PR head is restacked once per")
 
-promise("P60", "a same-repo kipi-sync/ carry waits for no 48h and no 12h, and a red one is never closed: one alert per head",
+promise("P60", "a same-repo kipi-sync/ carry waits for no 48h and no 12h, and a red one is never closed or reworked: one alert per head",
         "no 48h age and no 12h quiet", "Red files one alert per head", "IS NEVER CLOSED HERE",
         "plus one alert per head when", "Same repo only: a fork can name", "never closed here", "so the wait was a wait on nobody")
 
@@ -1160,7 +1160,7 @@ holds("P44", "reading the dispatcher leaves kipi-dispatch.sh byte for byte as it
       (fx_root / "kipi-dispatch.sh").read_bytes() == disp_before, True)
 
 # ================================================================ scenario F: ASK-4099
-print("-- scenario F: the worker's answer, the state bound, no checks, BEHIND and the merge")
+print("-- scenario F: ASK-4099 (a ticket the worker does not pick, the bound, no checks, BEHIND, the merge)")
 DAY = 86400
 
 # F1: the worker names a mover, holds a ticket, or gives no answer.
