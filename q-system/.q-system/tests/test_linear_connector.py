@@ -147,7 +147,7 @@ WORDS = "work needs to have an end state"
 @pytest.fixture
 def linear(monkeypatch):
     issues = {"open": ("started", GOOD), "thin": ("completed", "old text"),
-              "closed-good": ("completed", GOOD), "unticked": ("started", "## Done when\n- [ ] ship it"),
+              "closed-good": ("completed", GOOD), "p-done": ("completed", GOOD), "unticked": ("started", "## Done when\n- [ ] ship it"),
               "own": ("started", OWN), "card": ("started", CARD), "old": ("started", OLD), "prose": ("started", PROSE),
               "outcome": ("started", OUTCOME), "group": ("started", GROUP)}
 
@@ -163,7 +163,7 @@ def linear(monkeypatch):
                 raise RuntimeError("Entity not found")
             return {"workflowState": {"type": "completed"}}
         kind, desc = issues[i]
-        return {"issue": {"identifier": i, "title": "Fix x.py", "state": {"type": kind}, "description": desc,
+        return {"issue": {"identifier": i, "title": "Fix x.py", "state": {"type": kind}, "description": desc, "project": {"id": i} if i in PROJECTS else None,
                           "team": {"states": {"nodes": STATES}}, "attachments": {"nodes": []}}}
     monkeypatch.setattr(gate, "_linear", fake)
     return lambda tool, tin, log=None: gate.connector_refusal(f"mcp__linear__{tool}", tin, log)
@@ -312,6 +312,10 @@ def test_nothing_is_added_to_a_finished_project(linear):
     assert "is finished" in linear("CreateIssue", {**new, "project": {"id": "p-done"}})
     assert "is finished" in linear("UpdateIssue", one("open", project={"id": "p-done"}))
     assert linear("CreateIssue", {**new, "project": {"id": "p-open"}}) == ""
+    # A closed ticket of it does not open again, unless it moves to an open project.
+    todo = {"type": "unstarted"}
+    assert "is finished" in linear("UpdateIssue", one("p-done", state=todo))
+    assert linear("UpdateIssue", one("p-done", state=todo, project={"id": "p-open"})) == ""
     assert linear("UpdateIssue", one("open", project=None)) == ""
 
 

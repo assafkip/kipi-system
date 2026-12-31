@@ -51,3 +51,18 @@ Live check: after the merge, the live copy is asked about two real tickets from 
 
 <!-- Check each box when it ships. -->
 - [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-31T00:37:29Z
+Reason: reopened from bb19e6a9a0fb: seal at a commit that holds the order file
+
+Before:
+- allowed_files: ['plugins/kipi-core/skills/improve/SKILL.md', 'plugins/kipi-core/.claude-plugin/plugin.json', 'q-system/.q-system/scripts/code_ask.py', 'q-system/.q-system/scripts/test/test_code_ask.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_code_ask.py.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_code_ask.py', 'python3 -m pytest -q q-system/.q-system/tests/test_no_handoff_to_nobody.py']
+- disallowed_files: []
+
+After:
+- allowed_files: ['plugins/kipi-core/skills/improve/SKILL.md', 'plugins/kipi-core/.claude-plugin/plugin.json', 'q-system/.q-system/scripts/code_ask.py', 'q-system/.q-system/scripts/test/test_code_ask.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_code_ask.py.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test_code_ask.py', 'python3 -m pytest -q q-system/.q-system/tests/test_no_handoff_to_nobody.py']
+- disallowed_files: []
