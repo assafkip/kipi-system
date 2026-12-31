@@ -6,6 +6,7 @@
     prd_road.py verify ASK-n [--order ID] [--repo-root DIR] [--state-dir DIR]
     prd_road.py seal ASK-n --pr N --repo OWNER/NAME [--order ID] [--repo-root DIR] [--state-dir DIR]
     prd_road.py findings ASK-n [--pr N --repo OWNER/NAME] [--order ID] [--repo-root DIR] [--state-dir DIR]
+    prd_road.py build ASK-n [--order ID] [--pr N --repo OWNER/NAME] [--repo-root DIR] [--state-dir DIR]
     prd_road.py tiny ASK-n --pr N --repo OWNER/NAME [--order ID] [--repo-root DIR] [--linear-json FILE]
 
 `open` makes the order from the ticket, a stated work order or an existing diff, loads it, approves
@@ -19,6 +20,8 @@ captures any required runtime receipt, closes the order and commits its records;
 the worker's state/order but is not passed to the runner: receipts belong in the commit. Nothing is pushed;
 after a failed commit, the same command finishes it.
 `findings` reads the refusal of the PR's head into the order and names what has no committed answer (exit 3).
+`build` sends the open order, with any open review findings, to the fleet builder. It runs the
+order's checks after the edit, commits nothing, and names the builder and every edited file.
 `tiny` is the light road for an approved change of size S with no risk mark. It is called twice:
 before the review it opens, verifies and commits the order and exits 2; after the approval the same
 command seals. Any other new change is exit 3, before an order is written.
@@ -419,6 +422,60 @@ def findings_order(tree, ticket, *, pr=None, repo=None, order=None, state_dir=No
     return {"order": order}
 
 
+def build_order(tree, ticket, *, pr=None, repo=None, order=None, state_dir=None) -> dict:
+    tree, order = Path(tree), order or ticket
+    spec = tree / ".prd-os/issues" / f"{order}.md"
+    if not spec.is_file() or _closed(tree, order):
+        raise Usage(f"no open order {order}; run open first")
+    _clean_code(tree)
+    findings = []
+    try:
+        findings_order(tree, ticket, pr=pr, repo=repo, order=order, state_dir=state_dir)
+    except Stop as exc:
+        if type(exc) is not Stop or "findings" not in exc.more:
+            raise
+        findings = exc.more["findings"]
+    _, fm, text = issue_runner._load_spec(issue_runner.Paths(tree), order)
+    checks = fm.get("required_checks") or []
+    prompt = text + "\n\nOpen review findings:\n" + "\n".join(
+        f"{f['id']} ({f.get('severity')}, {f.get('affected_path')}): {f.get('body', '')}" for f in findings)
+    prompt += ("\nLook for the same fault everywhere and repair each place."
+               f"\nRequired checks: {'; '.join(checks)}"
+               "\nEdit the files; commit nothing; keep the change small; do not weaken a test.")
+    ids = [f["id"] for f in findings]
+    scripts = HERE.parents[2] / "q-system/.q-system/scripts"
+    if not (scripts / "fleet-run.sh").is_file():
+        scripts = Path.home() / ".local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts"
+    routed = _run([sys.executable, str(scripts / "model_route.py"), "pick", "--job", "worker"], tree, _env())
+    if routed.returncode or not routed.stdout.strip():
+        raise Machine(f"model_route: exit {routed.returncode}: {routed.stderr[-600:].strip()}")
+    model = routed.stdout.strip().splitlines()[-1]
+    door = os.environ.get("KIPI_FLEET_RUN") or scripts / "fleet-run.sh"
+    more = {"built_by": model, "edited": [], "findings": ids}
+    tail = lambda r: "\n".join((r.stdout + r.stderr).splitlines()[-8:])
+    try:
+        r = _run(["bash", str(door), "build", "--model", model, "--dir", str(tree), "--", prompt], tree, _env())
+        took = re.search(r"(?m)^fleet-run: built on (\S+) after: (.*)$", r.stdout)
+        more["built_by"] = took[1] if took else model
+        dirty = _git(tree, "status", "--porcelain", "--no-renames", "--untracked-files=all", "--", ".", ":!.prd-os", ":!.claude/state")
+        more["edited"] = sorted(row.split(maxsplit=1)[1] for row in dirty.splitlines())
+        if r.returncode == 75 and not more["edited"]:
+            raise Machine(f"the builder ended with exit 75 and made no edit:\n{tail(r)}")
+        if r.returncode:
+            raise Stop(f"the builder ended with exit {r.returncode}")
+        if not more["edited"]:
+            raise Stop("the builder made no edit")
+        for command in checks:
+            done = _run(["bash", "-c", command], tree, _env())
+            if done.returncode:
+                raise Stop(f"required check failed (exit {done.returncode}): {command}\n{tail(done)}\n"
+                           "the repair is now by hand: a second builder on the same edits hides who wrote what")
+    except Stop as exc:
+        exc.more = {**exc.more, **more}
+        raise
+    return {"order": order, **more, **({"why": took[2]} if took else {})}
+
+
 def seal_order(tree, ticket, *, pr, repo, order=None, state_dir=None) -> dict:
     tree, order = Path(tree), order or ticket
     # git ignores the findings ledger, so its answers would be lost with the worker's tree.
@@ -520,17 +577,17 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="road", required=True)
     path = lambda p: str(Path(p).resolve())
-    for name, func in (("verify", verify_order), ("seal", seal_order), ("tiny", tiny_order), ("findings", findings_order), ("open", open_order)):
+    for name, func in (("verify", verify_order), ("seal", seal_order), ("tiny", tiny_order), ("findings", findings_order), ("build", build_order), ("open", open_order)):
         p = sub.add_parser(name)
         p.set_defaults(func=func)
         p.add_argument("ticket", metavar="ASK-n")
         p.add_argument("--order", help="the order's id when it is not the ticket's")
         p.add_argument("--repo-root", type=path)
-        if name in ("open", "verify", "seal", "findings"):
+        if name in ("open", "verify", "seal", "findings", "build"):
             p.add_argument("--state-dir", type=path)
-        if name in ("seal", "tiny", "findings"):
-            p.add_argument("--pr", type=int, required=name != "findings")
-            p.add_argument("--repo", required=name != "findings", metavar="OWNER/NAME")
+        if name in ("seal", "tiny", "findings", "build"):
+            p.add_argument("--pr", type=int, required=name not in ("findings", "build"))
+            p.add_argument("--repo", required=name not in ("findings", "build"), metavar="OWNER/NAME")
         if name in ("tiny", "open"):
             p.add_argument("--linear-json", type=path, metavar="FILE",
                            help="the ticket, without asking Linear")
