@@ -8,6 +8,7 @@ allowed_files:
   - q-system/.q-system/scripts/spec-merge-gate.py
   - q-system/.q-system/scripts/test/test-spec-merge-gate.py
   - q-system/.q-system/scripts/test/test-rearm-degraded-approvals.sh
+  - q-system/.q-system/scripts/test/test-converge.sh
   - q-system/.q-system/tests/test_merge_bypass_gate_github_green.py
 disallowed_files: []
 required_checks:
