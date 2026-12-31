@@ -1631,7 +1631,7 @@ def case_retry_stamp() -> None:
             d = Path(td) / "q-system/.q-system/scripts"
             d.mkdir(parents=True)
             write_ladder_copy(d / "cap-ladder.py", text)
-            for f in ("attempts-ledger.py", "linear-sync.py", "ticket_step0.py"):
+            for f in ("attempts-ledger.py", "linear-sync.py", "ticket_step0.py", "code_ask.py", "code_list.py"):
                 shutil.copy(SCRIPTS / f, d / f)
             (Path(td) / "plugins").symlink_to(SCRIPTS.parent.parent.parent / "plugins")
             return retry_stamps(d / "cap-ladder.py", only=name)[name]

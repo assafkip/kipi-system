@@ -72,6 +72,8 @@ def main():
         check("the list comes first, the question last, and then the code itself with line numbers",
               0 < one.find("Lights a lamp that went out") < one.find("Nobody notices today") and "6:     return lamp.on()" in two)
         check("the same text is answered from the saved answer", ask(w, env) == (rc, out) and (w / "calls").read_text() == "call\n" * 2)
+        check("an answer another caller asked for, maybe about another repository, decides no ticket", step0(env)[0] == 0)
+        step0(env, "--ask", str(w / "repo"), "--ref", "main")
         rc, got = step0(env)
         check("step 0 stops on the saved answer without a question, so the sweep keeps the label",
               rc == 3 and got["cites"] == ["lamps.py:6"] and "lamps.py:6" in got["comment"]

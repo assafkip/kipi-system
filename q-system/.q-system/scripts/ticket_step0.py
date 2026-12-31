@@ -159,7 +159,7 @@ def ask_code(repo: str, ref: str, text: str) -> tuple[str, str]:
     """(what the line says, the hint for the builder). A part is a hint: it never stops a ticket."""
     if not text.strip() or _LANDED_PART.search(text):
         return "", ""
-    found = code_ask.answer(repo, ref, text)
+    found = code_ask.for_step0(repo, ref, text)
     parts = places(found["hits"], "part") if found["answer"] == "part" else []
     hint = f"Maybe related, look before you build: {', '.join(parts)}" if parts else ""
     return f"; code search: {found['answer']}{': ' + found['why'] if found['why'] else ''}", hint

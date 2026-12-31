@@ -140,10 +140,18 @@ def _save(path, result):
         os.replace(temporary, path)
 
 
+def for_step0(repo, ref, text):
+    """answer(), kept as the one that decides the ticket: the sweep does not know the repository,
+    and a question about another one must not stop the ticket or let it through."""
+    result = answer(repo, ref, text)
+    if result["answer"] != "not checked":
+        _save(Path(f"{_stem(text)}.json"), result)
+    return result
+
+
 def saved(text):
-    """The newest saved answer for this text, about any repository; no model is asked."""
-    paths = sorted(_stem(text).parent.glob(f"{_stem(text).name}-*.json"), key=os.path.getmtime)
-    return _read(paths[-1]) if paths else None
+    """The answer step 0 kept for this text; no model is asked."""
+    return _read(Path(f"{_stem(text)}.json"))
 
 
 def _in_a_test():
