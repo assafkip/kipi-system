@@ -22,6 +22,7 @@
 # No network, no real model, no live state: HOME and KIPI_STATE_DIR are temp dirs.
 set -uo pipefail
 export KIPI_FLEET_API_KEYS=0
+export KIPI_REVIEW_EARLY=0   # the early read has a case of its own, K; every other case counts Kimi's calls without it
 unset KIPI_ROUTE_SEAT KIPI_TARGET_REPO KIPI_REVIEW_ENGINE KIPI_REVIEW_PRIMARY_ENGINE KIPI_REVIEW_MAX_ROUNDS 2>/dev/null || true
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -83,7 +84,7 @@ END FINDINGS'
 cat > "$STUB/codex" <<EOF
 #!/usr/bin/env bash
 acct="\$(basename "\${CODEX_HOME:-none}")"
-echo "\$acct" >> "$WORK/codex.calls"
+echo "\$acct" >> "$WORK/codex.calls"; printf '%s\n' "\$*" > "$WORK/codex.prompt"
 case "\$(cat "$WORK/mode.\$acct" 2>/dev/null)" in
   ok)     printf '%s\n' "$APPROVE" ;;
   reject) printf '%s\n' "$REJECT" ;;
@@ -104,7 +105,7 @@ echo call >> "$WORK/aws.calls"
 if grep -q toolConfig "$WORK/converse.req" && ! grep -q toolResult "$WORK/converse.req"; then
   echo '{"stopReason":"tool_use","output":{"message":{"role":"assistant","content":[{"toolUse":{"toolUseId":"t1","name":"bash","input":{"command":"cat FILE.txt"}}}]}}}'; exit 0
 fi
-python3 -c 'import json,sys; print(json.dumps({"output":{"message":{"content":[{"reasoningContent":{"reasoningText":{"text":"x"}}},{"text":sys.argv[1]}]}}}))' "$APPROVE"
+python3 -c 'import json,sys; print(json.dumps({"output":{"message":{"content":[{"reasoningContent":{"reasoningText":{"text":"x"}}},{"text":sys.argv[1]}]}}}))' "\$(cat "$WORK/kimi.says" 2>/dev/null || printf '%s\n' "$APPROVE")"
 EOF
 cat > "$STUB/claude" <<EOF
 #!/usr/bin/env bash
@@ -154,6 +155,12 @@ calls() { local n; n=$(grep -c . "$WORK/$1.calls" 2>/dev/null); echo "${n:-0}"; 
 if [ "${1:-}" = H ]; then
   eval "$(sed -n '/^# H\. /,/^# H ends/p' "$SRC_DIR/test/test-review-chain.sh")"
   [ "$PASS" = 1 ] || fail "H: its block was not found in this file"
+  echo "PASS: $PASS case"; exit 0
+fi
+if [ "${1:-}" = K ]; then
+  cp "$ROOT/q-system/.q-system/kimi-tools-test.json" "$SK/"
+  eval "$(sed -n '/^# K\. /,/^# K ends/p' "$SRC_DIR/test/test-review-chain.sh")"
+  [ "$PASS" = 1 ] || fail "K: its block was not found in this file"
   echo "PASS: $PASS case"; exit 0
 fi
 if [ "${1:-}" = G4b ]; then
@@ -624,5 +631,37 @@ printf 'q-system/.q-system/scripts/review-lean-lib.sh\n' > "$WORK/gate-paths"
 python3 "$SK/scripts/review-tier.py" --risk --paths-file "$WORK/gate-paths" --sha abc >/dev/null 2>&1 \
   || fail "G8: a neighbour script became HIGH"
 ok "G8: the gate files and the files it reads its inputs through are HIGH review_gate; a neighbour stays normal"
+
+# K. The early read (ASK-3829): before the first full read Kimi reads code it did not build, and
+# what it found goes to the reader. In five saved changes it named 8 of the 9 faults the paid
+# reads found, in 3 to 11 minutes. It judges nothing: no status, no round, no verdict of its own.
+early() { echo "src/app.py" > "$WORK/names"; KIPI_REVIEW_EARLY=1 run_case "$@"; }
+: > "$WORK/built"
+KEARLY="major|EARLY_FAULT_3829 loses the row|FILE.txt:1"
+printf 'VERDICT: REQUEST CHANGES\nFINDINGS:\n%s\nEND FINDINGS\n' "$KEARLY" > "$WORK/kimi.says"
+if [ "$(uname)" = Darwin ]; then   # Kimi's closed box is macOS only
+  early ok credit ok
+  grep -qF "$KEARLY" "$WORK/codex.prompt" || fail "K1: the reader did not get what Kimi found: $(grep -i early "$WORK/out.$n")"
+  [ "$(field reviewed_by)$(field verdict)" = "codex:primary/gpt-6-astraAPPROVE" ] || fail "K1: Kimi's words became the verdict: $(field reviewed_by) $(field verdict)"
+  [ "$(grep -c . "$REVIEWS/.work-rounds.jsonl")" = 1 ] || fail "K1: the early read cost a round"
+  [ "$(grep -c "context=kipi/reviewer-approved" "$WORK/api.calls")" = 1 ] || fail "K1: the early read posted a status"
+  : > "$WORK/aws.calls"; echo "WORK_LINE again" >> "$WORK/skel/FILE.txt"; G -C "$WORK/skel" commit -q -am "a second push"
+  git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+  ( cd "$WORK/skel" && KIPI_REVIEW_EARLY=1 HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+      bash "$AGENT" 1 --engine claude --post ) > "$WORK/out.k1" 2>&1
+  [ "$(calls codex)$(calls aws)" = 20 ] || fail "K1: a later round had an early read too: codex=$(calls codex) aws=$(calls aws)"
+fi
+unlink "$WORK/kimi.says"   # Kimi approves
+early reject credit ok
+[ "$(field verdict)" = "REQUEST CHANGES" ] || fail "K2: Kimi's approval counted: $(field verdict)"
+grep -qi "early read" "$WORK/codex.prompt" && fail "K2: the reader was told of an approval"
+early ok credit fail
+[ "$(field verdict)" = APPROVE ] || fail "K3: no early read, and the review did not go on: $(tail -5 "$WORK/out.$n")"
+echo bedrock:us.moonshotai.kimi-k3.1 > "$WORK/built"
+early ok credit ok
+[ "$(calls aws)$(field verdict)" = 0APPROVE ] || fail "K4: Kimi read its own work: aws=$(calls aws) $(field verdict)"
+unlink "$WORK/built"
+ok "K: Kimi reads first what it did not build, the reader gets its findings, and nothing else changes"
+# K ends
 
 echo "PASS: $PASS cases"
