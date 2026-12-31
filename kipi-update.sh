@@ -285,7 +285,7 @@ for meta, p in zip(f[0::2], f[1::2]):
     echo "  sync carry: updated the open PR for $branch: $url"
   elif url="$(cd "$path" && gh pr create ${repo_arg[@]+"${repo_arg[@]}"} --base "$base" --head "$branch" \
       --title "chore: carry skeleton sync to $base [no-issue: fleet updater skeleton sync carry]" \
-      --body "kipi-update.sh carried $n synced file(s) from the running checkout of $name so origin, worktrees and CI run the synced plugin (ASK-6783). Only paths touched by skeleton sync commits, by no other commit, and outside instance-owned subtrees are included. One file comes on top, unless the project edited its own: .github/workflows/road.yml, the road judge. It runs kipi-system's main and may write checks and commit statuses." \
+      --body "kipi-update.sh carried $n synced file(s) from the running checkout of $name so origin, worktrees and CI run the synced plugin (ASK-6783). Only paths touched by skeleton sync commits, by no other commit, and outside instance-owned subtrees are included. One file comes on top, unless the project edited its own: .github/workflows/road.yml, the road judge. It runs the main of kipi-system and may write checks and commit statuses." \
       2>&1)"; then
     echo "  sync carry: opened PR for $n file(s): $(printf '%s\n' "$url" | tail -n 1)"
     SYNC_CARRY_OPENED="$SYNC_CARRY_OPENED $name"
