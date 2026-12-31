@@ -258,7 +258,7 @@ make_an_engine_blob_on_a_branch() {
     G add -A -f plugins && G commit -qm carried
     G checkout -q main
     [ "$fate" = "branch" ] || { G update-ref refs/remotes/pr/7 carried; G branch -q -D carried; }
-    [ "$fate" != "merged" ] || G commit -q --allow-empty -m 'Carry the engine (#7)' )
+    [ "$fate" != "merged" ] || G -c user.email=noreply@github.com commit -q --allow-empty -m 'Carry the engine (#7)' )
   printf 'RULE = 2\nCARRIED = True\n' > "$inst/plugins/kipi-core/voiceloop/engine.py"
   ( cd "$inst" && G add -A -f plugins && G commit -qm inst-carried )
 }
@@ -296,7 +296,7 @@ assert_an_engine_file_is_never_deleted_on_a_pull_requests_word() {
     printf 'EXTRA = 1\n' > plugins/kipi-core/voiceloop/extra.py
     G add -A -f plugins && G commit -qm carried && G checkout -q main
     G update-ref refs/remotes/pr/7 carried
-    G commit -q --allow-empty -m 'Carry the engine (#7)' )
+    G -c user.email=noreply@github.com commit -q --allow-empty -m 'Carry the engine (#7)' )
   printf 'EXTRA = 1\n' > "$work/inst/plugins/kipi-core/voiceloop/extra.py"
   ( cd "$work/inst" && G add -A -f plugins && G commit -qm inst-extra )
   bash "$work/skel/kipi-update.sh" --dry-run >"$work/out" 2>&1 || true

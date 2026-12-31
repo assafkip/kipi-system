@@ -370,7 +370,9 @@ def test_merged_map_holds_merged_pull_requests_only(tmp_path):
         git(repo, "update-ref", f"refs/remotes/pr/{number}", "HEAD")
     git(repo, "checkout", "-q", "main")
     assert run_merged(str(repo), "main", path).stdout == ""
-    git(repo, "commit", "-q", "--allow-empty", "-m", "Mention (#8) inside the text, land this (#7)")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "Follow-up by hand (#8)")
+    git(repo, "-c", "user.email=noreply@github.com", "commit", "-q", "--allow-empty",
+        "-m", "Mention (#8) inside the text, land this (#7)")
     lines = run_merged(str(repo), "main", path).stdout.splitlines()
     held = {n: git(repo, "rev-parse", f"refs/remotes/pr/{n}:{path}").strip() for n in ("7", "8")}
     assert f"{path}\t{held['7']}" in lines
