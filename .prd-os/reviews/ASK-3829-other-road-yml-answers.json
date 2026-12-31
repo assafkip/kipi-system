@@ -1,0 +1,209 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/project-road.yml",
+      "disposition": "accepted",
+      "finding": "9407ed345b1152283a22cbac9e84a521c113fffe36f58f32c6a2b768633db47e",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The retry reads a list of workflows and the default branch of the project; the new cases in test-pr-owner.py are red on the old code.",
+            "path": "q-system/.q-system/project-road.yml:8",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: this one names every workflow and the reader falls back to verify",
+            "path": ".github/workflows/road.yml:12",
+            "sha": "6e8fd4a9f7d099092e69fabd85c4eab531004e45",
+            "text": "workflows: [\"**\"]"
+          },
+          {
+            "answer": "fixed: the reader now takes this list",
+            "path": "q-system/.q-system/project-road.yml:8",
+            "sha": "a9ab83223dc45b94b0234d2e0e6d669be6ddcb65",
+            "text": "workflows: [validate, \"PRD + Issue gates\"]"
+          },
+          {
+            "answer": "fixed: reads every name in the list",
+            "path": "q-system/.q-system/scripts/pr-owner.py:883",
+            "sha": "e9f273cf65cc3d39a625105edf0e9f66827f3915",
+            "text": "def ask_unread_road(slug, path, raw, state, now, apply):"
+          },
+          {
+            "answer": "fixed: reads every name in the list",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2364",
+            "sha": "e9f273cf65cc3d39a625105edf0e9f66827f3915",
+            "text": "if road_repo and ask_unread_road(slug, path, raw, state, now, args.apply):"
+          },
+          {
+            "answer": "fixed: reads every name in the list",
+            "path": "q-system/.q-system/scripts/test/test-pr-owner.py:1585",
+            "sha": "bf639265c4f77089edb8e750132a24872a97709f",
+            "text": "flow.write_text(\"on:\\n  workflow_run:\\n    workflows: [validate]   # a note\\n\")"
+          },
+          {
+            "answer": "not the same: a test of the reader or of the file",
+            "path": "q-system/.q-system/tests/test_road_repair.py:518",
+            "sha": "015fff01e4637751b33c15a330996cf91d480558",
+            "text": "for want in ('workflows: [\"**\"]', \"schedule:\", \"name: road ${{ matrix.head }}\\n\", \"road-repair.py --look\","
+          }
+        ],
+        "search": "ask_unread_road|workflows: \\["
+      },
+      "resolved_at": "2026-12-31T03:07:01Z",
+      "review": "992906b848ce3a2e8b674d12c519dbe53486fd54",
+      "severity": "major"
+    },
+    {
+      "affected_path": "kipi-update.sh",
+      "disposition": "accepted",
+      "finding": "fcc2970c044cc7a40ee935be2462481dcf8d9d4a62c854ba5fa748a61de09b25",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The carry falls back to origin with no upstream and asks the remote when its HEAD is unset, with a warning when that fails; test-kipi-update-instance-ahead.sh is red on the old code.",
+            "path": "kipi-update.sh:115",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: a missing answer has a fallback now",
+            "path": "kipi-update.sh:115",
+            "sha": "41e3d36660f63698c2b0b0cb24c305d9c077317e",
+            "text": "remote=\"$(git -C \"$path\" config --get \"branch.$cur.remote\")\" || remote=origin"
+          },
+          {
+            "answer": "fixed: a missing answer has a fallback now",
+            "path": "kipi-update.sh:117",
+            "sha": "41e3d36660f63698c2b0b0cb24c305d9c077317e",
+            "text": "merge=\"$(git -C \"$path\" config --get \"branch.$cur.merge\")\" || merge=\"\""
+          },
+          {
+            "answer": "fixed: a missing answer has a fallback now",
+            "path": "kipi-update.sh:119",
+            "sha": "41e3d36660f63698c2b0b0cb24c305d9c077317e",
+            "text": "base=\"$(git -C \"$path\" symbolic-ref -q --short \"refs/remotes/$remote/HEAD\" 2>/dev/null)\" || base=\"\""
+          }
+        ],
+        "search": "branch\\.\\$cur\\.(remote|merge)|remotes/\\$remote/HEAD"
+      },
+      "resolved_at": "2026-12-31T03:07:02Z",
+      "review": "992906b848ce3a2e8b674d12c519dbe53486fd54",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "05995e20f24b37ab2268d87bbcb98567b0052925cb033a82642f66b7079551cc",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The line is reworded and test-pr-owner-contract.py is a required check of this order; its scan covers every promise line in the file.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:886",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: not a line of pr-owner.py, the contract test reads that file",
+            "path": "q-system/.q-system/project-road.yml:40",
+            "sha": "a9ab83223dc45b94b0234d2e0e6d669be6ddcb65",
+            "text": "# Without a tests workflow nothing ends to ask the judge. KIPI_ROAD_ALONE opts in; a skipped job costs nothing."
+          },
+          {
+            "answer": "not the same: not a line of pr-owner.py, the contract test reads that file",
+            "path": "q-system/.q-system/project-road.yml:44",
+            "sha": "a9ab83223dc45b94b0234d2e0e6d669be6ddcb65",
+            "text": "|| (github.event_name == 'pull_request_target' && vars.KIPI_ROAD_ALONE == '1'))"
+          },
+          {
+            "answer": "fixed: the line has no promise word now",
+            "path": "q-system/.q-system/scripts/pr-owner.py:886",
+            "sha": "e9f273cf65cc3d39a625105edf0e9f66827f3915",
+            "text": "With no tests there (KIPI_ROAD_ALONE) the road workflow's own job is what ends; elsewhere that job is SKIPPED.\"\"\""
+          },
+          {
+            "answer": "not the same: not a line of pr-owner.py, the contract test reads that file",
+            "path": "q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py:336",
+            "sha": "27acc55e65884ce8efb93da263f3c644f0d9c52f",
+            "text": "\"github.event.workflow_run.conclusion != 'cancelled'\", \"vars.KIPI_ROAD_ALONE == '1'\"):"
+          }
+        ],
+        "search": "KIPI_ROAD_ALONE"
+      },
+      "resolved_at": "2026-12-31T03:07:03Z",
+      "review": "992906b848ce3a2e8b674d12c519dbe53486fd54",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/test_review_risk.py",
+      "disposition": "accepted",
+      "finding": "1e4c16a373f083e1ac31f33b2e9440dfab9ba0b3ddec2746e61e2c5d0255e697",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The test decides on instance-registry.json. In a made-up project with the shipped file: FAIL before, PASS after.",
+            "path": "q-system/.q-system/scripts/test_review_risk.py:119",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: does not read road.yml",
+            "path": "q-system/.q-system/scripts/change-size.py:885",
+            "sha": "7989e64ac9ae91cc134c956532fe204676c74bcf",
+            "text": "existing = [path for path in paths if (root / path).is_file()]"
+          },
+          {
+            "answer": "not the same: this test already decides on the registry",
+            "path": "q-system/.q-system/scripts/test/test-spec-merge-gate.py:670",
+            "sha": "f717ca566ecfebbac7f1ad59b299f07297195ff7",
+            "text": "# This test goes to every instance, road.yml does not: only the skeleton has the registry."
+          },
+          {
+            "answer": "fixed: decides on the registry",
+            "path": "q-system/.q-system/scripts/test_review_risk.py:119",
+            "sha": "73c80659c0c965ec72b2b083f188dabbdd068217",
+            "text": "check(f\"road: {path} exists\", (root / path).is_file() or not (root / \"instance-registry.json\").is_file())"
+          },
+          {
+            "answer": "not the same: this test already decides on the registry",
+            "path": "q-system/.q-system/tests/test_prepush_workflow_guard.py:15",
+            "sha": "166b28578d4b7eadbfc9d7ae2b76a449e71884c9",
+            "text": "pytestmark = pytest.mark.skipif(not (REPO / \"instance-registry.json\").is_file(), reason=\"only the skeleton has these checks\")"
+          },
+          {
+            "answer": "not the same: this test already decides on the registry",
+            "path": "q-system/.q-system/tests/test_road_repair.py:19",
+            "sha": "015fff01e4637751b33c15a330996cf91d480558",
+            "text": "pytestmark = pytest.mark.skipif(not (ROOT / \"instance-registry.json\").is_file(), reason=\"only the skeleton has road.yml\")"
+          },
+          {
+            "answer": "not the same: this test already decides on the registry",
+            "path": "q-system/.q-system/tests/test_road_reverify.py:12",
+            "sha": "fc21b770010ba18e4f825148c00b61a4270e968f",
+            "text": "pytestmark = pytest.mark.skipif(not (ROOT / \"instance-registry.json\").is_file(), reason=\"only the skeleton has verify.yml\")"
+          }
+        ],
+        "search": "\\(root / path\\)\\.is_file\\(\\)|reason=\"only the skeleton has|This test goes to every instance, road\\.yml"
+      },
+      "resolved_at": "2026-12-31T03:07:17Z",
+      "review": "992906b848ce3a2e8b674d12c519dbe53486fd54",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/project-road.yml",
+      "disposition": "rejected",
+      "finding": "5bb59e840128a1382371d9e2deb38c5e6102b2589b7f43035c510b6bc55ec1f0",
+      "id": "finding-5",
+      "rationale": "KIPI_ROAD_ALONE is off in every project. fake() guards against a green that a branch posted; accepting pull_request_target there would weaken it for every repository. The refusal fails closed, and ask-open posts from a workflow_dispatch run, which fake() accepts.",
+      "resolved_at": "2026-12-31T03:07:17Z",
+      "review": "992906b848ce3a2e8b674d12c519dbe53486fd54",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-other-road-yml"
+}
