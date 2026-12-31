@@ -3802,6 +3802,8 @@ wip_set_aside() {  # wip_set_aside <issue>: is it on the dispatcher set-aside li
   return 1
 }
 
+held_on_decision() { [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$1" ladder_hold "" 2>/dev/null </dev/null)" = "True" ]; }
+
 # ladder_owner_why <issue> <pr>: cap-ladder.py's own answer to "do you own this
 # PR", or "" (ASK-5844). ASKED, NOT COPIED: ladder_owns() answers from cap_sigs(),
 # the one definition of capped, keyed on THIS PR's .round-cap marker. A copy here
@@ -4418,7 +4420,7 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
         # A red head nobody may read is the worker's repair, not the redrive's wait (chief PRs 1202 and 1204).
         case "${w_why%%|*}" in unreviewed|drift) [[ "$(next_actor "$w_issue" </dev/null)" != "worker-red|"* ]] || w_why="" ;; esac
         # The issue loop skips a held ticket, so an offer here is spent for nothing (PR 1975 round 2).
-        [ -n "$w_why" ] || [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$w_issue" ladder_hold "" 2>/dev/null </dev/null)" != "True" ] \
+        [ -n "$w_why" ] || ! held_on_decision "$w_issue" \
           || w_why="attempts|held by cap-ladder.py on a recorded decision; it re-enters on an event"
         # THE OFFER HONOURS THE SET-ASIDE LIST (ASK-3993, PR #651 round 1, major): a
         # set-aside issue came straight back as the pick and the dispatcher refused it
