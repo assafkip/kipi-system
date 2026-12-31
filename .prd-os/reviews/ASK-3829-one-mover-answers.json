@@ -174,21 +174,21 @@
       "places": {
         "answers": [
           {
-            "answer": "fixed: The walk asks ladder_hold after every exemption, so a held ticket is passed over with its reason. Case 4h of test-worker-wip-ceiling.sh, red first.",
+            "answer": "fixed: The walk asks held_on_decision after every exemption, so a held ticket is passed over with its reason. Case 4h of test-worker-wip-ceiling.sh, red first.",
             "path": "q-system/.q-system/scripts/linear-worker.sh:4419",
             "sha": "",
             "text": ""
           },
           {
-            "answer": "fixed: a lane PR goes through the same ladder_hold check below",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:4397",
-            "sha": "570a39baef00870b0ad897f85f2bf9a76426f838",
+            "answer": "fixed: a lane PR goes through the same held_on_decision check below",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4399",
+            "sha": "0be3ee4ff767df8c9b22a31628e7f15fae2564ec",
             "text": "if [ \"$w_cut\" = cut ] && too_big_refused \"$w_pr\" \"$(pr_head_sha \"$w_pr\")\" && [[ \"$(next_actor \"$w_ticket\")\" = \"cut|\"* ]]; then w_issue=\"$w_ticket\"; w_hold=\"-\"; fi"
           },
           {
-            "answer": "fixed: the ladder_hold check stands right after this line",
-            "path": "q-system/.q-system/scripts/linear-worker.sh:4419",
-            "sha": "570a39baef00870b0ad897f85f2bf9a76426f838",
+            "answer": "fixed: the held_on_decision check stands right after this line",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4421",
+            "sha": "0be3ee4ff767df8c9b22a31628e7f15fae2564ec",
             "text": "case \"${w_why%%|*}\" in unreviewed|drift) [[ \"$(next_actor \"$w_issue\" </dev/null)\" != \"worker-red|\"* ]] || w_why=\"\" ;; esac"
           }
         ],
