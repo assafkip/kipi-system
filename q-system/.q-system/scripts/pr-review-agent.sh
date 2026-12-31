@@ -1250,7 +1250,21 @@ if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && [ -z "$REOPEN_OF" ] && [
     echo "  second seat not past the cap: ${_sp_why:-refused}"
   fi
 fi
-if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && [ "$SEAT_PASS" != "1" ] && { [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; }; then
+# AN EXACT COPY IS NOT HELD BY THE CAP (ASK-3829). The cap bounds model reads, and an exact sync
+# copy gets none. The ladder has no rung for a kipi-sync branch, so on 2026-12-31 an instance's
+# copy of 1845 files stood here for ever over three old reads of the skeleton's own files.
+# A BLOCK stays capped. No round is spent, and below a pass that is no longer exact buys no read.
+CARRY_PASS=""
+if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && [ "$SEAT_PASS" != "1" ] && [ -z "$REOPEN_OF" ] \
+   && [ "$ENGINE" = "claude" ] && [ "${KIPI_REVIEW_LIGHT:-1}" != "0" ] && [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ]; then
+  case "$(verdict_from_record "$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" 2>/dev/null || true)" in
+    "APPROVE"|"APPROVE WITH NITS"|"REQUEST CHANGES")
+      case "$(carry_lane_why)" in
+        LIGHT:*) CARRY_PASS=1; echo "  past the cap without a model: $PRIOR_ROUNDS rounds used, and this is an exact sync copy" ;;
+      esac ;;
+  esac
+fi
+if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && [ "$SEAT_PASS" != "1" ] && [ "$CARRY_PASS" != "1" ] && { [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; }; then
   CAP_MSG="review cap reached ($MAX_ROUNDS); cap-ladder.py takes this PR (woken when the cap is first hit, else its 2h run)"
   CAP_NOTE="$CAP_MSG"
   [ -z "$REOPEN_OF" ] || CAP_MSG="PR #$PR reopens capped #$REOPEN_OF (same branch or its commits); use cap-ladder.py"
@@ -2393,6 +2407,10 @@ light_ci_state() {
   echo "$state"
 }
 _light_why="$(light_lane_why)"
+if [ "${CARRY_PASS:-}" = 1 ] && [[ "$_light_why" != LIGHT:sync\ carry* ]]; then
+  echo "  REFUSING: past the cap only as an exact sync copy, and it is none now ($_light_why). No model call made."
+  exit "$REVIEW_REFUSED"
+fi
 # ASK-4617: every PR at every round is measured (founder 2026-12-26:
 # "We cannot have giant reviews anymore, anywhere"). A count that fails still warns and goes
 # on: the next part of ASK-4617 stops it, with the 15 test fixtures that ship no counter.

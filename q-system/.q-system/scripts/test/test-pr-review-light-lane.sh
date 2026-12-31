@@ -279,6 +279,28 @@ else
   bad "the carry lane cleared an open BLOCK: $(grep -E 'light|full review' "$T/run.out" | head -3)"
 fi
 
+# At the round cap (ASK-3829): three model reads are used up.
+capped() {  # capped <target> <verdict>
+  local d="$W/home-$1/.config/kipi/pr-reviews" i; mkdir -p "$d"
+  printf '{"verdict":"%s","pr":1,"usable":true}\n' "$2" > "$d/assafkip_$1__pr-1.verdict.json"
+  for i in 1 2 3; do cp "$CAP_MD" "$d/assafkip_$1__pr-1-2026122${i}T000000Z.md"; done
+}
+CAP_MD="$W/cap-round.md"
+printf 'VERDICT: REQUEST CHANGES\nFINDINGS:\nmajor|an old fault of the skeleton|plugins/x.py:1\nEND FINDINGS\n' > "$CAP_MD"
+capped ccap "REQUEST CHANGES"
+carry ccap plugins/j/x.py same CARRY="kipi-sync/main false main"; T="$W/ccap"
+[ "$(cat "$T/rc")" = 14 ] && ok "at the cap, a head that cannot be fetched is refused" || bad "an unread head got past the cap"
+git -C "$T" push -q origin HEAD:refs/pull/1/head; run ccap "$GREEN" CARRY="kipi-sync/main false main"
+light_status "$T" >/dev/null && [ ! -f "$T/model-ran" ] && grep -q 'past the cap without a model: 3 rounds' "$T/run.out" \
+  && ok "an exact carry at the round cap: approved without a model" || bad "the cap held an exact carry: $(tail -3 "$T/run.out")"
+for row in "ccapblock BLOCK same kipi-sync/main" "ccapown REQUEST#CHANGES none kipi-sync/main" "ccapwork REQUEST#CHANGES same sana/x"; do
+  set -- $row; capped "$1" "${2/\#/ }"
+  carry "$1" "plugins/$1/x.py" "$3" CARRY="$4 false main"; T="$W/$1"
+  git -C "$T" push -q origin HEAD:refs/pull/1/head; run "$1" "$GREEN" CARRY="$4 false main"
+  [ "$(cat "$T/rc")" = 14 ] && ! light_status "$T" >/dev/null && [ ! -f "$T/model-ran" ] && grep -q 'review cap reached (3)' "$T/run.out" \
+    && ok "at the cap, $1 is refused as before" || bad "the cap let $1 through: $(tail -3 "$T/run.out")"
+done
+
 # --- 8. a repo with no checks at all (ASK-7945) -------------------------------------
 # An instance's carry waited 30 minutes an hour, all night, for a check that could not come.
 carry cnone plugins/e/x.py same CARRY="kipi-sync/main false main" CI=NONE
