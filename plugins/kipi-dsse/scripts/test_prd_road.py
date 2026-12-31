@@ -307,6 +307,21 @@ def test_seal_closes_an_approved_change_in_one_commit_of_its_own_records(tmp_pat
     assert r.returncode == 2 and "closed" in out["why"], r.stdout + r.stderr
 
 
+def test_a_repo_whose_gitignore_names_every_jsonl_still_gets_its_receipt_committed(tmp_path):
+    """The projects ignore *.jsonl (session transcripts), and the merge judge asks for the receipt file."""
+    repo = _verified(tmp_path)
+    (repo / ".git/info/exclude").write_text("*.jsonl\n")
+    gates = repo / ".prd-os/gates.d"
+    gates.mkdir()
+    (gates / "other.jsonl").write_text(json.dumps({"issue_id": "ASK-999-part-2"}) + "\n")
+    (repo / "session.jsonl").write_text("{}\n")
+    env, read = _said(repo, tmp_path), _git(repo, "rev-parse", "HEAD")
+    r, out = _road(repo, "seal", env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    names = _is_sealed(repo, read)
+    assert out["receipt"] in names and [n for n in names if n.endswith(".jsonl")] == [out["receipt"]], names
+
+
 def test_a_review_of_an_older_commit_does_not_seal(tmp_path):
     repo = _verified(tmp_path)
     old = _git(repo, "rev-parse", "HEAD")

@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py -k '\"'\"'jsonl or seal_closes or commit_failed'\"'\"''",
+  "output": "....                                                                     [100%]\n4 passed, 74 deselected in 21.15s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-31T19:55:38+00:00"
+}

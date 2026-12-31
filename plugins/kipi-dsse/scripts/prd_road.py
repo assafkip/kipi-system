@@ -289,10 +289,11 @@ def _verify(tree, ticket, *, order=None, state_dir=None) -> dict:
 
 def _records(tree: Path, order: str) -> tuple[list[str], str | None]:
     """(this order's own records that are not committed, its receipt). A row names its order in the
-    ledgers, so another lane's row stays out. `git status` also finds them after a failed commit."""
+    ledgers, so another lane's row stays out. `git status` also finds them after a failed commit, and
+    with --ignored in a project whose .gitignore names every .jsonl."""
     mine, receipt = [], None
     named = re.compile(rf"\.prd-os/(issues/{re.escape(order)}\.md|reviews/{re.escape(order)}-((standard|adversarial)-r\d+\.md|runtime-receipt\.json))")
-    dirty = _git(tree, "status", "--porcelain", "--untracked-files=all", "--", ".prd-os").splitlines()
+    dirty = _git(tree, "status", "--porcelain", "--ignored", "--untracked-files=all", "--", ".prd-os").splitlines()
     for name in (row.split(maxsplit=1)[1] for row in dirty):
         ledger = re.match(r"\.prd-os/(receipts|gates)\.(d/|jsonl$)", name)
         if named.fullmatch(name) or ledger and any(
@@ -529,7 +530,7 @@ def seal_order(tree, ticket, *, pr, repo, order=None, state_dir=None) -> dict:
     message = f"Order closed: {order} ({ticket})"
     if decided: message += ("\n\nRejected by rule after the approval, no person answered them: "
                             + ", ".join(f"{f['id']} ({f['severity']})" for f in decided))
-    _git(tree, "add", "--", *paths)
+    _git(tree, "add", "--force", "--", *paths)   # exact names of this order's records, ignored or not
     _git(tree, "commit", "-q", "-m", message, "--", *paths)
     return {"order": order, "commit": _git(tree, "rev-parse", "HEAD"), "receipt": receipt, "decided": decided}
 
