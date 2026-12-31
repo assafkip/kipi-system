@@ -20,6 +20,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# The one place for a ticket's builds before the ladder takes it. The worker, the ladder and
+# the spillover check each typed their own 3 (ASK-3829). No environment is read (ASK-6627).
+MAX_ATTEMPTS = 3
 
 
 def _table_path() -> Path:
@@ -385,14 +388,24 @@ def finish_branch_verb(argv: list) -> int:
     return NO_FINISH if rc == 1 else rc
 
 
+def review_rounds_max() -> int:
+    spec = importlib.util.spec_from_file_location("review_rounds_limit", HERE / "review-rounds.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.DEFAULT_MAX
+
+
 def main(argv: list | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw[:1] == ["finish-branch"]:
         return finish_branch_verb(raw[1:])
     if raw[:1] == ["finish-times"]:
         return finish_times_verb(raw[1:])
+    if raw == ["limits"]:   # "<attempts> <review rounds>" for the worker, a shell script
+        print(MAX_ATTEMPTS, review_rounds_max())
+        return 0
     print("usage: cap_states.py finish-branch --issue ASK-1 --slug o/r\n"
-          "       cap_states.py finish-times", file=sys.stderr)
+          "       cap_states.py finish-times | limits", file=sys.stderr)
     return 2
 
 

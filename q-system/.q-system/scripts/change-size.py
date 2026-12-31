@@ -985,9 +985,9 @@ def pr_rule_start(script=None) -> int | None:
         return None
 
 
-def pr_door(root: Path, base: str) -> dict:
+def pr_door(root: Path, base: str, head: str = "HEAD") -> dict:
     try:
-        size = pr_size(root, base)
+        size = pr_size(root, base, head)
     except (RuntimeError, ValueError, OSError) as exc:
         return {"answer": "unknown", "why": f"could not count the PR ({exc})",
                 "lines": 0, "files": []}
@@ -1134,7 +1134,7 @@ def main(argv=None) -> int:
         return 0
     if args.pr_door:
         root = Path(args.repo_root).resolve()
-        verdict = pr_door(root, args.base)
+        verdict = pr_door(root, args.base, args.head or "HEAD")
         if args.ledger and verdict["answer"] != "fits":
             # No duplicate check: the size report counts a head once.
             row = {"ts": datetime.now(timezone.utc).isoformat(), "pr": args.pr or "",

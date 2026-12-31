@@ -1,0 +1,43 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "e4a1036f179b8738c3313dfe095d61dec5c80fc3df7ede9c896505eec0c3d7eb",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The ladder asks ci_red.any_ci_red, the judge required_red of the worker uses, so the review and road statuses do not count. The test now sends the red floor status, red first.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:2565",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: it fetches the name too",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:2564",
+            "sha": "effa4654ce9de89fd6cb54cc2332e57b12846e18",
+            "text": "rows = json.loads(run(GH + [\"pr\", \"checks\", str(pr[\"number\"]), \"-R\", slug, \"--required\", \"--json\", \"name,bucket\"])[1])"
+          },
+          {
+            "answer": "fixed: the same judge as the worker",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:2565",
+            "sha": "effa4654ce9de89fd6cb54cc2332e57b12846e18",
+            "text": "return not _load_cap_states(\"ci_red\").any_ci_red({r[\"name\"]: r[\"bucket\"] for r in rows})   # as required_red does"
+          },
+          {
+            "answer": "not the same: it fetches the name and the workflow of each row",
+            "path": "q-system/.q-system/scripts/lane-watchdog.py:224",
+            "sha": "7e459c2742ee2126fd8f2c79846d627a3c891608",
+            "text": "\"pr\", \"checks\", num, \"-R\", repo, \"--required\", \"--json\", \"name,bucket,completedAt,workflow\"])"
+          }
+        ],
+        "search": "\"--required\", \"--json\"|not _load_cap_states\\(\"ci_red\"\\)"
+      },
+      "resolved_at": "2026-12-31T06:53:14Z",
+      "review": "da0a8cc264de7070c80d561913baa25c6651f321",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-one-limit"
+}

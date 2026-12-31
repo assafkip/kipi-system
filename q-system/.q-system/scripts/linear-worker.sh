@@ -279,7 +279,9 @@ RUN_OUT_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-runout.$$"
 # pipe subshell, the same reason as the two files above.
 RUNNER_OK_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-runner-ok.$$"
 
-MAX_ATTEMPTS=3
+# Asked, never typed here (ASK-3829). No answer stops the run: a guessed cap builds what the ladder holds.
+read -r MAX_ATTEMPTS REVIEW_MAX_ROUNDS < <(python3 "$SCRIPT_DIR/cap_states.py" limits) \
+  || { echo "linear-worker: cap_states.py gives no limits; nothing starts" >&2; exit 1; }
 # Conflict rounds are capped SEPARATELY from failed attempts (ASK-212).
 # MAX_ATTEMPTS counts two things, and it used to count only the first:
 #   1. runs where `claude` exits non-zero
@@ -3280,10 +3282,10 @@ cut_too_big() {  # <issue> <branch> <sha> <why> [pr]
       && git -C "$TARGET_REPO" rev-parse --verify -q "$sha^{commit}" >/dev/null 2>>"$LOG" || {
         say "WARN: $issue could not fetch $branch to read $sha; the next worker run counts again"; return 1; }
   fi
-  files="$(git -C "$TARGET_REPO" diff --numstat -M --diff-filter=d "origin/$DEFAULT_BRANCH...$sha" 2>>"$LOG" </dev/null |
-    awk -F '\t' '{a=$1; d=$2; p=$3; if (p ~ /^\.prd-os(\/|$)/) next; if (a=="-") a=0; if (d=="-") d=0; printf "%d %s (%d)\n",a+d,p,a+d}' |
-    sort -k1,1nr | awk 'BEGIN{ORS=""} NR<=5{if (NR>1) printf ", "; sub(/^[0-9]+ /,""); print}')" || {
-      say "WARN: $issue could not measure $sha; the next worker run counts again"; return 1; }
+  # The door's own list: a second count here named data files the limit leaves out (ASK-3829).
+  files="$(python3 "$SCRIPT_DIR/change-size.py" --pr-door --base "origin/$DEFAULT_BRANCH" --head "$sha" --repo-root "$TARGET_REPO" 2>>"$LOG" </dev/null)"
+  case "$files" in ''|unknown*) say "WARN: $issue could not measure $sha; the next worker run counts again"; return 1 ;; esac
+  files="$(cut -f4 <<<"$files")"
   say "$issue: cutting too-big change $sha on $branch: $why; largest files: ${files:-none}"
   # The join keeps every old commit reachable but gives the next run main's tree without a force push.
   if ! join="$(git -C "$TARGET_REPO" commit-tree "origin/$DEFAULT_BRANCH^{tree}" -p "$sha" -p "origin/$DEFAULT_BRANCH" -m "$CUT_SUBJECT ($issue)" -m "Cut by worker process $$." 2>>"$LOG" </dev/null)"; then
@@ -3695,9 +3697,7 @@ done
 #               #543, #559, #584, #606, #609 at 3 of 3.
 #   the gate    rework_gate: 10 approved at its head and 20 never reviewed have
 #               nothing to rework; 30 and 40 are rounds until their caps spend.
-# A constant: pr-review-agent.sh no longer reads KIPI_REVIEW_MAX_ROUNDS (ASK-6627), so a
-# worker that still read it would call a PR open that the reviewer refuses.
-REVIEW_MAX_ROUNDS=3
+# REVIEW_MAX_ROUNDS is read once, with MAX_ATTEMPTS above.
 
 refusal_line_for() {  # <pr> <head> -> "refused: <reason>" when the record is live
   python3 "$SCRIPT_DIR/review-rounds.py" refused --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" \

@@ -115,9 +115,9 @@ def _load_linear_registry():
 linear_registry = _load_linear_registry()
 
 
-def _load_cap_states():
+def _load_cap_states(name: str = "cap_states"):
     import importlib.util as _ilu
-    _spec = _ilu.spec_from_file_location("cap_states", HERE / "cap_states.py")
+    _spec = _ilu.spec_from_file_location(name, HERE / f"{name}.py")
     _mod = _ilu.module_from_spec(_spec)
     _spec.loader.exec_module(_mod)
     return _mod
@@ -130,7 +130,7 @@ finish_ran_record = cap_states.finish_ran
 record_finish_run = cap_states.record_finish
 
 
-MAX_ATTEMPTS = 3                      # linear-worker.sh MAX_ATTEMPTS
+MAX_ATTEMPTS = cap_states.MAX_ATTEMPTS
 FLEET_MIN_TICKETS = 3                 # rung 0: distinct tickets on one refusing check
 FLEET_WINDOW_HOURS = 24
 DECISION_AGAIN_HOURS = 20      # no PR, no head that can move: rested()
@@ -590,7 +590,7 @@ def read_ledger() -> dict:
 
 
 PR_CAP_KINDS = ("reviewcap:", "approvedmoved:", "escalated:")
-REVIEW_MAX_ROUNDS = 3                 # pr-review-agent.sh MAX_ROUNDS default
+REVIEW_MAX_ROUNDS = cap_states.review_rounds_max()
 APPROVES = ("APPROVE", "APPROVE WITH NITS")
 
 
@@ -2550,10 +2550,21 @@ def close_gate(issue: str, pr: dict | None, slug: str, row: dict, rung_no: int,
 
 
 def _read_start_spent(issue: str, slug: str, pr: dict) -> bool:
-    """A green head nobody read, and the worker's one review start there is used: chief PR 1204 (ASK-3829)."""
-    head = pr["headRefOid"]
-    return ((read_ledger().get(issue) or {}).get(f"gate20_review_pr{pr['number']}_{head[:12]}") is True
-            and _approved_waits().ci_word(pr.get("statusCheckRollup")) == "green" and not head_read(slug, head))
+    """A head nobody read, and the worker's one review start there is used: chief PR 1204 (ASK-3829).
+
+    A red REQUIRED check is the worker's repair (its next_actor asks the same); any other red one is nobody's.
+    """
+    head, ci = pr["headRefOid"], _approved_waits().ci_word(pr.get("statusCheckRollup"))
+    if (read_ledger().get(issue) or {}).get(f"gate20_review_pr{pr['number']}_{head[:12]}") is not True \
+            or head_read(slug, head):
+        return False
+    if ci != "red":
+        return True
+    try:
+        rows = json.loads(run(GH + ["pr", "checks", str(pr["number"]), "-R", slug, "--required", "--json", "name,bucket"])[1])
+        return not _load_cap_states("ci_red").any_ci_red({r["name"]: r["bucket"] for r in rows})   # as required_red does
+    except (ValueError, TypeError, KeyError):
+        return False
 
 
 def _no_mover_after_rung(issue: str, pr: dict | None, row: dict, sigs: list, slug: str = "") -> bool:

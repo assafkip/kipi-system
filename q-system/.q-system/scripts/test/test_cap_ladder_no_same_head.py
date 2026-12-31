@@ -216,27 +216,33 @@ def case_drift_rounds(script: Path) -> bool:
 
 
 def case_unread_start(script: Path) -> bool:
-    """Chief #1204: no verdict, checks green, the worker's one review start spent, a rung taken at this head.
-    The worker named the ladder and the ladder waited for the worker. Now the ladder reads the head itself."""
-    with tempfile.TemporaryDirectory() as td:
-        green = [{"__typename": "CheckRun", "name": "validate", "status": "COMPLETED", "conclusion": "SUCCESS"}]
-        env = setup(td, [pr(1356, "CLOSED"), dict(pr(1387, "OPEN"), statusCheckRollup=green)], real_row(1))
-        st = json.loads(Path(td, "state/state.json").read_text())
-        st["ASK-7323"]["history"][-1].update(pr=1387, new_pr="", head=E9)
-        Path(td, "state/state.json").write_text(json.dumps(st))
-        for rec in Path(td).rglob("*.verdict.json"):
-            if E9 in rec.read_text():
-                rec.unlink()                  # nobody read this head
-        env["CAP_TEST_UNREAD"] = "1"
-        spent, asked = {f"review_escalated_rereview_pr1387_{E9[:12]}": True}, []
-        for flags in (spent, dict(spent, **{f"gate20_review_pr1387_{E9[:12]}": True})):
+    """Chief #1204: no verdict, the worker's one review start spent, a rung taken at this head. The worker named
+    the ladder and the ladder waited for the worker. Now the ladder reads the head itself, unless the start is
+    unspent, a check still runs, or a required check is red: that one is the worker's repair."""
+    def reads(flag: bool, conclusion: str, required: str = "pass") -> int:
+        with tempfile.TemporaryDirectory() as td:
+            rollup = [{"__typename": "CheckRun", "name": "validate", "conclusion": conclusion,
+                       "status": "COMPLETED" if conclusion else "IN_PROGRESS"}] if conclusion != "none" else []
+            env = setup(td, [pr(1356, "CLOSED"), dict(pr(1387, "OPEN"), statusCheckRollup=rollup)], real_row(1))
+            T.world(env, required_checks=[{"name": "validate", "bucket": required},   # the floor posts the next one red
+                                          {"name": "kipi/reviewer-approved", "bucket": "fail"}])
+            st = json.loads(Path(td, "state/state.json").read_text())
+            st["ASK-7323"]["history"][-1].update(pr=1387, new_pr="", head=E9)
+            Path(td, "state/state.json").write_text(json.dumps(st))
+            for rec in Path(td).rglob("*.verdict.json"):
+                if E9 in rec.read_text():
+                    rec.unlink()                  # nobody read this head
+            env["CAP_TEST_UNREAD"] = "1"
+            flags = {f"review_escalated_rereview_pr1387_{E9[:12]}": True, f"gate20_review_pr1387_{E9[:12]}": flag}
             Path(env["CAP_LADDER_ATTEMPTS"]).write_text(json.dumps({"ASK-7323": flags}))
-            out = ladder(env, script)
-            asked.append(len(lines(td, "reviewer")))
-        ok = asked == [0, 1]
-        if script == LADDER:
-            check("an unread green head whose review start is spent is read by the ladder, and not before", ok, (asked, out))
-        return ok
+            ladder(env, script)
+            return len(lines(td, "reviewer"))
+    got = [reads(True, "SUCCESS"), reads(True, "none"), reads(True, "FAILURE"),
+           reads(False, "SUCCESS"), reads(True, ""), reads(True, "FAILURE", "fail")]
+    ok = got == [1, 1, 1, 0, 0, 0]
+    if script == LADDER:
+        check("an unread head whose review start is spent is read by the ladder, and only when no other job has it", ok, got)
+    return ok
 
 
 def case_kept_moved(script: Path) -> bool:
