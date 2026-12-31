@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-gate-pages
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -48,4 +48,21 @@ Live check: after the merge, the live copy's check() answers for the approved sy
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-31T17:50:02Z
+Reason: review round 1: the converge fake answers the paged request too, so its test file joins the scope
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/spec-merge-gate.py', 'q-system/.q-system/scripts/test/test-spec-merge-gate.py', 'q-system/.q-system/scripts/test/test-rearm-degraded-approvals.sh', 'q-system/.q-system/tests/test_merge_bypass_gate_github_green.py']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-spec-merge-gate.py']
+- disallowed_files: []
+- run_step: after the merge, the live copy's check() answers for the approved sync pull requests of 1302 and 2519 files in under 3 seconds and they merge
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/spec-merge-gate.py', 'q-system/.q-system/scripts/test/test-spec-merge-gate.py', 'q-system/.q-system/scripts/test/test-rearm-degraded-approvals.sh', 'q-system/.q-system/scripts/test/test-converge.sh', 'q-system/.q-system/tests/test_merge_bypass_gate_github_green.py']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-spec-merge-gate.py']
+- disallowed_files: []
+- run_step: after the merge, the live copy's check() answers for the approved sync pull requests of 1302 and 2519 files in under 3 seconds and they merge
