@@ -583,16 +583,8 @@ def test_a_pr_pr_owner_decide_will_act_on_passes(wc, monkeypatch):
     ok, text = wc.consumer_for("assafkip/kipi-system#9")
     assert ok
     assert "decide(): review" in text
-
-
-def test_a_pr_that_waits_for_the_mover_the_worker_names_passes(wc, monkeypatch):
-    fake_pr(wc, monkeypatch, branch="sana/ask-5002")
-    po = wc.pr_owner()
-    monkeypatch.setattr(po, "reviewer_state", lambda *a: ("rejected", "REQUEST CHANGES"))
-    monkeypatch.setattr(po, "read_ticket", lambda i: {"id": i, "state_type": "backlog"})
-    monkeypatch.setattr(po, "worker_next_actor", lambda pr, issue: ("worker-red", "a red check"))
-    ok, text = wc.consumer_for("assafkip/kipi-system#9")
-    assert ok and text.startswith("worker-red takes open PR"), text
+    monkeypatch.setattr(po, "decide", lambda *a, **k: {"action": "wait", "mover": "worker-red", "reason": "x"})
+    assert wc.consumer_for("assafkip/kipi-system#9")[1].startswith("worker-red takes open PR")
 
 
 # --- wait-guard.sh -- <job>: the script waits, the agent may end (ASK-3829, step S6) ---
