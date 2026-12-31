@@ -780,7 +780,7 @@ def running_ci_checks(rollup) -> list:
     out = []
     for c in rollup or []:
         name = c.get("name") or c.get("context") or ""
-        if aw.is_not_ci(name):
+        if aw.is_not_ci(name, c.get("workflowName")):
             continue
         if c.get("__typename") == "CheckRun" or "conclusion" in c:
             if (c.get("status") or "COMPLETED") != "COMPLETED":

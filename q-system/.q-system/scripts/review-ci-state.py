@@ -54,6 +54,10 @@ def rows_of(path, key, sha):
 
 def state_of(checks, runs):
     """(state, names). PURE."""
+    road = {r.get("check_suite_id") for r in runs or [] if r.get("name") == "road"}
+    road.discard(None)
+    runs = [r for r in runs or [] if r.get("name") != "road"]
+    checks = [c for c in checks or [] if (c.get("check_suite") or {}).get("id") not in road]
     if not checks or not runs:
         return "not known", []
     # A run that fails before its first job makes no row among the checks, so the checks of another
@@ -68,7 +72,8 @@ def state_of(checks, runs):
     # The runs count too: GitHub makes the row of the last job only when the jobs before it
     # end, so for a while every row is a success and nothing has been tested.
     open_ = sorted({r["name"] for r in [*checks, *runs] if r.get("status") != "completed"})
-    return ("running", open_) if open_ else ("green", [])
+    return ("running", open_) if open_ else ("green", []) if any(
+        c.get("conclusion") in ("success", "neutral") for c in checks) else ("not known", [])
 
 
 def record(repo, runs):

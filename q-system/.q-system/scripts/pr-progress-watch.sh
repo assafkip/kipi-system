@@ -84,8 +84,9 @@ def cname(c): return c.get("name") or c.get("context") or "?"
 def cres(c): return c.get("conclusion") or c.get("state") or c.get("status") or ""
 RED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 road = {"kipi/road", "kipi/road-report", "kipi/road-repair"}
-red = sorted(cname(c) + "=" + cres(c) for c in checks if cres(c) in RED)
-pend = sorted(cname(c) for c in checks if cres(c) in ("", "PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING") and cname(c) not in road)
+ci = [c for c in checks if c.get("workflowName") != "road"]
+red = sorted(cname(c) + "=" + cres(c) for c in ci if cres(c) in RED)
+pend = sorted(cname(c) for c in ci if cres(c) in ("", "PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING") and cname(c) not in road)
 rstates = sorted((r.get("author") or {}).get("login", "?") + ":" + r.get("state", "") + ":" + ((r.get("commit") or {}).get("oid") or "")[:7] for r in reviews)
 fp = "|".join([head, ";".join(rstates), str(len(d.get("comments") or [])),
                ";".join(sorted(cname(c) + "=" + cres(c) for c in checks)), d.get("mergeable") or ""])
