@@ -1092,6 +1092,11 @@
       "reason": "A named duration or bound in a script that moves work. It bounds one operation or read; no ticket waits on this value by itself.",
       "clears_on": "the operation completes, or its caller retries"
     },
+    "pr-progress-watch-guard.py:deadline": {
+      "holds": false,
+      "reason": "not a clock of this script: the seconds it reads out of the command a model typed, to judge that command (ASK-3829)",
+      "clears_on": "nothing waits on it; the hook answers at once"
+    },
     "pr-progress-watch.sh:CALL_SEC": {
       "holds": false,
       "reason": "Bounds one GitHub read.",
