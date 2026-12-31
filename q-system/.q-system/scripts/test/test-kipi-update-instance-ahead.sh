@@ -282,9 +282,8 @@ assert_the_sync_is_carried_to_origin_through_a_pr_not_main() {
   G -C "$inst" add -A -f && G -C "$inst" commit -qm "seed steady (ASK-3)"
   G -C "$inst" remote add origin "$origin"
   G -C "$inst" push -q -u origin main
-  G -C "$inst" checkout -q -b case
-  G -C "$inst" push -q -u origin case
-  G -C "$inst" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  # A case branch, never pushed, in a checkout that never recorded the default branch.
+  G -C "$inst" checkout -q --no-track -b case
   # Founder work on the same checkout, not on origin: it must never ride along.
   printf 'founder notes\n' > "$inst/notes.md"
   G -C "$inst" add notes.md && G -C "$inst" commit -qm "founder notes (ASK-1)"
@@ -367,6 +366,7 @@ GH
   printf 'name: project edit\n' > "$work/editor/.github/workflows/road.yml"
   G -C "$work/editor" add .github/workflows/road.yml && G -C "$work/editor" commit -qm "project road edit"
   G -C "$work/editor" push -q origin main && G -C "$inst" fetch -q origin main
+  G -C "$inst" remote set-head origin main   # from here the recorded default branch answers
   # Round 1: the skeleton moves between two daily runs. The same branch must
   # fast-forward and the open PR be reused, not a second branch and PR.
   printf 'skeleton v3++\n' > "$sk/q-system/.q-system/scripts/steady.txt"

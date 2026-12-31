@@ -882,14 +882,19 @@ def no_workflows(slug: str, base: str) -> bool:
 
 def ask_unread_road(slug, path, raw, state, now, apply):
     """Start the road judge again where the tests ended and no answer came. True: this run failed at it (ASK-3829).
-    A project's road.yml names its own tests workflow; kipi-system's starts after any and reads verify."""
-    named = re.search(r"(?m)^    workflows: \[([\w-]+)\]", Path(path, ".github/workflows/road.yml").read_text(encoding="utf-8"))
-    tests, unread = named[1] if named else "verify", []
-    for item in raw or []:   # ask-open asks for main's PRs, so a stacked one would read as unread for good
+    A project's road.yml names its own tests workflows; kipi-system's starts after any and reads verify.
+    A project with no tests (KIPI_ROAD_ALONE) has only the road workflow's own job to end; elsewhere it is SKIPPED."""
+    named = re.search(r"(?m)^    workflows: \[([^\]]+)\]", Path(path, ".github/workflows/road.yml").read_text(encoding="utf-8"))
+    tests = {n.strip().strip("\"'") for n in named[1].split(",")} - {"**"} if named else set()
+    tests, unread = tests | {"road"} if tests else {"verify"}, []
+    rc, head, _ = run(["git", "-C", str(path), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+    default = head.strip().partition("/")[2] if rc == 0 and head.strip() else "main"
+    for item in raw or []:   # ask-open asks for the default branch's PRs: a stacked one would read as unread for good
         roll = item.get("statusCheckRollup") or []
-        ended = [iso_s(c.get("completedAt")) for c in roll if c.get("name") == tests and c.get("status") == "COMPLETED"]
+        ended = [iso_s(c.get("completedAt")) for c in roll if {c.get("name"), c.get("workflowName")} & tests
+                 and c.get("status") == "COMPLETED" and c.get("conclusion") != "SKIPPED"]
         answered = any({"kipi/road", "kipi/road-report"} & {c.get("name"), c.get("context")} for c in roll)
-        if item.get("baseRefName") == "main" and not answered and any(at is not None and now - at >= ROAD_ANSWER_S for at in ended):
+        if item.get("baseRefName") == default and not answered and any(at is not None and now - at >= ROAD_ANSWER_S for at in ended):
             unread.append(item)
     asked = state.setdefault("road_asked", {})
     again = [f"#{i['number']}" for i in unread if (asked.get(f"{slug}#{i['number']}") or {}).get("head") == i.get("headRefOid")]

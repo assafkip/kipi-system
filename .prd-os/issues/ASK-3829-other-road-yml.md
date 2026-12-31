@@ -12,11 +12,14 @@ allowed_files:
   - q-system/.q-system/scripts/spec-merge-gate.py
   - q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py
   - q-system/.q-system/scripts/test/test-kipi-update-instance-ahead.sh
+  - q-system/.q-system/scripts/pr-owner.py
+  - q-system/.q-system/scripts/test/test-pr-owner.py
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_skeleton_bytes_ask_7575.py
   - bash q-system/.q-system/scripts/test/test-kipi-update-instance-ahead.sh
   - python3 -m pytest -q q-system/.q-system/tests/test_road_repair.py
+  - python3 q-system/.q-system/scripts/test/test-pr-owner.py
 required_reviews: []
 work_order: stated
 new_files:

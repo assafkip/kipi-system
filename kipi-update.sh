@@ -111,12 +111,20 @@ carry_unlanded_sync() {
   local skipped edits sha url tip tip_tree rurl road may=0
   local -a parents repo_arg
   cur="$(git -C "$path" symbolic-ref -q --short HEAD)" || return 0
-  remote="$(git -C "$path" config --get "branch.$cur.remote")" || return 0
-  merge="$(git -C "$path" config --get "branch.$cur.merge")" || return 0
+  # A case branch that was never pushed has no upstream; its sync is carried too.
+  remote="$(git -C "$path" config --get "branch.$cur.remote")" || remote=origin
+  git -C "$path" remote get-url "$remote" >/dev/null 2>&1 || return 0
+  merge="$(git -C "$path" config --get "branch.$cur.merge")" || merge=""
   # A case branch's sync PR still goes to main; otherwise main may never get one.
   base="$(git -C "$path" symbolic-ref -q --short "refs/remotes/$remote/HEAD" 2>/dev/null)" || base=""
   base="${base#"$remote"/}"
-  [ -n "$base" ] || base="${merge#refs/heads/}"
+  [ -n "$base" ] || base="$(GIT_TERMINAL_PROMPT=0 git -C "$path" ls-remote --symref "$remote" HEAD 2>/dev/null |
+    sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD$|\1|p')" || base=""
+  if [ -z "$base" ]; then
+    base="${merge#refs/heads/}"
+    echo "  WARN: sync carry: could not read the default branch of $remote for $name; next: ${base:-the next kipi-update.sh run retries}"
+    [ -n "$base" ] || return 0
+  fi
   up="$(git -C "$path" rev-parse -q --verify "refs/remotes/$remote/$base^{commit}")" || return 0
   tmp="$(mktemp -d)"
   git -C "$path" log --no-merges --fixed-strings --grep='[no-issue: fleet updater skeleton sync]' \
