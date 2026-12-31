@@ -141,7 +141,7 @@ def test_a_minor_after_the_approval_is_refused(lane):
     lane.commit("app.py", "one\ntwo, reworded\n", "a minor")
     ok, said = lane.push()
     assert not ok
-    assert f"approved at {lane.approved[:12]}; minors go into the next change or a follow-up on the same ticket" in said
+    assert f"approved at {lane.approved[:12]}; a minor is not repaired here, its order rejects it with the reason (set-disposition ... rejected --after-approval)" in said
 
 
 def test_running_tests_are_not_a_reason_to_push(lane):

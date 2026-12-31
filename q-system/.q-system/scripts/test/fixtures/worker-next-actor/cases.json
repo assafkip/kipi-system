@@ -47,6 +47,36 @@
    "red_on_main": true
   },
   {
+   "row": "chief PR #1202: no verdict, its review start spent, a required check red: the reviewer refuses a red head, so a build repairs it",
+   "issue": "ASK-8225", "pr": "1202", "verdict": "", "reviewed": "",
+   "head": "384be142f54da130156b48ee04d42d999d3ef071", "merge": "BLOCKED", "rounds": 0,
+   "ledger": {"gate20_review_pr1202_384be142f54d": true},
+   "checks": [{"name": "validate", "bucket": "fail"}],
+   "want": "worker-red", "red_on_main": true
+  },
+  {
+   "row": "PR 1975 review: approved at an old head, both drift rounds spent, a required check red: the redrive refuses a red head",
+   "issue": "ASK-8134", "pr": "1023", "verdict": "APPROVE", "reviewed": "e08da366b5b470d8983ecc6e48fc3c354a9964bf",
+   "head": "7d2575c3edcbfee445a4f791ac0666061be6f321", "merge": "BLOCKED", "rounds": 1,
+   "ledger": {"drift_rounds": 2, "drift_paged": true},
+   "checks": [{"name": "validate", "bucket": "fail"}],
+   "want": "worker-red", "red_on_main": true
+  },
+  {
+   "row": "chief PR #1204: no verdict, its start and its one redrive spent: the ladder has it",
+   "issue": "ASK-7749", "pr": "1204", "verdict": "", "reviewed": "",
+   "head": "8605e7b24dd0bb39b749e48375070d624bd6a946", "merge": "BLOCKED", "rounds": 0,
+   "ledger": {"gate20_review_pr1204_8605e7b24dd0": true, "review_escalated_rereview_pr1204_8605e7b24dd0": true},
+   "want": "cap-ladder", "red_on_main": true
+  },
+  {
+   "row": "chief PR #1023: approved at an old head, both drift rounds spent, its redrive spent too: the ladder has it",
+   "issue": "ASK-8134", "pr": "1023", "verdict": "APPROVE", "reviewed": "e08da366b5b470d8983ecc6e48fc3c354a9964bf",
+   "head": "7d2575c3edcbfee445a4f791ac0666061be6f321", "merge": "DIRTY", "rounds": 1,
+   "ledger": {"drift_rounds": 2, "drift_paged": true, "review_escalated_rereview_pr1023_7d2575c3edcb": true},
+   "want": "cap-ladder", "red_on_main": true
+  },
+  {
    "row": "ASK-7564 PR #1452: no verdict, the work at 4 review rounds",
    "issue": "ASK-7564",
    "pr": "1452",

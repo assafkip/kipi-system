@@ -1,0 +1,203 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "df5240f996f4a5dde29bb56072c6b09473fad4b50f9c9f5e0feac3342e4883ac",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The walk asks next_actor where wip_move_why says unreviewed or drift, and offers the PR when the answer is worker-red. Case 4g, red first.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4020",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the kind stays unreviewed, and the walk that reads it now asks next_actor",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4020",
+            "sha": "8e3a8f51c3c41396a8d7772795040db82dcadb44",
+            "text": "20) unreviewed_reason \"$issue\" \"$pr\" ;;"
+          },
+          {
+            "answer": "fixed: the kind stays drift, and the walk that reads it now asks next_actor",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4023",
+            "sha": "8e3a8f51c3c41396a8d7772795040db82dcadb44",
+            "text": "40) [ \"$(drift_rounds_for \"$issue\")\" -ge \"$MAX_DRIFT_ROUNDS\" ] \\"
+          },
+          {
+            "answer": "not the same: a test that pins the kind, which stays",
+            "path": "q-system/.q-system/scripts/test/test-worker-ladder-owner.sh:62",
+            "sha": "b92434bc71c476721da0771ddc8fc456dfa58026",
+            "text": "*'    20) unreviewed_reason \"$issue\" \"$pr\" ;;'*) ok \"wip_move_why's gate 20 uses unreviewed_reason\" ;;"
+          }
+        ],
+        "search": "20\\) unreviewed_reason|40\\) \\[ \"\\$\\(drift_rounds_for"
+      },
+      "resolved_at": "2026-12-31T04:50:02Z",
+      "review": "e1fe54d8c214f5a1c0ffe821a7d42988d55409b2",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "6cfbea26af4a2bcea6b19938a3614faa1510be7d3473f3822135322e42880a3b",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: _unread reads the required check before it names the redrive, so a red head at the drift cap is worker-red. New row in cases.json, red first.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4195",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: gate 20 reads the red check before this call",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4188",
+            "sha": "8e3a8f51c3c41396a8d7772795040db82dcadb44",
+            "text": "if [ -n \"$red\" ]; then _red \"$why\"; else _unread \"$why\"; fi"
+          },
+          {
+            "answer": "fixed: the helper it calls reads the red check now",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4196",
+            "sha": "8e3a8f51c3c41396a8d7772795040db82dcadb44",
+            "text": "_unread \"is $verdict at ${reviewed:0:8} but its head is $head after $n/$MAX_DRIFT_ROUNDS drift round(s)\""
+          }
+        ],
+        "search": "_unread \""
+      },
+      "resolved_at": "2026-12-31T04:49:48Z",
+      "review": "e1fe54d8c214f5a1c0ffe821a7d42988d55409b2",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/cap_states.py",
+      "disposition": "accepted",
+      "finding": "c209bb69bf231cf2d13edb88fc326a244ba3cb8902baae45c363cc32aeff8aec",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The named line 88 is tries_left; the fault described is the pick against too_big_branch. The pick offers a too big lane PR only when next_actor answers cut for its ticket. Case 4f, red first.",
+            "path": "q-system/.q-system/scripts/cap_states.py:88",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: tries_left counts a state's tries and has no part in the pick",
+            "path": "q-system/.q-system/scripts/cap_states.py:87",
+            "sha": "bdc4d2cad64228a25313955f3190cabdbd543810",
+            "text": "def tries_left(row: dict, state_id: str, slug, pr, head: str = \"\") -> bool:"
+          },
+          {
+            "answer": "fixed: the pick asks the function that ends here before it offers",
+            "path": "q-system/.q-system/scripts/cap_states.py:275",
+            "sha": "bdc4d2cad64228a25313955f3190cabdbd543810",
+            "text": "return too_big_branch(issue, slug) if code == 1 else (code, branch)"
+          },
+          {
+            "answer": "fixed: the answer was right, the pick did not ask it",
+            "path": "q-system/.q-system/scripts/cap_states.py:278",
+            "sha": "bdc4d2cad64228a25313955f3190cabdbd543810",
+            "text": "def too_big_branch(issue: str, slug: str) -> tuple[int, str]:"
+          }
+        ],
+        "search": "def tries_left|too_big_branch\\("
+      },
+      "resolved_at": "2026-12-31T04:49:48Z",
+      "review": "e1fe54d8c214f5a1c0ffe821a7d42988d55409b2",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "c01c7510fa671fc82b3a9ba2666455d461ac4bd297be12bf08e057ec186f2951",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The closing line names the recorded verdict, or no verdict, in place of the word approved.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6683",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the branch stays, its sentence changed",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6685",
+            "sha": "8e3a8f51c3c41396a8d7772795040db82dcadb44",
+            "text": "elif [ \"$RED_ROUND\" = \"still\" ]; then"
+          }
+        ],
+        "search": "RED_ROUND\" = \"still\""
+      },
+      "resolved_at": "2026-12-31T04:49:49Z",
+      "review": "e1fe54d8c214f5a1c0ffe821a7d42988d55409b2",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "c1b2244bcf869481d0c1538e56add70360ceed41d630b5a6fd1494414f645e56",
+      "id": "finding-5",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: cap-ladder.py _no_mover_after_rung now knows a green head nobody read whose one review start is spent: the ladder takes the next step, and that step reads the head first. Red first in case_unread_start; on the real ladder state PR 1204 with green checks answers True, main answers False.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4188",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the ladder it names now reads this head itself",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4188",
+            "sha": "570a39baef00870b0ad897f85f2bf9a76426f838",
+            "text": "if [ -n \"$red\" ]; then _red \"$why\"; else _unread \"$why\"; fi"
+          },
+          {
+            "answer": "not the same: clear_caps gives the drift rounds back, so the worker takes the next round, as the reviewer says too",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4196",
+            "sha": "570a39baef00870b0ad897f85f2bf9a76426f838",
+            "text": "_unread \"is $verdict at ${reviewed:0:8} but its head is $head after $n/$MAX_DRIFT_ROUNDS drift round(s)\""
+          }
+        ],
+        "search": "_unread \""
+      },
+      "resolved_at": "2026-12-31T05:28:49Z",
+      "review": "2c2712cc5b642d9d710e62e9344da8376e52962c",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "e540e75fdb06ebf7f494b6ff7aa97dfd4bba601820abcdd50a4fb430462509c9",
+      "id": "finding-6",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The walk asks held_on_decision after every exemption, so a held ticket is passed over with its reason. Case 4h of test-worker-wip-ceiling.sh, red first.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4419",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: a lane PR goes through the same held_on_decision check below",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4399",
+            "sha": "0be3ee4ff767df8c9b22a31628e7f15fae2564ec",
+            "text": "if [ \"$w_cut\" = cut ] && too_big_refused \"$w_pr\" \"$(pr_head_sha \"$w_pr\")\" && [[ \"$(next_actor \"$w_ticket\")\" = \"cut|\"* ]]; then w_issue=\"$w_ticket\"; w_hold=\"-\"; fi"
+          },
+          {
+            "answer": "fixed: the held_on_decision check stands right after this line",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4421",
+            "sha": "0be3ee4ff767df8c9b22a31628e7f15fae2564ec",
+            "text": "case \"${w_why%%|*}\" in unreviewed|drift) [[ \"$(next_actor \"$w_issue\" </dev/null)\" != \"worker-red|\"* ]] || w_why=\"\" ;; esac"
+          }
+        ],
+        "search": "next_actor \"\\$w_"
+      },
+      "resolved_at": "2026-12-31T05:28:49Z",
+      "review": "2c2712cc5b642d9d710e62e9344da8376e52962c",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-one-mover"
+}
