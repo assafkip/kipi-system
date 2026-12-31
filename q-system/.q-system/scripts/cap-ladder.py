@@ -2549,6 +2549,13 @@ def close_gate(issue: str, pr: dict | None, slug: str, row: dict, rung_no: int,
     return ""
 
 
+def _read_start_spent(issue: str, slug: str, pr: dict) -> bool:
+    """A green head nobody read, and the worker's one review start there is used: chief PR 1204 (ASK-3829)."""
+    head = pr["headRefOid"]
+    return ((read_ledger().get(issue) or {}).get(f"gate20_review_pr{pr['number']}_{head[:12]}") is True
+            and _approved_waits().ci_word(pr.get("statusCheckRollup")) == "green" and not head_read(slug, head))
+
+
 def _no_mover_after_rung(issue: str, pr: dict | None, row: dict, sigs: list, slug: str = "") -> bool:
     """A rung below finish was taken at this head, on a branch no worker run serves.
 
@@ -2557,14 +2564,15 @@ def _no_mover_after_rung(issue: str, pr: dict | None, row: dict, sigs: list, slu
     finish, which works this PR on its own branch. A live lane is held before this.
     Nor does a worker run serve an approval with no second reader left (_no_read_left): it reads
     the first review, hands the PR back as approved, and rung 1 waited for ever (ASK-3829).
+    Nor a head whose review start is used (_read_start_spent): the next step reads it first.
     """
     head = str((pr or {}).get("headRefOid") or "")
     branch = str((pr or {}).get("headRefName") or "")
     if not head or not sigs or any(x.startswith("attempts:") for x in sigs):
         return False
     if branch.lower() == f"{LANE_PREFIX}{issue.lower()}" and not (
-            slug and _no_read_left(_record_at(REVIEWS / f"{slug.replace('/', '_')}__pr-{pr['number']}.verdict.json", head),
-                                   head, slug, pr["number"])):
+            slug and (_read_start_spent(issue, slug, pr) or _no_read_left(
+                _record_at(REVIEWS / f"{slug.replace('/', '_')}__pr-{pr['number']}.verdict.json", head), head, slug, pr["number"]))):
         return False
     here = [e for e in row.get("history") or []
             if isinstance(e, dict) and e.get("head") == head
