@@ -64,9 +64,11 @@ def merged_pr_refs(repo: str, ref: str) -> list[str]:
     """The pull request heads this clone holds whose merge is a commit on `ref`.
 
     A squash merge leaves the branch's own blobs unreachable from `ref` (ASK-8119). The
-    merge commit on `ref` is the proof; an open or rejected pull request has none.
+    merge commit on `ref` is the proof; an open or rejected pull request has none. GitHub
+    commits a merge itself, so a hand-made commit that only mentions (#N) proves nothing.
     """
-    subjects = _git_lines(repo, "log", "--first-parent", "--format=%s", ref)
+    subjects = _git_lines(repo, "log", "--first-parent", "--committer=<noreply@github.com>",
+                          "--format=%s", ref)
     merged = {m.group(1) for m in (re.search(r"\(#(\d+)\)$", s) for s in subjects) if m}
     heads = _git_lines(repo, "for-each-ref", "--format=%(refname)", "refs/remotes/pr")
     return [head for head in heads if head.rsplit("/", 1)[-1] in merged]

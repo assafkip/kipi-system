@@ -20,6 +20,7 @@ EMAIL_ASSIGN_RE = re.compile(
 
 LEFT_OUT = {
     "t@t.co": "this repo's own git identity, and the janitor's real-author control",
+    "noreply@github.com": "GitHub's own committer address: every real merge on main carries it",
 }
 
 
@@ -75,5 +76,6 @@ def test_the_global_identity_of_this_mac_is_no_test_address():
     """PR 1745, second reader: a rule for all of .invalid took ci@kipi.invalid with it, and
     every repo without its own identity commits as that."""
     janitor = _janitor()
-    for real in ("ci@kipi.invalid", "CI@kipi.invalid", "someone@new.test", "me@example.com"):
+    for real in ("ci@kipi.invalid", "CI@kipi.invalid", "someone@new.test", "me@example.com",
+                 "noreply@github.com"):
         assert not janitor.is_test_address(real), real
