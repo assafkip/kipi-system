@@ -10,6 +10,7 @@ allowed_files:
   - plugins/kipi-core/.claude-plugin/plugin.json
   - q-system/.q-system/tests/test_wait_has_consumer.py
   - q-system/.q-system/tests/test_background_job_stop_gate.py
+  - gates/subagent-bg-wait-guard/subagent_bg_wait_guard.py
 disallowed_files: []
 required_checks:
   - python3 -m pytest q-system/.q-system/tests/test_wait_has_consumer.py -q
