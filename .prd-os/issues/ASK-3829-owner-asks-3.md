@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-owner-asks-3
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -49,4 +49,36 @@ Live check: after the merge, a dry run of pr-owner.py on the live copy with the 
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-31T08:40:20Z
+Reason: the two minors of part 1 are repaired here
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'q-system/.q-system/terminal-states.json']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py']
+- disallowed_files: []
+- run_step: after the merge, a dry run of pr-owner.py on the live copy with the clock 49 hours on gives the same answer for every PR as part 2 did
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/wait-has-consumer.py', 'q-system/.q-system/tests/test_wait_has_consumer.py', 'q-system/.q-system/scripts/test/test-worker-ready-json.sh']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'python3 -m pytest -q q-system/.q-system/tests/test_wait_has_consumer.py', 'bash q-system/.q-system/scripts/test/test-worker-ready-json.sh', 'bash q-system/.q-system/scripts/test/test-worker-wip-liveness.sh']
+- disallowed_files: []
+- run_step: after the merge, a dry run of pr-owner.py on the live copy with the clock 49 hours on gives the same answer for every PR as part 2 did
+
+### 2026-12-31T09:27:31Z
+Reason: the two repairs went into part 2
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/scripts/linear-worker.sh', 'q-system/.q-system/scripts/wait-has-consumer.py', 'q-system/.q-system/tests/test_wait_has_consumer.py', 'q-system/.q-system/scripts/test/test-worker-ready-json.sh']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'python3 -m pytest -q q-system/.q-system/tests/test_wait_has_consumer.py', 'bash q-system/.q-system/scripts/test/test-worker-ready-json.sh', 'bash q-system/.q-system/scripts/test/test-worker-wip-liveness.sh']
+- disallowed_files: []
+- run_step: after the merge, a dry run of pr-owner.py on the live copy with the clock 49 hours on gives the same answer for every PR as part 2 did
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner.py', 'q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'q-system/.q-system/terminal-states.json', 'q-system/.q-system/scripts/wait-has-consumer.py']
+- required_checks: ['python3 q-system/.q-system/scripts/test/test-pr-owner.py', 'python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py', 'python3 -m pytest -q q-system/.q-system/tests/test_wait_has_consumer.py']
+- disallowed_files: []
+- run_step: after the merge, a dry run of pr-owner.py on the live copy with the clock 49 hours on gives the same answer for every PR as part 2 did
