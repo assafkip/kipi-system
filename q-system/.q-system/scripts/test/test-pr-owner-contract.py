@@ -114,7 +114,7 @@ promise("P12", "at most one review per run, and one per head per 48h; a review t
         "and no verdict landed; asked again")
 promise("P13", "a red worker-branch PR waits for the mover linear-worker.sh names; no answer holds it",
         "def worker_next_actor", "linear-worker.sh --next-actor gave no answer for", "next is {actor}: {said}",
-        "with its branch kept after")
+        "PR closes with its branch kept after", "read-only")
 promise("P15", "an open ticket on another branch: close, then a resume note",
         "open ticket on any other branch: close, then the same resume note")
 promise("P16", "no ticket, or a closed one: close with a comment", "no ticket, or a closed one: close with a comment")
@@ -157,24 +157,22 @@ promise("P33", "the floor description comes from reviewer-floor.sh, so never-rev
 promise("P34", "commits and files are read per aged PR, never in the list",
         "Read per aged PR, never in the list", "traverses the authors connection")
 promise("P35", "a pending kipi/reviewer-approved means the round cap", "posts pending for one thing only: its round cap")
-promise("P36", "a lane branch is never reworked: the worker commits only onto sana/<id>",
-        "the worker commits only onto sana/<id>")
+promise("P36", "a lane branch never asks the worker door: the worker commits only onto sana/<id>",
+        "the worker commits only onto sana/<id>", "lane branch never asks --next-actor")
 promise("P37", "a rework_gate that cannot answer holds the PR", "|| exit 99")
-promise("P38", "approved and green but BLOCKED waits, never reworked or closed for it",
-        "so it is never reworked or closed for it")
+promise("P38", "approved and green but BLOCKED waits, never closed for it",
+        "so it is never closed for it")
 promise("P39", "review findings are read only, and land in the close comment", "Read only. The worker's review record")
 promise("P40", "a failed requeue still posts the resume note and exits 2",
-        "so the resume line lands, and the run counts a failure and exits 2")
+        "still post that line as a progress note", "close-requeue needs the note even when its run must fail")
 promise("P41", "an aged fork's commits are its only per-PR read", "A fork's commits and nothing else")
 promise("P42", "the review runs to a file, never a pipe", "A FILE, NEVER A PIPE")
 promise("P43", "only ASK-n names a ticket", "The board's only team")
 promise("P44", "kipi-dispatch.sh is read, never edited", "this reads those files and never edits them")
 promise("P45", "--skip leaves one PR alone for this run only", "leave one PR alone this run")
 promise("P46", "client repos are in: the dispatcher's overlay rows are owned", "Client repos are in")
-# ASK-4099: the three round-7 minors of PR #659 and the two follow-ups the round-7 contract test found.
-promise("P47", "a ticket linear-worker.sh does not pick (Triage) gets no rework round and no 'worker reworks it'",
-        "A REWORK IS PROMISED ONLY TO A TICKET THE WORKER PICKS", "which linear-worker.sh does not pick",
-        "no QUEUE_STATES in linear-worker.sh")
+promise("P47", "a ticket the worker leaves alone is closed after 96 quiet hours, and never promised a rework",
+        "the worker leaves", "the PR closes with its branch kept after", "waits 96 quiet hours")
 promise("P48", "the state file stays bounded: a PR gone from a fully listed repo for 30 days loses its entries",
         "THE STATE FILE STAYS BOUNDED", "never pruned", "Reopen this PR within 30 days to undo")
 promise("P49", "no check reported is not CI green: no workflow merges on the review and says so, workflows is red, unread holds",
@@ -254,8 +252,6 @@ EXEMPT = [
     ("human-shaped PR was never selected", "history: the audit"),
     ("wip_release moves a PR only when", "history: the audit"),
     ("spec-merge-gate: REFUSED PR #\\d+", "the gate's own text, matched by a regex"),
-    ("It stays open once; still red at", "decide() asks no rework any more; part 3 of ASK-3829 deletes this block"),
-    ("THE COMMENT SAYS WHAT ticket_note() DOES", "the same block"),
     ("in front of closes only", "history: the first design, replaced by 'it gates every write' (P08)"),
 ]
 
@@ -336,6 +332,7 @@ MERGED_DONE: set = set()
 CWD_ENVS: list = []
 WRITE_ENVS: list = []
 CWD_MARK = "(cwd "
+NEXT_ACTOR: dict = {}
 
 
 def repo(slug, name, path=None, **kw):
@@ -386,7 +383,7 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
     if cwd is not None:
         CWD_ENVS.append(env)
     if "--next-actor" in argv:
-        return 0, "worker|a rework\n", ""
+        return 0, NEXT_ACTOR.get(argv[-1], "worker|a rework") + "\n", ""
     # spec-merge-gate.py (ASK-4947) has its own suite; here it allows unless SPEC_RC says otherwise.
     if len(argv) > 2 and argv[1].endswith("spec-merge-gate.py"):
         return SPEC_RC[0], ("spec-merge-gate: REFUSED PR #" + argv[2] + " at x: stand-in") if SPEC_RC[0] else "", ""
@@ -1166,34 +1163,40 @@ holds("P44", "reading the dispatcher leaves kipi-dispatch.sh byte for byte as it
 print("-- scenario F: ASK-4099 (a ticket the worker does not pick, the bound, no checks, BEHIND, the merge)")
 DAY = 86400
 
-# F1: a Triage ticket is never promised a worker rework.
+# F1: the worker names a mover, holds a ticket, or gives no answer.
 REPOS.clear()
 fresh_state("F1")
 TR = repo("o/tri", "tri")
-add(TR, 1, "sana/ask-7001", verdict=CHANGES, statusCheckRollup=RED)
+add(TR, 1, "sana/ask-7001", verdict=CHANGES, statusCheckRollup=RED, pushed=po.iso(NOW - 60 * H))
 add(TR, 2, "sana/ask-7002", verdict=CHANGES, statusCheckRollup=RED)
 TICKETS.update({"ASK-7001": tk("ASK-7001", "triage", "Triage"), "ASK-7002": tk("ASK-7002", "backlog")})
+NEXT_ACTOR["ASK-7001"] = "held|this ticket is held"
 rc, F1 = run_main("F1", ["--apply"], NOW)
-c1 = gh_writes(F1, TR, 1)
-holds("P47", "a red worker-branch PR whose ticket is in Triage: no 'worker reworks it' text in any write",
-      [a for a in c1 if "worker reworks it" in body_of(a)], [])
-holds("P47", "... it is closed (branch kept) saying why, and its ticket gets a resume note, not a requeue",
-      ([a[2] for a in c1], [a[2] for a in ls_calls(F1, ident="ASK-7001")],
-       bool(c1) and "which linear-worker.sh does not pick" in body_of(c1[0])), (["close"], ["progress"], True))
-holds("P47", "the same PR with its ticket in Backlog waits for its mover (so the check can fail)",
-      ("wait o/tri#2 " in OUT["F1"], gh_writes(F1, TR, 2)), (True, []))
-holds("P47", "the queue states are read from linear-worker.sh itself",
-      tuple((getattr(po, "worker_queue_states", None) or (lambda: ("missing",)))()), ("backlog", "unstarted"))
+held60 = [ln for ln in OUT["F1"].splitlines() if ln.startswith("wait o/tri#1 ")]
+holds("P47", "a held ticket at 60 quiet hours waits, with its reason and the 96h close",
+      (writes_for(F1, TR, 1, "ASK-7001"), rc,
+       ["this ticket is held" in ln and "96.0h" in ln for ln in held60]), ([], 0, [True]))
+holds("P13", "a named mover waits with no comment, close or Linear write",
+      (writes_for(F1, TR, 2, "ASK-7002"),
+       ["next is worker: a rework" in ln for ln in OUT["F1"].splitlines() if ln.startswith("wait o/tri#2 ")]),
+      ([], [True]))
+rc, F1late = run_main("F1-97h", ["--apply"], NOW + 37 * H)
+c1 = gh_writes(F1late, TR, 1, "close")
+holds("P47", "the same held ticket at 97 quiet hours closes with its branch kept and a note, never a rework",
+      ([a[2] for a in c1], [a[2] for a in ls_calls(F1late, ident="ASK-7001")], rc,
+       bool(c1) and "the worker leaves ASK-7001 alone: this ticket is held" in body_of(c1[0])
+       and "96.0h without a push" in body_of(c1[0]) and "rework" not in body_of(c1[0])),
+      (["close"], ["progress"], 0, True))
+holds("P13", "the named mover still waits at 97 hours, not on the held ticket's clock",
+      writes_for(F1late, TR, 2, "ASK-7002"), [])
 fresh_state("F1b")
-no_queue = TMP / "no-queue" / "linear-worker.sh"
-no_queue.parent.mkdir()
-no_queue.write_text("#!/bin/bash\necho no queue states here\n")
-_wsh = getattr(po, "WORKER_SH", None)
-po.WORKER_SH = no_queue
+NEXT_ACTOR["ASK-7001"] = ""
 rc, F1b = run_main("F1b", ["--apply"], NOW)
-po.WORKER_SH = _wsh
-holds("P47", "a linear-worker.sh with no QUEUE_STATES holds each worker-branch red PR: no write, exit 2",
-      (writes_for(F1b, TR, 1, "ASK-7001") + writes_for(F1b, TR, 2, "ASK-7002"), rc), ([], 2))
+NEXT_ACTOR.pop("ASK-7001")
+holds("P13", "no answer from --next-actor holds the ticket: no write, exit 2, and the ticket is named",
+      (writes_for(F1b, TR, 1, "ASK-7001"), rc,
+       "hold o/tri#1" in OUT["F1b"] and "--next-actor gave no answer for ASK-7001" in OUT["F1b"]),
+      ([], 2, True))
 
 # F2: 1,000 old closed entries are pruned on the next run; nothing a reopen or an unread repo needs is.
 REPOS.clear()
@@ -1209,25 +1212,25 @@ old = lambda h="f" * 40: {"head": h, "at": OLD_AT, "action": "close-comment"}  #
 st0 = {"closed": {f"{PRN}#{n}": old() for n in range(1000, 2000)}}
 st0["closed"].update({f"{PRN}#3": old(head_of(PRN, 3)), f"{PRN}#4000": {**old(), "at": NOW - 5 * DAY},
                       f"{BIG}#9999": old(), **{f"{DOWN}#{n}": old() for n in range(1, 11)}})
-st0.update({"strikes": {f"{PRN}#5001": old()}, "reviews": {f"{PRN}#5002": old()},
-            "outside": {f"{PRN}#5003": {**old(), "ticket": "ASK-1"}}, "updates": {f"{PRN}#5004": old()},
+st0.update({"reviews": {f"{PRN}#5002": old()}, "outside": {f"{PRN}#5003": {**old(), "ticket": "ASK-1"}},
+            "updates": {f"{PRN}#5004": old()},
             "held": {f"{PRN}#5005": {**old(), "ticket": "ASK-2"}}})
 sp.parent.mkdir(parents=True)
 sp.write_text(json.dumps(st0))
 before = sp.read_bytes()
 rc, _ = run_main("F2-dry", [], NOW)
 holds("P48", "a dry run leaves the state file byte for byte and says what it would prune",
-      (sp.read_bytes() == before, "would prune 1005 state entr" in OUT["F2-dry"]), (True, True))
+      (sp.read_bytes() == before, "would prune 1004 state entr" in OUT["F2-dry"]), (True, True))
 rc, F2 = run_main("F2", ["--apply"], NOW)
 st = json.loads(sp.read_text())
 holds("P48", "1,000 closed entries 40 days old for PRs gone from a listed repo are pruned; the rest stay",
       sorted(st.get("closed") or {}),
       sorted([f"{PRN}#3", f"{PRN}#4000", f"{BIG}#9999"] + [f"{DOWN}#{n}" for n in range(1, 11)]))
-holds("P48", "... and the same rule prunes strikes, reviews, fork alerts, updates and held alerts",
-      [st.get(m) or {} for m in ("strikes", "reviews", "outside", "updates", "held")], [{}, {}, {}, {}, {}])
+holds("P48", "... and the same rule prunes reviews, fork alerts, updates and held alerts",
+      [st.get(m) or {} for m in ("reviews", "outside", "updates", "held")], [{}, {}, {}, {}])
 holds("P48", "#3, reopened at the head pr-owner closed it at 40 days ago, keeps its undo: no write",
       (writes_for(F2, PRN, 3), f"reopened {PRN}#3" in OUT["F2"]), ([], True))
-holds("P48", "the run says how many it pruned", "pruned 1005 state entr" in OUT["F2"], True)
+holds("P48", "the run says how many it pruned", "pruned 1004 state entr" in OUT["F2"], True)
 
 # F3: no check reported is not CI green.
 REPOS.clear()
@@ -1540,12 +1543,8 @@ holds("P52", "a sink that takes the alert and names no ticket (its capture hatch
        len(sink_calls(G8b, 1)), bool(re.fullmatch(r"ASK-\d+", held8b.get("ticket") or ""))),
       (1, True, None, 1, True))
 
-# ================================================================ scenario H: PR #693 round 5
-# Round 4's tests failed the requeue and the note together (G4), so the case of one
-# half failing was never run, and a requeue that failed while its note posted
-# re-posted that note every hour (round 4, major). The input class here is every
-# outcome of each Linear half, plus two different failed writes at one head.
-print("-- scenario H: a rework's requeue and its note are two writes with two results")
+# ================================================================ scenario H: distinct failed writes
+print("-- scenario H: different failed writes at one head file different alerts")
 REQ_FAIL = (2, "", "BLOCK: HTTP 422 from Linear")
 NOTE_FAIL = (2, "", "BLOCK: HTTP 500 from Linear")
 
