@@ -532,6 +532,14 @@ class BuildFallbackChain(unittest.TestCase):
                             str(self.tmp / "files"), "--root", str(self.tree), "--branch", "sana/ask-1"],
                            capture_output=True, text=True, env=dict(os.environ, KIPI_STATE_DIR=str(self.state)))
         self.assertIn("built this change", r.stdout + r.stderr)
+        # An early read (ASK-3829) approves nothing: it may read what has no builder on record, never its own work.
+        door = [sys.executable, str(SCRIPTS / "model_route.py"), "review-door", "--model", KIMI, "--files-from",
+                str(self.tmp / "files"), "--root", str(self.tree), "--branch"]
+        for branch, early, said in (("sana/ask-1", ["--early"], "built this change"), ("sana/ask-2", [], "no record of who built"),
+                                    ("sana/ask-2", ["--early"], "shell")):
+            r = subprocess.run([*door, branch, *early], capture_output=True, text=True,
+                               env=dict(os.environ, KIPI_STATE_DIR=str(self.state)))
+            self.assertIn(said, r.stdout + r.stderr, (branch, early))
 
     def test_a_refused_ergo_build_runs_on_kimi_in_the_same_run(self):
         self.stub(ergo="refuse", kimi="build")

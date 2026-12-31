@@ -101,6 +101,9 @@ cat > "$STUB/aws" <<EOF
 #!/usr/bin/env bash
 for a in "\$@"; do case "\$a" in file://*) cp "\${a#file://}" "$WORK/converse.req" ;; esac; done
 echo call >> "$WORK/aws.calls"
+if [ -f "$WORK/kimi.hold" ]; then
+  echo "\$\$" > "$WORK/kimi.pid"; sleep 900 & echo "\$!" > "$WORK/kimi.sleep.pid"; wait
+fi
 [ "\$(cat "$WORK/mode.kimi")" = "ok" ] || { echo "aws: [ERROR]: could not connect" >&2; exit 254; }
 if grep -q toolConfig "$WORK/converse.req" && ! grep -q toolResult "$WORK/converse.req"; then
   echo '{"stopReason":"tool_use","output":{"message":{"role":"assistant","content":[{"toolUse":{"toolUseId":"t1","name":"bash","input":{"command":"cat FILE.txt"}}}]}}}'; exit 0
@@ -145,7 +148,9 @@ run_case() {  # run_case <primary> <secondary> <kimi> [nologin]
   echo "WORK_LINE $n" >> "$WORK/skel/FILE.txt"; G -C "$WORK/skel" commit -q -am "work $n"
   git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
   ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
-      bash "$AGENT" 1 --engine "${CASE_ENGINE:-claude}" --post ) > "$WORK/out.$n" 2>&1
+      exec bash "$AGENT" 1 --engine "${CASE_ENGINE:-claude}" --post ) > "$WORK/out.$n" 2>&1 &
+  _review_pid=$!; [ -z "${CASE_PID_FILE:-}" ] || echo "$_review_pid" > "$CASE_PID_FILE"
+  wait "$_review_pid"
   echo $? > "$WORK/out.$n.rc"
 }
 field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "${REC_AT:-$REC}" "$1"; }
@@ -651,6 +656,41 @@ if [ "$(uname)" = Darwin ]; then   # Kimi's closed box is macOS only
       bash "$AGENT" 1 --engine claude --post ) > "$WORK/out.k1" 2>&1
   [ "$(calls codex)$(calls aws)" = 20 ] || fail "K1: a later round had an early read too: codex=$(calls codex) aws=$(calls aws)"
 fi
+# A change that touches case data is not read early: the note to stay out of it is no lock.
+cat > "$WORK/heads" <<'EOF'
+diff --git a/FILE.txt b/FILE.txt
+--- a/FILE.txt
++++ b/FILE.txt
+@@ -1 +1 @@
+-base
++WORK_LINE_3829
+diff --git a/q-investigate/investigations/case/secret.txt b/q-investigate/investigations/case/secret.txt
+--- a/q-investigate/investigations/case/secret.txt
++++ b/q-investigate/investigations/case/secret.txt
+@@ -1 +1 @@
+-old
++CASE_SECRET_3829
+EOF
+early ok credit ok
+[ "$(calls aws)$(field verdict)" = 0APPROVE ] || fail "K5: Kimi got a shell over case data: aws=$(calls aws) $(field verdict)"
+grep -q "early read: none (the change touches case data)" "$WORK/out.$n" || fail "K5: the log does not say why there was no early read"
+unlink "$WORK/heads"
+# Drive the real early_read with a 900s model call: its time comes off the paid read, even at the floor.
+cat > "$WORK/k-budget.sh" <<'EOF'
+#!/usr/bin/env bash
+set -u
+SECONDS=0; TIMEOUT_SECONDS="$K_START"; EARLY_RULE=""; PR_DIFF_LABEL="test diff"
+REVIEW_CHAIN="codex:primary"; ROUND=1; REPLAY=0; STATUS_CONTEXT="kipi/reviewer-approved"; GATE_ONLY=0
+KIPI_REVIEW_EARLY=1; SCRIPT_DIR="$(dirname "$1")"; PR_CONTEXT_DIR="$2"; REVIEW_SCRATCH="$2"
+REVIEW_ROOT="$2"; WORK_BRANCH="pr-branch"
+python3() { echo bedrock:kimi; }
+run_bounded() { SECONDS=$((SECONDS + 900)); printf 'VERDICT: APPROVE\nFINDINGS:\nEND FINDINGS\n'; }
+eval "$(sed -n '/^early_read() {/,/^}/p' "$1")"
+early_read >/dev/null
+echo "$TIMEOUT_SECONDS"
+EOF
+[ "$(K_START=2400 bash "$WORK/k-budget.sh" "$AGENT" "$WORK")" = 1500 ] || fail "K6: 900s early did not leave 1500s for the paid read"
+[ "$(K_START=300 bash "$WORK/k-budget.sh" "$AGENT" "$WORK")" = 300 ] || fail "K6: charging the early read broke the paid read's 300s floor"
 unlink "$WORK/kimi.says"   # Kimi approves
 early reject credit ok
 [ "$(field verdict)" = "REQUEST CHANGES" ] || fail "K2: Kimi's approval counted: $(field verdict)"
@@ -661,6 +701,25 @@ echo bedrock:us.moonshotai.kimi-k3.1 > "$WORK/built"
 early ok credit ok
 [ "$(calls aws)$(field verdict)" = 0APPROVE ] || fail "K4: Kimi read its own work: aws=$(calls aws) $(field verdict)"
 unlink "$WORK/built"
+if [ "$(uname)" = Darwin ]; then
+  rm -f "$WORK/review.pid" "$WORK/kimi.pid" "$WORK/kimi.sleep.pid"; : > "$WORK/kimi.hold"
+  CASE_PID_FILE="$WORK/review.pid" early ok credit ok & stopped=$!
+  for _ in {1..100}; do [ -s "$WORK/kimi.pid" ] && [ -s "$WORK/kimi.sleep.pid" ] && break; sleep .1; done
+  if [ ! -s "$WORK/kimi.pid" ]; then
+    kill "$stopped" 2>/dev/null || true; wait "$stopped" 2>/dev/null || true
+    fail "K7: the early read did not start: $(tail -5 "$WORK/out.5" 2>/dev/null)"
+  fi
+  kill -TERM "$(cat "$WORK/review.pid")"; wait "$stopped" 2>/dev/null || true
+  kp="$(cat "$WORK/kimi.pid")"; sp="$(cat "$WORK/kimi.sleep.pid")"
+  for _ in {1..50}; do
+    if ! kill -0 "$kp" 2>/dev/null && ! kill -0 "$sp" 2>/dev/null; then break; fi
+    sleep .1
+  done
+  if kill -0 "$kp" 2>/dev/null || kill -0 "$sp" 2>/dev/null; then
+    kill "$kp" "$sp" 2>/dev/null || true; fail "K7: stopping the review left Kimi or its sleep running"
+  fi
+  rm -f "$WORK/kimi.hold"
+fi
 ok "K: Kimi reads first what it did not build, the reader gets its findings, and nothing else changes"
 # K ends
 

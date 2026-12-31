@@ -9,9 +9,11 @@ allowed_files:
   - q-system/.q-system/scripts/fleet-run.sh
   - q-system/.q-system/scripts/model_route.py
   - q-system/.q-system/scripts/test/test-review-chain.sh
+  - q-system/.q-system/tests/test_ticket_route.py
 disallowed_files: []
 required_checks:
   - bash q-system/.q-system/scripts/test/test-review-chain.sh K
+  - python3 -m pytest q-system/.q-system/tests/test_ticket_route.py -q -k review_door
 required_reviews: []
 work_order: stated
 run_step: "after the merge, the next real first review shows the early read's line in its log and has one verdict, one round"

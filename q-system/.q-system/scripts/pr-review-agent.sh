@@ -2564,6 +2564,8 @@ early_read() {
   elif [ "$REPLAY" = 1 ]; then why="replay"
   elif [ "$STATUS_CONTEXT" != "kipi/reviewer-approved" ]; then why="second reader"
   elif [ "$GATE_ONLY" = 1 ]; then why="gate only"
+  # A reader is only told to stay out of case data. One more model with a shell over it is not worth a claim.
+  elif [ "${EXCLUDED_COUNT:-0}" != 0 ]; then why="the change touches case data"
   else case "$first" in bedrock:*) why="Kimi is the reader already" ;; esac
   fi
   if [ -n "$why" ]; then echo "  early read: none ($why)"; return 0; fi
@@ -2574,7 +2576,8 @@ early_read() {
   esac
   prompt="${REVIEW_SCRATCH:-$PR_CONTEXT_DIR}/early-prompt.txt"
   cat > "$prompt" <<EOF || { echo "  early read: none (could not write its prompt)"; return 0; }
-Read pr.txt and pr.diff in $PR_CONTEXT_DIR. Find what is wrong in this change: behaviour,
+Read pr.txt and pr.diff in $PR_CONTEXT_DIR. The diff is $PR_DIFF_LABEL
+Find what is wrong in this change: behaviour,
 data loss, security, a broken contract, or a fix that misses a place. Prove each finding
 with a command you run. The verdict is REQUEST CHANGES for a blocker or major, APPROVE WITH
 NITS for only minors, and APPROVE for no findings. Severity is blocker, major or minor.
@@ -2589,6 +2592,10 @@ EOF
   run_bounded 900 bash "$SCRIPT_DIR/fleet-run.sh" review --early --model "$model" \
     --prompt-file "$prompt" --context-dir "$PR_CONTEXT_DIR" --files-from "$PR_CONTEXT_DIR/pr.fork" \
     --root "$REVIEW_ROOT" --branch "$WORK_BRANCH" </dev/null > "$out" 2>&1; rc=$?
+  # pr-owner stops the whole review at 2700s. Keep the early and paid reads inside the old 2400s
+  # model budget, leaving its 300s for setup and cleanup; a failed early read spends that time too.
+  TIMEOUT_SECONDS=$((TIMEOUT_SECONDS - (SECONDS - started)))
+  [ "$TIMEOUT_SECONDS" -ge 300 ] || TIMEOUT_SECONDS=300
   [ "$rc" = 0 ] || { echo "  early read: none ($model exited $rc)"; return 0; }
   findings="$(awk '
     /^FINDINGS:[ \t]*\r?$/ { open=1; buf=""; n=0; next }
@@ -2603,7 +2610,6 @@ own words with your own severity, and leave out what does not. It is not a list 
 $findings"; fi
   echo "  early read: $model, $n finding(s) for the reader, $((SECONDS - started)) seconds"
 }
-early_read
 
 ROUND_RULE=""
 # Fresh eyes first on a FULL later round. On a DELTA round the earlier findings
@@ -2728,6 +2734,10 @@ if [ "$UNREAD_FILES" -gt 0 ]; then
   PR_DIFF_LABEL="$PR_DIFF_LABEL
   NOTE: $UNREAD_FILES data or text files ($UNREAD_LINES lines) are NOT in pr.diff, and no earlier round read them, whatever is said below about the rest of the PR. Their names and line counts are in $PR_CONTEXT_DIR/pr.unread. Do not fetch or read them whole; open one only for a fact that the code in this PR depends on. The push checks that .json, .jsonl, .ndjson, .csv, .xml and .svg files parse (evidence folders excepted), and nothing else about them. Say in your review that these files were not read. Your verdict covers only what pr.diff shows: it never approves them, and their absence is no finding."
 fi
+
+# The full scratch-cleanup trap comes below with its helpers. A stop here must already end Kimi.
+trap '[ -z "$RUN_PID" ] || { kill "$RUN_WATCH"; end_run "$RUN_PID" 2; } 2>/dev/null; release_wt_lock' EXIT
+early_read
 
 PROMPT="You are reviewing pull request #$PR in $REVIEW_ROOT. You have not seen this
 codebase before, so judge what the code does, not what its comments, commit
