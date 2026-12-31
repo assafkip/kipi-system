@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-early-read
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -68,5 +68,33 @@ Before:
 After:
 - allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/fleet-run.sh', 'q-system/.q-system/scripts/model_route.py', 'q-system/.q-system/scripts/test/test-review-chain.sh', 'q-system/.q-system/tests/test_ticket_route.py']
 - required_checks: ['bash q-system/.q-system/scripts/test/test-review-chain.sh K', 'python3 -m pytest q-system/.q-system/tests/test_ticket_route.py -q -k review_door']
+- disallowed_files: []
+- run_step: after the merge, the next real first review shows the early read's line in its log and has one verdict, one round
+
+### 2026-12-31T03:21:22Z
+Reason: reopened from f801a258280e: GitHub shard 1 is red at the approved commit: the cap of the review was set a second time; the paid read gets a number of its own
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/fleet-run.sh', 'q-system/.q-system/scripts/model_route.py', 'q-system/.q-system/scripts/test/test-review-chain.sh', 'q-system/.q-system/tests/test_ticket_route.py', 'q-system/.q-system/scripts/test/test-severity-floor.sh', 'q-system/.q-system/scripts/test/test-pr-review-scratch.sh', 'q-system/.q-system/scripts/test/test-review-late-verdict.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-review-chain.sh K', 'bash q-system/.q-system/scripts/test/test-pr-review-cap-and-test-bound.sh', 'python3 -m pytest q-system/.q-system/tests/test_ticket_route.py -q -k review_door']
+- disallowed_files: []
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/fleet-run.sh', 'q-system/.q-system/scripts/model_route.py', 'q-system/.q-system/scripts/test/test-review-chain.sh', 'q-system/.q-system/tests/test_ticket_route.py', 'q-system/.q-system/scripts/test/test-severity-floor.sh', 'q-system/.q-system/scripts/test/test-pr-review-scratch.sh', 'q-system/.q-system/scripts/test/test-review-late-verdict.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-review-chain.sh K', 'bash q-system/.q-system/scripts/test/test-pr-review-cap-and-test-bound.sh', 'python3 -m pytest q-system/.q-system/tests/test_ticket_route.py -q -k review_door']
+- disallowed_files: []
+
+### 2026-12-31T03:21:22Z
+Reason: three tests that lift the renamed limit out of the script, and the cap test as a check
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/fleet-run.sh', 'q-system/.q-system/scripts/model_route.py', 'q-system/.q-system/scripts/test/test-review-chain.sh', 'q-system/.q-system/tests/test_ticket_route.py', 'q-system/.q-system/scripts/test/test-severity-floor.sh', 'q-system/.q-system/scripts/test/test-pr-review-scratch.sh', 'q-system/.q-system/scripts/test/test-review-late-verdict.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-review-chain.sh K', 'bash q-system/.q-system/scripts/test/test-pr-review-cap-and-test-bound.sh', 'python3 -m pytest q-system/.q-system/tests/test_ticket_route.py -q -k review_door']
+- disallowed_files: []
+- run_step: after the merge, the next real first review shows the early read's line in its log and has one verdict, one round
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/pr-review-agent.sh', 'q-system/.q-system/scripts/fleet-run.sh', 'q-system/.q-system/scripts/model_route.py', 'q-system/.q-system/scripts/test/test-review-chain.sh', 'q-system/.q-system/tests/test_ticket_route.py', 'q-system/.q-system/scripts/test/test-severity-floor.sh', 'q-system/.q-system/scripts/test/test-pr-review-scratch.sh', 'q-system/.q-system/scripts/test/test-review-late-verdict.sh']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-review-chain.sh K', 'bash q-system/.q-system/scripts/test/test-pr-review-cap-and-test-bound.sh', 'python3 -m pytest q-system/.q-system/tests/test_ticket_route.py -q -k review_door']
 - disallowed_files: []
 - run_step: after the merge, the next real first review shows the early read's line in its log and has one verdict, one round
