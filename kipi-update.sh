@@ -172,16 +172,17 @@ for meta, p in zip(f[0::2], f[1::2]):
       # The checkout may stand on an old branch, and its merge has no hook that main got since. So it is made on main's file.
       { GIT_INDEX_FILE="$tmp/index" git -C "$path" diff --cached --quiet "$up" -- .claude/settings.json ||
         ! git -C "$path" show "$up:.claude/settings.json" > "$tmp/settings.json" 2>/dev/null || {
-        python3 "$SCRIPT_DIR/kipi-settings-merge.py" "$SCRIPT_DIR/settings-template.json" "$tmp/settings.json" >/dev/null &&
+        git -C "$SCRIPT_DIR" show HEAD:settings-template.json > "$tmp/template.json" &&
+        python3 "$SCRIPT_DIR/kipi-settings-merge.py" "$tmp/template.json" "$tmp/settings.json" >/dev/null &&
         blob="$(git -C "$path" hash-object -w "$tmp/settings.json")" &&
         GIT_INDEX_FILE="$tmp/index" git -C "$path" update-index --cacheinfo 100644 "$blob" .claude/settings.json
       }; } &&
-      { [ ! -f "$SCRIPT_DIR/q-system/.q-system/project-road.yml" ] || {
+      { ! git -C "$SCRIPT_DIR" show HEAD:q-system/.q-system/project-road.yml > "$tmp/road.yml" 2>/dev/null || {
         printf '.github/workflows/road.yml\0' |
           python3 "$SCRIPT_DIR/q-system/.q-system/scripts/skeleton_bytes.py" edited --repo "$path" \
             --base "$up" --skeleton "$SCRIPT_DIR" > "$tmp/road-edited" &&
         if ! git -C "$path" cat-file -e "$up:.github/workflows/road.yml" 2>/dev/null || [ ! -s "$tmp/road-edited" ]; then
-          blob="$(git -C "$path" hash-object -w "$SCRIPT_DIR/q-system/.q-system/project-road.yml")" &&
+          blob="$(git -C "$path" hash-object -w "$tmp/road.yml")" &&
           GIT_INDEX_FILE="$tmp/index" git -C "$path" update-index --add --cacheinfo 100644 "$blob" ".github/workflows/road.yml"
         else
           edits="$(cat "$tmp/edited.txt")"
@@ -284,7 +285,7 @@ for meta, p in zip(f[0::2], f[1::2]):
     echo "  sync carry: updated the open PR for $branch: $url"
   elif url="$(cd "$path" && gh pr create ${repo_arg[@]+"${repo_arg[@]}"} --base "$base" --head "$branch" \
       --title "chore: carry skeleton sync to $base [no-issue: fleet updater skeleton sync carry]" \
-      --body "kipi-update.sh carried $n synced file(s) from the running checkout of $name so origin, worktrees and CI run the synced plugin (ASK-6783). Only paths touched by skeleton sync commits, by no other commit, and outside instance-owned subtrees are included." \
+      --body "kipi-update.sh carried $n synced file(s) from the running checkout of $name so origin, worktrees and CI run the synced plugin (ASK-6783). Only paths touched by skeleton sync commits, by no other commit, and outside instance-owned subtrees are included. One file comes on top, unless the project edited its own: .github/workflows/road.yml, the road judge. It runs kipi-system's main and may write checks and commit statuses." \
       2>&1)"; then
     echo "  sync carry: opened PR for $n file(s): $(printf '%s\n' "$url" | tail -n 1)"
     SYNC_CARRY_OPENED="$SYNC_CARRY_OPENED $name"

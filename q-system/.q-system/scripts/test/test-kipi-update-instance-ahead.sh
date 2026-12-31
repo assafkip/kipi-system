@@ -315,6 +315,8 @@ if [ "\$1 \$2" = "pr create" ]; then touch "$work/gh.pr"; echo "https://example.
 exit 1
 GH
   chmod +x "$work/bin/gh"
+  # q-system/ is synced from HEAD, so an edit nobody committed may not reach a project (PR 1977, round 1).
+  printf 'not committed\n' >> "$sk/q-system/.q-system/project-road.yml"
   PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out" 2>&1 || true
   grep -q 'Updated: 1' "$work/out" || fail "the sync did not land, so the carry was never reached: $(tail -n 15 "$work/out")"
   [ "$(G -C "$origin" rev-parse main)" = "$main_before" ] || fail "the carry pushed to origin main; it must go through a PR"
@@ -356,6 +358,7 @@ GH
   grep -q 'sync carry: left out 2 synced path' "$work/out" || fail "the left-out path is not reported: $(grep 'sync carry' "$work/out")"
   grep -q -- "pr create --base main --head $branch" "$work/gh.log" || \
     fail "no PR was opened for $branch: $(cat "$work/gh.log" 2>/dev/null || echo 'gh never called')"
+  grep -q 'road\.yml.*commit statuses' "$work/gh.log" || fail "the sync PR does not tell of the workflow it adds"
   grep -q 'SYNC CARRY PR OPENED' "$work/out" || fail "the summary does not name the opened carry"
   # Re-run with nothing new: same branch tip, no second PR.
   local tip1; tip1="$(G -C "$origin" rev-parse "$branch")"
