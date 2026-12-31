@@ -1,0 +1,83 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-review-agent.sh",
+      "disposition": "accepted",
+      "finding": "b8429b00f347294d8cc19057c7430807ad903795f579a3094e2109993e97cfed",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The early read does not run when the change touches case data (EXCLUDED_COUNT), so Kimi gets no shell over it. Its prompt also carries the diff label with the notes every reader gets. Held by case K5.",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:2577",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: skipped for case data, and the notes are in the prompt",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:2579",
+            "sha": "4e271d5c63d9b8addf4df3b1df490acb613d6b58",
+            "text": "Read pr.txt and pr.diff in $PR_CONTEXT_DIR. The diff is $PR_DIFF_LABEL"
+          }
+        ],
+        "search": "Read pr\\.txt and pr\\.diff in"
+      },
+      "resolved_at": "2026-12-31T02:52:16Z",
+      "review": "49e83d45f407e2ff48f9a0ed6315d73b5a6747a5",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-review-agent.sh",
+      "disposition": "accepted",
+      "finding": "85f3fa2d77a41740cae124ed12a5aa6bed2744b42304000dfac10f99fb39a597",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A trap that ends the running call is set right before the early read. Held by case K7: the review is stopped, and the call and its child are gone.",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:2586",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the trap stands before the early read starts",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:2592",
+            "sha": "4e271d5c63d9b8addf4df3b1df490acb613d6b58",
+            "text": "run_bounded 900 bash \"$SCRIPT_DIR/fleet-run.sh\" review --early --model \"$model\" \\"
+          }
+        ],
+        "search": "run_bounded 900"
+      },
+      "resolved_at": "2026-12-31T02:52:18Z",
+      "review": "49e83d45f407e2ff48f9a0ed6315d73b5a6747a5",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-review-agent.sh",
+      "disposition": "accepted",
+      "finding": "69bdf22e4f34115e7f9c8f596e610a86f5dfe2e8c6a449ad98c0770c7d3f5a68",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The seconds of the early read come off the limit of the paid read, with a floor of 300, so the whole review keeps the length its callers wait for. Held by case K6.",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:2589",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: its seconds are taken off TIMEOUT_SECONDS",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:2592",
+            "sha": "4e271d5c63d9b8addf4df3b1df490acb613d6b58",
+            "text": "run_bounded 900 bash \"$SCRIPT_DIR/fleet-run.sh\" review --early --model \"$model\" \\"
+          }
+        ],
+        "search": "run_bounded 900"
+      },
+      "resolved_at": "2026-12-31T02:52:20Z",
+      "review": "49e83d45f407e2ff48f9a0ed6315d73b5a6747a5",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-early-read"
+}
