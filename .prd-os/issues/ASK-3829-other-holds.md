@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-other-holds
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -57,4 +57,21 @@ Live check: after the merge, kipi-update.sh --dry-run --only ASK_AI_consultant f
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-31T02:46:26Z
+Reason: GitHub's tests job on PR 1972: the propagation fixture has to carry kipi-update-holds.json
+
+Before:
+- allowed_files: ['kipi-update-holds.json', 'kipi-update.sh', 'q-system/.q-system/scripts/test/test-kipi-update-holds.sh', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-kipi-update-holds.sh.json', 'q-system/.q-system/capability/skeleton_only/q-system__.q-system__scripts__test__test-kipi-update-holds.sh.json', 'q-system/.q-system/test-seconds.json']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-kipi-update-holds.sh', 'bash q-system/.q-system/scripts/test/test-kipi-update-plugin-excludes.sh', 'python3 q-system/.q-system/scripts/test/test-update-preservation-manifest.py']
+- disallowed_files: []
+- run_step: after the merge, kipi-update.sh --dry-run --only ASK_AI_consultant from the live copy says HELD and is not refused
+
+After:
+- allowed_files: ['kipi-update-holds.json', 'kipi-update.sh', 'q-system/.q-system/scripts/test/test-kipi-update-holds.sh', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-kipi-update-holds.sh.json', 'q-system/.q-system/capability/skeleton_only/q-system__.q-system__scripts__test__test-kipi-update-holds.sh.json', 'q-system/.q-system/test-seconds.json', 'q-system/.q-system/tests/separation/test_update_propagation.py']
+- required_checks: ['bash q-system/.q-system/scripts/test/test-kipi-update-holds.sh', 'bash q-system/.q-system/scripts/test/test-kipi-update-plugin-excludes.sh', 'python3 q-system/.q-system/scripts/test/test-update-preservation-manifest.py', 'python3 -m pytest -q q-system/.q-system/tests/separation/test_update_propagation.py']
+- disallowed_files: []
+- run_step: after the merge, kipi-update.sh --dry-run --only ASK_AI_consultant from the live copy says HELD and is not refused
