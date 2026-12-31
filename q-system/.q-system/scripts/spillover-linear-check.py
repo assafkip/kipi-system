@@ -92,9 +92,15 @@ HOLD_MAX_DAYS = 7
 # The source ticket's attempts-ledger markers that mean its PR capped or was
 # released (linear-worker.sh wip_release, cap-ladder.py cap_sigs). Read only.
 ATTEMPTS_FILE = Path(os.path.expanduser("~/.config/kipi/linear-worker-attempts.json"))
-_spec = importlib.util.spec_from_file_location("cap_states_slc", Path(__file__).resolve().parent / "cap_states.py")
-_caps = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_caps)
-MAX_ATTEMPTS = _caps.MAX_ATTEMPTS
+
+
+def max_attempts() -> int:
+    """Asked at use, not at load: the filers load this file, and filing a finding asks for no limit."""
+    spec = importlib.util.spec_from_file_location("cap_states_slc", Path(__file__).resolve().parent / "cap_states.py")
+    caps = importlib.util.module_from_spec(spec); spec.loader.exec_module(caps)
+    return caps.MAX_ATTEMPTS
+
+
 PR_PREFIX = re.compile(r"^\s*PR #(\d+)\b")
 
 # RULE-2026-09-12-A: a new minor is never queued. Instances that have not synced
@@ -294,7 +300,7 @@ def fate(entry) -> str:
         return "merged"
     att = entry.get("attempts") if isinstance(entry.get("attempts"), dict) else {}
     count = att.get("count")
-    if (att.get("capout") or (isinstance(count, int) and count >= MAX_ATTEMPTS)
+    if (att.get("capout") or (isinstance(count, int) and count >= max_attempts())
             or any(str(k).startswith(("wip_released", "review_escalated_")) and att[k]
                    for k in att)):
         return "capped"

@@ -14,6 +14,7 @@ allowed_files:
   - q-system/.q-system/scripts/spillover-linear-check.py
   - q-system/.q-system/scripts/test/test-linear-worker-refusal.sh
   - q-system/.q-system/scripts/test/test-pr-review-light-lane.sh
+  - q-system/.q-system/scripts/test/test-worker-usage-brake.sh
   - q-system/.q-system/scripts/test/test_cap_ladder.py
   - q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py
 disallowed_files: []

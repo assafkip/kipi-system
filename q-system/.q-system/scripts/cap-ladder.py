@@ -2556,7 +2556,7 @@ def _read_start_spent(issue: str, slug: str, pr: dict) -> bool:
     """
     head, ci = pr["headRefOid"], _approved_waits().ci_word(pr.get("statusCheckRollup"))
     if (read_ledger().get(issue) or {}).get(f"gate20_review_pr{pr['number']}_{head[:12]}") is not True \
-            or ci == "pending" or head_read(slug, head):
+            or head_read(slug, head):
         return False
     if ci != "red":
         return True
