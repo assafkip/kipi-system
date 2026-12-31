@@ -279,7 +279,9 @@ RUN_OUT_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-runout.$$"
 # pipe subshell, the same reason as the two files above.
 RUNNER_OK_FILE="${KIPI_STATE_DIR:-$HOME/.config/kipi}/linear-worker-runner-ok.$$"
 
-MAX_ATTEMPTS=3
+# Asked, never typed here (ASK-3829). No answer stops the run: a guessed cap builds what the ladder holds.
+read -r MAX_ATTEMPTS REVIEW_MAX_ROUNDS < <(python3 "$SCRIPT_DIR/cap_states.py" limits) \
+  || { echo "linear-worker: cap_states.py gives no limits; nothing starts" >&2; exit 1; }
 # Conflict rounds are capped SEPARATELY from failed attempts (ASK-212).
 # MAX_ATTEMPTS counts two things, and it used to count only the first:
 #   1. runs where `claude` exits non-zero
@@ -3692,9 +3694,7 @@ done
 #               #543, #559, #584, #606, #609 at 3 of 3.
 #   the gate    rework_gate: 10 approved at its head and 20 never reviewed have
 #               nothing to rework; 30 and 40 are rounds until their caps spend.
-# A constant: pr-review-agent.sh no longer reads KIPI_REVIEW_MAX_ROUNDS (ASK-6627), so a
-# worker that still read it would call a PR open that the reviewer refuses.
-REVIEW_MAX_ROUNDS=3
+# REVIEW_MAX_ROUNDS is read once, with MAX_ATTEMPTS above.
 
 refusal_line_for() {  # <pr> <head> -> "refused: <reason>" when the record is live
   python3 "$SCRIPT_DIR/review-rounds.py" refused --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" \

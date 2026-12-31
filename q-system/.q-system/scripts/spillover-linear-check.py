@@ -92,7 +92,9 @@ HOLD_MAX_DAYS = 7
 # The source ticket's attempts-ledger markers that mean its PR capped or was
 # released (linear-worker.sh wip_release, cap-ladder.py cap_sigs). Read only.
 ATTEMPTS_FILE = Path(os.path.expanduser("~/.config/kipi/linear-worker-attempts.json"))
-MAX_ATTEMPTS = 3  # linear-worker.sh MAX_ATTEMPTS, cap-ladder.py MAX_ATTEMPTS
+_spec = importlib.util.spec_from_file_location("cap_states_slc", Path(__file__).resolve().parent / "cap_states.py")
+_caps = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_caps)
+MAX_ATTEMPTS = _caps.MAX_ATTEMPTS
 PR_PREFIX = re.compile(r"^\s*PR #(\d+)\b")
 
 # RULE-2026-09-12-A: a new minor is never queued. Instances that have not synced

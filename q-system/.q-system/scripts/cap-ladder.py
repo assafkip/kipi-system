@@ -130,7 +130,7 @@ finish_ran_record = cap_states.finish_ran
 record_finish_run = cap_states.record_finish
 
 
-MAX_ATTEMPTS = 3                      # linear-worker.sh MAX_ATTEMPTS
+MAX_ATTEMPTS = cap_states.MAX_ATTEMPTS
 FLEET_MIN_TICKETS = 3                 # rung 0: distinct tickets on one refusing check
 FLEET_WINDOW_HOURS = 24
 DECISION_AGAIN_HOURS = 20      # no PR, no head that can move: rested()
@@ -590,7 +590,7 @@ def read_ledger() -> dict:
 
 
 PR_CAP_KINDS = ("reviewcap:", "approvedmoved:", "escalated:")
-REVIEW_MAX_ROUNDS = 3                 # pr-review-agent.sh MAX_ROUNDS default
+REVIEW_MAX_ROUNDS = cap_states.review_rounds_max()
 APPROVES = ("APPROVE", "APPROVE WITH NITS")
 
 

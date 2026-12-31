@@ -2442,13 +2442,13 @@ size_door() {
     too-big)
       if ! python3 "$SCRIPT_DIR/review-rounds.py" refuse --dir "$VERDICT_DIR" \
            --slug "$REVIEW_SLUG" --pr "$PR" --head "${HEAD_SHA:-}" \
-           --reason "too big: $why" --next-actor "agent sana"; then
+           --reason "too big: $why" --next-actor "linear-worker.sh"; then
         echo "  WARN: could not write the refusal record for PR #$PR; still refused" >&2
       fi
-      echo "  REFUSING: PR #$PR is too big for a review: $why. Largest: $files. agent sana cuts it into parts. No model call made."
+      echo "  REFUSING: PR #$PR is too big for a review: $why. Largest: $files. linear-worker.sh cuts its ticket into parts. No model call made."
       size_comment_once "This PR is too big for a review at any round: $why. Largest files: $files. No review was spent and nothing is lost: ${HEAD_SHA:-} keeps the finished work.
 
-agent sana cuts it now. For each part: a new branch from main, \`git checkout ${HEAD_SHA:-} -- <the files of that part>\`, its tests in the same part, its own PR under the limit, and each part works when it lands alone. Close this PR when the last part is open; its branch stays.
+linear-worker.sh cuts its ticket at its next run. A PR with no ticket is cut by the agent that opened it. For each part: a new branch from main, \`git checkout ${HEAD_SHA:-} -- <the files of that part>\`, its tests in the same part, its own PR under the limit, and each part works when it lands alone. Close this PR when the last part is open; its branch stays.
 
 Not counted: data, texts and page look that steer nothing, .prd-os records, lock, generated and vendored files, deleted or moved files."
       command rm -rf -- "$PR_CONTEXT_DIR"
