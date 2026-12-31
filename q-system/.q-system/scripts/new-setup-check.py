@@ -323,6 +323,8 @@ INTERPRETERS = {"python", "python3", "bash", "sh", "zsh", "node", "ruby", "perl"
 # judged there (idea from the unpushed sana/ask-1250-v2 build, fde296b4).
 REQUIRED_HOOKS = ("destructive-op-deny.sh",)
 HOOK_STATE = ".local/state/kipi/new-setup-check-hooks.json"
+PROTECTION_STATE = ".local/state/kipi/new-setup-check-protection.json"
+PROTECTION_ALERT = "new-setup-check: {count} project(s) differ from the required main protection; the list is in new-setup-check.out.log."
 
 
 def _expand(tok: str, home: Path, project: Path | None) -> str | None:
@@ -430,16 +432,17 @@ def hook_findings(home: Path, repos: list) -> tuple[list[tuple[bool, str]], list
     return lines, broken, skipped, len(seen)
 
 
-def alert_hooks_on_change(home: Path, broken: list[str]) -> str:
+def alert_hooks_on_change(home: Path, broken: list[str], state_rel: str = HOOK_STATE,
+                          message: str = "", unread: list[str] = ()) -> str:
     """One slack-notify.sh line per change of the broken set, not one per run.
     Recovery is recorded, not filed: a ticket that says "fine now" is noise for Sana.
     A failed send leaves the old state, so the next run sends again."""
-    state = home / HOOK_STATE
+    state = home / state_rel
     try:
         prev = sorted(json.loads(state.read_text()).get("broken") or [])
     except (OSError, ValueError, AttributeError):
         prev = []
-    now = sorted(set(broken))
+    now = sorted(set(broken) | (set(prev) & set(unread)))  # None cannot add or remove a row
     if now == prev:
         return ""
     if now:
@@ -448,17 +451,19 @@ def alert_hooks_on_change(home: Path, broken: list[str]) -> str:
         # carry a client's name, and the Linear ticket slack-notify.sh files cannot be
         # deleted. The full paths stay local, in the state file and the run's log.
         names = sorted({Path(b).name for b in now})
-        msg = ("new-setup-check: a PreToolUse hook is missing, not executable or not wired, so "
-               f"the guard is OFF (ASK-1250): {', '.join(names)}. Paths in new-setup-check.out.log.")
+        msg = message.format(count=len(now)) if message else (
+            "new-setup-check: a PreToolUse hook is missing, not executable or not wired, so "
+            f"the guard is OFF (ASK-1250): {', '.join(names)}. Paths in new-setup-check.out.log.")
         try:
             rc = subprocess.run(["bash", notify, msg], capture_output=True, text=True, timeout=60).returncode
         except (OSError, subprocess.TimeoutExpired):
             rc = -1
         if rc != 0:
-            return f"hook alert not sent (notifier exit {rc}); retried next run"
+            return f"{'protection' if message else 'hook'} alert not sent (notifier exit {rc}); retried next run"
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(json.dumps({"broken": now}))
-    return "hook alert sent" if now else "hooks recovered; state recorded"
+    return (f"{'protection' if message else 'hook'} alert sent" if now else
+            "protection recovered; state recorded" if message else "hooks recovered; state recorded")
 
 
 def main(argv=None) -> int:
@@ -521,8 +526,14 @@ def main(argv=None) -> int:
         # line names, and the '^FAIL ' above is what refuses work and alerts.
         # chief is no registered instance and takes no sync, so it is not in this list.
         import setup_parts
-        for line in setup_parts.report(HOME, SKEL, [r for r in repos if r[0] != "chief"]):
+        protection = {}
+        for line in setup_parts.report(HOME, SKEL, [r for r in repos if r[0] != "chief"], protection=protection):
             print(line)
+        different = [n for n, (ok, _why) in protection.items() if ok is False]
+        unread = [n for n, (ok, _why) in protection.items() if ok is None]
+        note = alert_hooks_on_change(HOME, different, PROTECTION_STATE, PROTECTION_ALERT, unread)
+        if note:
+            print(f"  {note}")
     return 1 if failed else 0
 
 

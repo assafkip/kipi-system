@@ -1,0 +1,11 @@
+{ "_": "What each project's main branch requires on GitHub; new-setup-check.py reads it through setup_parts.report(). '*' is every project without a row of its own. This repository is public: a client's own row goes in ~/.config/kipi/main-requires.json, which is laid over this one. A setting is changed by a person with admin rights, never by this read.",
+  "projects": {
+    "*": {"checks": ["validate@15368", "kipi/reviewer-approved", "kipi/road@15368"], "admins": true},
+    "kipi-system": {"checks": ["validate@15368", "kipi/reviewer-approved", "verify@15368", "kipi/road@15368"], "admins": true},
+    "ktlyst": {"checks": ["prd-issue-gates@15368", "kipi/reviewer-approved", "kipi/road@15368"], "admins": true},
+    "AUDHD_KIDS": {"checks": ["kipi/reviewer-approved", "kipi/road@15368"], "admins": true},
+    "investigations": {"checks": ["kipi/reviewer-approved", "kipi/road@15368"], "admins": true},
+    "social-voice": {"checks": ["kipi/reviewer-approved", "kipi/road@15368"], "admins": true},
+    "brag": {"checks": ["kipi/reviewer-approved"], "admins": true, "why": "a public repository: the sync pushes nothing there, so it has no road.yml"}
+  }
+}

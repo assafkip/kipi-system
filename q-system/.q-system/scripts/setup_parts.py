@@ -36,6 +36,7 @@ import skeleton_bytes  # noqa: E402
 
 ROOT = Path(skeleton_bytes.SKELETON)
 STATE_REL = ".local/state/kipi/new-setup-parts/latest.json"
+REQUIRES_REL = "q-system/.q-system/main-requires.json"
 _S = "q-system/.q-system/scripts/"
 # The files that carry the way of working: the commit check, the tests left to GitHub, the
 # small copies, the push check, the automatic commit and the PRD OS and issue runners.
@@ -43,7 +44,6 @@ SHARED = ("q-system/.q-system/verify.sh", _S + "tests_on_github.py", _S + "lean-
           _S + "prepush-capability-gate.sh", "q-system/hooks/auto-commit.py",
           "plugins/prd-os/scripts/prd_runner.py", "plugins/kipi-dsse/scripts/issue_runner.py")
 COMMIT_CHECK = "verify.sh --staged"
-REVIEW_CHECK = "kipi/reviewer-approved"
 BRANCH = "kipi-setup/parts"
 SEEDED = ("lefthook.yml", ".verify-suites", ".prd-os/config.json", ".gitignore")
 _TEST = re.compile(r"(^|/)(test[-_][^/]*\.(py|sh)|[^/]*_test\.py|[^/]*\.test\.[jt]sx?)$")
@@ -112,28 +112,70 @@ def _shared(at: dict, main: dict, ever: dict) -> str:
 
 
 def _slug(repo: Path) -> str:
-    m = re.search(r"github\.com[:/]([^/]+/.+?)(\.git)?$", _git(repo, "remote", "get-url", "origin"))
+    m = re.search(r"github\.com[:/]([^/]+/.+?)(\.git)?$",
+                  _git(repo, "remote", "get-url", "origin") if "origin" in _git(repo, "remote").split() else "")
     return m.group(1) if m else ""
 
 
-def _required(repo: Path, branch: str) -> tuple[bool | None, str]:
+def _requirements(home: Path | None = None) -> tuple[dict, str]:
+    rows = json.loads((ROOT / REQUIRES_REL).read_text()).get("projects") or {}
+    note = ""
+    if home is not None:
+        try:
+            rows.update(json.loads((home / ".config/kipi/main-requires.json").read_text()).get("projects") or {})
+        except FileNotFoundError: pass
+        except (OSError, ValueError, TypeError, AttributeError):
+            note = "local main-requires.json is unreadable JSON; using the committed list"
+    return rows, note
+
+
+def _required(repo: Path, branch: str, project: str = "", requires: dict | None = None) -> tuple[bool | None, str]:
     slug = _slug(repo)
     if not slug:
-        return None, "no GitHub remote"
-    r = subprocess.run(["gh", "api", f"repos/{slug}/branches/{branch}/protection/required_status_checks",
-                        "-q", '.contexts|join(",")'], capture_output=True, text=True, timeout=30)
-    if r.returncode == 0:
-        return REVIEW_CHECK in r.stdout.strip().split(","), f"required: {r.stdout.strip() or 'nothing'}"
-    # 404 is GitHub's answer for a branch with no protection. Any other failure is no answer,
-    # and no answer is never written down as "missing".
-    return (False, "no required check") if "404" in r.stderr + r.stdout else (None, "GitHub did not answer")
+        return None, "local hook only: no GitHub remote"
+    branch = branch or _git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").split("/", 1)[1]
+    r = subprocess.run(["gh", "api", f"repos/{slug}/branches/{branch}/protection"],
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode and not ("404" in r.stderr + r.stdout and "Branch not protected" in r.stderr + r.stdout):
+        return None, "GitHub did not answer"
+    # Only that 404 is an answer: the branch really has no protection.
+    p = json.loads(r.stdout) if r.returncode == 0 else {}
+    status = p.get("required_status_checks") or {}
+    actual = {c: None for c in status.get("contexts") or []}
+    actual.update({c["context"]: str(c["app_id"]) if c.get("app_id") is not None else None
+                   for c in status.get("checks") or [] if c.get("context")})
+    state = "requires " + (", ".join(n + (f"@{pin}" if pin is not None else "") for n, pin in actual.items())
+                           or "nothing")
+    admins = bool((p.get("enforce_admins") or {}).get("enabled"))
+    state += "; admins too" if admins else ""
+    rows = _requirements()[0] if requires is None else requires
+    row = rows.get(project or repo.name, rows.get("*"))
+    if row is None:
+        return None, "not in main-requires.json; it " + state
+    want = {c.rsplit("@", 1)[0]: c.rsplit("@", 1)[1] if "@" in c else None
+            for c in row.get("checks") or []}
+    diff = []
+    for name, pin in want.items():
+        if name not in actual:
+            diff.append(f"missing {name}" + (f"@{pin}" if pin is not None else ""))
+        elif actual[name] != pin:
+            have = f"pinned to {actual[name]}" if actual[name] is not None else "unpinned"
+            diff.append(f"pin differs: {name} is {have}, the list says {pin or 'no pin'}")
+    diff += ["not in the list: " + n + (f"@{pin}" if pin is not None else "")
+             for n, pin in actual.items() if n not in want]
+    if row.get("admins") and not admins:
+        diff.append("admins can pass")
+    for key, text in (("allow_force_pushes", "force push is allowed"), ("allow_deletions", "deletion is allowed")):
+        if (p.get(key) or {}).get("enabled"): diff.append(text)
+    return (not diff, "; ".join([*diff, state]) if diff else state)
 
 
-def parts(repo: Path, skel: Path, own: bool = False) -> dict:
+def parts(repo: Path, skel: Path, own: bool = False, project: str = "", requirements: dict | None = None) -> dict:
     """part -> (ok, why, next). ok None: it could not be read, or does not apply here.
 
     A reader whose repair depends on what it found returns that repair as a third value."""
     out: dict = {}
+    requirements = _requirements()[0] if requirements is None else requirements
 
     def part(name: str, fix: str, read) -> None:
         try:
@@ -170,12 +212,12 @@ def parts(repo: Path, skel: Path, own: bool = False) -> dict:
         (repo / ".verify-suites").is_file() or (repo / "q-system/.q-system/capability/expected_tests").is_dir() and own,
         ".verify-suites"))
     part("PRD OS", PROJECT_PR, lambda: ((repo / ".prd-os/config.json").is_file(), ".prd-os/config.json"))
-    part("review required", "a change of the project's GitHub setting, asked for in ASK-7405",
-         lambda: _required(repo, ref().split("/", 1)[1]))
+    part("main requires", "the setting, by a person with admin rights; the list is q-system/.q-system/main-requires.json",
+         lambda: _required(repo, "", project, requirements))
     return out
 
 
-def report(home: Path, skel: Path, projects: list, today: str = "") -> list[str]:
+def report(home: Path, skel: Path, projects: list, today: str = "", protection: dict | None = None) -> list[str]:
     """One line per project, and STATE_REL rewritten. `since` is the first day a part was
     missing and stays until it is seen there, so a repair that never comes shows its age."""
     today = today or datetime.date.today().isoformat()
@@ -184,13 +226,16 @@ def report(home: Path, skel: Path, projects: list, today: str = "") -> list[str]
         old = json.loads(path.read_text()).get("projects") or {}
     except (OSError, ValueError, AttributeError):
         old = {}
-    state, lines, whole = {}, [], 0
+    state, lines, whole, read = {}, [], 0, {}
+    requirements, require_note = _requirements(home)
     for name, repo in projects:
         if not Path(repo).is_dir():
             lines.append(f"  gone {name}: {repo} is not there")
             state[name] = old.get(name) or {}
+            read[name] = (None, f"{repo} is not there")
             continue
-        got = parts(Path(repo), skel, own=name == "kipi-system")
+        got = parts(Path(repo), skel, own=name == "kipi-system", project=name, requirements=requirements)
+        read[name] = got.get("main requires", (None, "not read"))[:2]
         before = old.get(name) or {}
         row = {}
         for k, (ok, why, fix) in got.items():
@@ -215,8 +260,13 @@ def report(home: Path, skel: Path, projects: list, today: str = "") -> list[str]
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps({"day": today, "projects": state}, indent=1) + "\n")
     os.replace(tmp, path)
+    if protection is not None:
+        protection.update(read)       # the caller alerts from this same GitHub read
+    block = [f"PROTECTION {sum(ok is True for ok, _why in read.values())} of {len(projects)} as the list says"]
+    block += [f"  {'ok  ' if read[name][0] is True else 'DIFF' if read[name][0] is False else '?   '} {name}: {read[name][1]}"
+              for name, _repo in projects]
     return [f"SETUP {whole} of {len(projects)} projects have every part; which files, and what puts "
-            f"each part there: {path}", *lines]
+            f"each part there: {path}", *lines, *([require_note] if require_note else []), *block]
 
 
 def own_test_folders(repo: Path) -> list[str]:
