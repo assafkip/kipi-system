@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-wait-door
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -49,4 +49,21 @@ Live check: after the merge, one real session starts a job through the live wait
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-31T01:38:41Z
+Reason: review round 1: the second stop gate's text names the door too
+
+Before:
+- allowed_files: ['q-system/.q-system/scripts/wait-guard.sh', 'plugins/kipi-core/hooks/background-job-stop-gate.py', 'plugins/kipi-core/.claude-plugin/plugin.json', 'q-system/.q-system/tests/test_wait_has_consumer.py', 'q-system/.q-system/tests/test_background_job_stop_gate.py']
+- required_checks: ['python3 -m pytest q-system/.q-system/tests/test_wait_has_consumer.py -q', 'python3 -m pytest q-system/.q-system/tests/test_background_job_stop_gate.py -q']
+- disallowed_files: []
+- run_step: after the merge, one real session starts a job through the live wait-guard.sh with a next step, ends while the job runs, and the next step runs after it; the same session with a plain background job is held
+
+After:
+- allowed_files: ['q-system/.q-system/scripts/wait-guard.sh', 'plugins/kipi-core/hooks/background-job-stop-gate.py', 'plugins/kipi-core/.claude-plugin/plugin.json', 'q-system/.q-system/tests/test_wait_has_consumer.py', 'q-system/.q-system/tests/test_background_job_stop_gate.py', 'gates/subagent-bg-wait-guard/subagent_bg_wait_guard.py']
+- required_checks: ['python3 -m pytest q-system/.q-system/tests/test_wait_has_consumer.py -q', 'python3 -m pytest q-system/.q-system/tests/test_background_job_stop_gate.py -q']
+- disallowed_files: []
+- run_step: after the merge, one real session starts a job through the live wait-guard.sh with a next step, ends while the job runs, and the next step runs after it; the same session with a plain background job is held
