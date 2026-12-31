@@ -37,7 +37,7 @@ run() {   # run <name>: one read with the limit at 2 s; its files are in $PLAY
     . "$1/fn.sh"; . "$2/pr-verdict-lib.sh"
     TS() { echo now; }
     SCRIPT_DIR="$2" REVIEW_ROOT="$PLAY" REVIEW_SCRATCH="$PLAY/scratch" FLEET_CLAUDE="$1/claude"
-    CLAUDE_MODEL=m PROMPT="read it" REVIEW_LEAN_ENV="" REVIEW_LEAN_FLAGS="" TIMEOUT_SECONDS="${LIMIT:-2}" LATE_SECONDS="${LATE:-20}"
+    CLAUDE_MODEL=m PROMPT="read it" REVIEW_LEAN_ENV="" REVIEW_LEAN_FLAGS="" READ_SECONDS="${LIMIT:-2}" LATE_SECONDS="${LATE:-20}"
     run_engine claude "$PLAY/review"; echo "rc=$?"' _ "$W" "$SCRIPTS" > "$PLAY/out" 2>&1
 }
 rc() { sed -n 's/^rc=//p' "$PLAY/out"; }

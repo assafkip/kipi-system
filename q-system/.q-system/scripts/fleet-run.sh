@@ -4,7 +4,7 @@
 # Claude; this is its sibling for Bedrock (Ergo, Kimi) and the two Codex logins.
 #
 #   fleet-run.sh build  --model bedrock:<id> --dir <tree> -- <prompt>
-#   fleet-run.sh review --model bedrock:<id> --prompt-file <f> [--context-dir <d>] [--files-from <f>] [--root <tree>]
+#   fleet-run.sh review --model bedrock:<id> --prompt-file <f> [--context-dir <d>] [--files-from <f>] [--root <tree>] [--early]
 #   fleet-run.sh review --model codex:<primary|secondary> --root <dir> --codex-model <m> -- <prompt>
 #   fleet-run.sh ask    --model bedrock:<id> --prompt-file <f>   (one question: no tree, no tools, never a review)
 #   fleet-run.sh codex-exec [--model codex:<primary|secondary>] -- <codex exec args...>   (the worker's Codex runner)
@@ -107,7 +107,7 @@ review_door() {
   local why
   why="$(python3 "$HERE/model_route.py" review-door --model "$MODEL" ${FILES_FROM:+--files-from "$FILES_FROM"} \
            --diff-from "$PROMPT_FILE" ${CONTEXT_DIR:+--diff-from "$CONTEXT_DIR/pr.diff"} ${ROOT:+--root "$ROOT"} \
-           ${BRANCH:+--branch "$BRANCH"} 2>/dev/null)" \
+           ${BRANCH:+--branch "$BRANCH"} ${EARLY:+--early} 2>/dev/null)" \
     || die "${why:-model_route.py review-door gave no answer}"
   TREE=""; [ "$why" = shell ] && TREE="$ROOT"   # a shell for a change with code, never for text
 }
@@ -474,7 +474,7 @@ build_branch_restore() {  # <dir> <branch> <start-head> <out-file>
 }
 
 verb="${1:-}"; shift || true
-MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; BRANCH=""; FILES_FROM=""; CODEX_MODEL=""; SANDBOX="-s read-only"
+MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; BRANCH=""; FILES_FROM=""; EARLY=""; CODEX_MODEL=""; SANDBOX="-s read-only"
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL="${2:-}"; shift 2 ;;
@@ -482,6 +482,7 @@ while [ $# -gt 0 ]; do
     --prompt-file) PROMPT_FILE="${2:-}"; shift 2 ;;
     --context-dir) CONTEXT_DIR="${2:-}"; shift 2 ;;
     --files-from) FILES_FROM="${2:-}"; shift 2 ;;
+    --early) EARLY=1; shift ;;
     --root) ROOT="${2:-}"; shift 2 ;;
     --branch) BRANCH="${2:-}"; shift 2 ;;
     --codex-model) CODEX_MODEL="${2:-}"; shift 2 ;;

@@ -1092,7 +1092,7 @@ ok "the pinned sha is the head the reviewer was pointed at"
 # up afterwards, a push landing mid-review makes the record claim a commit the
 # reviewer never saw -- worse than no sha, because it looks authoritative.
 SHA_LINE="$(grep -n 'headRefOid' "$REVIEWER" | head -1 | cut -d: -f1)"
-RUN_LINE="$(grep -n 'run_bounded "\$TIMEOUT_SECONDS"' "$REVIEWER" | head -1 | cut -d: -f1)"
+RUN_LINE="$(grep -n 'run_bounded "\$READ_SECONDS"' "$REVIEWER" | head -1 | cut -d: -f1)"
 [ -n "$SHA_LINE" ] || fail "pr-review-agent.sh never reads headRefOid; it cannot pin a sha"
 [ -n "$RUN_LINE" ] || fail "could not find the reviewer dispatch line to order against"
 [ "$SHA_LINE" -lt "$RUN_LINE" ] \

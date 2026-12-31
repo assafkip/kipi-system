@@ -512,7 +512,7 @@ def built_by(model: str, root: str, branch: str = "") -> bool | None:
     return (name in builders) if builders else None
 
 
-def review_door(model: str, files_from, diffs, root: str = "", branch: str = "") -> tuple:
+def review_door(model: str, files_from, diffs, root: str = "", branch: str = "", early: bool = False) -> tuple:
     """-> (why `model` may not take this review or "", does it get a shell). fleet-run.sh
     review:bedrock. Text only is read without one, as before.
 
@@ -532,7 +532,7 @@ def review_door(model: str, files_from, diffs, root: str = "", branch: str = "")
         return f"{model} built this change and may not review it: {ask}", False
     if not needs_tools(paths):
         return "", False
-    if root and builder is None:
+    if root and builder is None and not early:
         return f"no record of who built this change; {model} may not review its code: {ask}", False
     if not seat_has_tools(model, load()):
         return f"{model} has no tools and this change has code: {ask}", False
@@ -596,6 +596,7 @@ def main(argv=None) -> int:
     d.add_argument("--diff-from", action="append", default=[])
     d.add_argument("--root", default="")
     d.add_argument("--branch", default="")
+    d.add_argument("--early", action="store_true")
     sub.add_parser("bedrock")
     f = sub.add_parser("fallback", help="the links a refused build moves to, one per line")
     f.add_argument("--job", required=True)
@@ -626,7 +627,7 @@ def main(argv=None) -> int:
         return 0
     if a.verb == "review-door":
         try:
-            why, shell = review_door(a.model, a.files_from, a.diff_from, a.root, a.branch)
+            why, shell = review_door(a.model, a.files_from, a.diff_from, a.root, a.branch, early=a.early)
         except Exception as exc:  # noqa: BLE001 -- a door that cannot read its input stays shut
             why, shell = f"cannot read the file list ({type(exc).__name__}: {exc})", False
         if why or shell:
