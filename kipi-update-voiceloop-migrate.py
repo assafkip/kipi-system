@@ -868,7 +868,11 @@ def main(argv=None) -> int:
     # line in the destructive-op hook, the .verify-suites comment, the
     # why-the-name-changed note in voiceloop/__init__.py. A migration run there
     # would edit the record of why the migration exists.
-    if os.path.isfile(os.path.join(args.repo, "instance-registry.json")):
+    # TRACKED, not only there: a stray ignored copy in a project is no skeleton (ASK-3829). git's
+    # exit 1 is its one "not tracked"; without an answer (no repo) the file alone still refuses.
+    if os.path.isfile(os.path.join(args.repo, "instance-registry.json")) and subprocess.run(
+            ["git", "-C", args.repo, "ls-files", "--error-unmatch", "instance-registry.json"],
+            capture_output=True).returncode != 1:
         print("ERROR: that is the skeleton (instance-registry.json at its root). "
               "It already carries voiceloop; its remaining mentions are history. "
               "Point --repo at an instance.", file=sys.stderr)
