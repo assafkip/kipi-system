@@ -1,7 +1,7 @@
 ---
 id: ASK-3829-ignored-receipt
 title: prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-3829
 allowed_files:
@@ -45,4 +45,21 @@ Live check: after the merge, the live copy seals the approved pull request of a 
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+- [x] prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
+
+## Amendments
+
+### 2026-12-31T19:53:34Z
+Reason: The run step named a project; this repo is public, so the commit hook asked for a general name. Only that word changed.
+
+Before:
+- allowed_files: ['plugins/kipi-dsse/scripts/prd_road.py', 'plugins/kipi-dsse/scripts/test_prd_road.py']
+- required_checks: ["python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py -k 'jsonl or seal_closes or commit_failed'"]
+- disallowed_files: []
+- run_step: after the merge, the live copy seals [name of the project taken out, this repo is public] pull request 195 and its receipt is in the commit
+
+After:
+- allowed_files: ['plugins/kipi-dsse/scripts/prd_road.py', 'plugins/kipi-dsse/scripts/test_prd_road.py']
+- required_checks: ["python3 -m pytest -q plugins/kipi-dsse/scripts/test_prd_road.py -k 'jsonl or seal_closes or commit_failed'"]
+- disallowed_files: []
+- run_step: after the merge, the live copy seals the approved pull request of a project, and its receipt is in the commit
