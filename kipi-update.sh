@@ -488,9 +488,34 @@ dry_filter() {
   fi
 }
 
+UPDATE_HOLDS=(); HELD_TOTAL=0
+is_held_path() {
+  local row
+  for row in ${UPDATE_HOLDS[@]+"${UPDATE_HOLDS[@]}"}; do
+    [ "${row%%$'\t'*}" = "$1" ] && return 0
+  done
+  return 1
+}
+
+# Remove openrsync's deletion records for files the plugin copy puts back.
+held_preview_filter() {
+  local scope="$1" line rel
+  while IFS= read -r line; do
+    case "$line" in
+      # GNU rsync pads "*deleting" with three spaces, openrsync with one.
+      '*deleting'*|'>f'*) rel="${line#* }"; rel="${rel#"${rel%%[! ]*}"}"; is_held_path "$scope/$rel" && continue ;;
+    esac
+    printf '%s\n' "$line"
+  done
+}
+
 rsync_owned_excludes() {
-  local sub
+  local sub row rel
   for sub in "${INSTANCE_OWNED_SUBTREES[@]}"; do printf -- '--exclude=/%s/\n' "$sub"; done
+  for row in ${UPDATE_HOLDS[@]+"${UPDATE_HOLDS[@]}"}; do
+    rel="${row%%$'\t'*}"
+    case "$rel" in q-system/*) printf -- '--exclude=/%s\n' "${rel#q-system/}" ;; esac
+  done
 }
 
 pathspec_owned_excludes() {
@@ -725,6 +750,60 @@ fleet_authored_blob() {
   grep -Fxq -- "$rel	$blob" "$SHIPPED_BLOB_MAP"
 }
 
+# One reviewed list per project; a parse failure is never an empty list. This repository is
+# public, so rows of a project it may not name stand in the same file under ~/.config/kipi.
+load_update_holds() {
+  local name="$1" root="$2" file
+  local parsed="" row rel reason rc=0
+  UPDATE_HOLDS=()
+  for file in "$SCRIPT_DIR/kipi-update-holds.json" "$HOME/.config/kipi/kipi-update-holds.json"; do
+  row="$(python3 - "$file" "$name" <<'PY'
+import json, re, sys
+def bad(message):
+    print("invalid kipi-update-holds.json: " + message, file=sys.stderr)
+    raise SystemExit(1)
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        data = json.load(handle)
+except FileNotFoundError:
+    raise SystemExit(0)
+except (OSError, ValueError) as exc:
+    bad(str(exc))
+if type(data) is not dict or type(data.get("schema_version")) is not int or data["schema_version"] != 1:
+    bad("schema_version must be 1")
+if type(data.get("holds")) is not list:
+    bad("holds must be a list")
+for number, row in enumerate(data["holds"], 1):
+    if type(row) is not dict: bad(f"hold {number} is not an object")
+    missing = [key for key in ("project", "path", "reason", "since") if key not in row]
+    if missing: bad(f"hold {number} missing {', '.join(missing)}")
+    if any(type(row[key]) is not str or not row[key].strip() for key in ("project", "path", "reason", "since")):
+        bad(f"hold {number} has an empty or non-string value")
+    path = row["path"]
+    if (path.startswith("/") or path.endswith("/") or ".." in path.split("/")
+            or any(char in path for char in "*?[]\t\r\n") or path in ("", ".")):
+        bad(f"hold {number} has an unsafe path")
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", row["since"]): bad(f"hold {number} has a non-YYYY-MM-DD since")
+    if any(char in row["reason"] for char in "\t\r\n"):
+        bad(f"hold {number} has a multiline reason")
+    if row["project"] == sys.argv[2]:
+        print(path + "\t" + row["reason"])
+PY
+)" || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  parsed="$parsed$row"$'\n'
+  done
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    rel="${row%%$'\t'*}"; reason="${row#*$'\t'}"
+    if [ ! -f "$root/$rel" ] || fleet_authored_blob "$rel" "$root/$rel" </dev/null; then
+      say "  hold not needed: $rel"; continue
+    fi
+    UPDATE_HOLDS+=("$row"); HELD_TOTAL=$((HELD_TOTAL + 1))
+    say "  held: $rel ($reason)"
+  done <<< "$parsed"
+}
+
 # INSTALL THE VENDORED HOOKS INTO THE TREE THAT RUNS THEM (ASK-1144).
 #
 # The fleet updater is the one deterministic, founder-invoked path that already
@@ -832,9 +911,29 @@ install_wait_guard() {
 }
 
 plugin_copy_rsync_flags() {
-  local entry
+  local entry row rel
   for entry in "${PLUGIN_COPY_EXCLUDES[@]}"; do
     printf -- '--exclude=%s\n' "${entry%%::*}"
+  done
+  # openrsync deletes excluded files here; the real copy saves and restores them.
+  for row in ${UPDATE_HOLDS[@]+"${UPDATE_HOLDS[@]}"}; do
+    rel="${row%%$'\t'*}"
+    case "$rel" in
+      "plugins/${plugin_name:-}/"*) printf -- '--exclude=/%s\n' "${rel#plugins/${plugin_name:-}/}" ;;
+    esac
+  done
+}
+
+plugin_holds_copy() { # save|restore, instance root, plugin, snapshot root
+  local direction="$1" root="$2" plugin="$3" saved="$4" row path rel src dst
+  for row in ${UPDATE_HOLDS[@]+"${UPDATE_HOLDS[@]}"}; do
+    path="${row%%$'\t'*}"
+    case "$path" in "plugins/$plugin/"*) rel="${path#plugins/$plugin/}" ;; *) continue ;; esac
+    if [ "$direction" = save ]; then src="$root/$path"; dst="$saved/$plugin/$rel"
+    else src="$saved/$plugin/$rel"; dst="$root/$path"
+    fi
+    mkdir -p "$(dirname "$dst")" && cp -p "$src" "$dst" || return 1
+    [ "$direction" = save ] || cmp -s "$src" "$dst" || return 1
   done
 }
 
@@ -975,6 +1074,7 @@ instance_ahead_candidates() {
         rel="${rel#"${rel%%[! ]*}"}"
         shown="$rel"
         [ -n "$inst_rel" ] && shown="$inst_rel/$rel"
+        is_held_path "$shown" && continue
         case "$shown" in
           */) continue ;;
           plugins/kipi-core/voiceloop/*) ;;
@@ -996,6 +1096,7 @@ instance_ahead_candidates() {
     [ -f "$inst_file" ] && [ -f "$skel_file" ] || continue
     shown="$rel"
     [ -n "$inst_rel" ] && shown="$inst_rel/$rel"
+    is_held_path "$shown" && continue
     # Tracked only: an untracked or unstaged local edit is the dirty guard's
     # business further down, and it refuses the whole instance. The tracked and
     # shipped-blob checks run in the batch filter.
@@ -1829,7 +1930,8 @@ sync_guard_stream() {
         "$path/plugins/$plugin_name" "plugins/$plugin_name" "plugins/$plugin_name"
       # shellcheck disable=SC2046
       rsync -ain --delete --delete-excluded $(plugin_copy_rsync_flags) \
-        "$SKELETON_PLUGIN_ROOT/$plugin_name/" "$path/plugins/$plugin_name/" 2>/dev/null || return 1
+        "$SKELETON_PLUGIN_ROOT/$plugin_name/" "$path/plugins/$plugin_name/" 2>/dev/null \
+        | held_preview_filter "plugins/$plugin_name" || return 1
     done < <(managed_plugin_names)
   fi
   # The guard requires this line, so a producer that died halfway is a refusal,
@@ -3652,6 +3754,10 @@ PY
     fi
   fi
 
+  if ! load_update_holds "$name" "$path"; then
+    abandon_instance "  ERROR: invalid kipi-update-holds.json; refusing, nothing staged, nothing written" && continue
+  fi
+
   if [ "$DRY_RUN" != "--dry-run" ] || [ "$MODEL_RUN" = "1" ]; then
     timing_mark "$name:model-built"
     cd "$path"
@@ -4335,6 +4441,7 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
         fi
         COLLISION=0
         while IFS= read -r -d '' uf; do
+          is_held_path "$uf" && continue
           relative="${uf#"$prefix/"}"
           if [ "$relative" = "$uf" ]; then
             continue
@@ -4585,7 +4692,12 @@ print("\n".join(mod.EXTRA_WATCHED))
     # leaving every instance permanently dirty on plugins/<name> in git status.
     if [ -d "$SKELETON_PLUGIN_ROOT" ]; then
       mkdir -p "$path/plugins"
+      PLUGIN_HOLD_SAVE="$(mktemp -d)" || { PLUGIN_HOLD_SAVE=""; CONFIG_FAILED=1; }
       while IFS= read -r -d '' plugin_name; do
+        PLUGIN_HOLD_OK=1
+        if [ -z "$PLUGIN_HOLD_SAVE" ] || ! plugin_holds_copy save "$path" "$plugin_name" "$PLUGIN_HOLD_SAVE"; then
+          PLUGIN_HOLD_OK=0; CONFIG_FAILED=1
+        fi
         # .venv/ is a uv-built virtualenv, not source: uv writes a
         # `.gitignore` of `*` inside it, pyvenv.cfg pins it to ONE machine's
         # Python (home = /Users/<name>/... macos-aarch64), and nothing
@@ -4599,14 +4711,19 @@ print("\n".join(mod.EXTRA_WATCHED))
         # and a hand-listed copy is how a plugin-root .env shipped fleet-wide
         # (ASK-772). Word-splitting the generator output is intended -- every
         # pattern is a shell-safe token by construction.
-        # shellcheck disable=SC2046
-        if ! rsync -a --delete --delete-excluded \
-            $(plugin_copy_rsync_flags) \
-            "$SKELETON_PLUGIN_ROOT/$plugin_name/" \
-            "$path/plugins/$plugin_name/" 2>/dev/null; then
-          CONFIG_FAILED=1
+        if [ "$PLUGIN_HOLD_OK" = "1" ]; then
+          # shellcheck disable=SC2046
+          if ! rsync -a --delete --delete-excluded \
+              $(plugin_copy_rsync_flags) \
+              "$SKELETON_PLUGIN_ROOT/$plugin_name/" \
+              "$path/plugins/$plugin_name/" 2>/dev/null; then
+            CONFIG_FAILED=1
+          fi
+          # --delete-excluded removes the excluded hold: put back bytes and mode.
+          plugin_holds_copy restore "$path" "$plugin_name" "$PLUGIN_HOLD_SAVE" || CONFIG_FAILED=1
         fi
       done < <(managed_plugin_names)
+      [ -z "$PLUGIN_HOLD_SAVE" ] || rm -r -- "$PLUGIN_HOLD_SAVE"
     fi
 
     # An instance's declared post-sync step (ASK-4726), run AFTER the rsyncs and
@@ -4903,6 +5020,7 @@ if [ -n "$FAILED_NAMES" ]; then
   echo "  NOT UPDATED (still on their previous skeleton version):$FAILED_NAMES"
 fi
 echo "  Skipped: $SKIP"
+[ "$HELD_TOTAL" -eq 0 ] || echo "  HELD: $HELD_TOTAL file(s) kept as the project has them (kipi-update-holds.json)"
 if [ -n "${GATE_FAIL:-}" ]; then
   echo "  CAPABILITY GATE RED in:$GATE_FAIL"
 fi
