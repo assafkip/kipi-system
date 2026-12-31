@@ -1586,6 +1586,18 @@ for tests, want in (("validate", 1), ("verify", 0)):
     PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=[{**c, "name": tests} if c.get("name") == "verify" else c for c in ended(20)])]
     run_main("--apply")
     check(f"road.yml names validate and {tests} ended: asked {want} time(s)", len(asks()), want)
+# The names in the file the sync will ship (PR #1968, round 1): two workflows, a check named after neither, and projects with no tests.
+flow.write_text('name: road\non:\n  workflow_run:\n    workflows: [validate, "PRD + Issue gates"]\n')
+_main, po.run = po.run, lambda argv, *a, **k: (0, "origin/master\n", "") if "symbolic-ref" in argv else _main(argv, *a, **k)
+for wf, name, end, base, want in (("PRD + Issue gates", "prd-issue-gates", "SUCCESS", "master", 1), ("other", "lint", "SUCCESS", "master", 0),
+                                  ("road", "road 05ab", "SUCCESS", "master", 1), ("road", "road 05ab", "SKIPPED", "master", 0),
+                                  ("validate", "validate", "SUCCESS", "main", 0)):
+    fresh()
+    PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), baseRefName=base, statusCheckRollup=[
+        {**c, "name": name, "workflowName": wf, "conclusion": end} if c.get("name") == "verify" else c for c in ended(20)])]
+    run_main("--apply")
+    check(f"the shipped road.yml, {wf} ended {end} on a PR to {base}: asked {want} time(s)", len(asks()), want)
+po.run = _main
 flow.write_text("name: road\n")
 po.PRD_ROAD, po.fleet_repos, po.run = _saved
 fresh()

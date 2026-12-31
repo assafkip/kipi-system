@@ -17,12 +17,18 @@ allowed_files:
   - q-system/.q-system/tests/test_road_wait_is_not_ci.py
   - q-system/.q-system/tests/test_review_ci_state.py
   - q-system/.q-system/scripts/test/test-pr-owner.py
+  - q-system/.q-system/scripts/test_review_risk.py
+  - q-system/.q-system/scripts/test/test-pr-review-light-lane.sh
+  - q-system/.q-system/scripts/test/test-review-cap-confirm-delta.sh
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_road_wait_is_not_ci.py
   - python3 -m pytest -q q-system/.q-system/tests/test_review_ci_state.py
   - python3 q-system/.q-system/scripts/test/test-pr-owner.py
   - python3 q-system/.q-system/scripts/test/test-pr-owner-contract.py
+  - python3 q-system/.q-system/scripts/test_review_risk.py
+  - bash q-system/.q-system/scripts/test/test-pr-review-light-lane.sh
+  - bash q-system/.q-system/scripts/test/test-review-cap-confirm-delta.sh
 required_reviews: []
 work_order: stated
 new_files: []
@@ -30,7 +36,7 @@ run_step: "after the merge the live light_ci_state and no_ci_here answer none fo
 serves: "the fix merges and a PASS receipt for each line above lands after that merge (build/checks/LIVE.py); com.chief.livegate then closes this ticket."
 still_open: "PR 1968 round 4: light_ci_state answers pass for a head whose only checks are the two skipped jobs of road.yml, run on 2026-12-30 as test_the_light_lane_of_the_reviewer[road.yml alone]."
 ---
-<!-- generated-by: prd_split.py prd=linear:ASK-3829 finding=linear-dor at=2026-12-31T04:43:56Z -->
+<!-- generated-by: prd_split.py prd=linear:ASK-3829 finding=linear-dor at=2026-12-31T05:15:52Z -->
 
 # prd-os ledgers as fragments (one file per row), and the two mechanical close blockers fixed in the runner
 

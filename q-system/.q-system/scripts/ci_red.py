@@ -81,13 +81,14 @@ def _job_log(repo: str, link: str) -> str:
 
 def failing_checks(repo: str, pr) -> list:
     """[{name, link}] for the PR's failing or cancelled checks."""
-    p = subprocess.run(["gh", "pr", "checks", str(pr), "-R", repo, "--json", "name,bucket,link"],
+    p = subprocess.run(["gh", "pr", "checks", str(pr), "-R", repo, "--json", "name,bucket,link,workflow"],
                        capture_output=True, text=True, timeout=60)
     try:
         rows = json.loads(p.stdout or "[]")
     except ValueError:
         return []
-    return [r for r in rows if r.get("bucket") in ("fail", "cancel")]
+    return [r for r in rows if r.get("bucket") in ("fail", "cancel")
+            and not _ci_redrive().is_road_check(r.get("name"), r.get("workflow"))]
 
 
 def build(pr, head: str, checks: list, fetch_log) -> dict:
@@ -153,7 +154,7 @@ def current_buckets(repo: str, pr) -> dict:
     """
     try:
         p = subprocess.run(["gh", "pr", "checks", str(pr), "-R", repo,
-                            "--json", "name,bucket"], capture_output=True, text=True, timeout=60)
+                            "--json", "name,bucket,workflow"], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return {}
     try:
@@ -163,7 +164,8 @@ def current_buckets(repo: str, pr) -> dict:
     if not isinstance(rows, list):
         return {}
     return {r.get("name"): r.get("bucket") for r in rows
-            if isinstance(r, dict) and r.get("name")}
+            if isinstance(r, dict) and r.get("name")
+            and not _ci_redrive().is_road_check(r.get("name"), r.get("workflow"))}
 
 
 _CI_REDRIVE = None
@@ -204,6 +206,8 @@ def rollup_buckets(rollup, failed_states, failed_conclusions) -> dict:
     out = {}
     for check in rollup or []:
         if not isinstance(check, dict):
+            continue
+        if _ci_redrive().is_road_check(check.get("name") or check.get("context"), check.get("workflowName")):
             continue
         if check.get("__typename") == "StatusContext":
             name = check.get("context") or ""

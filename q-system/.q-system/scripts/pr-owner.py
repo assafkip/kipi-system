@@ -235,8 +235,6 @@ OWN_PREFIX = "sana/"
 TEAM_KEYS = ("ASK",)
 AGENT = "pr-owner"
 
-GREEN_RUN = {"SUCCESS", "NEUTRAL", "SKIPPED"}
-RUNNING_STATUS = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
 MERGE_READY = {"CLEAN", "HAS_HOOKS", "UNSTABLE"}
 
 
@@ -831,39 +829,17 @@ def ci_state(rollup) -> tuple[str, list]:
 
     NO CHECK IS NOT GREEN (PR #659 round 7, minor). An empty or null rollup, or
     one whose every entry is an engine slot, came out "green": every check of none passed.
-    So in a repo with no CI the merge gate was one agent review, logged as "CI
-    green". "none" makes main() ask whether the base has a workflow file at all.
+    "none" makes main() ask whether the base has a tests workflow.
     """
-    red, running, seen = [], [], 0
-    for c in rollup or []:
-        name = c.get("name") or c.get("context") or "?"
-        if ci_redrive().is_not_ci(name):
-            continue
-        seen += 1
-        if c.get("__typename") == "CheckRun" or "conclusion" in c:
-            if (c.get("status") or "COMPLETED") != "COMPLETED":
-                running.append(name)
-            elif (c.get("conclusion") or "") not in GREEN_RUN:
-                red.append(f"{name}={c.get('conclusion') or '?'}")
-        else:
-            st = (c.get("state") or "").upper()
-            if st in RUNNING_STATUS:
-                running.append(name)
-            elif st != "SUCCESS":
-                red.append(f"{name}={st or '?'}")
-    if red:
-        return "red", red
-    if running:
-        return "running", running
-    return ("green", []) if seen else ("none", [])
+    return approved_waits().ci_answer(rollup)
 
 
 def no_workflows(slug: str, base: str) -> bool:
-    """True when the base branch has no Actions workflow file. Raises RuntimeError when GitHub cannot say.
+    """True when the base branch has no tests workflow. Raises RuntimeError when GitHub cannot say.
 
     Asked for a PR with no check at its head. No workflow file (brag on
     2026-11-09) means the review is the repo's one check by design, and the log
-    says exactly that. A workflow file with no check at this head means CI should
+    says exactly that. A tests workflow with no check at this head means CI should
     have run and did not, which is red, not a merge.
     """
     rc, out, err = run(["gh", "api", f"repos/{slug}/contents/.github/workflows?ref={urllib.parse.quote(base, safe='')}"])
@@ -877,19 +853,24 @@ def no_workflows(slug: str, base: str) -> bool:
         raise RuntimeError(f"workflows on {base}: not JSON ({exc})") from exc
     if not isinstance(items, list):
         raise RuntimeError(f"workflows on {base}: .github/workflows is not a directory")
-    return not any(str((i or {}).get("name") or "").endswith((".yml", ".yaml")) for i in items if isinstance(i, dict))
+    return not approved_waits().has_tests(str((i or {}).get("name") or "") for i in items if isinstance(i, dict))
 
 
 def ask_unread_road(slug, path, raw, state, now, apply):
     """Start the road judge again where the tests ended and no answer came. True: this run failed at it (ASK-3829).
-    A project's road.yml names its own tests workflow; kipi-system's starts after any and reads verify."""
-    named = re.search(r"(?m)^    workflows: \[([\w-]+)\]", Path(path, ".github/workflows/road.yml").read_text(encoding="utf-8"))
-    tests, unread = named[1] if named else "verify", []
-    for item in raw or []:   # ask-open asks for main's PRs, so a stacked one would read as unread for good
+    A project's road.yml names its own tests workflows; kipi-system's starts after any and reads verify.
+    With no tests there (KIPI_ROAD_ALONE) the road workflow's own job is what ends; elsewhere that job is SKIPPED."""
+    named = re.search(r"(?m)^    workflows: \[([^\]]+)\]", Path(path, ".github/workflows/road.yml").read_text(encoding="utf-8"))
+    tests = {n.strip().strip("\"'") for n in named[1].split(",")} - {"**"} if named else set()
+    tests, unread = tests | {"road"} if tests else {"verify"}, []
+    rc, head, _ = run(["git", "-C", str(path), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+    default = head.strip().partition("/")[2] if rc == 0 and head.strip() else "main"
+    for item in raw or []:   # ask-open asks for the default branch's PRs: a stacked one would read as unread for good
         roll = item.get("statusCheckRollup") or []
-        ended = [iso_s(c.get("completedAt")) for c in roll if c.get("name") == tests and c.get("status") == "COMPLETED"]
+        ended = [iso_s(c.get("completedAt")) for c in roll if {c.get("name"), c.get("workflowName")} & tests
+                 and c.get("status") == "COMPLETED" and c.get("conclusion") != "SKIPPED"]
         answered = any({"kipi/road", "kipi/road-report"} & {c.get("name"), c.get("context")} for c in roll)
-        if item.get("baseRefName") == "main" and not answered and any(at is not None and now - at >= ROAD_ANSWER_S for at in ended):
+        if item.get("baseRefName") == default and not answered and any(at is not None and now - at >= ROAD_ANSWER_S for at in ended):
             unread.append(item)
     asked = state.setdefault("road_asked", {})
     again = [f"#{i['number']}" for i in unread if (asked.get(f"{slug}#{i['number']}") or {}).get("head") == i.get("headRefOid")]
@@ -1458,10 +1439,10 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     no_ci = pr.get("no_ci")
     if pr["ci"] == "none" and no_ci is None:
         return {"action": "hold",
-                "reason": f"no CI check at this head, and pr-owner could not tell whether {pr['base']} has a workflow file"}
+                "reason": f"no CI check at this head, and pr-owner could not tell whether {pr['base']} has a tests workflow"}
     ci_ok = pr["ci"] == "green" or (pr["ci"] == "none" and no_ci is True)
     ci_said = ("CI green" if pr["ci"] == "green"
-               else f"no CI check at this head and no workflow file on {pr['base']}, so the review is this repo's one check")
+               else f"no CI check at this head and no workflow file with tests on {pr['base']}, so the review is this repo's one check")
     if seal:
         ticket, err = resolve_ticket(pr, load_ticket)
         if err:
