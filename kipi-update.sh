@@ -841,6 +841,37 @@ PY
   done <<< "$parsed"
 }
 
+# THE ENGINE HAS ONE MORE PROOF: A MERGED PULL REQUEST (ASK-8119). An instance that got the
+# voiceloop engine from a branch holds blobs the squash merge left off the fan-out ref, and
+# the no-flag refusal then blocked its sync. Only pull requests merged into the fan-out ref
+# count, never every ref in the clone: see "SHIPPED" IS THE FAN-OUT BRANCH above. A clone
+# without the pull request heads proves nothing more and refuses as before.
+MERGED_ENGINE_MAP=""
+MERGED_ENGINE_WARNED=0
+merged_engine_map_ensure() {
+  local ship_ref map
+  [ -z "$MERGED_ENGINE_MAP" ] || return 0
+  ship_ref="$(fleet_ship_ref)" || return 1
+  map="$(mktemp "${TMPDIR:-/tmp}/kipi-merged-engine.XXXXXX")" || return 1
+  if ! python3 "$SCRIPT_DIR/kipi-update-shipped-blobs.py" merged "$SCRIPT_DIR" "$ship_ref" \
+      plugins/kipi-core/voiceloop > "$map" </dev/null; then
+    rm -- "$map"
+    [ "$MERGED_ENGINE_WARNED" = "1" ] ||
+      echo "  WARN: the merged pull requests could not be read; engine files from them will read as instance-ahead" >&2
+    MERGED_ENGINE_WARNED=1
+    return 1
+  fi
+  MERGED_ENGINE_MAP="$map"
+}
+
+engine_blob_merged() {
+  local rel="$1" file="$2" blob
+  blob="$(git -C "$SCRIPT_DIR" hash-object -- "$file" 2>/dev/null </dev/null || true)"
+  [ -n "$blob" ] || return 1
+  merged_engine_map_ensure || return 1
+  grep -Fxq -- "$rel	$blob" "$MERGED_ENGINE_MAP"
+}
+
 # INSTALL THE VENDORED HOOKS INTO THE TREE THAT RUNS THEM (ASK-1144).
 #
 # The fleet updater is the one deterministic, founder-invoked path that already
@@ -1082,6 +1113,10 @@ instance_ahead_report() {
     - $name: $shown (instance-only file; the sync would delete it)"
       continue
     fi
+    # Below the deletion branch on purpose: a deletion takes the only copy.
+    case "$blob_rel" in
+      plugins/kipi-core/voiceloop/*) if engine_blob_merged "$blob_rel" "$file"; then continue; fi ;;
+    esac
     detail="$(python3 "$SCRIPT_DIR/kipi-update-instance-ahead.py" "$file" "$skel_file" 2>/dev/null </dev/null)" \
       || detail="differs"
     echo "  instance ahead: $shown ($detail)"
@@ -2027,6 +2062,10 @@ cleanup_updater_temps() {
   if [ -n "${SHIPPED_BLOB_MAP:-}" ]; then
     rm -f -- "$SHIPPED_BLOB_MAP"
     SHIPPED_BLOB_MAP=""
+  fi
+  if [ -n "${MERGED_ENGINE_MAP:-}" ]; then
+    rm -- "$MERGED_ENGINE_MAP"
+    MERGED_ENGINE_MAP=""
   fi
   if [ -n "${PRESTAGED_FILE:-}" ]; then
     rm -f -- "$PRESTAGED_FILE"

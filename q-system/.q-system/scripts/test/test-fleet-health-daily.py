@@ -1011,6 +1011,24 @@ check("a sha ledgered by a run that died is still surfaced", len(_crashed), 1)
 check("with the sha itself",
       _crashed[0]["body"].count("c0ffee123") if _crashed else "no finding", 1)
 
+# --- a ledger row is not proof that the board was told ----------------------
+# The sweeper writes its row before anything is filed, on a dry run too. A detector
+# that subtracts ledgered shas turns one failed filing into a permanent silence, and
+# it rewrites the one standing issue without the shas nobody has triaged yet.
+_told = Path(_ledgers.name) / "already-ledgered.jsonl"
+_told.write_text('{"commit": "a11ce0001", "source": "sweep"}\n'
+                 '{"commit": "b0b000002", "source": "sweep"}\n')
+_unfiled = _with_sweeper(payload={**_OK, "ledger": str(_told), "commits": [], "recorded": 0,
+                                  "unaccounted_commits": ["a11ce0001"]})
+check("a ledgered sha whose filing failed is still reported",
+      "a11ce0001" in _unfiled[0]["body"] if _unfiled else False, True)
+_second = _with_sweeper(payload={**_OK, "ledger": str(_told), "commits": ["b0b000002"],
+                                 "unaccounted_commits": ["a11ce0001", "b0b000002"],
+                                 "unaccounted": 2})
+check("a new bypass keeps the earlier sha in the one standing issue",
+      [sha in _second[0]["body"] for sha in ("a11ce0001", "b0b000002")] if _second else [],
+      [True, True])
+
 # --- the detector writes nothing durable, so no crash can spend a finding ---
 # Seven rounds of "remember what was already reported" each left a window where
 # the memory and the board disagreed and the memory won. There is no memory now:

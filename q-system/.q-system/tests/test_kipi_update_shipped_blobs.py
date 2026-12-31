@@ -352,3 +352,32 @@ def test_mutant_filter_without_tracked_check_is_caught(tmp_path):
     except AssertionError:
         return
     raise AssertionError("mutant survived: the filter comparison cannot fail")
+
+
+def run_merged(*args):
+    """The real file at its own path, as kipi-update.sh calls it."""
+    return subprocess.run(["python3", str(ROOT / "kipi-update-shipped-blobs.py"), "merged", *args],
+                          capture_output=True, text=True)
+
+
+def test_merged_map_holds_merged_pull_requests_only(tmp_path):
+    """A squash merge leaves the branch's blobs off main (ASK-8315). #7 is merged, #8 is open."""
+    repo, path = make_repo(tmp_path), "q-system/lessons/a.md"
+    for number in ("7", "8"):
+        git(repo, "checkout", "-q", "-b", f"b{number}", "main")
+        (repo / path).write_text(f"a from {number}\n")
+        git(repo, "commit", "-qam", "work")
+        git(repo, "update-ref", f"refs/remotes/pr/{number}", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    assert run_merged(str(repo), "main", path).stdout == ""
+    git(repo, "commit", "-q", "--allow-empty", "-m", "Mention (#8) inside the text, land this (#7)")
+    lines = run_merged(str(repo), "main", path).stdout.splitlines()
+    held = {n: git(repo, "rev-parse", f"refs/remotes/pr/{n}:{path}").strip() for n in ("7", "8")}
+    assert f"{path}\t{held['7']}" in lines
+    assert f"{path}\t{held['8']}" not in lines
+
+
+def test_merged_map_fails_aloud_on_a_ref_that_is_not_there(tmp_path):
+    result = run_merged(str(make_repo(tmp_path)), "origin/nope", "q-system")
+    assert (result.returncode, result.stdout) == (1, "")
+    assert "origin/nope" in result.stderr
