@@ -111,12 +111,12 @@ def main():
         check("errors: no paths fails closed (exit 2)", rc == 2, f"rc={rc}")
 
         # What decides a merge on kipi/road (PR 1871 was graded normal and got one reader). Paths of this
-        # repo; an instance has no road.yml, so a missing file is refused only where that one is.
+        # repo; a project gets road.yml from the sync (PR 1968) and never the registry, so that one decides.
         root = HERE.parents[2]
         for path in ROAD:
             rc, out = run(tmp, [path])
             check(f"road: {path} is HIGH", rc == 11 and "road_judge" in json.dumps(out), f"rc={rc} {out}")
-            check(f"road: {path} exists", (root / path).is_file() or not (root / ROAD[0]).is_file())
+            check(f"road: {path} exists", (root / path).is_file() or not (root / "instance-registry.json").is_file())
         # A change of these can post another required green, or takes away the push guard that refuses one (PR 1895).
         for path in ("lefthook.yml", "q-system/.q-system/scripts/prepush-workflow-guard.py",
                      *(f".github/workflows/{x}.yml" for x in ("validate", "reviewer-floor", "reviewer-hosted"))):

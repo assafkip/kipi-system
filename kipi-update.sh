@@ -799,6 +799,12 @@ PY
     if [ ! -f "$root/$rel" ] || fleet_authored_blob "$rel" "$root/$rel" </dev/null; then
       say "  hold not needed: $rel"; continue
     fi
+    # The sync commits and pushes what it stages, so a hold covers committed bytes only (review of PR 1974);
+    # without one the older guards decide. The .claude copy step reads no holds.
+    if [[ "$rel" != q-system/* && "$rel" != plugins/* ]] ||
+        ! git -C "$root" cat-file -e "HEAD:$rel" 2>/dev/null || ! git -C "$root" diff --quiet HEAD -- "$rel"; then
+      say "  hold not applied: $rel is not committed as it stands, or is outside q-system/ and plugins/"; continue
+    fi
     UPDATE_HOLDS+=("$row"); HELD_TOTAL=$((HELD_TOTAL + 1))
     say "  held: $rel ($reason)"
   done <<< "$parsed"

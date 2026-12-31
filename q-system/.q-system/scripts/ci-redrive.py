@@ -323,12 +323,12 @@ def is_reviewer_slot(name):
 
 # WHY (ASK-3829, step C4). kipi/road stays in progress while the PR's order is open, for days if need be, and
 # GitHub calls it STALE after 14. That is no test: read as one, every arm waits for good or a rework starts.
-def is_road_check(name):
-    return bool(ROAD_CHECK_RE.match((name or "").strip()))
+def is_road_check(name, workflow=""):
+    return workflow == "road" or bool(ROAD_CHECK_RE.match((name or "").strip()))
 
 
-def is_not_ci(name):
-    return is_reviewer_slot(name) or is_road_check(name)
+def is_not_ci(name, workflow=""):
+    return is_reviewer_slot(name) or is_road_check(name, workflow)
 
 
 def failing_checks(pr):
@@ -353,7 +353,7 @@ def failing_checks(pr):
         # CheckRun, and anything else the rollup grows later that speaks
         # status/conclusion. A check that has not COMPLETED has not failed.
         name = check.get("name") or "(unnamed check)"
-        if is_not_ci(name):
+        if is_not_ci(name, check.get("workflowName")):
             continue
         if (check.get("status") or "").upper() != "COMPLETED":
             continue

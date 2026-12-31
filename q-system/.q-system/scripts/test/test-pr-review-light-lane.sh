@@ -33,7 +33,7 @@ STUB="$W/bin"; mkdir -p "$STUB"
 # The home repo carries the control code; the target is the repo under review.
 mkdir -p "$W/skel/q-system/.q-system/scripts"
 for f in pr-review-agent.sh pr-verdict-lib.sh repo-slug-lib.sh env-failure-lib.sh \
-         reviewer-token-lib.sh review-lean-lib.sh change-size.py capability_manifest.py review-tier.py skeleton_bytes.py review-risk-lib.sh review-rounds.py; do
+         reviewer-token-lib.sh review-lean-lib.sh change-size.py capability_manifest.py review-tier.py skeleton_bytes.py review-risk-lib.sh review-rounds.py approved_waits.py ci-redrive.py; do
   cp "$SRC/$f" "$W/skel/q-system/.q-system/scripts/" || { echo "FAIL: missing $f"; exit 1; }
 done
 cp "$ROOT/kipi-update-shipped-blobs.py" "$W/skel/"
@@ -295,6 +295,16 @@ if ! light_status "$T" >/dev/null && grep -q 'full review: not light (this repo 
   ok "a small change in a repo with no checks: full review"
 else
   bad "a small change in a repo with no checks got no full review: $(grep -E 'light|full review' "$T/run.out" | head -3)"
+fi
+# A project whose only workflow is the road judge: its own jobs are no tests (PR 1968, round 4).
+mkdir -p "$W/sroad/.github/workflows"; echo "name: road" > "$W/sroad/.github/workflows/road.yml"
+mk_target sroad app/small.py 3 >/dev/null
+run sroad '[{"name":"button","bucket":"skipping","workflow":"road"},{"name":"road ab12","bucket":"pass","workflow":"road"}]'
+T="$W/sroad"
+if ! light_status "$T" >/dev/null && grep -q 'full review: not light (this repo has no checks' "$T/run.out"; then
+  ok "a small change where road.yml is the only workflow: a model reads it"
+else
+  bad "the road judge's own jobs passed for tests: $(grep -E 'light|full review' "$T/run.out" | head -3)"
 fi
 carry cdown plugins/f/x.py same CARRY="kipi-sync/main false main" CI=DOWN
 T="$W/cdown"

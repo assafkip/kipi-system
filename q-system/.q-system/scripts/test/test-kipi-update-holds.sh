@@ -99,4 +99,17 @@ case_h() {
   printf '{' >"$w/home/.config/kipi/kipi-update-holds.json"; run "$w"
   grep -q 'invalid kipi-update-holds.json' "$w/out" || fail "a broken local list read as empty"; echo 'PASS h: the local list adds rows, and a broken one refuses'
 }
-for c in ${CASE:-a b c d e f g h}; do "case_$c"; done
+case_i() {
+  local w kind f k; for kind in untracked edited; do for f in "$Q" "$P"; do
+    w=$(mktemp -d); build "$w"; holds "$w/sk" ASK_AI_consultant "$Q" "$P"
+    if [ "$kind" = untracked ]; then (cd "$w/in" && G rm -q --cached -- "$f" && G commit -qm untracked)
+    else for k in "$w/in/$f" "$w/$([ "$f" = "$Q" ] && echo q || echo p).expected"; do printf '# mine, not committed\n' >>"$k"; done; fi
+    run "$w"; grep -qF "hold not applied: $f" "$w/out" && grep -q 'Failed:  1' "$w/out" || fail "$kind $f was held: $(tail -20 "$w/out")"
+    same "$w"; ! G -C "$w/in" log --format=%s -- "$f" | grep -q '^chore: sync' || fail "$kind $f went into a sync commit"
+  done; done
+  w=$(mktemp -d); build "$w"; holds "$w/sk" ASK_AI_consultant "$Q" "$P" .claude/rules/own.md; mkdir -p "$w/in/.claude/rules"
+  (cd "$w/in" && printf 'mine\n' >.claude/rules/own.md && G add -A && G commit -qm rule); run "$w"
+  grep -qF 'hold not applied: .claude/rules/own.md' "$w/out" || fail "a .claude row reads as held"
+  echo 'PASS i: a hold covers committed bytes under q-system/ and plugins/ only'
+}
+for c in ${CASE:-a b c d e f g h i}; do "case_$c"; done
