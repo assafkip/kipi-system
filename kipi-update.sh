@@ -502,7 +502,8 @@ held_preview_filter() {
   local scope="$1" line rel
   while IFS= read -r line; do
     case "$line" in
-      *deleting*|'>f'*) rel="${line#* }"; is_held_path "$scope/$rel" && continue ;;
+      # GNU rsync pads "*deleting" with three spaces, openrsync with one.
+      '*deleting'*|'>f'*) rel="${line#* }"; rel="${rel#"${rel%%[! ]*}"}"; is_held_path "$scope/$rel" && continue ;;
     esac
     printf '%s\n' "$line"
   done
