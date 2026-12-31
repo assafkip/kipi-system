@@ -1,0 +1,85 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-review-agent.sh",
+      "disposition": "accepted",
+      "finding": "de50908df958f9d178c1d5fe232764bb5f0ef63e2ee193fa3e8ae3ab92a320d3",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The reuse block is skipped for a proven copy past the cap, so the run reaches the light lane. The fixture now holds the record as the reviewer writes it (head_sha, reviewed_by, degraded); it was red before the repair.",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:1263",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: sets the variable empty",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:1257",
+            "sha": "985c66842d6d324d1c5e8505077b154e52dbcb98",
+            "text": "CARRY_PASS=\"\""
+          },
+          {
+            "answer": "fixed: the mark set here is now read by the reuse block at line 2303",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:1263",
+            "sha": "985c66842d6d324d1c5e8505077b154e52dbcb98",
+            "text": "LIGHT:*) CARRY_PASS=1; echo \"  past the cap without a model: $PRIOR_ROUNDS rounds used, and this is an exact sync copy\" ;;"
+          },
+          {
+            "answer": "not the same: the cap itself already reads the mark",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:1267",
+            "sha": "985c66842d6d324d1c5e8505077b154e52dbcb98",
+            "text": "if [ \"$REPLAY\" != \"1\" ] && [ \"$CAP_CONFIRM\" != \"1\" ] && [ \"$SEAT_PASS\" != \"1\" ] && [ \"$CARRY_PASS\" != \"1\" ] && { [ \"$PRIOR_ROUNDS\" -ge \"$MAX_ROUNDS\" ] || [ -n \"$REOPEN_OF\" ]; }; then"
+          },
+          {
+            "answer": "not the same: sets the variable empty",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:1910",
+            "sha": "985c66842d6d324d1c5e8505077b154e52dbcb98",
+            "text": "SAME_HEAD_REC=\"\""
+          },
+          {
+            "answer": "not the same: names the record, decides nothing",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:1958",
+            "sha": "985c66842d6d324d1c5e8505077b154e52dbcb98",
+            "text": "SAME_HEAD_REC=\"$_rec\""
+          },
+          {
+            "answer": "not the same: the comment of the repair",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:2301",
+            "sha": "985c66842d6d324d1c5e8505077b154e52dbcb98",
+            "text": "# A proven copy past the cap (CARRY_PASS) skips this: it came here to answer that very record,"
+          },
+          {
+            "answer": "fixed: skipped when CARRY_PASS is 1",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:2303",
+            "sha": "985c66842d6d324d1c5e8505077b154e52dbcb98",
+            "text": "if [ -n \"$SAME_HEAD_REC\" ] && [ \"$REPLAY\" != \"1\" ] && [ \"${CARRY_PASS:-}\" != 1 ]; then"
+          },
+          {
+            "answer": "not the same: inside the repaired block",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:2309",
+            "sha": "985c66842d6d324d1c5e8505077b154e52dbcb98",
+            "text": "except Exception: print(\"0\")' \"$SAME_HEAD_REC\" 2>/dev/null || echo 0)\""
+          },
+          {
+            "answer": "not the same: inside the repaired block",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:2324",
+            "sha": "985c66842d6d324d1c5e8505077b154e52dbcb98",
+            "text": "echo \"  delta: nothing new since the last reviewed sha ${HEAD_SHA:0:12}; reusing the recorded $_same_verdict ($(basename \"$SAME_HEAD_REC\"), $_same_by). No model call made. --full forces a new whole re"
+          },
+          {
+            "answer": "not the same: refuses when the copy is no longer proven",
+            "path": "q-system/.q-system/scripts/pr-review-agent.sh:2412",
+            "sha": "985c66842d6d324d1c5e8505077b154e52dbcb98",
+            "text": "if [ \"${CARRY_PASS:-}\" = 1 ] && [[ \"$_light_why\" != LIGHT:sync\\ carry* ]]; then"
+          }
+        ],
+        "search": "SAME_HEAD_REC|CARRY_PASS"
+      },
+      "resolved_at": "2026-12-31T18:17:11Z",
+      "review": "006d0c25b90c6de064620f68950d2ce0f54b3dcb",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-cap-copy"
+}
