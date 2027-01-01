@@ -25,9 +25,13 @@ n=$(grep -c . "$ONE_PR/builds"); for last; do :; done; printf '%s' "$last" > "$O
 [ -f "$ONE_PR/no-edit" ] || { echo built; cat "$ONE_PR/edit" 2>/dev/null; } > "$dir/tool.txt"; true"""
 # A read is answered here, as a model would. A head that moved without new code goes to the real reviewer.
 # A file second-says makes every approval wait for a second reader, one word a start: approve, refuse, die, slow (approves once a file go is there).
+# It answers once the worker has seen the open verdict, at the latest after 3 seconds, and stays until the worker has looked again:
+# the worker looks at the verdict first and at the process after it, so an early end was read as a second death (ASK-8014).
 SECOND = """rec="$KIPI_STATE_DIR/pr-reviews/o_kipi-system__pr-7.verdict.json"; head="$1"; word="$(sed -n 1p "$ONE_PR/second-says")"; sed -i.bak 1d "$ONE_PR/second-says"
-echo read >> "$ONE_PR/seconds"; sleep 3; [ "$word" != slow ] || for i in $(seq 120); do [ ! -f "$ONE_PR/go" ] || break; sleep 1; done
-post() { gh api -X POST "repos/o/kipi-system/statuses/$head" -f state="$1" -f context=kipi/reviewer-approved -f description="$2" -f target_url="https://github.com/o/kipi-system/pull/7#issuecomment-$3"; }
+asked() { grep -c "commits/$head/statuses" "$ONE_PR/gh.calls"; }
+looked() { for _ in $(seq 30); do [ "$(asked)" = "$n" ] || return 0; sleep 0.1; done; return 1; }
+n=$(asked); echo read >> "$ONE_PR/seconds"; met=""; ! looked || met=1; [ "$word" != slow ] || for i in $(seq 120); do [ ! -f "$ONE_PR/go" ] || break; sleep 1; done
+post() { gh api -X POST "repos/o/kipi-system/statuses/$head" -f state="$1" -f context=kipi/reviewer-approved -f description="$2" -f target_url="https://github.com/o/kipi-system/pull/7#issuecomment-$3"; n=$(asked); [ -z "$met" ] || looked; }
 case "$word" in
   approve|slow) post success "risk: reviewer + second signal: APPROVE" "$(grep -c . "$ONE_PR/reads")" ;;
   refuse) printf '## Verdict: REQUEST CHANGES\\nFINDINGS:\\nmajor|the second reader sees a fault|tool.txt:1\\nEND FINDINGS\\n' > "$ONE_PR/comment-90"
@@ -92,8 +96,10 @@ class World:
         for folder in ("bin", "home/.config/kipi", "state/pr-reviews", "kipi-system/.prd-os/issues"):
             (top / folder).mkdir(parents=True)
         (top / "home/.config/kipi/pr-reviews").symlink_to(top / "state/pr-reviews")   # where the reviewer writes
+        # pr-review-agent.sh waits 3 s between its two reads of the PR head. This head moves only between runs, so that wait alone returns at once (ASK-8014).
         for name, text in {"claude": "exit 0", "true.sh": "exit 0", "opencode": BUILDER, "reviewer": REVIEWER, "pr-review-agent.sh": SECOND,
-                           "notify": 'echo "$*" >> "$ONE_PR/pages"'}.items():
+                           "notify": 'echo "$*" >> "$ONE_PR/pages"',
+                           "sleep": '[ "$*" = 3 ] || exec /bin/sleep "$@"'}.items():
             (top / "bin" / name).write_text("#!/usr/bin/env bash\n" + text + "\n")
             (top / "bin" / name).chmod(0o755)
         (top / "bin/gh").symlink_to(HERE / "one_pr_gh.py")
@@ -125,7 +131,7 @@ class World:
                     "KIPI_LINEAR_API_KEY": "fixture", "KIPI_PR_REVIEWER": b + "reviewer", "KIPI_CODEX_RUNNER": b + "true.sh",
                     "KIPI_SECOND_RUNNER_FALLBACK": "", "KIPI_NOTIFY": b + "notify", "KIPI_DOR_DRAFTER": b + "true.sh",
                     "KIPI_OPENCODE_BIN": b + "opencode", "KIPI_BEDROCK_PROBE": "true", "KIPI_FLEET_API_KEYS": "0",
-                    "KIPI_AWS_BIN": "/usr/bin/false", "KIPI_ROAD_FLOOR_SECONDS": "0", "KIPI_LAST_VERDICT_POLL": "1", "KIPI_WORKTREE_REAPER_CONFIG": str(top / "reaper.json")}
+                    "KIPI_AWS_BIN": "/usr/bin/false", "KIPI_ROAD_FLOOR_SECONDS": "0", "KIPI_LAST_VERDICT_POLL": "0.2", "KIPI_WORKTREE_REAPER_CONFIG": str(top / "reaper.json")}
         self.env.pop("KIPI_ROUTE_SEAT", None)
 
     def git(self, *args):

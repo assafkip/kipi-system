@@ -148,6 +148,14 @@ def test_a_serial_test_counts_for_the_whole_machine():
     assert len(gate_parts.divide([{"path": "t000"}, {"path": "z"}], seconds, 4)) == 1
 
 
+def test_a_serial_test_does_not_stand_behind_the_longest_file():
+    # It starts after the last test of the pool. Two machines, and the serial one fits beside the short ones.
+    entries = [{"path": "long0"}, {"path": "long1"}, {"path": "alone", "serial": True}, {"path": "t0"}, {"path": "t1"}]
+    seconds = {"long0": 400, "long1": 400, "alone": 100, "t0": 60, "t1": 60}
+    parts = gate_parts.divide(entries, seconds, 4)
+    assert len(parts) == 2 and sorted(sum(parts, [])) == sorted(seconds)
+    assert not {"long0", "long1"} & set(next(p for p in parts if "alone" in p)), parts
+
 
 def test_a_limit_stays_well_above_the_recorded_time():
     gate = gate_parts.load_gate()
