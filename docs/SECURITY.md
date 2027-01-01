@@ -32,7 +32,7 @@ Each line names what the guard does, then what it does not do.
 - **Private names:** `q-system/.q-system/scripts/client-name-guard.py` compares text with a list kept on the Mac. Where the list is absent it warns and lets the text through.
 - **Writes to `.claude/`:** `q-system/.q-system/scripts/claude-path-write-guard.py` refuses the command, and `q-system/.q-system/scripts/claude-integrity-tripwire.py` compares the content afterwards. Real changes go through `q-system/.q-system/scripts/apply-claude-changes.sh`.
 - **Merges that skip review:** `q-system/.q-system/scripts/merge-bypass-gate.py` refuses the bypass commands in an agent session. Branch protection on GitHub covers everyone, admins included.
-- **Deleting things:** `q-system/.q-system/hooks/destructive-op-deny.sh`. It reads commands, so a form it does not know can pass. It is one layer, not a sandbox.
+- **Deleting things:** `q-system/.q-system/hooks/destructive-op-deny.sh`. It reads commands, so a form it does not know can pass. It is one layer, not a sandbox. On the Mac the user settings start it, and in a cloud session the repo's own `.claude/settings.json` does.
 - **Copying to other projects:** `q-system/.q-system/scripts/skeleton-provenance.sh` stops the updater unless the checkout equals main on GitHub, and `q-system/.q-system/scripts/propagation-leak-gate.py` looks for private content first.
 
 ## Questions for a change

@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "slug": "cloud-deletion-guard",
+  "reason": "ASK-8083: the deletion guard (destructive-op-deny.sh) is started only by the user settings on the Mac, so a cloud session, which has no user settings, ran without it (measured in the closed PR 1732). This starts the repo's own copy in a cloud session and refuses the call when the guard is missing, not executable, has no jq, or ends with an error.",
+  "requires": {
+    "files_present": [
+      "q-system/.q-system/hooks/destructive-op-deny.sh",
+      "q-system/.q-system/tests/test_cloud_deletion_guard_wired.py"
+    ],
+    "template_pairs": [
+      "destructive-op-deny.sh"
+    ]
+  },
+  "edits": [
+    {
+      "file": ".claude/settings.json",
+      "op": "insert_after",
+      "anchor": "\"PreToolUse\": [",
+      "reason": "First PreToolUse group. Acts only when CLAUDE_CODE_REMOTE is true; on the Mac the user settings already start the same guard.",
+      "insert": "\n      {\n        \"matcher\": \"*\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"[ \\\"${CLAUDE_CODE_REMOTE:-}\\\" = true ] || exit 0; G=\\\"$CLAUDE_PROJECT_DIR/q-system/.q-system/hooks/destructive-op-deny.sh\\\"; [ -x \\\"$G\\\" ] || { echo \\\"destructive-op-deny: $G is missing or not executable, so the deletion guard cannot run; refused (ASK-8083)\\\" >&2; exit 2; }; command -v jq >/dev/null || { echo \\\"destructive-op-deny: jq is not installed, so the deletion guard cannot read the call; refused (ASK-8083)\\\" >&2; exit 2; }; \\\"$G\\\" || { echo \\\"destructive-op-deny: the deletion guard ended with an error; refused (ASK-8083)\\\" >&2; exit 2; }\",\n            \"timeout\": 5\n          }\n        ]\n      },"
+    },
+    {
+      "file": "settings-template.json",
+      "op": "insert_after",
+      "anchor": "\"PreToolUse\": [",
+      "reason": "First PreToolUse group. Acts only when CLAUDE_CODE_REMOTE is true; on the Mac the user settings already start the same guard.",
+      "insert": "\n      {\n        \"matcher\": \"*\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"[ \\\"${CLAUDE_CODE_REMOTE:-}\\\" = true ] || exit 0; G=\\\"$CLAUDE_PROJECT_DIR/q-system/.q-system/hooks/destructive-op-deny.sh\\\"; [ -x \\\"$G\\\" ] || { echo \\\"destructive-op-deny: $G is missing or not executable, so the deletion guard cannot run; refused (ASK-8083)\\\" >&2; exit 2; }; command -v jq >/dev/null || { echo \\\"destructive-op-deny: jq is not installed, so the deletion guard cannot read the call; refused (ASK-8083)\\\" >&2; exit 2; }; \\\"$G\\\" || { echo \\\"destructive-op-deny: the deletion guard ended with an error; refused (ASK-8083)\\\" >&2; exit 2; }\",\n            \"timeout\": 5\n          }\n        ]\n      },"
+    }
+  ]
+}
