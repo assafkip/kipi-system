@@ -1,7 +1,7 @@
 ---
 id: ASK-8015-cloud-setup
 title: First cloud session on kipi-system: which hooks work there, and one change from start to pull request
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-8015
 allowed_files:
@@ -44,4 +44,4 @@ Live check: in a cloud session of kipi-system started from main, this change goe
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] First cloud session on kipi-system: which hooks work there, and one change from start to pull request
+- [x] First cloud session on kipi-system: which hooks work there, and one change from start to pull request
