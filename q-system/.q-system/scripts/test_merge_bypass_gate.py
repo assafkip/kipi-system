@@ -27,6 +27,9 @@ GATE = Path(__file__).resolve().parent / "merge-bypass-gate.py"
 _spec = importlib.util.spec_from_file_location("merge_bypass_gate", GATE)
 _mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mod)
+# These cases ask what a command means, not how fast the gate is. Its 3.2 seconds ran out on a busy
+# GitHub machine and a safe merge read as refused (run 53087403491 attempt 6, ASK-8300).
+_mod._GH_BUDGET_S = 120.0
 classify = _mod.classify
 
 

@@ -60,6 +60,9 @@ def _load_classify():
     spec = importlib.util.spec_from_file_location("gate_under_test", target)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # These cases ask what a command means, not how fast the gate is. Its 3.2 seconds ran out on a busy
+    # GitHub machine and a safe merge read as refused (run 53087403491 attempt 6, ASK-8300).
+    mod._GH_BUDGET_S = 120.0
     return mod.classify, label
 
 

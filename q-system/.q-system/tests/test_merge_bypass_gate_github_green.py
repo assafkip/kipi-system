@@ -257,6 +257,25 @@ def test_the_hook_answers_well_before_the_runner_ends_it():
     assert gate._GH_BUDGET_S < gate._ANSWER_TIMEOUT_S <= min(limits) - 1.5
 
 
+def test_a_test_of_the_wording_does_not_race_the_gates_clock():
+    """A test that asks classify() in its own process wants the meaning of a command. On a busy machine
+    the gate's 3.2 seconds ran out first and a safe merge read as refused (ASK-8300)."""
+    asked = []
+    for path in sorted([*(HERE.parent / "scripts").glob("test_*.py"), *HERE.glob("test_*.py")]):
+        text = path.read_text(encoding="utf-8")
+        if GATE.name not in text or not re.search(r"(?<!def _load_)\bclassify\(\w", text) or path == Path(__file__):
+            continue
+        spec = importlib.util.spec_from_file_location(f"clock_{path.stem}", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        classify = (mod._load_classify()[0] if hasattr(mod, "_load_classify")
+                    else mod._load_gate().classify if hasattr(mod, "_load_gate") else getattr(mod, "classify", None))
+        if classify is not None:
+            asked.append((path.name, classify.__globals__["_GH_BUDGET_S"]))
+    assert len(asked) >= 6, asked
+    assert [a for a in asked if a[1] < 60] == []
+
+
 @pytest.mark.parametrize("command, want", [("git push origin x", "deny"), ("ls -la", None)])
 def test_a_decision_that_hangs_is_answered_at_the_deadline(tmp_path, command, want):
     """Whatever hangs: git has its own 3 s a call, and the budget for GitHub does not see it."""
