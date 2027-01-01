@@ -1,7 +1,7 @@
 ---
 id: ASK-8317-page
 title: Claude setup project: weekly cloud upkeep task on, and the setup check page on main and run on 13 projects
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-8317
 allowed_files:
@@ -45,4 +45,4 @@ Live check: the page opens from the live copy and is run on each of the 13 proje
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] Claude setup project: weekly cloud upkeep task on, and the setup check page on main and run on 13 projects
+- [x] Claude setup project: weekly cloud upkeep task on, and the setup check page on main and run on 13 projects
