@@ -941,6 +941,7 @@ TICKETS = {"ASK-2540": ticket("ASK-2540", "backlog"), "ASK-3036": ticket("ASK-30
            "ASK-142": ticket("ASK-142", "started", started_h=200), "ASK-777": ticket("ASK-777", "backlog")}
 SENT: list[list[str]] = []
 MERGED: set = set()
+FILES: dict = {}   # what a PR changes, when a test names it
 
 
 SPEC_REFUSE: set = set()
@@ -956,7 +957,7 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
         return ok(PRS)
     if argv[:3] == ["gh", "pr", "view"]:
         n = int(argv[3])
-        files = [{"path": "lesson-candidates/.processed.json"}] if n == 7 else [{"path": "x.py"}]
+        files = [{"path": "lesson-candidates/.processed.json"}] if n == 7 else FILES.get(n, [{"path": "x.py"}])
         return ok({"commits": [{"committedDate": PUSHED[n]}], "files": files,
                    "url": f"https://github.com/{SLUG}/pull/{n}", "headRefOid": SHA[n],
                    "state": "MERGED" if n in MERGED else "OPEN", "autoMergeRequest": None})
@@ -1492,6 +1493,27 @@ check("a paused project: the line, and no order, review or comment",
 run_main("--apply")
 check("the first run after the pause takes it in, an approval without an order too",
       (len(road_calls()), reviews(), 5 in MERGED), (2, 1, False))
+# The weekly cloud run's pull request (ASK-8317). Founder, 2027-01-01: finish it by itself, pause or not.
+(rd / ".kipi-no-dispatch").write_text("not started")
+TICKETS["ASK-8317"] = ticket("ASK-8317", "completed")
+upkeep = lambda **kw: browser(**{**dict(headRefName="upkeep/2027-01-03-x", title="Upkeep: x (ASK-8317)"), **kw}) + [raw(8, "patch-8", title="x")]
+g("push", "-q", "-f", "origin", f"{AUTHORS}:refs/heads/upkeep/2027-01-03-x")
+fresh()
+PRS[:] = upkeep()
+out_u = run_main("--apply")[1]
+check("a paused project: the weekly run's PR alone is taken in, on its closed ticket, and the others get the line",
+      ([c[:2] for c in road_calls()], reviews(), comments(), [out_u.count(f"ready o/fx#{n} ") for n in (5, 8)]),
+      ([["open", "ASK-8317"], ["verify", "ASK-8317"]], 1, [], [0, 1]))
+for name, kw in (("a fork's branch of that name", dict(isCrossRepository=True)), ("a draft", dict(isDraft=True)),
+                 ("a change under .claude/", dict(files=[{"path": ".claude/settings.json"}])),
+                 ("a change of a workflow", dict(files=[{"path": "README.md"}, {"path": ".github/workflows/road.yml"}])),
+                 ("a change of a hook list", dict(files=[{"path": "plugins/kipi-core/hooks/hooks.json"}]))):
+    fresh()
+    PRS[:], FILES[5] = upkeep(**{k: v for k, v in kw.items() if k != "files"}), kw.get("files", [])
+    run_main("--apply")
+    check(f"... but not {name}", (road_calls(), reviews(), comments()), ([], 0, []))
+FILES.pop(5)
+(rd / ".kipi-no-dispatch").unlink()
 
 # An order that nobody closes holds the merge as surely as no order. Who opened it closes it.
 def taken_in(mode="0"):
@@ -1522,6 +1544,15 @@ SHA[5] = tip()
 PRS[:], _ = browser(mergeStateStatus="CLEAN"), road_log.unlink()
 run_main("--apply")
 check("the next pass merges it and seals nothing", (road_calls(), 5 in MERGED), ([], True))
+_was = PRS[0]
+(rd / ".kipi-no-dispatch").write_text("not started")
+for barred in ("", ".claude/settings.json", "docs/CLAUDE.md", "q-system/.q-system/scripts/pr-owner.py", "q-system/.q-system/scripts/token-guard.py", "docs/old.md (moved)"):
+    MERGED.discard(5)
+    PRS[0], FILES[5] = {**_was, "headRefName": "upkeep/2027-01-03-x"}, [{"path": "README.md"}] + [{"path": barred.split(" ")[0], "changeType": "RENAMED" if " " in barred else "MODIFIED"}] * bool(barred)
+    run_main("--apply")
+    check(f"the weekly run's approved PR in a paused project, with {barred or 'a page'}", 5 in MERGED, not barred)
+FILES.pop(5), MERGED.discard(5), (rd / ".kipi-no-dispatch").unlink()
+PRS[0] = _was
 MERGED.discard(5)
 po.state_path().write_text(json.dumps({"orders": {"o/fx#5": {"order": "ASK-3829-pr5", "ticket": "ASK-3829", "head": opened}}}))
 rcs = [run_main("--apply")[0], run_main("--apply")[0]]
