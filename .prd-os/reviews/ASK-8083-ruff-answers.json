@@ -57,6 +57,26 @@
       "resolved_at": "2027-01-01T00:36:38Z",
       "review": "b3c5770d7946593a15f29a0f9cef6b48bc9c3e4c",
       "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/ruff_added.py",
+      "disposition": "accepted",
+      "finding": "3f77acfa51f6386426a8fa830f8b725f29179e993ec7f08c7c2af796a0f58464",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The copy keeps the mode, and the old version gets the mode it had on the base commit. New test: test_the_right_to_run_a_script_is_read_from_each_version, four cases, two were red before. Same fault elsewhere: the other copyfile calls in scripts feed no linter. Over every tracked Python file the copy and a direct ruff run find the same: 8,593 with 0.17.8, 1,654 with 0.15.22.",
+            "path": "q-system/.q-system/scripts/ruff_added.py:68",
+            "sha": "",
+            "text": ""
+          }
+        ],
+        "search": "shutil\\.copyfile\\(src, dst\\)"
+      },
+      "resolved_at": "2027-01-01T00:44:35Z",
+      "review": "61fb8d00b7edb415696632bd4f61a2c5989f41bf",
+      "severity": "major"
     }
   ],
   "order": "ASK-8083-ruff"
