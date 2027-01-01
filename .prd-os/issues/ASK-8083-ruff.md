@@ -1,7 +1,7 @@
 ---
 id: ASK-8083-ruff
 title: A cloud session has the deletion guard on, and its commit check judges only what a change adds
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-8083
 allowed_files:
@@ -46,4 +46,4 @@ Live check: in a cloud session of kipi-system started from main, where ruff is i
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] A cloud session has the deletion guard on, and its commit check judges only what a change adds
+- [x] A cloud session has the deletion guard on, and its commit check judges only what a change adds
