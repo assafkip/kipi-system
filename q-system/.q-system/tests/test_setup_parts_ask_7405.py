@@ -276,7 +276,7 @@ def test_404_is_an_answer_but_500_is_an_unread_question_mark(fake_gh, monkeypatc
     monkeypatch.setenv("GH_RC", "1")
     monkeypatch.setenv("GH_JSON", "HTTP 404: Branch not protected")
     lines = setup_parts.report(Path(calls.parent / "home"), Path(calls.parent / "skel"), [("brag", proj)])
-    assert lines[-2:] == ["PROTECTION 0 of 1 as the list says", "  DIFF brag: missing kipi/reviewer-approved; admins can pass; requires nothing"]
+    assert lines[-2:] == ["PROTECTION 0 of 1 as the list says", "  DIFF brag: missing kipi/reviewer-approved; missing kipi/road@15368; admins can pass; requires nothing"]
     monkeypatch.setenv("GH_JSON", "HTTP 500: silent")
     lines = setup_parts.report(Path(calls.parent / "home"), Path(calls.parent / "skel"), [("brag", proj)])
     assert lines[-2:] == ["PROTECTION 0 of 1 as the list says", "  ?    brag: GitHub did not answer"]
@@ -299,7 +299,7 @@ def test_the_local_requirements_are_laid_over_and_bad_json_is_only_said(tmp_path
     assert rows["brag"] == {"none": "local"} and not note and rows["kipi-system"]["admins"] is True
     put(home / ".config/kipi/main-requires.json", "{bad")
     rows, note = setup_parts._requirements(home)
-    assert "unreadable" in note and rows["brag"]["checks"] == ["kipi/reviewer-approved"]
+    assert "unreadable" in note and rows["brag"]["checks"] == ["kipi/reviewer-approved", "kipi/road@15368"]
 
 def test_a_project_without_its_own_row_is_held_to_the_default(fake_gh, monkeypatch):
     proj, _calls = fake_gh
@@ -312,10 +312,28 @@ def test_a_project_without_its_own_row_is_held_to_the_default(fake_gh, monkeypat
 def test_the_committed_list_has_a_default_and_no_row_for_an_unknown_project():
     rows = json.loads((ROOT / setup_parts.REQUIRES_REL).read_text())["projects"]
     registry = json.loads((ROOT / "instance-registry.json").read_text())
-    assert "*" in rows and set(rows) <= {"*", "kipi-system", *(r["name"] for r in registry["instances"])}
+    assert "*" in rows and set(rows) <= {"*", "kipi-system", "chief", *(r["name"] for r in registry["instances"])}
     for row in rows.values():
         checks = set(row) in ({"checks", "admins"}, {"checks", "admins", "why"})
         assert (checks and isinstance(row["checks"], list) and row["admins"] is True and all(isinstance(c, str) for c in row["checks"])) or (set(row) == {"none"} and isinstance(row["none"], str))
+
+def test_chief_and_brag_are_held_to_the_lock():
+    """Founder 2026-12-31: "add that to the finish line for this plan. Those two repos." """
+    rows = json.loads((ROOT / setup_parts.REQUIRES_REL).read_text())["projects"]
+    assert all("kipi/road@15368" in rows[name]["checks"] for name in ("chief", "brag"))
+
+def test_a_repo_that_takes_no_sync_is_read_for_its_lock_alone(fake_gh, monkeypatch):
+    proj, calls = fake_gh
+    home, got = Path(calls.parent / "home"), {}
+    monkeypatch.setattr(setup_parts, "_requirements", lambda home=None: ({"chief": {"checks": ["validate@15368"], "admins": True}}, ""))
+    monkeypatch.setenv("GH_JSON", json.dumps(protection([])))
+    lines = setup_parts.report(home, Path(calls.parent / "skel"), [], protection=got, lock_only=[("chief", proj)])
+    assert lines[0].startswith("SETUP 0 of 0 ") and lines[-2] == "PROTECTION 0 of 1 as the list says"
+    assert lines[-1].startswith("  DIFF chief: missing validate@15368") and got["chief"][0] is False
+    monkeypatch.setenv("GH_JSON", "HTTP 500: silent")
+    monkeypatch.setenv("GH_RC", "1")
+    lines = setup_parts.report(home, Path(calls.parent / "skel"), [], lock_only=[("chief", proj), ("gone", proj / "no")])
+    assert lines[-2:] == ["  ?    chief: GitHub did not answer", f"  ?    gone: {proj / 'no'} is not there"]
 
 def test_protection_alert_is_once_per_set_and_never_names_a_project(tmp_path, monkeypatch):
     import runpy
