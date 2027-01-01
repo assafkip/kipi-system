@@ -1,7 +1,7 @@
 ---
 id: ASK-8014-slowest-files
 title: validate stops downloading font packages from a slow Ubuntu mirror (4 of 25 runs lost 2 to 6 minutes)
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-8014
 allowed_files:
@@ -52,4 +52,4 @@ Live check: on this pull request's own validate run, the slowest Linux machine a
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] validate stops downloading font packages from a slow Ubuntu mirror (4 of 25 runs lost 2 to 6 minutes)
+- [x] validate stops downloading font packages from a slow Ubuntu mirror (4 of 25 runs lost 2 to 6 minutes)
