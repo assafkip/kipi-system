@@ -1,7 +1,7 @@
 ---
 id: ASK-8224-sync-truth
 title: [kipi-system] Fleet learning (2026-12-28): 0 new lesson(s), propagate FAILED (streak 6, 13 escalations in 30d)...
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-8224
 allowed_files:
@@ -58,4 +58,4 @@ Live check: the merged list check, run on the real brag folder, says mode=instan
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] [kipi-system] Fleet learning (2026-12-28): 0 new lesson(s), propagate FAILED (streak 6, 13 escalations in 30d)...
+- [x] [kipi-system] Fleet learning (2026-12-28): 0 new lesson(s), propagate FAILED (streak 6, 13 escalations in 30d)...
