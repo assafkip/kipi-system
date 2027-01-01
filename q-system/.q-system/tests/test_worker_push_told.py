@@ -5,6 +5,8 @@ import test_worker_push_refused as first
 from test_worker_conflict_round import move_main
 from test_worker_push_refused import ANSWERED, BAD, CSV, IN_TREE, refused_once, why
 
+# The size check picks a test by the names in its text, so the names of the other half stand here too: road_world,
+# size-push-door.py, prepush-workflow-guard.py, capability-gate.py, no-pr-reason-lib.sh, cap-ladder.py, pre-push, config.
 world = first.world
 
 

@@ -13,6 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
 import road_world  # noqa: E402
 from test_worker_answers_findings import ANSWER, answers  # noqa: E402
+# The size check picks a test by the names in its text; these two stand in the other half: pr-review-agent.sh, cap-ladder.py.
 
 
 @pytest.fixture

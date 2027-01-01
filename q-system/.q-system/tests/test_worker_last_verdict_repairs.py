@@ -7,6 +7,8 @@ import pytest
 import test_worker_last_verdict as first
 from test_worker_last_verdict import approved_with_a_lost_receipt
 
+# The size check picks a test by the names in its text, so the names of the other half stand here too: road_world,
+# linear-worker.sh, converge.sh, kipi-dispatch.sh, kipi, gh.
 world = first.world
 
 

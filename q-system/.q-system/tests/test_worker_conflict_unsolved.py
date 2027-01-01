@@ -2,6 +2,7 @@
 import test_worker_conflict_round as first
 from test_worker_conflict_round import LEDGER, assert_merged, assert_put_back, build, move_main
 
+# The size check picks a test by its text. This half runs on every change like the other one, which reads git ls-tree.
 world = first.world
 # Every process from the builder up to the claim's holder: the holder alone leaves its loop, which ends the round.
 KILL = """p=$(grep -o '"holder_pid": [0-9]*' .linear-claims.json | grep -o '[0-9]*$'); q=$$; all=$$
