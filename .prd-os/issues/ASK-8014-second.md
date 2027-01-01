@@ -21,7 +21,7 @@ allowed_files:
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/scripts/test_gate_parts.py
-  - python3 -m pytest --collect-only -q q-system/.q-system/tests/test_worker_conflict_unsolved.py q-system/.q-system/tests/test_worker_push_told.py q-system/.q-system/tests/test_worker_last_verdict_repairs.py
+  - python3 -m pytest -q q-system/.q-system/tests/test_worker_conflict_unsolved.py q-system/.q-system/tests/test_worker_push_told.py::test_the_first_build_of_the_next_run_is_told q-system/.q-system/tests/test_worker_last_verdict_repairs.py::test_the_build_for_a_refused_close_is_charged_when_nobody_reads_it
 required_reviews: []
 work_order: stated
 new_files:
