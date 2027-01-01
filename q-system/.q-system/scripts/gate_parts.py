@@ -142,10 +142,13 @@ def spread(cost: dict[str, float], n: int) -> list[list[str]]:
 
 
 def ends(part: list[str], took: dict[str, float], serial: set[str], workers: int) -> float:
-    """PURE. When a machine with these tests is done: its workers share the pool, and a serial
-    test starts only after the last of the pool, so after the longest one."""
-    pool = [took[p] for p in part if p not in serial]
-    return max([sum(pool) / workers, *pool]) + sum(took[p] for p in part if p in serial)
+    """PURE. When a machine with these tests is done, as run_jobs in capability-gate.py runs them: each
+    free worker takes the next test, and the serial ones start after the last of the pool."""
+    free = [0.0] * workers
+    for p in part:
+        if p not in serial:
+            free[free.index(min(free))] += took[p]
+    return max(free) + sum(took[p] for p in part if p in serial)
 
 
 def divide(entries: list[dict], seconds: dict[str, float], workers: int) -> list[list[str]]:

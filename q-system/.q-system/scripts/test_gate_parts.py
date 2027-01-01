@@ -157,6 +157,14 @@ def test_a_serial_test_does_not_stand_behind_the_longest_file():
     assert not {"long0", "long1"} & set(next(p for p in parts if "alone" in p)), parts
 
 
+def test_five_long_tests_need_two_rounds_of_four_workers():
+    # Shared evenly they look like 250 s. The fifth waits for a worker, so one machine needs 400 s (PR 1995, round 1).
+    seconds = {"alone": 60.0, **{f"t{i}": 200.0 for i in range(5)}}
+    parts = gate_parts.divide([{"path": p, "serial": p == "alone"} for p in seconds], seconds, 4)
+    assert gate_parts.ends([f"t{i}" for i in range(5)], seconds, {"alone"}, 4) == 400
+    assert len(parts) == 2 and max(gate_parts.ends(p, seconds, {"alone"}, 4) for p in parts) <= 260, parts
+
+
 def test_a_limit_stays_well_above_the_recorded_time():
     gate = gate_parts.load_gate()
     rec = {"a": 48.0, "b": 3.0, "c": 281.0}
