@@ -524,10 +524,11 @@ def main(argv=None) -> int:
         # What each project still lacks of the ticket setup (ASK-7405). Printed and kept as
         # state, never part of the exit code: a missing part is repaired by the script its
         # line names, and the '^FAIL ' above is what refuses work and alerts.
-        # chief is no registered instance and takes no sync, so it is not in this list.
+        # chief is no registered instance and takes no sync, so only its lock is read.
         import setup_parts
         protection = {}
-        for line in setup_parts.report(HOME, SKEL, [r for r in repos if r[0] != "chief"], protection=protection):
+        for line in setup_parts.report(HOME, SKEL, [r for r in repos if r[0] != "chief"], protection=protection,
+                                       lock_only=[r for r in repos if r[0] == "chief"]):
             print(line)
         different = [n for n, (ok, _why) in protection.items() if ok is False]
         unread = [n for n, (ok, _why) in protection.items() if ok is None]

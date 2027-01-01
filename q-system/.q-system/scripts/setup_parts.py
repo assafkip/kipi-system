@@ -219,8 +219,10 @@ def parts(repo: Path, skel: Path, own: bool = False, project: str = "", requirem
     return out
 
 
-def report(home: Path, skel: Path, projects: list, today: str = "", protection: dict | None = None) -> list[str]:
-    """One line per project, and STATE_REL rewritten. `since` is the first day a part was
+def report(home: Path, skel: Path, projects: list, today: str = "", protection: dict | None = None,
+           lock_only: list | tuple = ()) -> list[str]:
+    """One line per project, and STATE_REL rewritten. `lock_only` (chief) takes no sync, so only its
+    protection is read. `since` is the first day a part was
     missing and stays until it is seen there, so a repair that never comes shows its age."""
     today = today or datetime.date.today().isoformat()
     path = home / STATE_REL
@@ -258,15 +260,21 @@ def report(home: Path, skel: Path, projects: list, today: str = "", protection: 
                                          for k in miss) if miss else "")
             + ("; not read: " + ", ".join(f"{k} ({row[k]['why']})" for k in unread) if unread else "")
             + (f"; there again: {', '.join(back)}" if back else ""))
+    for name, repo in lock_only:
+        try:
+            read[name] = (_required(Path(repo), "", name, requirements) if Path(repo).is_dir()
+                          else (None, f"{repo} is not there"))
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            read[name] = (None, f"could not read: {str(exc)[:120]}")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps({"day": today, "projects": state}, indent=1) + "\n")
     os.replace(tmp, path)
     if protection is not None:
         protection.update(read)       # the caller alerts from this same GitHub read
-    block = [f"PROTECTION {sum(ok is True for ok, _why in read.values())} of {len(projects)} as the list says"]
+    block = [f"PROTECTION {sum(ok is True for ok, _why in read.values())} of {len(read)} as the list says"]
     block += [f"  {'ok  ' if read[name][0] is True else 'DIFF' if read[name][0] is False else '?   '} {name}: {read[name][1]}"
-              for name, _repo in projects]
+              for name in read]
     return [f"SETUP {whole} of {len(projects)} projects have every part; which files, and what puts "
             f"each part there: {path}", *lines, *([require_note] if require_note else []), *block]
 

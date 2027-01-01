@@ -5,6 +5,7 @@
     "AUDHD_KIDS": {"checks": ["kipi/reviewer-approved", "kipi/road@15368"], "admins": true},
     "investigations": {"checks": ["kipi/reviewer-approved", "kipi/road@15368"], "admins": true},
     "social-voice": {"checks": ["kipi/reviewer-approved", "kipi/road@15368"], "admins": true},
-    "brag": {"checks": ["kipi/reviewer-approved"], "admins": true, "why": "a public repository: the sync pushes nothing there, so it has no road.yml"}
+    "brag": {"checks": ["kipi/reviewer-approved", "kipi/road@15368"], "admins": true},
+    "chief": {"checks": ["validate@15368", "p1-gate@15368", "kipi/reviewer-approved", "kipi/road@15368"], "admins": true}
   }
 }
