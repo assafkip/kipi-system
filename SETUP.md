@@ -80,6 +80,8 @@ The system will detect `{{SETUP_NEEDED}}` in `founder-profile.md` and walk you t
 7. **Your CRM** (Notion, Obsidian, or local-only mode)
 8. **Your network** (top 10 contacts to seed the system)
 
+To compare a setup with the way the creator of Claude Code works, ask: `Read q-system/methodology/claude-code-setup-check.md and check this repo's setup against it.`
+
 ### 8. Run your first morning
 ```
 /q-morning

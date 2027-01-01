@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/tests/test_setup_check_page.py",
+ "runner": "pytest",
+ "covers": ["q-system/methodology/claude-code-setup-check.md", "SETUP.md"]
+}
