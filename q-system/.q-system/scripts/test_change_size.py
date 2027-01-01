@@ -1395,3 +1395,17 @@ def test_a_script_that_came_into_the_page_later_needs_its_test(cs_kinds, tmp_pat
     assert cs_kinds.opens(root, ["page.html"]) == (True, "1 of 1 files")
     (root / "page.html").write_text(NEW.replace("track();", "send();", 1)); git(root, "commit", "-qam", "script")
     assert cs_kinds.opens(root, ["page.html"]) == (False, "page.html needs a test: name one in the ticket")
+
+
+@pytest.mark.parametrize("halves", [("conflict_round", "conflict_unsolved"), ("push_refused", "push_told"), ("last_verdict", "last_verdict_repairs")])
+def test_a_change_that_picks_one_half_of_a_cut_test_file_picks_the_other(cs_kinds, halves):
+    """A half without the names of the whole ran on no change of the scripts it tests (ASK-8014, PR 1998)."""
+    root, picks = HERE.parents[2], []
+    files = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True, check=True).stdout.splitlines()
+    for half in halves:
+        path = f"q-system/.q-system/tests/test_worker_{half}.py"
+        text = (root / path).read_text()
+        index = cs_kinds.mention_index({path: text})
+        picks.append(cs_kinds.scans_the_tree(text, path) or {f for f in files if not Path(f).name.startswith("test_")
+                                                            and cs_kinds.tests_mentioning(f, {path: text}, index)})
+    assert picks[0] == picks[1]

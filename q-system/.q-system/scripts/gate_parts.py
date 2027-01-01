@@ -52,7 +52,9 @@ HERE = Path(__file__).resolve().parent
 SECONDS_FILE = "q-system/.q-system/test-seconds.json"
 # Four until 2026-12-28 (ASK-4617): a full pick then left 9.6 to 13.1 minutes of tests on
 # each machine, against the 240 s aimed for below.
-MAX_PARTS = 10
+# Ten until 2026-12-31 (ASK-8014): a full pick is about 12,800 s of tests, 320 s a machine, and one machine
+# in ten is a fifth slower than the middle one. That one ended the check after 10 minutes.
+MAX_PARTS = 12
 # One machine's share before a second one is worth its set-up.
 PART_TARGET_S = 240
 # A test nobody has timed yet. The median of the 585 timed on 2026-12-23 is
