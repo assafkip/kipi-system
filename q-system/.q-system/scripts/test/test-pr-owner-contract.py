@@ -245,8 +245,8 @@ promise("P64", "a handoff that writes nothing is reported once per PR head, so a
         "ages out of stall-check's ledger and can be flagged again",
         "recorded once per PR head", "handoff that never moves")
 
-promise("P65", "the weekly cloud run's own upkeep/ PR is finished in a paused repo too; one that changes a hook, a guard, a "
-        "workflow or the scripts that review and merge is never merged, and closes like any red PR",
+promise("P65", "the weekly cloud run's own upkeep/ PR is finished in a paused repo too; one that changes more "
+        "than pages, tests and its order's records is never merged, and closes like any red PR, approved or not",
         "opens at most one small PR on such a branch", "alone is finished, pause or not", "a weekly upkeep PR may not change")
 
 EXEMPT = [
@@ -1067,10 +1067,10 @@ holds("P04", "the guard's refusal is in the log, and the third repo is still own
 holds("P32", "excluded repos are not a failure: exit 0", rc, 0)
 Path(REPOS[KS]["path"], ".github/workflows").mkdir(parents=True)
 Path(REPOS[KS]["path"], ".github/workflows/road.yml").write_text("")
-add(KS, 2, "upkeep/2026-11-08-x", files=("README.md", ".github/workflows/road.yml"))
+add(KS, 2, "upkeep/2026-11-08-x", verdict=APPROVE, files=("README.md", ".github/workflows/road.yml"))
 add(KS, 3, "upkeep/2026-11-08-y", files=("README.md", ".github/workflows/road.yml"), isCrossRepository=True)
 rc, D2 = run_main("D2", ["--apply"], NOW)
-holds("P65", "paused: the upkeep PR that changes a workflow is closed with the reason, and no other PR is written to",
+holds("P65", "paused: the approved upkeep PR that changes a workflow is closed with the reason, and no other PR is written to",
       (len(gh_writes(D2, KS, 2, "close")), gh_writes(D2, KS, 2, "merge"), gh_writes(D2, KS, 1), gh_writes(D2, KS, 3),
        "a weekly upkeep PR may not change .github/workflows/road.yml" in OUT["D2"]), (1, [], [], [], True))
 

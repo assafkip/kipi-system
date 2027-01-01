@@ -1,0 +1,97 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "6627bdb1be054d5b9e3de8f29b61add40fe6386d3dfb1462976aadd2dbbd427c",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The list of barred files is a list of allowed files now: pages, tests and the order records. A test holds .codex/hooks.json, hook_fail_closed.py and reviewer-floor.sh out.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:677",
+            "sha": "",
+            "text": ""
+          }
+        ],
+        "search": "UPKEEP_BARRED"
+      },
+      "resolved_at": "2027-01-01T23:40:59Z",
+      "review": "6653fa94a41062e2aeadb084eb85c3ee3f17294c",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "1ccf01bfd0823e77197c55f3a7dec250b6a6ab5560537b8bf12e018f1d232a45",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The judge is asked again for a paused project too, for the upkeep pull requests alone. A test counts one call for upkeep/ and none for another branch.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2276",
+            "sha": "",
+            "text": ""
+          }
+        ],
+        "search": "not paused and ask_unread_road"
+      },
+      "resolved_at": "2027-01-01T23:40:59Z",
+      "review": "6653fa94a41062e2aeadb084eb85c3ee3f17294c",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "2acabea2cce7c886fdd638fd90f6ee8f0a97c4f76860c6f8f0b96a970cddf030",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A barred pull request goes on to the close table although it is approved. The contract test P65 closes an approved one.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1548",
+            "sha": "",
+            "text": ""
+          }
+        ],
+        "search": "if kept and not behind:"
+      },
+      "resolved_at": "2027-01-01T23:41:00Z",
+      "review": "6653fa94a41062e2aeadb084eb85c3ee3f17294c",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "9813bc6d718aa08839a067c0a0adac172a9a320fd06dea9f2f2d96457032bd77",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: decide() bars a list of 100 files or more as not read whole. A test gives a list of more than 100 allowed files and sees no merge.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1010",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the list is still read here, and decide() bars it at 100 files or more",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1011",
+            "sha": "8a38a17091252157c18d21956f2247df328870c0",
+            "text": "\"files\": [(f.get(\"path\") or \"\") + \" (moved)\" * (f.get(\"changeType\") == \"RENAMED\") for f in raw.get(\"files\") or []],"
+          },
+          {
+            "answer": "not the same: it asks whether the lessons ledger is in a pull request of the lessons job, and permits nothing",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1012",
+            "sha": "8a38a17091252157c18d21956f2247df328870c0",
+            "text": "\"touches_ledger\": any((f.get(\"path\") or \"\") == LEDGER for f in raw.get(\"files\") or []),"
+          }
+        ],
+        "search": "raw\\.get\\(\"files\"\\)"
+      },
+      "resolved_at": "2027-01-01T23:41:22Z",
+      "review": "6653fa94a41062e2aeadb084eb85c3ee3f17294c",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-8336-a"
+}

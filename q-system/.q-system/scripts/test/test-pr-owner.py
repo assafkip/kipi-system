@@ -1499,7 +1499,7 @@ TICKETS["ASK-8317"] = ticket("ASK-8317", "completed")
 upkeep = lambda **kw: browser(**{**dict(headRefName="upkeep/2027-01-03-x", title="Upkeep: x (ASK-8317)"), **kw}) + [raw(8, "patch-8", title="x")]
 g("push", "-q", "-f", "origin", f"{AUTHORS}:refs/heads/upkeep/2027-01-03-x")
 fresh()
-PRS[:] = upkeep()
+PRS[:], FILES[5] = upkeep(), [{"path": "README.md"}]
 out_u = run_main("--apply")[1]
 check("a paused project: the weekly run's PR alone is taken in, on its closed ticket, and the others get the line",
       ([c[:2] for c in road_calls()], reviews(), comments(), [out_u.count(f"ready o/fx#{n} ") for n in (5, 8)]),
@@ -1509,7 +1509,7 @@ for name, kw in (("a fork's branch of that name", dict(isCrossRepository=True)),
                  ("a change of a workflow", dict(files=[{"path": "README.md"}, {"path": ".github/workflows/road.yml"}])),
                  ("a change of a hook list", dict(files=[{"path": "plugins/kipi-core/hooks/hooks.json"}]))):
     fresh()
-    PRS[:], FILES[5] = upkeep(**{k: v for k, v in kw.items() if k != "files"}), kw.get("files", [])
+    PRS[:], FILES[5] = upkeep(**{k: v for k, v in kw.items() if k != "files"}), kw.get("files", [{"path": "README.md"}])
     run_main("--apply")
     check(f"... but not {name}", (road_calls(), reviews(), comments()), ([], 0, []))
 FILES.pop(5)
@@ -1546,11 +1546,15 @@ run_main("--apply")
 check("the next pass merges it and seals nothing", (road_calls(), 5 in MERGED), ([], True))
 _was = PRS[0]
 (rd / ".kipi-no-dispatch").write_text("not started")
-for barred in ("", ".claude/settings.json", "docs/CLAUDE.md", "q-system/.q-system/scripts/pr-owner.py", "q-system/.q-system/scripts/token-guard.py", "docs/old.md (moved)"):
+_own = [{"path": p} for p in ("README.md", "docs/SECURITY.md", "q-system/.q-system/tests/test_x.py", "q-system/.q-system/scripts/test/test-x.sh",
+                              "plugins/prd-os/tests/test_y.py", ".prd-os/issues/ASK-8317-pr5.md", ".prd-os/receipts.d/r.jsonl", ".prd-os/reviews/r.md")]
+for barred in ("", ".claude/settings.json", "docs/CLAUDE.md", "q-system/.q-system/scripts/pr-owner.py", ".codex/hooks.json", "lefthook.yml",
+               "q-system/.q-system/scripts/hook_fail_closed.py", "q-system/.q-system/scripts/reviewer-floor.sh", ".github/workflows/test_x.yml",
+               ".prd-os/config.json", "docs/old.md (moved)", "docs/100.md"):
     MERGED.discard(5)
-    PRS[0], FILES[5] = {**_was, "headRefName": "upkeep/2027-01-03-x"}, [{"path": "README.md"}] + [{"path": barred.split(" ")[0], "changeType": "RENAMED" if " " in barred else "MODIFIED"}] * bool(barred)
+    PRS[0], FILES[5] = {**_was, "headRefName": "upkeep/2027-01-03-x"}, _own * (20 if "100" in barred else 1) + [{"path": barred.split(" ")[0], "changeType": "RENAMED" if " " in barred else "MODIFIED"}] * bool(barred)
     run_main("--apply")
-    check(f"the weekly run's approved PR in a paused project, with {barred or 'a page'}", 5 in MERGED, not barred)
+    check(f"the weekly run's approved PR in a paused project, with {barred or 'pages, tests and its order'}", 5 in MERGED, not barred)
 FILES.pop(5), MERGED.discard(5), (rd / ".kipi-no-dispatch").unlink()
 PRS[0] = _was
 MERGED.discard(5)
@@ -1612,6 +1616,13 @@ fresh()
 PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=ended(20))]
 rcs = [run_main("--apply")[0] for _ in range(2)]
 check("still unread at the next pass: asked again, and the run says it failed", (rcs, len(asks())), ([0, 2], 1))
+(rd / ".kipi-no-dispatch").write_text("not started")
+for branch, want in (("upkeep/2027-01-03-x", 1), ("sana/ask-3829", 0)):
+    fresh()
+    PRS[:] = [raw(3, branch, createdAt=po.iso(NOW - H), statusCheckRollup=ended(20))]
+    run_main("--apply")
+    check(f"a paused project: the judge is asked again {want} time(s) for {branch}", len(asks()), want)
+(rd / ".kipi-no-dispatch").unlink()
 # Consulting's tests workflow is validate, and its road.yml says so (PR #1239 there, round 1).
 flow = rd / ".github/workflows/road.yml"
 for tests, want in (("validate", 1), ("verify", 0)):

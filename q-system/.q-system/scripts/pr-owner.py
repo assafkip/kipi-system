@@ -672,10 +672,11 @@ def fleet_repos(root: Path = ROOT):
 SYNC_PREFIX = "kipi-sync/"
 # The weekly cloud run of ASK-8317 opens at most one small PR on such a branch. Founder, 2027-01-01,
 # "Finish it by itself": no pause and no closed ticket holds it. Nobody looks at it before the merge,
-# so what that run may not change is asked here of the files, not of its prompt.
+# so what that run may change is asked here of the files, not of its prompt: pages, tests and its own
+# order's records. A list of what is barred missed .codex/hooks.json and reviewer-floor.sh (PR 2003 round 1).
 UPKEEP_PREFIX = "upkeep/"
-UPKEEP_BARRED = re.compile(r"(^|/)(\.claude|\.github|hooks)/|(^|/)(CLAUDE\.md|lefthook|settings|pr-|prd_road|kipi-update)[^/]*$"
-                           r"|[-_/](guard|gate|deny|protection)s?([-_.][^/]*)?$| \(moved\)$", re.I)
+UPKEEP_MAY = re.compile(r"(README|SETUP)\.md|(docs|q-system/methodology)/(?!(.*/)?CLAUDE\.md$).+\.md"
+                        r"|(q-system|plugins)/(.+/)?(tests?/.+|test[-_][^/]+)|\.prd-os/(issues|receipts\.d|reviews)/[^/]+")
 # lessons-daily.sh opens auto/lessons-<date>-<sha>, arms auto-merge and asks for a
 # review. It is the fleet's own branch too, so an approved conflicting one is
 # restacked like the worker's and the updater's, not closed at the age gate.
@@ -1373,9 +1374,9 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     own = (state.get("orders") or {}).get(key) or {}
     ended = own.get("head") == pr["head"]
     upkeep = pr["branch"].startswith(UPKEEP_PREFIX)
-    # An empty file list is an unread one; it bars too.
-    barred = upkeep and next((f for f in pr.get("files") or ["an unread file list"]
-                              if not pr.get("files") or UPKEEP_BARRED.search(f)), "")
+    files = pr.get("files") or []   # gh gives the first 100 and no word about the rest
+    barred = upkeep and ("a file list nobody read whole" if not 0 < len(files) < 100 else
+                         next((f for f in files if not UPKEEP_MAY.fullmatch(f)), ""))
     fit = (not barred and not pr["draft"] and pr["mergeable"] == "MERGEABLE"
            and (pr["ci"] == "green" or (pr["ci"] == "none" and pr.get("no_ci") is True))
            and pr.get("reviewer", ("unreviewed", ""))[0] in ("unreviewed", "approved"))
@@ -1545,7 +1546,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                     + f"{ci_said} and never reviewed; this run's one review is spent"}
         return {"action": "review", "held": held, "held_write": "review",
                 "reason": held or f"{ci_said}, no reviewer verdict at this head"}
-    if kept and not behind:
+    if kept and not behind and not barred:
         # BEHIND still goes on to update-branch below: that is a move, not a close.
         return {"action": "wait", "reason": f"PR #{pr['number']} waits on GitHub: {kept}; pr-owner closes "
                                             f"no PR that is approved at its head"}
@@ -2273,7 +2274,7 @@ def _run(argv=None) -> int:
             except (RuntimeError, ValueError) as exc:
                 n_unreadable += 1
                 print(f"UNREADABLE {name} ({slug}): could not read owed road repairs: {exc}")
-        if road_repo and not paused and ask_unread_road(slug, path, raw, state, now, args.apply):
+        if road_repo and ask_unread_road(slug, path, raw, state, now, args.apply):
             n_failed += 1
         if not paused and len(raw or []) < LIST_LIMIT:
             listed[slug] = {f"{slug}#{int(r['number'])}" for r in raw or []}
