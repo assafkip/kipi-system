@@ -128,6 +128,9 @@ PY
 exit 0
 KICK
 echo "src/app.py" > "$WORK/names"
+# pr-review-agent.sh waits 3 s between its two reads of the PR head. The stubbed head moves only
+# between runs, so only that wait returns at once here; both reads still run (ASK-8014).
+printf '#!/bin/sh\n[ "$*" = 3 ] || exec /bin/sleep "$@"\n' > "$STUB/sleep"
 chmod +x "$STUB"/*
 export PATH="$STUB:$PATH" KIPI_AWS_BIN="$STUB/aws" KIPI_RISK_SECOND_SEAT_KICK="$STUB/kick"
 [ "$(command -v git)" = "$REAL_GIT" ] || fail "git was shadowed by a stub"

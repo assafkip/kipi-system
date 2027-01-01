@@ -25,11 +25,11 @@ and the join trusts no job status alone: a part that was cancelled, never starte
 crashed before it wrote leaves no file, and no file is red.
 
 HOW IT DIVIDES. By seconds refreshed from main's `tests-ran` artifacts into
-test-seconds.json, with a KIPI_TEST_SECONDS file overlaid in CI, longest first onto
-the emptiest machine. A stale or missing number costs balance, never coverage. A `serial` test
-holds the whole machine, so its seconds count once per worker. A small pick gets
-fewer machines: open PRs share 40, so about three full picks fit side by side, and each
-part spends about 40 s on set-up.
+test-seconds.json, with a KIPI_TEST_SECONDS file overlaid in CI, longest first onto the
+emptiest machine that it does not make the last to end. A stale or missing number costs
+balance, never coverage. A `serial` test holds the whole machine, so its seconds count once per
+worker. A small pick gets fewer machines: open PRs share 40, so about three full picks fit side
+by side, and each part spends about 40 s on set-up.
 """
 from __future__ import annotations
 
@@ -141,15 +141,33 @@ def spread(cost: dict[str, float], n: int) -> list[list[str]]:
     return parts
 
 
+def ends(part: list[str], took: dict[str, float], serial: set[str], workers: int) -> float:
+    """PURE. When a machine with these tests is done, as run_jobs in capability-gate.py runs them: each
+    free worker takes the next test, and the serial ones start after the last of the pool."""
+    free = [0.0] * workers
+    for p in part:
+        if p not in serial:
+            free[free.index(min(free))] += took[p]
+    return max(free) + sum(took[p] for p in part if p in serial)
+
+
 def divide(entries: list[dict], seconds: dict[str, float], workers: int) -> list[list[str]]:
-    """PURE. The parts, each longest first. Every entry is in exactly one."""
-    cost = {}
-    for e in entries:
-        s = seconds.get(e["path"], UNKNOWN_S)
-        cost[e["path"]] = s * (workers if e.get("serial") is True else 1)
+    """PURE. The parts, each longest first. Every entry is in exactly one.
+
+    Each test goes to the emptiest of the machines that it does not make the last one to end. Until
+    2026-12-31 only the seconds were added up: a serial test of 100 s stood behind a file of 400 s, and
+    that machine decided the whole check in 11 of the 22 runs over 10 minutes (ASK-8014)."""
+    took = {e["path"]: seconds.get(e["path"], UNKNOWN_S) for e in entries}
+    serial = {e["path"] for e in entries if e.get("serial") is True}
+    cost = {p: s * (workers if p in serial else 1) for p, s in took.items()}
     n = math.ceil(sum(cost.values()) / (workers * PART_TARGET_S)) if cost else 0
-    n = max(1, min(MAX_PARTS, len(cost), n))
-    return spread(cost, n)
+    parts: list[list[str]] = [[] for _ in range(max(1, min(MAX_PARTS, len(cost), n)))]
+    last = 0.0   # when the slowest machine ends so far
+    for path in sorted(cost, key=lambda p: (-cost[p], p)):
+        part = min(parts, key=lambda p: (max(last, ends([*p, path], took, serial, workers)), sum(cost[t] for t in p)))
+        part.append(path)
+        last = max(last, ends(part, took, serial, workers))
+    return parts
 
 
 def tree_parts(root: Path, tree: str, of: int) -> list[list[str]]:
