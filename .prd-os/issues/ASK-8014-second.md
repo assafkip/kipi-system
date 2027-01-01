@@ -1,7 +1,7 @@
 ---
 id: ASK-8014-second
 title: validate stops downloading font packages from a slow Ubuntu mirror (4 of 25 runs lost 2 to 6 minutes)
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-8014
 allowed_files:
@@ -65,4 +65,36 @@ Live check: on this pull request's own validate run the whole check ends under 5
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] validate stops downloading font packages from a slow Ubuntu mirror (4 of 25 runs lost 2 to 6 minutes)
+- [x] validate stops downloading font packages from a slow Ubuntu mirror (4 of 25 runs lost 2 to 6 minutes)
+
+## Amendments
+
+### 2027-01-01T02:21:51Z
+Reason: the second check only listed the tests of the new files, and a listing is no passed test; it runs one real test of each new file now
+
+Before:
+- allowed_files: ['q-system/.q-system/tests/test_worker_conflict_round.py', 'q-system/.q-system/tests/test_worker_push_refused.py', 'q-system/.q-system/tests/test_worker_last_verdict.py', 'q-system/.q-system/scripts/gate_parts.py', 'q-system/.q-system/scripts/test_gate_parts.py', 'q-system/.q-system/test-seconds.json', '.github/workflows/validate.yml', 'q-system/.q-system/tests/test_worker_conflict_unsolved.py', 'q-system/.q-system/tests/test_worker_push_told.py', 'q-system/.q-system/tests/test_worker_last_verdict_repairs.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_conflict_unsolved.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_push_told.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_last_verdict_repairs.py.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/scripts/test_gate_parts.py', 'python3 -m pytest --collect-only -q q-system/.q-system/tests/test_worker_conflict_unsolved.py q-system/.q-system/tests/test_worker_push_told.py q-system/.q-system/tests/test_worker_last_verdict_repairs.py']
+- disallowed_files: []
+- run_step: on this pull request's own validate run the whole check ends under 560 s, and the list of tests by name equals the list on main
+
+After:
+- allowed_files: ['q-system/.q-system/tests/test_worker_conflict_round.py', 'q-system/.q-system/tests/test_worker_push_refused.py', 'q-system/.q-system/tests/test_worker_last_verdict.py', 'q-system/.q-system/scripts/gate_parts.py', 'q-system/.q-system/scripts/test_gate_parts.py', 'q-system/.q-system/test-seconds.json', '.github/workflows/validate.yml', 'q-system/.q-system/tests/test_worker_conflict_unsolved.py', 'q-system/.q-system/tests/test_worker_push_told.py', 'q-system/.q-system/tests/test_worker_last_verdict_repairs.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_conflict_unsolved.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_push_told.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_last_verdict_repairs.py.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/scripts/test_gate_parts.py', 'python3 -m pytest -q q-system/.q-system/tests/test_worker_conflict_unsolved.py q-system/.q-system/tests/test_worker_push_told.py::test_the_first_build_of_the_next_run_is_told q-system/.q-system/tests/test_worker_last_verdict_repairs.py::test_the_build_for_a_refused_close_is_charged_when_nobody_reads_it']
+- disallowed_files: []
+- run_step: on this pull request's own validate run the whole check ends under 560 s, and the list of tests by name equals the list on main
+
+### 2027-01-01T02:56:12Z
+Reason: review round 1: the new halves were no longer picked for a change of the scripts they test; test_change_size.py holds both halves to the same pick, so it joins the files and the checks
+
+Before:
+- allowed_files: ['q-system/.q-system/tests/test_worker_conflict_round.py', 'q-system/.q-system/tests/test_worker_push_refused.py', 'q-system/.q-system/tests/test_worker_last_verdict.py', 'q-system/.q-system/scripts/gate_parts.py', 'q-system/.q-system/scripts/test_gate_parts.py', 'q-system/.q-system/test-seconds.json', '.github/workflows/validate.yml', 'q-system/.q-system/tests/test_worker_conflict_unsolved.py', 'q-system/.q-system/tests/test_worker_push_told.py', 'q-system/.q-system/tests/test_worker_last_verdict_repairs.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_conflict_unsolved.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_push_told.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_last_verdict_repairs.py.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/scripts/test_gate_parts.py', 'python3 -m pytest -q q-system/.q-system/tests/test_worker_conflict_unsolved.py q-system/.q-system/tests/test_worker_push_told.py::test_the_first_build_of_the_next_run_is_told q-system/.q-system/tests/test_worker_last_verdict_repairs.py::test_the_build_for_a_refused_close_is_charged_when_nobody_reads_it']
+- disallowed_files: []
+- run_step: on this pull request's own validate run the whole check ends under 560 s, and the list of tests by name equals the list on main
+
+After:
+- allowed_files: ['q-system/.q-system/tests/test_worker_conflict_round.py', 'q-system/.q-system/tests/test_worker_push_refused.py', 'q-system/.q-system/tests/test_worker_last_verdict.py', 'q-system/.q-system/scripts/gate_parts.py', 'q-system/.q-system/scripts/test_gate_parts.py', 'q-system/.q-system/scripts/test_change_size.py', 'q-system/.q-system/test-seconds.json', '.github/workflows/validate.yml', 'q-system/.q-system/tests/test_worker_conflict_unsolved.py', 'q-system/.q-system/tests/test_worker_push_told.py', 'q-system/.q-system/tests/test_worker_last_verdict_repairs.py', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_conflict_unsolved.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_push_told.py.json', 'q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_worker_last_verdict_repairs.py.json']
+- required_checks: ['python3 -m pytest -q q-system/.q-system/scripts/test_gate_parts.py', 'python3 -m pytest -q q-system/.q-system/scripts/test_change_size.py', 'python3 -m pytest -q q-system/.q-system/tests/test_worker_conflict_unsolved.py q-system/.q-system/tests/test_worker_push_told.py::test_the_first_build_of_the_next_run_is_told q-system/.q-system/tests/test_worker_last_verdict_repairs.py::test_the_build_for_a_refused_close_is_charged_when_nobody_reads_it']
+- disallowed_files: []
+- run_step: on this pull request's own validate run the whole check ends under 560 s, and the list of tests by name equals the list on main
