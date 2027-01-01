@@ -1,0 +1,63 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/ruff_added.py",
+      "disposition": "accepted",
+      "finding": "a4cb14e36a7f9b451abb529f11ee8b4dd98658ec4dc449a4198442a214e7723c",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Both versions are now read by path in one copy of the tree's Python files and .toml settings. Real ruff 0.17.8 and 0.15.22 over every tracked Python file with nothing changed: 0 added. New tests: test_both_versions_are_read_the_same_way, test_ruff_settings_that_are_not_staged_change_nothing.",
+            "path": "q-system/.q-system/scripts/ruff_added.py:59",
+            "sha": "",
+            "text": ""
+          }
+        ],
+        "search": "stdin-filename"
+      },
+      "resolved_at": "2027-01-01T00:36:22Z",
+      "review": "b3c5770d7946593a15f29a0f9cef6b48bc9c3e4c",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/verify.sh",
+      "disposition": "accepted",
+      "finding": "3b44ee5c223d6ceabb6a4cf0a965cdbfedb39fb64403d17e1149a836387537c9",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The commit check looks for the helper first. Without it, ruff check . runs as before, so every fixture that copies the check alone is covered by this one guard. With ruff 0.17.8 narrowed to F821 the suites give the base numbers again: changed 26/0, adversarial 62/2, concurrent 18/3; the lean-tree test passes.",
+            "path": "q-system/.q-system/verify.sh:718",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: this line is the check that the helper exists",
+            "path": "q-system/.q-system/verify.sh:717",
+            "sha": "25aeb39106f080c75f001cf273fd82259af092ff",
+            "text": "if [ ! -f \"$SCRIPT_DIR/scripts/ruff_added.py\" ]; then"
+          },
+          {
+            "answer": "fixed: runs only when line 717 found the helper",
+            "path": "q-system/.q-system/verify.sh:721",
+            "sha": "25aeb39106f080c75f001cf273fd82259af092ff",
+            "text": "\"$ANY_STAGED\" \"$SCRIPT_DIR/scripts/ruff_added.py\" \"$TARGET\" \"$REPO\" \"$RUFF_BASE\""
+          },
+          {
+            "answer": "fixed: runs only when line 717 found the helper",
+            "path": "q-system/.q-system/verify.sh:725",
+            "sha": "25aeb39106f080c75f001cf273fd82259af092ff",
+            "text": "_ruff_total=\"$(python3 \"$SCRIPT_DIR/scripts/ruff_added.py\" --total \"$TARGET\" 2>&1)\" && _ruff_rc=0 || _ruff_rc=$?"
+          }
+        ],
+        "search": "SCRIPT_DIR/scripts/ruff_added"
+      },
+      "resolved_at": "2027-01-01T00:36:38Z",
+      "review": "b3c5770d7946593a15f29a0f9cef6b48bc9c3e4c",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-8083-ruff"
+}
