@@ -116,6 +116,11 @@ import issue_runner as ir  # noqa: E402
 import test_issue_runner_verifiable_green as base  # noqa: E402
 import test_size_class_depth as sized  # noqa: E402
 
+# copy_of() met git's background maintenance: its lock file went away between the listing and the copy
+# (runs 52432854506, 52636668663, 52771450673 and 53070036961). Every git started here leaves it off.
+os.environ.update(GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false",
+                  GIT_CONFIG_KEY_1="gc.auto", GIT_CONFIG_VALUE_1="0")
+
 COUNTING = ("python3 -c \"import pathlib; p = pathlib.Path('.prd-os/count'); "
             "p.write_text(str(int(p.read_text()) + 1) if p.exists() else '1')\" && python3 tests/test_tool.py")
 
@@ -235,6 +240,14 @@ def copy_of(key, into, make):
         make(at)
         MADE[key] = at
     shutil.copytree(MADE[key], into, symlinks=True, dirs_exist_ok=True)
+
+
+def test_git_keeps_no_background_lock_in_a_folder_these_tests_copy(tmp_path):
+    """A copy is red when git's own upkeep takes its lock file away halfway (ASK-8288)."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    got = [subprocess.run(["git", "-C", str(tmp_path), "config", "--get", key], capture_output=True,
+                          text=True).stdout.strip() for key in ("maintenance.auto", "gc.auto")]
+    assert got == ["false", "0"]
 
 
 class Ticket:
