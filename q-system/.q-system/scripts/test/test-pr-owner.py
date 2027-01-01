@@ -957,7 +957,7 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
         return ok(PRS)
     if argv[:3] == ["gh", "pr", "view"]:
         n = int(argv[3])
-        files = [{"path": "lesson-candidates/.processed.json"}] if n == 7 else FILES.get(n, [{"path": "x.py"}])
+        files = [{"path": "lesson-candidates/.processed.json"}] if n == 7 else [{"changeType": "MODIFIED", **f} for f in FILES.get(n, [{"path": "x.py"}])]
         return ok({"commits": [{"committedDate": PUSHED[n]}], "files": files,
                    "url": f"https://github.com/{SLUG}/pull/{n}", "headRefOid": SHA[n],
                    "state": "MERGED" if n in MERGED else "OPEN", "autoMergeRequest": None})
@@ -1550,9 +1550,10 @@ _own = [{"path": p} for p in ("README.md", "docs/SECURITY.md", "q-system/.q-syst
                               "plugins/prd-os/tests/test_y.py", ".prd-os/issues/ASK-8317-pr5.md", ".prd-os/receipts.d/r.jsonl", ".prd-os/reviews/r.md")]
 for barred in ("", ".claude/settings.json", "docs/CLAUDE.md", "q-system/.q-system/scripts/pr-owner.py", ".codex/hooks.json", "lefthook.yml",
                "q-system/.q-system/scripts/hook_fail_closed.py", "q-system/.q-system/scripts/reviewer-floor.sh", ".github/workflows/test_x.yml",
-               ".prd-os/config.json", "docs/old.md (moved)", "docs/100.md"):
+               ".prd-os/config.json", "docs/old.md RENAMED", "q-system/.q-system/tests/token-guard.py RENAMED",
+               ".prd-os/reviews/reviewer-floor.sh RENAMED", "q-system/.q-system/tests/test_x.py DELETED", "docs/100.md"):
     MERGED.discard(5)
-    PRS[0], FILES[5] = {**_was, "headRefName": "upkeep/2027-01-03-x"}, _own * (20 if "100" in barred else 1) + [{"path": barred.split(" ")[0], "changeType": "RENAMED" if " " in barred else "MODIFIED"}] * bool(barred)
+    PRS[0], FILES[5] = {**_was, "headRefName": "upkeep/2027-01-03-x"}, _own * (20 if "100" in barred else 1) + [dict(zip(("path", "changeType"), barred.split()))] * bool(barred)
     run_main("--apply")
     check(f"the weekly run's approved PR in a paused project, with {barred or 'pages, tests and its order'}", 5 in MERGED, not barred)
 FILES.pop(5), MERGED.discard(5), (rd / ".kipi-no-dispatch").unlink()

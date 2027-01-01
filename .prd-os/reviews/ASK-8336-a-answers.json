@@ -75,14 +75,14 @@
           },
           {
             "answer": "fixed: the list is still read here, and decide() bars it at 100 files or more",
-            "path": "q-system/.q-system/scripts/pr-owner.py:1011",
-            "sha": "8a38a17091252157c18d21956f2247df328870c0",
-            "text": "\"files\": [(f.get(\"path\") or \"\") + \" (moved)\" * (f.get(\"changeType\") == \"RENAMED\") for f in raw.get(\"files\") or []],"
+            "path": "q-system/.q-system/scripts/pr-owner.py:1012",
+            "sha": "79f8be06fa251ac043322dd6f3f1356b554684ee",
+            "text": "for f in raw.get(\"files\") or []],"
           },
           {
             "answer": "not the same: it asks whether the lessons ledger is in a pull request of the lessons job, and permits nothing",
-            "path": "q-system/.q-system/scripts/pr-owner.py:1012",
-            "sha": "8a38a17091252157c18d21956f2247df328870c0",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1013",
+            "sha": "79f8be06fa251ac043322dd6f3f1356b554684ee",
             "text": "\"touches_ledger\": any((f.get(\"path\") or \"\") == LEDGER for f in raw.get(\"files\") or []),"
           }
         ],
@@ -91,6 +91,38 @@
       "resolved_at": "2027-01-01T23:41:22Z",
       "review": "6653fa94a41062e2aeadb084eb85c3ee3f17294c",
       "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "db8777fc34179567b4762f2a5fc5cca2e7cc4781d47872a6fbb7dd8c2bda609e",
+      "id": "finding-5",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Only an added or a changed file keeps its bare path. A moved or deleted one carries what happened to it in front of the path, so no allowed pattern can match it. Tests move a guard into tests/, move a script into the order records and delete a test, and see no merge; letting RENAMED through turns them red.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:679",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the pattern stays, normalize() gives it no bare path for a moved or deleted file",
+            "path": "q-system/.q-system/scripts/pr-owner.py:678",
+            "sha": "79f8be06fa251ac043322dd6f3f1356b554684ee",
+            "text": "UPKEEP_MAY = re.compile(r\"(README|SETUP)\\.md|(docs|q-system/methodology)/(?!(.*/)?CLAUDE\\.md$).+\\.md\""
+          },
+          {
+            "answer": "fixed: the one reader of the pattern gets the marked path",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1380",
+            "sha": "79f8be06fa251ac043322dd6f3f1356b554684ee",
+            "text": "next((f for f in files if not UPKEEP_MAY.fullmatch(f)), \"\"))"
+          }
+        ],
+        "search": "UPKEEP_MAY"
+      },
+      "resolved_at": "2027-01-01T23:47:21Z",
+      "review": "69307b47fb87d996fd51b0e7b7f477ea4e87da52",
+      "severity": "major"
     }
   ],
   "order": "ASK-8336-a"

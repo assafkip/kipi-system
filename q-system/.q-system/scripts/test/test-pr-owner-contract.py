@@ -405,7 +405,7 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
         n, R = int(argv[3]), REPOS[slug]
         r = R["prs"][n]
         done = (slug, n) in MERGED_DONE
-        full = {"commits": [{"committedDate": R["pushed"][n]}], "files": [{"path": p} for p in R["files"][n]],
+        full = {"commits": [{"committedDate": R["pushed"][n]}], "files": [{"path": p, "changeType": "MODIFIED"} for p in R["files"][n]],
                 "mergeable": r["mergeable"], "mergeStateStatus": r["mergeStateStatus"],
                 "url": VIEW_URL.get((slug, n), r["url"]), "headRefOid": VIEW_HEAD.get((slug, n), r["headRefOid"]),
                 "state": "MERGED" if done and (slug, n) not in ARMED | NEITHER else "OPEN",

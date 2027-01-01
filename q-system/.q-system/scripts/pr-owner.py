@@ -1007,8 +1007,9 @@ def normalize(slug: str, name: str, path: str, raw: dict) -> dict:
         "merge_state": raw.get("mergeStateStatus") or "UNKNOWN",
         "armed": bool(raw.get("autoMergeRequest")),
         "ci": ci, "ci_names": ci_names, "rollup": raw.get("statusCheckRollup") or [],
-        # GitHub names a moved file by its new path alone.
-        "files": [(f.get("path") or "") + " (moved)" * (f.get("changeType") == "RENAMED") for f in raw.get("files") or []],
+        # GitHub names a moved file by its new path alone, so what happened to it stands before the path.
+        "files": [(f.get("path") or "") if f.get("changeType") in ("ADDED", "MODIFIED") else f"{f.get('changeType')}: {f.get('path')}"
+                  for f in raw.get("files") or []],
         "touches_ledger": any((f.get("path") or "") == LEDGER for f in raw.get("files") or []),
         "provenance": ci_redrive().head_provenance(raw),
     }
