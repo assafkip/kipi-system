@@ -12,7 +12,7 @@ import pytest
 
 Q = Path(__file__).resolve().parents[1]
 # Like ruff, the stub names each file it read, and a ruff.toml in the folder it runs in can switch a
-# code off. `# UP017` is found only in a file read by its path: ruff 0.17 resolves the target version so.
+# code off. EXE001 is a script with a first line for a shell and no right to run. `# UP017` is found only in a file read by its path: ruff 0.17 resolves the target version so.
 STUB = '''#!/usr/bin/env python3
 import json, os, re, sys
 files = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [sys.argv[-1]]
@@ -23,6 +23,8 @@ for f in files:
     rows += [{"filename": os.path.abspath(f), "code": m[1], "location": {"row": n}, "message": "stub"}
              for n, line in enumerate(text.splitlines(), 1) for m in re.finditer("# ([EFU]P?[0-9]+)", line)
              if m[1] not in off and not (f == "-" and m[1] == "UP017")]
+    if text.startswith("#!") and not os.access(f, os.X_OK):
+        rows.append({"filename": os.path.abspath(f), "code": "EXE001", "location": {"row": 1}, "message": "stub"})
 print(json.dumps(rows))
 sys.exit(1 if rows else 0)
 '''
@@ -89,6 +91,20 @@ def test_ruff_settings_that_are_not_staged_change_nothing(repo):
     (repo / "ruff.toml").write_text('ignore = ["F401"]\n')
     rc, out = verify(repo, "old.py", "z = 0\na = 1  # F401\nb = 2  # F401\n")
     assert rc == 0, out
+
+
+@pytest.mark.parametrize("before, after, want", [(None, 0o755, 0), (None, 0o644, 1), (0o755, 0o644, 1), (0o644, 0o644, 0)])
+def test_the_right_to_run_a_script_is_read_from_each_version(repo, before, after, want):
+    tool = repo / "tool.py"
+    if before:
+        tool.write_text("#!/usr/bin/env python3\n")
+        tool.chmod(before)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "the script as it was")
+    tool.touch()
+    tool.chmod(after)
+    rc, out = verify(repo, "tool.py", "#!/usr/bin/env python3\nx = 1\n")
+    assert rc == want and ("tool.py: EXE001 had 0, now 1" in out) == bool(want), out
 
 
 @pytest.mark.parametrize("text, want", [("a = 1  # F401\n", 1), ("a = 1\n", 0)])

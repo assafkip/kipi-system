@@ -65,13 +65,15 @@ def both(tree, repo, base, paths):
             src, dst = os.path.join(tree, name), os.path.join(copy, name)
             if name.endswith((*SUFFIXES, ".toml")) and os.path.isfile(src):
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copyfile(src, dst)
+                shutil.copy(src, dst)  # with its mode: ruff's EXE rules look at the right to run
         now = ruff(paths, copy)
-        there = os.fsdecode(git(repo, "ls-tree", "-r", "-z", "--name-only", base)).split("\0") if now else []
-        old = sorted({path for path, *_ in now}.intersection(there))
+        listed = os.fsdecode(git(repo, "ls-tree", "-r", "-z", base)).split("\0")[:-1] if now else []
+        modes = {row.split("\t", 1)[1]: row[:6] for row in listed}
+        old = sorted({path for path, *_ in now}.intersection(modes))
         for path in old:
             with open(os.path.join(copy, path), "wb") as f:
                 f.write(git(repo, "show", f"{base}:{path}"))
+            os.chmod(f.name, 0o755 if modes[path] == "100755" else 0o644)
         return now, ruff(old, copy) if old else []
 
 
