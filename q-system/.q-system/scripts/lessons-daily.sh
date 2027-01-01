@@ -653,7 +653,7 @@ fan_out() {
   if [ -n "${KIPI_PROPAGATE_CMD:-}" ]; then bash -c "$KIPI_PROPAGATE_CMD" >> "$LOG" 2>&1; rc=$?
   else ( cd "$SKEL" && bash kipi-update.sh ${REG_ARGS[@]+"${REG_ARGS[@]}"} ) >> "$LOG" 2>&1; rc=$?; fi
   case $rc in
-    0) PROP="propagated to fleet" ;;
+    0|4) PROP="propagated to fleet" ;;  # 4: everyone updated, a project's own list check is red (ASK-8224)
     3) PROP="propagated PARTIALLY"
        n="$(tail -c +"$(( ${PROP_LOG_OFFSET:-0} + 1 ))" "$LOG" | sed -n 's/^  PARTIAL: \([0-9]* of [0-9]*\) .*/\1/p' | tail -1)"
        PARTIAL_WHY="${PARTIAL_WHY:+$PARTIAL_WHY; }${n:-not all} instance(s) on the fleet list were reached; what is missing, an instance or a push size door, is named in $LOG" ;;
@@ -733,9 +733,15 @@ MSG="Fleet learning ($(date +%Y-%m-%d)): ${PUB} new lesson(s), ${PROP_TXT}"
 # reason was in this run's log the whole time, so it goes into the alert text. An instance the
 # committed registry does not list is only counted (ASK-7953): HEAD is main here, because the
 # updater refuses any other source.
+prop_why() {  # prop_why [--red-checks]
+  tail -c +"$(( ${PROP_LOG_OFFSET:-0} + 1 ))" "$LOG" 2>/dev/null | python3 "$SKEL/q-system/.q-system/scripts/fanout_failure_reason.py" "$@" \
+    --public <(git -C "$SKEL" show HEAD:instance-registry.json 2>/dev/null) --fleet "${_reg:-$SKEL/instance-registry.json}" 2>/dev/null || true
+}
+# Said on every outcome, a quiet week too: this line is the ticket linear-alert-triage.py hands on.
+RED_CHECKS="$(prop_why --red-checks)"
+[ -n "$RED_CHECKS" ] && MSG="$MSG · $RED_CHECKS"
 case "$PROP" in "propagate FAILED"*)
-  PROP_WHY="$(tail -c +"$(( ${PROP_LOG_OFFSET:-0} + 1 ))" "$LOG" 2>/dev/null | python3 "$SKEL/q-system/.q-system/scripts/fanout_failure_reason.py" \
-    --public <(git -C "$SKEL" show HEAD:instance-registry.json 2>/dev/null) --fleet "${_reg:-$SKEL/instance-registry.json}" 2>/dev/null || true)"
+  PROP_WHY="$(prop_why)"
   if [ -n "$PROP_WHY" ]; then MSG="$MSG · propagation FAILED: $PROP_WHY · log $LOG"
   else MSG="$MSG · propagation FAILED, see log $LOG"; fi ;;
 esac
@@ -755,7 +761,7 @@ esac
 [ -n "$ARM_FAIL" ] && MSG="$MSG · $ARM_FAIL"
 # Silent when nothing new and the weekly update went out: the header contract.
 # A held run is never silent: nothing was distilled and someone has to act.
-if [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; } && [ -z "${HOLD:-}" ] && [ -z "$ARM_FAIL" ]; then
+if [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; } && [ -z "${HOLD:-}" ] && [ -z "$ARM_FAIL$RED_CHECKS" ]; then
   echo "$(TS) quiet week: ${PROP_TXT}, nothing new, not slacked" >> "$LOG"
 else
   notify "$MSG"

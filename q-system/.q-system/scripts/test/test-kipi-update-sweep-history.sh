@@ -142,4 +142,13 @@ door 0 "2 repos covered, no git: plain"
 G -C "$work/inst" config hook.kipi-size-door.enabled false
 door 3 "1 repos covered, no git: plain, NOT covered: testinst (git does not run the hook here)"
 door 0 "0 repos covered, no git: plain" --only plain && echo "PASS: the push size door is installed and changes the run outcome"
+# ------------------------------------------------------------------ property 6
+# ASK-8224: everyone is updated and a project's own list check is red. That is a 4, never the 1 of a failed sync. A
+# project the check did not reach stays a 1: the sync did not deliver it.
+G -C "$work/inst" config hook.kipi-size-door.enabled true
+printf 'raise SystemExit(1)\n' > "$work/skel/q-system/.q-system/scripts/capability-gate.py"
+G -C "$work/skel" commit -qam "gate red"
+door 4 "2 repos covered, no git: plain"
+grep -qF "CAPABILITY GATE RED in: testinst" <<<"$out" || fail "the red check is not named: $out"
+echo "PASS: updated with a red list check is its own outcome"
 echo "PASS: every sweep leaves a history row (ASK-776)"

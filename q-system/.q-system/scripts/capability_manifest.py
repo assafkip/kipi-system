@@ -492,10 +492,19 @@ def tracked_tests(root):
     return [p for p in got.stdout.split("\0") if TEST_FILE.search(p) and (Path(root) / p).is_file()]
 
 
+def is_skeleton(root):
+    """TRACKED, not only there: an ignored copy of the list in a project is no skeleton (ASK-8224; the
+    same test as kipi-update-voiceloop-migrate.py). git's exit 1 is its one "not tracked"; with no
+    answer, as in an export without .git, the file alone decides."""
+    return (Path(root) / "instance-registry.json").is_file() and subprocess.run(
+        ["git", "-C", str(root), "ls-files", "--error-unmatch", "instance-registry.json"],
+        capture_output=True).returncode != 1
+
+
 def undeclared_tests(root, declared):
     """[{path, runner}] for each tracked test file that is not in `declared`. Only in the
     skeleton: an instance's own tests are its overlay's to declare."""
-    if not (Path(root) / "instance-registry.json").is_file():
+    if not is_skeleton(root):
         return []
     return [{"path": p, "runner": runner_for(p, (Path(root) / p).read_text(errors="replace"))}
             for p in tracked_tests(root) or [] if p not in declared]

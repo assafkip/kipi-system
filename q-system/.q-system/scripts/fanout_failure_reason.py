@@ -114,6 +114,23 @@ def failure_reason(text: str, public: set[str] | None = None, private: frozenset
     return " | ".join(rows)[:MAX_CHARS]
 
 
+def red_checks(text: str, public: set[str] | None = None, private: frozenset[str] = frozenset()) -> str:
+    """Who was updated and has a red list check, with the count and the first finding (ASK-8224)."""
+    lines = clean(text)
+    names = [n for l in lines if "CAPABILITY GATE RED in:" in l for n in l.split("in:", 1)[1].split()]
+    bodies = sections([l for l in lines if SECTION.match(l) or not any(w in l.lower() for w in private)])
+    rows = []
+    for name in names:
+        if public is not None and name.split("(")[0] not in public:
+            continue
+        body = "\n".join(bodies.get(name, []))
+        count, first = re.search(r"capability-gate: RED (\(\d+\))", body), re.search(r"^\s+RED: (.*?)(?: — .*)?$", body, re.M)
+        rows.append(name + (f" {count[1]}" if count else "") + (f": {first[1]}" if first else ""))
+    if len(names) > len(rows):
+        rows.insert(0, f"{len(names) - len(rows)} project(s) that main's list does not name")
+    return ("list check RED in " + " | ".join(rows))[:MAX_CHARS] if rows else ""
+
+
 def registry_rows(path: str) -> list[dict]:
     try:
         with open(path, encoding="utf-8") as handle:
@@ -126,16 +143,18 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--public", help="the registry as main has it: only its names are printed")
     ap.add_argument("--fleet", default="", help="the registry the fan-out used")
+    ap.add_argument("--red-checks", action="store_true", help="the red list checks, not the failure")
     args = ap.parse_args()
+    told = red_checks if args.red_checks else failure_reason
     if args.public is None:
-        print(failure_reason(sys.stdin.read()))
+        print(told(sys.stdin.read()))
         return
     public = {r["name"] for r in registry_rows(args.public)}
     # The folder too: on the one such row the fleet has today it differs from the name.
     private = frozenset(
         w.lower() for r in registry_rows(args.fleet) if r["name"] not in public
         for w in (r["name"], os.path.basename(str(r.get("path", "")).rstrip("/"))) if w)
-    print(failure_reason(sys.stdin.read(), public, private))
+    print(told(sys.stdin.read(), public, private))
 
 
 if __name__ == "__main__":
