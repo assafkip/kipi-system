@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q q-system/.q-system/tests/test_cloud_deletion_guard_wired.py'",
+  "output": "..................                                                       [100%]\n18 passed in 1.60s\n",
+  "exit_code": 0,
+  "ran_at": "2027-01-01T00:26:18+00:00"
+}
