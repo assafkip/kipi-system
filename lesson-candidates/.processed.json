@@ -3867,5 +3867,89 @@
     "status": "published",
     "date": "2026-12-31",
     "lesson_id": "when-a-recurring-resource-alarm-keeps-coming-back-fix-the-re"
+  },
+  "2d6fb1c373ff4f39": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2027-01-01",
+    "lesson_id": "inventory-existing-builds-before-building-new-fixes-and-give"
+  },
+  "a15d9e440e8e04bc": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2027-01-01",
+    "lesson_id": "put-invariant-properties-on-the-record-at-its-single-writer-"
+  },
+  "5fceec02140f2fb0": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2027-01-01",
+    "lesson_id": "guarding-review-loops-against-false-coverage-swallowed-failu"
+  },
+  "cf4ba50ab0066a76": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2027-01-01",
+    "lesson_id": "match-records-on-identity-and-claim-not-identity-alone"
+  },
+  "6d873bb95086b99b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2027-01-01",
+    "lesson_id": "enumerate-every-reader-before-changing-shared-state-and-test"
+  },
+  "9daa9691152ed7b2": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2027-01-01",
+    "lesson_id": "derive-positive-status-marks-from-an-explicit-outcome-enum-n"
+  },
+  "1319be3efb8e20d7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2027-01-01",
+    "lesson_id": "surface-hidden-readers-and-let-ci-finish-before-spending-a-r"
+  },
+  "9bc22e3c7cac8815": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2027-01-01",
+    "lesson_id": "give-automated-review-loops-a-reachable-terminal-state-2"
+  },
+  "abef8eaae9d78b23": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2027-01-01",
+    "lesson_id": "automated-commits-in-shared-working-trees-guard-the-whole-in"
+  },
+  "745c1878abf3e70c": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2027-01-01",
+    "lesson_id": "preflight-every-precondition-and-human-only-step-before-a-mu"
+  },
+  "bb9952843a3f47c3": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2027-01-01",
+    "lesson_id": "don-t-let-pre-commit-gates-discard-finished-work-for-failure"
+  },
+  "1b5da03e87705ac0": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2027-01-01",
+    "lesson_id": "bound-intake-by-backlog-depth-and-pace-dispatch-by-free-capa-2"
+  },
+  "fda3ab7503f8e5ae": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2027-01-01",
+    "lesson_id": "cleanup-rules-miss-what-they-were-never-told-to-look-at"
+  },
+  "6a436fe3128fe4c9": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2027-01-01",
+    "lesson_id": "verify-a-gate-is-actually-used-before-trusting-it"
   }
 }
