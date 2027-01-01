@@ -11,12 +11,18 @@ from pathlib import Path
 import pytest
 
 Q = Path(__file__).resolve().parents[1]
+# Like ruff, the stub names each file it read, and a ruff.toml in the folder it runs in can switch a
+# code off. `# UP017` is found only in a file read by its path: ruff 0.17 resolves the target version so.
 STUB = '''#!/usr/bin/env python3
-import json, re, sys
-last = sys.argv[-1]
-text = sys.stdin.read() if last == "-" else open("old.py" if last == "." else last).read()
-rows = [{"code": m[1], "location": {"row": n}, "message": "stub"}
-        for n, line in enumerate(text.splitlines(), 1) for m in re.finditer("# ([EF][0-9]+)", line)]
+import json, os, re, sys
+files = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [sys.argv[-1]]
+off = open("ruff.toml").read() if os.path.exists("ruff.toml") else ""
+rows = []
+for f in files:
+    text = sys.stdin.read() if f == "-" else open("old.py" if f == "." else f).read()
+    rows += [{"filename": os.path.abspath(f), "code": m[1], "location": {"row": n}, "message": "stub"}
+             for n, line in enumerate(text.splitlines(), 1) for m in re.finditer("# ([EFU]P?[0-9]+)", line)
+             if m[1] not in off and not (f == "-" and m[1] == "UP017")]
 print(json.dumps(rows))
 sys.exit(1 if rows else 0)
 '''
@@ -68,6 +74,28 @@ def test_one_more_finding_in_an_old_file_is_refused(repo):
 def test_old_findings_that_only_moved_pass(repo):
     rc, out = verify(repo, "old.py", "z = 0\n\na = 1  # F401\nb = 2  # F401\n")
     assert rc == 0, out
+
+
+def test_both_versions_are_read_the_same_way(repo):
+    (repo / "old.py").write_text("a = 1  # UP017\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "an old finding that only a read by path sees")
+    rc, out = verify(repo, "old.py", "z = 0\na = 1  # UP017\n")
+    assert rc == 0, out
+
+
+def test_ruff_settings_that_are_not_staged_change_nothing(repo):
+    (repo / ".git/info/exclude").write_text("ruff.toml\n")
+    (repo / "ruff.toml").write_text('ignore = ["F401"]\n')
+    rc, out = verify(repo, "old.py", "z = 0\na = 1  # F401\nb = 2  # F401\n")
+    assert rc == 0, out
+
+
+@pytest.mark.parametrize("text, want", [("a = 1  # F401\n", 1), ("a = 1\n", 0)])
+def test_without_the_helper_every_finding_still_fails(repo, text, want):
+    (repo / "scripts/ruff_added.py").unlink()
+    rc, out = verify(repo, "old.py", text)
+    assert rc == want and "can't open file" not in out, out
 
 
 @pytest.mark.parametrize("stub", [

@@ -16,8 +16,10 @@ Exit 0 nothing added, 1 something added, 2 ruff crashed or its output could not 
 import collections
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 
 # The source files `ruff check .` picks up by itself. A file named on the command line skips the
 # repo's exclude list unless --force-exclude is set, so with both the same files are judged as before.
@@ -29,15 +31,15 @@ def stop(why):
     sys.exit(2)
 
 
-def ruff(args, cwd, text=None):
-    r = subprocess.run(["ruff", "check", "--no-cache", "--force-exclude", "--output-format", "json", *args], cwd=cwd,
-                       input=text, capture_output=True, check=False)
+def ruff(paths, cwd):
+    r = subprocess.run(["ruff", "check", "--no-cache", "--force-exclude", "--output-format", "json", "--", *paths],
+                       cwd=cwd, capture_output=True, check=False)
     # 0 is clean and 1 is findings. Anything else is ruff itself failing.
     if r.returncode not in (0, 1):
         stop(f"exit {r.returncode}: {r.stderr.decode(errors='replace').strip()[:500]}")
     try:
-        rows = json.loads(r.stdout)
-        found = [(row["code"] or "syntax", row["location"]["row"], row["message"]) for row in rows]
+        found = [(os.path.relpath(os.path.realpath(row["filename"]), os.path.realpath(cwd)),
+                  row["code"] or "syntax", row["location"]["row"], row["message"]) for row in json.loads(r.stdout)]
     except (ValueError, KeyError, TypeError) as exc:
         stop(f"unreadable output ({type(exc).__name__}: {exc})")
     if bool(found) != (r.returncode == 1):
@@ -45,18 +47,32 @@ def ruff(args, cwd, text=None):
     return found
 
 
-def before(repo, base, path):
-    """The findings the file had on the base commit. A file that was not there had none."""
-    listed = subprocess.run(["git", "-C", repo, "ls-tree", "-z", "--name-only", base, "--", path],
-                            capture_output=True, check=False)
-    if listed.returncode != 0:
-        stop(f"cannot read {base}: {listed.stderr.decode(errors='replace').strip()[:300]}")
-    if not listed.stdout:
-        return []
-    old = subprocess.run(["git", "-C", repo, "show", f"{base}:{path}"], capture_output=True, check=False)
-    if old.returncode != 0:
-        stop(f"cannot read {path} at {base}")
-    return ruff(["--stdin-filename", path, "-"], repo, old.stdout)
+def git(repo, *args):
+    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, check=False)
+    if r.returncode != 0:
+        stop(f"cannot read {args[-1]}: {r.stderr.decode(errors='replace').strip()[:300]}")
+    return r.stdout
+
+
+def both(tree, repo, base, paths):
+    """What ruff finds in the paths now, and what it found in them on the base commit.
+
+    Both are read by path in one copy of the tree's Python files and ruff settings. Read through
+    stdin in the checkout, the old version got other settings, and old findings counted as new.
+    """
+    with tempfile.TemporaryDirectory() as copy:
+        for name in {*os.fsdecode(git(repo, "ls-files", "-z")).split("\0"), *paths}:
+            src, dst = os.path.join(tree, name), os.path.join(copy, name)
+            if name.endswith((*SUFFIXES, ".toml")) and os.path.isfile(src):
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copyfile(src, dst)
+        now = ruff(paths, copy)
+        there = os.fsdecode(git(repo, "ls-tree", "-r", "-z", "--name-only", base)).split("\0") if now else []
+        old = sorted({path for path, *_ in now}.intersection(there))
+        for path in old:
+            with open(os.path.join(copy, path), "wb") as f:
+                f.write(git(repo, "show", f"{base}:{path}"))
+        return now, ruff(old, copy) if old else []
 
 
 def main(argv):
@@ -66,20 +82,18 @@ def main(argv):
               "answers for the findings it adds, and --staged and --changed check that (ASK-3828).")
         return 1 if total else 0
     tree, repo, base = argv
+    paths = [p for p in sys.stdin.read().splitlines() if p.endswith(SUFFIXES) and os.path.isfile(os.path.join(tree, p))]
+    now, old = both(tree, repo, base, paths) if paths else ([], [])
+    have, had = (collections.Counter(row[:2] for row in rows) for rows in (now, old))
     added = 0
-    for path in sys.stdin.read().splitlines():
-        if not path.endswith(SUFFIXES) or not os.path.isfile(os.path.join(tree, path)):
-            continue
-        now = ruff(["--", path], tree)
-        had = collections.Counter(code for code, _, _ in before(repo, base, path)) if now else {}
-        have = collections.Counter(code for code, _, _ in now)
-        for code in sorted(have):
-            if have[code] > had.get(code, 0):
-                added += have[code] - had.get(code, 0)
-                print(f"ERROR {path}: {code} had {had.get(code, 0)}, now {have[code]}")
-                for c, row, message in now:
-                    if c == code:
-                        print(f"  {path}:{row} {code} {message}")
+    for path, code in sorted(have):
+        new = have[path, code] - had[path, code]
+        if new > 0:
+            added += new
+            print(f"ERROR {path}: {code} had {had[path, code]}, now {have[path, code]}")
+            for p, c, row, message in now:
+                if (p, c) == (path, code):
+                    print(f"  {path}:{row} {code} {message}")
     print(f"{added} ruff finding(s) added against {base}")
     return 1 if added else 0
 

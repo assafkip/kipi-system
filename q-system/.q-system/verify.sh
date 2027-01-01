@@ -711,9 +711,12 @@ fi
 # The discovery is about what exists, not about what is allowed to fail.
 # A change fails for the findings it ADDS (ASK-8083, scripts/ruff_added.py says why).
 # --full has no change to judge: it prints the total and fails on any finding, as before.
-# --changed with no merge-base cannot say what was added, so there every finding still fails.
+# --changed with no merge-base cannot say what was added, and neither can a copy of this file
+# without the helper, so there every finding still fails.
 if command -v ruff >/dev/null 2>&1; then
-  if [ -n "$RUFF_BASE" ]; then
+  if [ ! -f "$SCRIPT_DIR/scripts/ruff_added.py" ]; then
+    run_check "ruff" bash -c 'cd "$1" && ruff check .' _ "$TARGET"
+  elif [ -n "$RUFF_BASE" ]; then
     run_check "ruff" bash -c 'printf "%s\n" "$1" | python3 "$2" "$3" "$4" "$5"' _ \
       "$ANY_STAGED" "$SCRIPT_DIR/scripts/ruff_added.py" "$TARGET" "$REPO" "$RUFF_BASE"
   elif [ "$MODE" = "--changed" ]; then
