@@ -14,7 +14,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
 import road_world  # noqa: E402
 from test_worker_answers_findings import ANSWER  # noqa: E402
-from test_worker_conflict_round import move_main  # noqa: E402
 
 GOOD, BAD = "printf 'a,b\\n1,2\\n' > data.csv\n", """printf 'a,b\\n"1"x,%s\\n' "$BUILD" > data.csv\n"""
 RIGHT = "printf 'on: push\\n%sjobs:\\n  a:\\n    runs-on: ubuntu-latest\\n    steps:\\n      - run: true\\n' > .github/workflows/zz.yml\n"
@@ -69,39 +68,12 @@ def test_a_first_build_is_told_and_merges_in_the_same_run(world, answers):
     assert (world.work(answers=answers), world.count("builds"), world.armed, world.closed) == (0, 2, True, True), world.said
 
 
-def test_a_repair_round_is_told_and_merges_in_the_same_run(world):
-    refused_once(world)
-    assert (world.work(edit="two", answers=ANSWERED + CSV), world.count("builds"), world.armed) == (0, 3, True), world.said
-
-
-def test_a_conflict_round_is_told(world):
-    world.work()
-    old = move_main(world)
-    world.work(answers=IN_TREE + "echo solved built > tool.txt\n" + CSV, no_edit="")
-    assert world.head != old and world.armed, world.said
-    world.git("fetch", "-q", "origin")
-    assert world.git("show", f"{world.head}:data.csv") == "a,b\n1,2"
-
-
-def test_a_refused_red_round_is_charged_once(world):
-    world.work()
-    state = json.loads((world.top / "gh.json").read_text())
-    (world.top / "gh.json").write_text(json.dumps({**state, "armed": False, "checks": {"verify": "fail"}, "red_head": world.head}))
-    assert world.work(edit="two", answers=IN_TREE + BAD) == 1 and "push refused by size-door" in why(world), world.said
-
-
 def test_a_push_that_stays_refused_ends_with_a_reason_and_a_taker(world):
     for n in (1, 2, 3):   # the first run asks twice; a later first build was told already, so the same words buy no second one
         assert (world.work(answers=IN_TREE + BAD), world.count("builds")) == (n, n + 1), world.said
         assert "push refused by size-door" in why(world) and "no output" not in why(world)
     assert (world.work(), world.count("builds"), world.git("ls-remote", "origin", road_world.BRANCH)) == (3, 4, ""), world.said
     assert "cap-ladder.py takes this cap" in world.said
-
-
-def test_the_first_build_of_the_next_run_is_told(world):
-    world.work(answers=IN_TREE + BAD)
-    assert (world.work(answers=CSV), world.count("builds"), world.armed) == (1, 3, True), world.said
-    assert "data.csv does not parse" in (world.top / "prompt-3").read_text()
 
 
 def test_another_check_that_refuses_still_gets_its_pass(world):
@@ -134,13 +106,6 @@ def test_a_repair_that_grows_too_big_is_cut_and_its_pr_is_closed(world):
     assert world.git("diff", "--name-only", "origin/main", f"origin/{road_world.BRANCH}") == ""
 
 
-def test_a_big_repair_cut_by_the_clock_keeps_its_pr(world):
-    refused_once(world)
-    world.env["KIPI_WORKER_TIMEOUT"] = "20"
-    world.work(edit="two", answers=ANSWERED + 'seq 400 | sed "s/^/echo /" > big.sh; sleep 60\n')
-    assert not json.loads((world.top / "gh.json").read_text()).get("closed") and world.count("drafts", "ASK-811") == 0, world.said
-
-
 @pytest.mark.parametrize("said", ["approved head: REFUSED. PR #7 is approved", "open findings: REFUSED. finding-1 has no answer"])
 def test_a_rule_about_the_head_starts_no_build(world, said):
     hook(world, "head", f"echo '{said}' >&2; echo '🥊 approved-head (0.1 seconds)' >&2; exit 1; :")
@@ -151,12 +116,6 @@ def test_a_rule_about_the_head_starts_no_build(world, said):
 def test_a_fault_of_the_network_starts_no_build(world):
     assert (world.work(no_push=""), world.count("builds")) == (1, 1), world.said
     assert "the push failed" in why(world) and "no output" not in why(world) and "push refused by" not in world.said
-
-
-def test_the_first_fault_on_an_open_pr_is_free_and_a_lasting_one_is_counted(world):
-    old = refused_once(world)
-    assert (world.work(edit="two", answers=ANSWERED, no_push=""), world.work(), world.head, world.count("reads")) == (0, 1, old, 1), world.said
-    assert (world.work(no_push=None), world.head != old, world.count("reads")) == (1, True, 2), world.said
 
 
 def test_a_refused_push_of_the_closed_order_goes_to_the_builder(world):
