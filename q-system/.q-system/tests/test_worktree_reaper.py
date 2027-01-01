@@ -54,6 +54,9 @@ def env(tmp_path, monkeypatch, base_repos):
     for k, v in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                  "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
                  "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                 # The copies below must not meet git's background maintenance and its lock (ASK-8288).
+                 "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
+                 "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0",
                  "KIPI_ALERT_CAPTURE": str(tmp_path / "alerts.txt"),
                  "KIPI_LANES_DIR": str(tmp_path / "lane-marks")}.items():
         monkeypatch.setenv(k, v)
@@ -133,6 +136,14 @@ def env(tmp_path, monkeypatch, base_repos):
 
     e.make = make
     return e
+
+
+def test_git_keeps_no_background_lock_in_a_folder_these_tests_copy(env, tmp_path):
+    """A copy is red when git's own upkeep takes its lock file away halfway (ASK-8288)."""
+    subprocess.run(["git", "init", "-q", str(tmp_path / "fresh")], check=True)
+    got = [subprocess.run(["git", "-C", str(tmp_path / "fresh"), "config", "--get", key], capture_output=True,
+                          text=True).stdout.strip() for key in ("maintenance.auto", "gc.auto")]
+    assert got == ["false", "0"]
 
 
 def test_merged_clean_idle_tree_is_removed_and_its_branch_survives(env):

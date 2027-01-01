@@ -7,6 +7,7 @@ checkout's HEAD contains the PR's merge commit and is itself on origin/main.
 """
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -50,6 +51,9 @@ def _declare(repo: Path, step: str) -> None:
 
 
 _BUILT: dict = {}
+# A copy must not meet git's background maintenance and its lock file (ASK-8288).
+os.environ.update(GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false",
+                  GIT_CONFIG_KEY_1="gc.auto", GIT_CONFIG_VALUE_1="0")
 
 
 def _built(key, make) -> Path:
@@ -65,6 +69,14 @@ def _built(key, make) -> Path:
 
 def _copy(repo: Path, folder: Path) -> Path:
     return Path(shutil.copytree(repo, folder / "repo", symlinks=True))
+
+
+def test_git_keeps_no_background_lock_in_a_folder_these_tests_copy(tmp_path):
+    """A copy is red when git's own upkeep takes its lock file away halfway (ASK-8288)."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    got = [subprocess.run(["git", "-C", str(tmp_path), "config", "--get", key], capture_output=True,
+                          text=True).stdout.strip() for key in ("maintenance.auto", "gc.auto")]
+    assert got == ["false", "0"]
 
 
 def _order(tmp_path: Path, step) -> Path:
