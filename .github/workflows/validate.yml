@@ -87,7 +87,20 @@ jobs:
 
       # Refresh times from main; an API outage leaves the stored file in use.
       - name: Times of the last runs on main
-        run: python3 q-system/.q-system/scripts/gate_parts.py times --repo "$REPO" --out "$RUNNER_TEMP/seconds.json"
+        # TIMING ONLY, never merged (ASK-8014). Main's last 8 records still hold the three test files uncut. This
+        # puts their newest time in, which is what the 8 records hold once 8 changes merged after PR 1998.
+        run: |
+          python3 q-system/.q-system/scripts/gate_parts.py times --repo "$REPO" --out "$RUNNER_TEMP/seconds.json"
+          python3 q-system/.q-system/scripts/gate_parts.py times --repo "$REPO" --records 1 --out "$RUNNER_TEMP/newest.json"
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import json, sys
+          old, new = (json.load(open(f"{sys.argv[1]}/{n}.json")) for n in ("seconds", "newest"))
+          for name in ("conflict_round", "push_refused", "last_verdict"):
+              path = f"q-system/.q-system/tests/test_worker_{name}.py"
+              print(path, old["seconds"].get(path), "->", new["seconds"][path])
+              old["seconds"][path] = new["seconds"][path]
+          json.dump(old, open(f"{sys.argv[1]}/seconds.json", "w"))
+          PY
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
