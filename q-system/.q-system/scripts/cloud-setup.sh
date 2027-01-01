@@ -9,6 +9,8 @@
 #
 # Safe to run twice: a tool that already answers with the right version is left alone, so a
 # second run installs nothing and needs no network. Needs no secret and asks for none.
+#
+# Not here: the MCP server's own tests (kipi-mcp[dev] and uv). Those run on GitHub.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -24,6 +26,9 @@ pip_install() { python3 -m pip install --quiet --disable-pip-version-check --roo
 
 # Each version_<tool> prints the version of a tool that RUNS, and nothing when it does not.
 version_pytest() { python3 -m pytest --version 2>/dev/null | awk '{print $2}'; }
+# An import, not a package list: a package that is listed and does not load is not a tool.
+version_xdist() { python3 -c 'import xdist; print(xdist.__version__)' 2>/dev/null; }
+version_pyyaml() { python3 -c 'import yaml; print(yaml.__version__)' 2>/dev/null; }
 version_filter_repo() {
   # Its own --version prints a hash, so the number comes from the installed package.
   git-filter-repo --version >/dev/null 2>&1 || return 0
@@ -39,6 +44,8 @@ w = p().start(); print(w.chromium.launch().version); w.stop()' 2>/dev/null
 }
 
 install_pytest() { pip_install pytest; }
+install_xdist() { pip_install pytest-xdist; }
+install_pyyaml() { pip_install pyyaml; }
 install_filter_repo() { pip_install git-filter-repo; }
 install_lefthook() { pip_install "lefthook==$LEFTHOOK_PIN"; }
 install_gitleaks() {
@@ -76,7 +83,10 @@ ensure() { # ensure <name> <function suffix> [version it must be]
   fi
 }
 
+# The first three are the list in q-system/.q-system/requirements-verify.txt; the test compares.
 ensure pytest pytest
+ensure pytest-xdist xdist
+ensure pyyaml pyyaml
 ensure git-filter-repo filter_repo
 ensure lefthook lefthook "$LEFTHOOK_PIN"
 ensure gitleaks gitleaks "$GITLEAKS_PIN"

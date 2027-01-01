@@ -14,7 +14,11 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "q-system/.q-system/scripts/cloud-setup.sh"
-TOOLS = ["pytest", "git-filter-repo", "lefthook", "gitleaks", "playwright-chromium"]
+DECLARED = ROOT / "q-system/.q-system/requirements-verify.txt"
+TOOLS = ["pytest", "pytest-xdist", "pyyaml", "git-filter-repo", "lefthook", "gitleaks", "playwright-chromium"]
+# What verify.sh needs on every machine. A package added there and not to the script turns this red.
+DECLARED_PACKAGES = [line.strip() for line in DECLARED.read_text().splitlines()
+                     if line.strip() and not line.startswith("#")]
 
 # An "installed" tool is a file: a marker for a Python module, a stub on PATH for a command.
 PYTHON3 = """#!/bin/bash
@@ -23,13 +27,18 @@ tool() {{ printf '#!/bin/bash\\necho "%s"\\n' "$2" > "$D/bin/$1"; chmod +x "$D/b
 case "$*" in
   "-m pip install"*)
     echo "pip $*" >> "$D/installs.log"
+    [ -f "$D/refused" ] && read -r no < "$D/refused" && [[ "$*" == *" $no" ]] && exit 1
     case "$*" in
       *git-filter-repo*) tool git-filter-repo a1b2c3 ;;
       *lefthook==*) v="$*"; tool lefthook "${{v##*lefthook==}}" ;;
       *playwright*) touch "$D/playwright" ;;
+      *pytest-xdist*) touch "$D/xdist" ;;
+      *pyyaml*) touch "$D/yaml" ;;
       *pytest*) touch "$D/pytest" ;;
     esac ;;
   "-m pytest --version") [ -f "$D/pytest" ] && echo "pytest 9.0.0" ;;
+  *"import xdist"*) [ -f "$D/xdist" ] && echo 3.8.0 ;;
+  *"import yaml"*) [ -f "$D/yaml" ] && echo 6.0.3 ;;
   "-m playwright install chromium") echo "browser $*" >> "$D/installs.log"; touch "$D/browser" ;;
   *importlib.metadata*) echo 2.47.0 ;;
   *sync_playwright*) [ -f "$D/playwright" ] && [ -f "$D/browser" ] && echo 150.0.1 ;;
@@ -68,7 +77,7 @@ def run(box):
 def test_the_second_run_installs_nothing(box):
     first, installs = run(box)
     assert first.returncode == 0, first.stdout + first.stderr
-    assert len(installs) == 6, installs  # five tools, and the browser is its own download
+    assert len(installs) == 8, installs  # seven tools, and the browser is its own download
     second, again = run(box)
     assert second.returncode == 0, second.stdout + second.stderr
     assert again == [], f"the second run installed again: {again}"
@@ -81,6 +90,14 @@ def test_a_tool_that_is_missing_at_the_end_fails_the_run(box):
     r, _ = run(box)
     assert r.returncode == 1, r.stdout + r.stderr
     assert "gitleaks MISSING" in r.stdout
+
+
+@pytest.mark.parametrize("package", DECLARED_PACKAGES)
+def test_a_declared_package_that_does_not_import_fails_the_run(box, package):
+    (box / "refused").write_text(package + "\n")
+    r, _ = run(box)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert package + " MISSING" in r.stdout.splitlines()
 
 
 def test_an_old_lefthook_is_replaced_by_the_version_the_checks_pin(box):
