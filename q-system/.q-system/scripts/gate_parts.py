@@ -54,7 +54,6 @@ SECONDS_FILE = "q-system/.q-system/test-seconds.json"
 # each machine, against the 240 s aimed for below.
 # Ten until 2026-12-31 (ASK-8014): a full pick is about 12,800 s of tests, 320 s a machine, and one machine
 # in ten is a fifth slower than the middle one. That one ended the check after 10 minutes.
-# TIMING ONLY, never merged (ASK-8014): a changed planner picks every test, the largest check there is.
 MAX_PARTS = 12
 # One machine's share before a second one is worth its set-up.
 PART_TARGET_S = 240

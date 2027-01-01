@@ -831,3 +831,4 @@ def test_the_push_check_names_an_answer_that_is_not_committed_or_not_of_this_cod
         f.write(json.dumps({**_ledger(repo)["minor"], "id": "finding-5", "body": "b", "review": None}) + "\n")
     _answer(repo, 5)
     assert ask() == [], "a finding from no review of the pull request is never asked for elsewhere"
+# TIMING ONLY, never merged (ASK-8014)
