@@ -5019,6 +5019,7 @@ fi
 # and not counted in the loop, which cannot count a row it never reached. An unreadable list is
 # "unknown", which equals no number.
 #   0 everyone   1 something failed   3 nothing failed, and still not everyone
+#   4 everyone, and a project's own list check is red (ASK-8224): 13 of 13 updated was told as a failed sync
 # 3 is its own code because lessons-daily.sh counts a 1 as a failed propagation.
 # Decided before the history row is written, and the row carries it: a half run whose row said
 # nothing read as a full one, so the next daily run skipped the sync (PR #1554 review).
@@ -5029,8 +5030,9 @@ print(sum(1 for i in json.load(open(sys.argv[1], encoding="utf-8"))["instances"]
 ' "$REGISTRY" "${ONLY:-}" 2>/dev/null || echo unknown)"
 REACHED=$((PASS + PLANNED_SKIP))
 RUN_OUTCOME=0
-if [ "$FAIL" -ne 0 ] || [ -n "${GATE_FAIL:-}" ]; then RUN_OUTCOME=1
-elif [ "$REACHED" != "$EXPECTED" ] || [ "$DOOR_RC" -ne 0 ]; then RUN_OUTCOME=3; fi
+if [ "$FAIL" -ne 0 ] || [[ "${GATE_FAIL:-}" == *"(missing-gate)"* ]]; then RUN_OUTCOME=1
+elif [ "$REACHED" != "$EXPECTED" ] || [ "$DOOR_RC" -ne 0 ]; then RUN_OUTCOME=3
+elif [ -n "${GATE_FAIL:-}" ]; then RUN_OUTCOME=4; fi
 
 # ASK-776. The summary below went to stdout and nothing else: no history, no
 # alert. On 2026-09-23 a read-only audit found 21 of 24 instances syncing and

@@ -96,6 +96,9 @@ run_case "distill crash exits non-zero"       1 ""           0 nonzero
 run_case "distill non-JSON exits non-zero"    0 "Traceback"  0 nonzero
 # Guards against a fix that just always fails.
 run_case "clean publish+propagate exits zero" 0 "$PUBLISHED" 0 zero
+# ASK-8224: every project updated and one project's own list check red is no failed propagation.
+run_case "updated with a red list check exits zero" 0 "$PUBLISHED" 4 zero
+run_case "updated, but not everyone, exits non-zero" 0 "$PUBLISHED" 3 nonzero
 run_case "nothing new exits zero"             0 "$EMPTY"     0 zero
 
 # ASK-1130: a merged launchd plist must get armed on a QUIET day too. Before this,
@@ -135,7 +138,7 @@ msg_case() {
   # The working copy also lists a private row, as the machine's own registry does.
   printf '{"instances": [{"name": "%s", "path": "/nowhere/%s"}, {"name": "Quartz_Heron", "path": "/nowhere/slate-kite"}]}\n' "$listed" "$listed" > "$tmp/skel/instance-registry.json"
   if [ -n "$stub_out" ]; then
-    printf '#!/bin/bash\ncat "%s"\nexit 1\n' "$stub_out" > "$tmp/skel/kipi-update.sh"
+    printf '#!/bin/bash\ncat "%s"\nexit %s\n' "$stub_out" "${UPDATE_RC:-1}" > "$tmp/skel/kipi-update.sh"
   fi
   PATH="$tmp/bin:$PATH" \
     bash "$tmp/skel/q-system/.q-system/scripts/lessons-daily.sh" >/dev/null 2>&1
@@ -161,6 +164,15 @@ msg_case "a failure with no reason in the log keeps see log" "" "propagation FAI
 # Same real output, and now main does not list the instance that failed: neither its name nor
 # its error lines may leave the machine.
 msg_case "a failing private instance is counted" "$REAL_FAIL" "1 instance(s) not updated that main's list does not name" someone_else "ASK_AI_consultant"
+# ASK-8224: the real end of the 2026-12-31 run. 13 of 13 updated, the list check red in two.
+GATE_RED="$SCRIPTS/test/fixtures/fanout-gate-red-2026-12-31.log"
+UPDATE_RC=4
+msg_case "every project updated is said as that" "$GATE_RED" "1 new lesson(s), propagated to fleet"
+msg_case "the alert names the project, the count and a finding" "$GATE_RED" \
+  "ASK_AI_consultant (22): present-but-undeclared: q-system/.q-system/scripts/test/test_stacked_branch_guard.py"
+msg_case "a red private project is counted, not named" "$GATE_RED" \
+  "list check RED in 1 project(s) that main's list does not name" ASK_AI_consultant "brag"
+UPDATE_RC=1
 # The other lines that must stay in the log, asked of the script itself (a job run costs 3 s).
 reason_case() {  # $1 name, $2 the instance main lists, $3 sed edit of the real output, $4 want, $5 never
   local out dir; dir="$(mktemp -d)"

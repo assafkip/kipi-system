@@ -71,6 +71,8 @@ def test_the_skeleton_alone_derives_and_a_git_that_fails_is_loud(tmp_path):
         subprocess.run(["git", "-C", str(tmp_path), *cmd], check=True)
     assert capability_manifest.undeclared_tests(tmp_path, set()) == []  # an instance: its overlay's to say
     (tmp_path / "instance-registry.json").write_text("{}")
+    assert capability_manifest.undeclared_tests(tmp_path, set()) == []  # a stray copy of the list (ASK-8224)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "instance-registry.json"], check=True)
     assert capability_manifest.undeclared_tests(tmp_path, set()) == [{"path": "test_x.py", "runner": "pytest"}]
     (tmp_path / ".git" / "index").write_text("broken")
     with pytest.raises(RuntimeError, match="git ls-files failed"):

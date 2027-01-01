@@ -712,6 +712,13 @@ def sec_mode():
         check("mode: no registry detected as instance", rc == 0 and "mode=instance" in out)
     with tempfile.TemporaryDirectory() as tmp:
         root = make_repo(tmp)
+        # ASK-8224: an ignored copy of the list made brag read as the skeleton, 23 false findings.
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        rc, out = run_gate(root, "--check-only")
+        check("mode: a registry git does not track is an instance", "mode=instance" in out)
+        subprocess.run(["git", "-C", str(root), "add", "instance-registry.json"], check=True)
+        rc, out = run_gate(root, "--check-only")
+        check("mode: a registry git tracks is the skeleton", "mode=skeleton" in out)
         (root / "instance-registry.json").write_text("{broken")
         rc, out = run_gate(root, "--check-only")
         check("mode: unparseable registry RED", rc == 1 and "unreadable" in out)
