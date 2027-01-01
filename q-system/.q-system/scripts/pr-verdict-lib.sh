@@ -1973,3 +1973,4 @@ road_mode() {  # road_mode <slug>
       case "${KIPI_ROAD:-}" in off|on|report) printf '%s\n' "$KIPI_ROAD" ;; *) printf 'on\n' ;; esac ;;
     *) printf 'off\n' ;; esac
 }
+# TIMING ONLY, never merged (ASK-8014)
