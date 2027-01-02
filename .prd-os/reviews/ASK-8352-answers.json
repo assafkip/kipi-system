@@ -1,0 +1,123 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "469af278cab7f99a4b2e85a4d6f954c2b5bdf13e18bd497341eee82aa07bdf76",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Repaired in 8b422fe6a: with --issue the pick asks GitHub for the open pull requests, only when the finish line rule would hold that ticket.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:1914",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: the list read for a run without --issue, still right",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:1492",
+            "sha": "080c350060fdad77b81385ba84e9376f1b7af244",
+            "text": "_OPEN_HEADS = [ln.split(\"\\t\")[1] for ln in (os.environ.get(\"WIP_OWN_PRS\") or \"\").splitlines()"
+          },
+          {
+            "answer": "not the same: the question itself, it reads whatever list is there",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:1495",
+            "sha": "080c350060fdad77b81385ba84e9376f1b7af244",
+            "text": "def has_open_own_pr(ident):"
+          },
+          {
+            "answer": "not the same: the match on the branch name, unchanged",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:1497",
+            "sha": "080c350060fdad77b81385ba84e9376f1b7af244",
+            "text": "return any(h == head or h.startswith(head + \"-\") for h in _OPEN_HEADS)"
+          },
+          {
+            "answer": "not the same: closing an expired park, which the shell runs only with an empty ONLY_ISSUE",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:1505",
+            "sha": "080c350060fdad77b81385ba84e9376f1b7af244",
+            "text": "and not has_open_own_pr(i[\"identifier\"]))"
+          },
+          {
+            "answer": "fixed: the finish line rule asks it, and now with the named ticket's pull requests in the list",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:1915",
+            "sha": "080c350060fdad77b81385ba84e9376f1b7af244",
+            "text": "if _projects is None or has_open_own_pr(i[\"identifier\"]):"
+          },
+          {
+            "answer": "fixed: here the named ticket's pull requests join the list",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:1928",
+            "sha": "080c350060fdad77b81385ba84e9376f1b7af244",
+            "text": "_OPEN_HEADS += _heads.stdout.split()"
+          }
+        ],
+        "search": "has_open_own_pr|_OPEN_HEADS"
+      },
+      "resolved_at": "2027-01-02T07:40:16Z",
+      "review": "8b422fe6ad234a599862cad8453777fa5486d73e",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "a8f5b908d0b6e271319b02f41f179085b2b4b7ceb6108e9e76e316623f4b26d0",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Repaired in 8ad2c429d: the made-up boards carry a project list with a finish line; their suites pass on GitHub.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:1335",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: another script's own query, asked by team; this change does not touch it",
+            "path": "q-system/.q-system/scripts/linear-route.py:153",
+            "sha": "74ccd0b61bf948f29bd3c87104d2f0d596547403",
+            "text": "PROJECTS_QUERY = \"\"\"query($t:String!){team(id:$t){projects(first:250){nodes{id name}}}}\"\"\""
+          },
+          {
+            "answer": "fixed: the query stays; the made-up boards that it broke now answer it",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:1336",
+            "sha": "080c350060fdad77b81385ba84e9376f1b7af244",
+            "text": "_projects = ls.graphql(\"query{projects(first:250){nodes{name content} pageInfo{hasNextPage}}}\", {}).get(\"projects\")"
+          },
+          {
+            "answer": "fixed: this board answers the project list",
+            "path": "q-system/.q-system/scripts/test/test-worker-state-round-trip.sh:172",
+            "sha": "7d64e608a6d0c0e9822fe36bf6138c1a968b2fde",
+            "text": "return self.reply({\"data\": {\"projects\": {\"pageInfo\": {\"hasNextPage\": False}, \"nodes\": ["
+          },
+          {
+            "answer": "fixed: this board answers the project list",
+            "path": "q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh:137",
+            "sha": "125cf88eb8bb76e78d6238af058e5a44f424ed27",
+            "text": "return self.reply({\"data\": {\"projects\": {\"pageInfo\": {\"hasNextPage\": False}, \"nodes\": ["
+          },
+          {
+            "answer": "fixed: this board answers the project list",
+            "path": "q-system/.q-system/scripts/test/test-worker-wip-liveness.sh:162",
+            "sha": "58738497855798321883aca822bbbc91cf49733d",
+            "text": "return self.reply({\"data\": {\"projects\": {\"pageInfo\": {\"hasNextPage\": False}, \"nodes\": ["
+          },
+          {
+            "answer": "fixed: this board answers the project list",
+            "path": "q-system/.q-system/scripts/test_dispatch_alias_reachability.py:54",
+            "sha": "9c0f5f9d632ee5e3348be52db7ed775fa23f2085",
+            "text": "return {\"projects\": {\"pageInfo\": {\"hasNextPage\": False}, \"nodes\": ["
+          },
+          {
+            "answer": "fixed: this board answers the project list",
+            "path": "q-system/.q-system/scripts/test_dispatch_reachability.py:49",
+            "sha": "35b31142c41f2e123882d9cebbda3991ecd96954",
+            "text": "return {\"projects\": {\"pageInfo\": {\"hasNextPage\": False}, \"nodes\": ["
+          }
+        ],
+        "search": "projects.?.?first:250|\"projects\": .\"pageInfo"
+      },
+      "resolved_at": "2027-01-02T07:40:29Z",
+      "review": "8b422fe6ad234a599862cad8453777fa5486d73e",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-8352"
+}

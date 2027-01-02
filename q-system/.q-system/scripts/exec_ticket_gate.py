@@ -998,6 +998,17 @@ def land_seen(text, ran, day) -> str:
     return "\n".join(lines)
 
 
+def project_end_problem(content) -> str:
+    """'' when a project says how its work ends and some of it is left, else why nothing starts in
+    it (ASK-8352). Founder, 2027-01-01: "it is not allowed to start a project that does not have a
+    clear and defined finish line". An outcome line is enough for a ticket, not for a project."""
+    own, rows = finish_list(content)
+    rows = [row for row in rows if own and not row["struck"]]
+    if not rows:
+        return "it has no finish line"
+    return "" if any(not row["proven"] for row in rows) else "every line of its finish list is proven"
+
+
 def served_lines(text) -> list:
     """Rows an order may name, so older Outcome-only tickets still have one finish line."""
     own, rows = finish_list(text)

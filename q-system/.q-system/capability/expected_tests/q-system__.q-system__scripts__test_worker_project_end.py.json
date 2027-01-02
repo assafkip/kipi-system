@@ -1,0 +1,5 @@
+{
+  "path": "q-system/.q-system/scripts/test_worker_project_end.py",
+  "runner": "pytest",
+  "timeout_s": 120
+}

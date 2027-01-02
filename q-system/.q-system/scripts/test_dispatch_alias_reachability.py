@@ -49,6 +49,10 @@ def graphql(q, v):
     if "teams(" in q:
         return {"teams": {"nodes": [{"id": "TEAM"}]}}
     issues = json.load(open(os.environ["FIXTURE_ISSUES"]))
+    if "projects(" in q:   # each board project has a finish line left (ASK-8352)
+        names = {i["project"]["name"] for i in issues if i.get("project")}
+        return {"projects": {"pageInfo": {"hasNextPage": False}, "nodes": [
+            {"name": n, "content": "## The work is finished when\\n\\n- [ ] made-up line"} for n in names]}}
     return {"issues": {"nodes": issues,
                        "pageInfo": {"hasNextPage": False, "endCursor": None}}}
 '''

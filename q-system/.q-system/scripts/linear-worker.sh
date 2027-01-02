@@ -1292,6 +1292,7 @@ elif [ -z "$ONLY_ISSUE" ]; then
   [ "$WIP_GH_ERRF" = "/dev/null" ] || rm -f "$WIP_GH_ERRF"
 fi
 export WIP_OWN_RC WIP_OWN_PRS
+export PICK_SLUG="$TARGET_SLUG"   # its own name: a child script must not inherit TARGET_SLUG
 
 # --- pick ready issues ------------------------------------------------------
 _ICEBOX_WRITES=0; { [ "$APPLY" = "1" ] || [ "$ICEBOX_ONLY" = "1" ]; } && _ICEBOX_WRITES=1
@@ -1328,6 +1329,18 @@ while True:
     issues += p["nodes"]
     if not p["pageInfo"]["hasNextPage"]: break
     after = p["pageInfo"]["endCursor"]
+
+# The finish line of each project (ASK-8352), asked once and not with each ticket: the board
+# holds thousands. An unread list starts nothing. Only a test server may leave it out.
+try:
+    _projects = ls.graphql("query{projects(first:250){nodes{name content} pageInfo{hasNextPage}}}", {}).get("projects")
+    if _projects is None and not os.environ.get("KIPI_LINEAR_API_URL"):
+        raise ValueError("the answer has no projects")
+    if _projects and _projects["pageInfo"]["hasNextPage"]:
+        raise ValueError("more than 250 projects, so some were not read")
+except Exception as exc:
+    print(json.dumps({"infra_error": "project finish lines unread: " + str(exc)[:160]})); raise SystemExit(0)
+project_end = {n["name"]: gate.project_end_problem(n.get("content")) for n in (_projects or {}).get("nodes", [])}
 
 repo_project = os.environ["REPO_PROJECT"]
 # Reachability, from the SAME registry read that produced repo_project (ASK-729),
@@ -1896,6 +1909,29 @@ expired_parks = [i for i in pool if expired_park(i)]
 if only:
     pool = [i for i in issues if i["identifier"] == only]
 
+# NOTHING STARTS IN A PROJECT WITHOUT A FINISH LINE (ASK-8352), a ticket named with --issue
+# included. A ticket whose own PR is open was started before: its PR is still finished.
+def no_end(i):
+    if _projects is None or has_open_own_pr(i["identifier"]):
+        return ""
+    name = project_of(i)
+    return project_end.get(name, "its project was not in the list") if name else "the ticket has no project"
+
+# Under --issue the open PRs were not read above, but converge names its ticket on every round and
+# its work was started before. So they are asked for here, and only when the rule would hold it.
+if only and os.environ.get("PICK_SLUG") and any(no_end(i) for i in pool):
+    import subprocess
+    _heads = subprocess.run(["gh", "pr", "list", "-R", os.environ["PICK_SLUG"], "--state", "open", "--limit", "200",
+                             "--json", "headRefName", "-q", ".[].headRefName"], capture_output=True, text=True)
+    if _heads.returncode != 0:
+        print(json.dumps({"infra_error": "GitHub did not say if " + only + " has an open PR"})); raise SystemExit(0)
+    _OPEN_HEADS += _heads.stdout.split()
+endless = {}
+for i in pool:
+    if no_end(i):
+        endless.setdefault((project_of(i) or "(none)", no_end(i)), []).append(i["identifier"])
+pool = [i for i in pool if not no_end(i)]
+
 # The started tickets this repo would take but for the hold rule, with the
 # reason, so a held lane ticket reads as held and not as a missing one. Only
 # tickets ready() already asked about: everything else is still in the memo.
@@ -2203,6 +2239,7 @@ print(json.dumps({
                "finish_list": bool(gate.served_lines(i.get("description") or "")),
                "part_note": gate.part_note(i.get("description") or "")}
               for i in pool],
+    "endless": [{"project": k[0], "why": k[1], "count": len(v)} for k, v in sorted(endless.items())],
     "started_held": started_held,
     "total_open": len(issues),
     "dropped_out_of_repo": len(dropped),
@@ -2333,6 +2370,10 @@ REG_OK="$(printf '%s' "$PICKED" | python3 -c 'import json,sys;print(json.load(sy
 DEFERRED="$(printf '%s' "$PICKED" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("deferred_needs_scope",0))' 2>/dev/null)"
 
 say "worker: $READY_COUNT ready issue(s) (owner:sana, has a DoR, not owner:assaf, project=$REPO_PROJECT)"
+printf '%s' "$PICKED" | python3 -c 'import json,sys
+for e in json.load(sys.stdin).get("endless", []):
+    print("worker: project %s: %s, so its %d ready ticket(s) are not started; it starts again once its text has lines under The work is finished when" % (e["project"], e["why"], e["count"]))' 2>/dev/null |
+  while IFS= read -r line; do say "$line"; done
 # The dispatcher's shared-files gate asks about the whole list at once (ASK-7444), so it gets the
 # ids this pick already read instead of reading the board again.
 if [ -n "${KIPI_READY_IDS_FILE:-}" ]; then
