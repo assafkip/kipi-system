@@ -53,7 +53,7 @@ DOR = "## Definition of Ready\n\n"
 
 # ASK-6919 / ASK-6647: paths under `**Allowed files**`.
 ALLOWED_FILES = DOR + (
-    "**Problem.** case-057's investigation/ is untracked by design.\n\n"
+    "**Problem.** case-000's investigation/ is untracked by design.\n\n"
     "**Allowed files**\n\n"
     "* q-system/.q-system/scripts/storage-move.py (the existing archive tool)\n"
     "* q-system/.q-system/tests/test_storage_move.py\n\n"

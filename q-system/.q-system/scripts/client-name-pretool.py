@@ -230,6 +230,12 @@ def check_bash(command: str, cwd: str):
         return 0, ""
     n = len(guard.hits(joined, tokens))
     if not n:
+        # One text at a time: two files side by side must not form a passage.
+        held = [nm for nm, t in zip(names, texts) if guard.stored_passages(t)]
+        if held:
+            return 2, (f"BLOCKED by client-name-pretool (ASK-7012): this gh pr call repeats "
+                       f"text that is kept in the store, found in: {'; '.join(held)}. Say it "
+                       f"in other words, or leave it out.")
         return 0, ""
     # Where, never what: the agent needs to know which
     # source to fix (PR #1185 review, minor 3: an over-read input was blamed on

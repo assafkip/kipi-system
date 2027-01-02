@@ -44,7 +44,7 @@ was automated and outflow was manual. 13 repos are now private on GitHub; `deliv
 `ktlyst-deliverables` (private). `remote-coverage-check.py` at kipi-system root is the standing
 gate (currently 58 covered, 0 undeclared, 0 not-a-repo) and `kipi new` is private-by-default with
 a reasoned opt-out. Local-only is now a written declaration in `remote-coverage-allow.json`, not
-a silence. `family_repo` and `travel-agent` stay local-only (family records). See RULE-004..009 in
+a silence. `family_repo` and `travel-agent` stay local-only. See RULE-004..009 in
 `decisions.md`.
 
 **Deployed-but-sourceless surfaces (2026-07-29).** The same audit surfaced a class the gate
@@ -144,11 +144,11 @@ Eyeball: retired. The `~/projects/eyeball` repo is gone from disk. The determini
 ## 9. Personal / Single-Purpose Coaches (kipi instances, not for sale)
 | Project | What it is |
 |---|---|
-| `travel-agent` | Family travel planning |
-| `negotiator` | Car negotiation |
-| `school-negotiator` | Tuition negotiation |
-| `school-repo` | Classroom activities |
-| `family_repo` | Parenting knowledge base |
+| `travel-agent` | Personal, single purpose |
+| `negotiator` | Personal, single purpose |
+| `school-negotiator` | Personal, single purpose |
+| `school-repo` | Personal, single purpose |
+| `family_repo` | Personal, single purpose |
 | `cole-gtm/projects/personal-brand` `[cole-gtm]` | Personal-brand advisory **GONE (ASK-4650, 2026-11-12): directory deleted; registry row moved to `eliminated`.** |
 
 ## Infra (not products)

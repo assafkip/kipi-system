@@ -71,6 +71,15 @@ Earlier feedback is not worth a gate that contradicts its own escape hatch.
 The token set also holds the slug of every client-registry row with a recorded
 contact, read from the registry that private-terms.json names. See deal_slugs().
 
+## Three readings beside the names (ASK-7012, 2026-12-24)
+
+The guard knew names only, and only as typed. So it also:
+  * reads a string escape as the letter it stands for (_views);
+  * refuses a passage the store lists (stored_passages): text this repo no
+    longer holds must not come back, whatever words it uses;
+  * refuses the text of a business agent's file (agent_texts), as a file or as an
+    edit in a proposal. Those files belong in the store, not here.
+
 Usage:
     client-name-guard.py --message <file>    # commit-msg: the one authoritative scan
     client-name-guard.py --redact < in > out # mask terms in text bound for a private surface
@@ -93,6 +102,12 @@ SOURCES_FILE = Path.home() / ".config" / "kipi" / "private-terms.json"
 # name the vendor path refused went into this PUBLIC repo unchecked. Optional
 # here: a missing or unreadable file adds nothing and never crashes.
 ROOTS_FILE = Path.home() / ".config" / "kipi" / "jev-client-roots"
+# Passages this repo no longer holds, one per line, kept in the private store beside
+# the files they come from. Absent => a note and no passage check: a fresh clone has
+# no store. HOME-relative on purpose, with no environment switch: a variable that
+# points this elsewhere would be a silent way to turn the check off.
+PASSAGES_FILE = (Path.home() / "projects" / "consulting" / "q-consult" / "private-store"
+                 / "kipi-system" / "passages.txt")
 SKIP = "client-name-guard-skip"
 
 # A BYPASS IS AN ACT, NOT A WORD (ASK-747).
@@ -362,9 +377,104 @@ def _pattern(t):
     return rf"(?<![a-z0-9]){'[-_ ]+'.join(parts)}(?![a-z0-9])"
 
 
+_ESCAPE_U = re.compile(r"\\+u([0-9a-fA-F]{4})")
+_ESCAPE_WS = re.compile(r"\\+[nrt]")
+
+
+def _views(text):
+    """`text` as typed, with \\uXXXX read as its letter, and with \\n read as a space.
+
+    Scar, ASK-7012: names were written as JSON escapes to get past this guard, and a
+    test pinned that shape, so the decoded names stayed public. All views are read
+    and none replaces another: in a path like `x\\name`, reading the backslash pair as
+    a space would hide the very name that stands there.
+    """
+    out = [text]
+    if "\\" in text:
+        v = _ESCAPE_U.sub(lambda m: chr(int(m[1], 16)), text)
+        out += [v, _ESCAPE_WS.sub(" ", v)]
+    return list(dict.fromkeys(out))
+
+
 def hits(text, tokens):
-    low = text.lower()
-    return sorted({t for t in tokens if re.search(_pattern(t), low)})
+    views = [v.lower() for v in _views(text)]
+    return sorted({t for t in tokens if any(re.search(_pattern(t), v) for v in views)})
+
+
+def _words(text):
+    """The words of `text`, so a passage matches however it is wrapped or quoted."""
+    return re.findall(r"[a-z0-9$]+", text.lower())
+
+
+@functools.lru_cache(maxsize=None)
+def _passages():
+    """{length: {word tuples}} of the store's list, or None when there is no list."""
+    try:
+        lines = PASSAGES_FILE.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return None
+    out = {}
+    for line in lines:
+        w = tuple(_words(line))
+        if w and not line.startswith("#"):
+            out.setdefault(len(w), set()).add(w)
+    return out
+
+
+def stored_passages(text):
+    """How many different stored passages `text` holds. A count, never the passage."""
+    listed = _passages()
+    if not listed:
+        return 0
+    found = set()
+    for v in _views(text):
+        w = _words(v)
+        for n, known in listed.items():
+            found |= known.intersection(zip(*(w[i:] for i in range(n))))
+    return len(found)
+
+
+# The agents whose files hold business text. The engineering agents (sana, ryan) and
+# the design agents are not here: their proposals are ordinary work of this repo.
+_BUSINESS = r"(?:sal|amber|cole|saul|josh)"
+_AGENT_FILE = re.compile(rf"\.claude/agents/{_BUSINESS}\.md$")
+_AGENT_HEAD = re.compile(rf"\A\s*---\n(?:.*\n){{0,20}}?name:[ \t]*{_BUSINESS}[ \t]*$", re.M)
+# Measured on main, 2026-12-24: a tool-list edit adds at most 17 words to one of these
+# files, a rule text at least 27 in one proposal, and most add over 100.
+AGENT_EDIT_WORDS = 25
+
+
+def is_agent_text(text):
+    """True for a business agent's file, or a proposal that writes prose or an amount into one."""
+    if _AGENT_HEAD.match(text):
+        return True
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return False
+    added = {}
+    for e in (doc.get("edits") if isinstance(doc, dict) else None) or []:
+        if isinstance(e, dict) and _AGENT_FILE.search(str(e.get("file", ""))):
+            added[e["file"]] = added.get(e["file"], "") + " " + str(e.get("insert") or "")
+    return any(re.search(r"\$\d", t) or len(t.split()) > AGENT_EDIT_WORDS for t in added.values())
+
+
+def agent_texts():
+    """Staged .json and .md files for which is_agent_text holds, by path. Whole files, not added
+    lines: a proposal is only readable as a whole."""
+    r = subprocess.run(["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=d",
+                        *_public_merge_base(), "--", "*.json", "*.md"], capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.decode(errors="replace").strip() or "git diff --name-only failed")
+    out = []
+    for raw in filter(None, r.stdout.split(b"\0")):
+        name = os.fsdecode(raw)
+        blob = subprocess.run(["git", "show", f":0:{name}"], capture_output=True)
+        if blob.returncode != 0:
+            raise RuntimeError(f"git show failed for {name}")
+        if is_agent_text(blob.stdout.decode("utf-8", "replace")):
+            out.append(name)
+    return out
 
 
 REDACTED = "[client]"
@@ -426,13 +536,18 @@ def scan_tracked() -> int:
             text = Path(rel).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if not anyterm.search(text.lower()):
+        # A passage can span lines, so it is counted per file, with no line number.
+        p = stored_passages(text)
+        if p:
+            n += p
+            print(f"{rel}: {p} stored passage(s)")
+        if not any(anyterm.search(v.lower()) for v in _views(text)):
             continue
         for i, line in enumerate(text.splitlines(), 1):
             if hits(line, tokens):
                 n += 1
                 print(f"{rel}:{i}")
-    print(f"client-name-guard: {n} tracked line(s) name a client/deal term")
+    print(f"client-name-guard: {n} tracked line(s) or passage(s) that do not belong here")
     return 1 if n else 0
 
 
@@ -475,6 +590,7 @@ def main() -> int:
     # leak paths, and each used to be checked by a stage the other could disarm.
     try:
         content = staged_added_lines()
+        agent_files = agent_texts()
     except RuntimeError as exc:
         print(f"BLOCK: cannot read the staged diff ({exc}).")
         print("Refusing rather than reporting all clear. The token list is armed,")
@@ -485,9 +601,19 @@ def main() -> int:
              for where, text in (("commit message", message),
                                  ("staged content", content))]
     found = [(w, h) for w, h in found if h]
-    if not found:
+    passages = [(where, stored_passages(text))
+                for where, text in (("commit message", message),
+                                    ("staged content", content))]
+    passages = [(w, n) for w, n in passages if n]
+    if _passages() is None:
+        print(f"client-name-guard: no passage list at {PASSAGES_FILE}, passages not checked")
+    if not (found or passages or agent_files):
         return 0
 
+    for where, n in passages:
+        print(f"BLOCK: {n} passage(s) in {where} are in the store and stay there")
+    for name in agent_files:
+        print(f"BLOCK: {name} holds the text of a business agent's file; it belongs in the store")
     for where, names in found:
         print(f"BLOCK: client name in {where}: {', '.join(names)}")
     print("This repo is PUBLIC. Client names never go public without recorded")
