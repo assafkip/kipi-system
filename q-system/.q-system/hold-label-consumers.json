@@ -471,6 +471,11 @@
       "reason": "Idle age before scratch is deleted when the disk is low.",
       "clears_on": "not a wait"
     },
+    "disk_janitor.py:OPENCODE_CHAT_DAYS": {
+      "holds": false,
+      "reason": "Age without a change before a build's chat is deleted.",
+      "clears_on": "not a wait"
+    },
     "disk_janitor.py:OPENCODE_IDLE_HOURS": {
       "holds": false,
       "reason": "Idle age before build scratch is deleted.",
