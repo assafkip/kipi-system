@@ -109,9 +109,10 @@ run_gate() {
     unset KIPI_FLEET_API_KEYS  # case 13d reads the through line: unset means keys stay on
     # Case 16 hands in the installed job's own value (the plist template's).
     [ -z "${GATE_KEYS:-}" ] || export KIPI_FLEET_API_KEYS="$GATE_KEYS"
-    # No dated plan-billing file exists for any case. A pre-ASK-7758 dispatcher
-    # reads this path, so the RED run proves the new behavior does not need it.
-    export KIPI_FLEET_PLAN_BILLING_FILE="$WORK/none"
+    # Default to an absent dated file. Cases 13x hand their real path through
+    # GATE_PLAN_BILLING_FILE; assigning the dispatcher's variable directly here
+    # used to overwrite that path and let a stale-date pause pass every case.
+    export KIPI_FLEET_PLAN_BILLING_FILE="${GATE_PLAN_BILLING_FILE:-$WORK/none}"
     . "$GATE"
     # Read from a CHILD process: the worker is a child, so only an exported value
     # reaches it. A same-shell read passed with a bare assignment (PR #999 r1 minor 1).
@@ -388,12 +389,14 @@ pb_case() {  # pb_case <label> <file content or NOFILE>
   local f="$WORK/$1-pb"
   if [ "$2" = "NOFILE" ]; then f="$WORK/$1-absent"; else printf '%s\n' "$2" > "$f"; fi
   write_paused
-  KIPI_FLEET_PLAN_BILLING_FILE="$f" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
+  GATE_PLAN_BILLING_FILE="$f" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
     KIPI_FLEET_NOW="$NOW12" run_gate "$1" "$PAUSED"
 }
 pb_case pbfuture "2999-01-01"
 if through pbfuture && grep -q 'keys=0' "$WORK/pbfuture.through" \
    && paged "$WORK/pbfuture-pages" "PLAN BILLING" \
+   && ! paged "$WORK/pbfuture-pages" "PLAN BILLING OVERRIDE" \
+   && ! paged "$WORK/pbfuture-pages" "2999-01-01" \
    && ! marker "$WORK/pbfuture-pages" api-keys-paused; then
   ok "case 13a: a dated file is ignored, the permanent plan switch holds"
 else
@@ -420,7 +423,7 @@ else
       "$(cat "$WORK/pbnone.through" 2>&1)"
 fi
 # A key with credit: plan billing never starts, with or without a file.
-KIPI_FLEET_PLAN_BILLING_FILE="$WORK/pbfuture-pb" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
+GATE_PLAN_BILLING_FILE="$WORK/pbfuture-pb" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
   KIPI_FLEET_NOW="$NOW12" run_gate pbcredit
 if through pbcredit && grep -q 'keys=unset' "$WORK/pbcredit.through" \
    && ! paged "$WORK/pbcredit-pages" "PLAN BILLING"; then
