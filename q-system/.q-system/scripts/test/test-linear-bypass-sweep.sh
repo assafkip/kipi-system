@@ -403,7 +403,7 @@ OUT_WIDE=$(LINEAR_BYPASS_LEDGER="$TMP/wide.jsonl" python3 "$SWEEP" --rev origin/
   --all-history --max-count=3 --dry --json 2>/dev/null)
 check "widening the window by one finds the missed commit" 1 \
   "$(printf '%s' "$OUT_WIDE" | field unaccounted)"
-if printf '%s' "$OUT_WIDE" | grep -q "$SHA_BEYOND"; then
+if grep -q "$SHA_BEYOND" <<<"$OUT_WIDE"; then
   ok "and it is the commit the capped scan walked past"
 else
   no "the widened scan found a different commit than the fixture planted"
@@ -569,7 +569,7 @@ check "an unpinned window is not truncated by ordinary volume" "False" \
 check "and it read the whole range, not the default window" "$GROW_INRANGE" \
   "$(printf '%s' "$OUT_GROW" | field scanned)"
 check "so the deep bypass is found" 1 "$(printf '%s' "$OUT_GROW" | field unaccounted)"
-if printf '%s' "$OUT_GROW" | grep -q "$GROW_HOLE"; then
+if grep -q "$GROW_HOLE" <<<"$OUT_GROW"; then
   ok "and it is the commit the fixture planted"
 else
   no "the grown scan found a different commit than the fixture planted"
@@ -605,7 +605,7 @@ for BAD_COUNT in -1 0; do
     python3 "$SWEEP" --rev origin/main --all-history --max-count="$BAD_COUNT" --dry --json 2>&1)
   BAD_RC=$?
   check "--max-count=$BAD_COUNT exits non-zero" 1 "$BAD_RC"
-  if printf '%s' "$BAD_OUT" | grep -q '"status"'; then
+  if grep -q '"status"' <<<"$BAD_OUT"; then
     no "--max-count=$BAD_COUNT reported a result instead of refusing ($BAD_OUT)"
   else
     ok "--max-count=$BAD_COUNT reports no result to be believed"

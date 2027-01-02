@@ -444,7 +444,7 @@ def do_close(ls, issue: dict, reason: str, apply: bool) -> Outcome:
     teams = (ls.graphql(STATES_Q, {"k": TEAM_KEY}) or {}).get("teams") or {}
     states = (((teams.get("nodes") or [{}])[0]).get("states") or {}).get("nodes") or []
     done = [s for s in states if s.get("type") == "canceled"] or \
-           [s for s in states if s.get("type") == "completed"]
+           [s for s in states if s["id"] == ls._exec_ticket_gate().done_state(states, reason)]
     if not done:
         raise RuntimeError("no canceled/completed state on the team")
 
@@ -1212,6 +1212,11 @@ SUBJECT_SHAPES = (
     ("converge-no-verdict", "q-system/.q-system/scripts/converge.sh",
      "converge $ISSUE: review produced no verdict on round",
      re.compile(rf"^converge {_SUBJECT_ISSUE}: review produced no verdict on round \d+")),
+    # A cap, reopen or size refusal (ASK-3829), by the reasons pr-review-agent.sh writes. A
+    # bare "refused: " also matches the attempts-ledger fault, which outlives the issue.
+    ("converge-review-refused", "q-system/.q-system/scripts/converge.sh",
+     "converge $ISSUE: $REFUSAL_LINE",
+     re.compile(rf"^converge {_SUBJECT_ISSUE}: refused: (?:reopen of #\d+|review cap reached \(\d+\)|too big: \d+ )")),
     ("converge-stalled", "q-system/.q-system/scripts/converge.sh",
      "converge $ISSUE: stalled at '$VERDICT', no code change",
      re.compile(rf"^converge {_SUBJECT_ISSUE}: stalled at '[^']*', no code change")),

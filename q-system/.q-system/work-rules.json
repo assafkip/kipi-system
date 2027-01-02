@@ -1,0 +1,15 @@
+{
+ "_": "The kinds of files a change can hold, strictest first, and what each kind needs (ASK-3829). change-size.py is the only reader; every other script asks it. The strictest file wins, a file that fits nowhere is code, and when this file cannot be read everything steers. `test`: a ticket names a test that is red first. `reads`: how many models read the change; null means that size and risk decide, as for all code.",
+ "kinds": {
+  "steer": {"test": true, "reads": null, "what": "steers a machine: the risk list of review-tier.py, what decides what runs, dot folders, plugins"},
+  "code": {"test": true, "reads": null, "what": "scripts, tests, a page whose own script changed, a file that was deleted, anything unknown"},
+  "copy": {"test": true, "reads": null, "what": "a file the skeleton sync writes into an instance"},
+  "page": {"test": false, "reads": 0, "what": "how a page looks and what it says"},
+  "data": {"test": false, "reads": 0, "what": "rows that steer nothing"},
+  "notes": {"test": false, "reads": 0, "what": "plans, root causes, research, documentation"},
+  "papers": {"test": true, "reads": null, "what": "records of an order; next to other files they do not count"}
+ },
+ "page_files": [".css", ".scss", ".html", ".htm", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".ico", ".woff", ".woff2", ".ttf", ".mp4", ".webm"],
+ "page_not_under": ["prompt", "prompts", "template", "templates", "test", "tests", "fixture", "fixtures"],
+ "notes_under": ["output/plans", "output/rca", "output/research", "docs", "plans", "rca"]
+}

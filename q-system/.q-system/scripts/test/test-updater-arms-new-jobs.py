@@ -498,8 +498,8 @@ MUTANTS = (
      'if compgen -G "$HOME/Library/LaunchAgents/$_label.plist.retired*" >/dev/null; then',
      "if false; then"),
     ("disabled-skip removed", "q-system/.q-system/scripts/install-plist.sh",
-     'if printf \'%s\\n\' "$_disabled" | grep -qxF "$_label"; then',
-     'if printf \'%s\\n\' "$_disabled" | grep -qxF "no-such-label"; then'),
+     'if grep -qxF "$_label" <<<"$_disabled"; then',
+     'if grep -qxF "no-such-label" <<<"$_disabled"; then'),
     ("failed-install rollback removed", "q-system/.q-system/scripts/install-plist.sh",
      'if [ "$MODE" = "--missing" ]; then rm -f "$HOME/Library/LaunchAgents/$_label.plist"; fi',
      "true"),
@@ -511,8 +511,8 @@ MUTANTS = (
     # shipped with nothing that would notice it coming back. Folding JOBS_NOT_ARMED
     # back in is exactly the regression, and case 8/10 is what kills it.
     ("arming folded back into the exit code", "kipi-update.sh",
-     '[ "$FAIL" -eq 0 ] && [ -z "${GATE_FAIL:-}" ] && exit 0 || exit 1',
-     '[ "$FAIL" -eq 0 ] && [ -z "${GATE_FAIL:-}" ] && [ -z "${JOBS_NOT_ARMED:-}" ] && exit 0 || exit 1'),
+     'if [ "$FAIL" -ne 0 ] || [[ "${GATE_FAIL:-}" == *"(missing-gate)"* ]]; then RUN_OUTCOME=1',
+     'if [ "$FAIL" -ne 0 ] || [ -n "${JOBS_NOT_ARMED:-}" ]; then RUN_OUTCOME=1'),
 )
 
 

@@ -3,6 +3,7 @@ id: rewrite-rule-sets-whole-don-t-stack-patches
 kind: methodology
 title: Rewrite Rule Sets Whole, Don't Stack Patches
 date: 2026-11-06
+prose_accepted: 2026-12-24 held in the consulting repo by q-system/.q-system/scripts/test/test_rule_set_merge_audit_ask_7622.py, no check here
 ---
 
 ## When to use

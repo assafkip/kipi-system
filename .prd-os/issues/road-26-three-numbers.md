@@ -12,12 +12,13 @@ allowed_files:
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q plugins/kipi-dsse/scripts/test_road_numbers.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-26-three-numbers.md
 required_reviews: []
 bypass_exempt: "A report, covered by test_road_numbers.py. Nothing is refused, so there is no gate to go around."
 depends_on: [road-15-close-gate-reports]
 deliverables_count: 4
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-1 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-1 at=2026-12-23T11:58:48Z -->
 
 # One command counts the three numbers that say whether the road works
 
@@ -35,7 +36,7 @@ Linear ticket: ASK-7785. Size: medium.
 
 Added from the review of this document. The proof plan named three issues that did not count these numbers. The targets are 20 of 24, under 10 percent, and falling each week.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

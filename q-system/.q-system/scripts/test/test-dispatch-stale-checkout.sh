@@ -106,7 +106,7 @@ run_check() { ( cd "$1" && LOG="${2:-$CHECKSTATE}/dispatch.log" bash "$HARNESS" 
 echo "== 1. equal: HEAD == origin/main -> RUN =="
 C1="$(fresh_clone c-equal)"
 OUT="$(run_check "$C1")"
-echo "$OUT" | grep -q 'VERDICT=RUN' \
+grep -q 'VERDICT=RUN' <<<"$OUT" \
   && ok "an up-to-date checkout runs" \
   || bad "an up-to-date checkout was refused: $(echo "$OUT" | tr '\n' ' ')"
 
@@ -117,7 +117,7 @@ B2="$(git -C "$C2" rev-parse HEAD)"
 advance_origin two
 S2="$WORK/s2"; mkdir -p "$S2"
 OUT="$(run_check "$C2" "$S2")"
-echo "$OUT" | grep -q 'VERDICT=REFUSE' \
+grep -q 'VERDICT=REFUSE' <<<"$OUT" \
   && ok "a checkout behind origin/main refuses to dispatch" \
   || bad "THE DEFECT: a stale checkout dispatched, running superseded control code"
 # THE GUARD MUST NOT GROW HANDS. The auto-merge was removed for losing data; if a
@@ -125,10 +125,10 @@ echo "$OUT" | grep -q 'VERDICT=REFUSE' \
 [ "$(git -C "$C2" rev-parse HEAD)" = "$B2" ] \
   && ok "the working tree was NOT touched (no auto-merge; ASK-284 owns that)" \
   || bad "THE DEFECT: something rewrote the founder's working tree"
-echo "$OUT" | grep -q '^PAGE ' \
+grep -q '^PAGE ' <<<"$OUT" \
   && ok "the refusal pages the founder" \
   || bad "refused silently: an unattended refusal nobody is told about is a dead loop"
-echo "$OUT" | grep -q 'git merge --ff-only' \
+grep -q 'git merge --ff-only' <<<"$OUT" \
   && ok "the page carries the fix command" \
   || bad "the page does not say what to do"
 
@@ -137,7 +137,7 @@ echo "== 3. ahead: local commits not yet pushed -> RUN (must not wedge) =="
 C3="$(fresh_clone c-ahead)"
 ( cd "$C3"; echo three >> f.txt; git commit -qam three ) >/dev/null 2>&1
 OUT="$(run_check "$C3")"
-echo "$OUT" | grep -q 'VERDICT=RUN' \
+grep -q 'VERDICT=RUN' <<<"$OUT" \
   && ok "a checkout AHEAD of origin/main still runs" \
   || bad "being ahead was treated as stale, which wedges the loop on its own unpushed work"
 
@@ -149,10 +149,10 @@ git init -q -b main "$BROKEN"
   echo x > f.txt; git add -A; git commit -qm x
   git remote add origin "$WORK/does-not-exist.git" ) >/dev/null 2>&1
 OUT="$(run_check "$BROKEN")"
-echo "$OUT" | grep -q 'VERDICT=RUN' \
+grep -q 'VERDICT=RUN' <<<"$OUT" \
   && ok "an unanswerable freshness check proceeds instead of wedging" \
   || bad "a failed fetch refused to dispatch, so an offline machine kills the loop"
-echo "$OUT" | grep -q 'SAY stale-check' \
+grep -q 'SAY stale-check' <<<"$OUT" \
   && ok "the unanswered check is logged, not silent" \
   || bad "the check failed with no log line, so the blind spot is invisible"
 
@@ -167,7 +167,7 @@ advance_origin remote-only
 DB="$(git -C "$DIV" rev-parse HEAD)"
 S5="$WORK/s5"; mkdir -p "$S5"
 OUT="$(run_check "$DIV" "$S5")"
-echo "$OUT" | grep -q 'VERDICT=REFUSE' \
+grep -q 'VERDICT=REFUSE' <<<"$OUT" \
   && ok "a DIVERGED checkout refuses" \
   || bad "THE DEFECT: a diverged checkout dispatched after a concurrent merge"
 [ "$(git -C "$DIV" rev-parse HEAD)" = "$DB" ] \
@@ -201,7 +201,7 @@ fi
 # `set -o pipefail` reports 141 for the pipeline. The assertion then inverts and
 # blames the dispatcher. Written twice in this file's history; hence this note.
 MUTED_OUT="$(run_check "$C6" "$S6")"
-echo "$MUTED_OUT" | grep -q 'SAY STALE' \
+grep -q 'SAY STALE' <<<"$MUTED_OUT" \
   && ok "the refusal is logged on every heartbeat even when the page is deduped" \
   || bad "a deduped page also silenced the log line, so the refusal is invisible"
 
@@ -221,7 +221,7 @@ if [ "${R1:-0}" -eq 1 ] && [ "${R2:-0}" -eq 0 ] && [ "${R3:-0}" -eq 1 ]; then
 else
   bad "THE DEFECT: page state survived recovery ($R1/$R2/$R3) -- the next outage is swallowed"
 fi
-echo "$RCLR" | grep -q 'SAY page state cleared' \
+grep -q 'SAY page state cleared' <<<"$RCLR" \
   && ok "the recovery is logged" \
   || bad "recovery cleared state with no trace"
 
@@ -276,8 +276,8 @@ case "$V1" in
   stale=1*) ok "a stale pass writes stale=1 into the verdict file" ;;
   *) bad "THE DEFECT: no stale=1 verdict, so the wrapper cannot tell a merge from a stop: [$V1]" ;;
 esac
-if printf '%s' "$P1" | grep -q 'VERDICT=REFUSE' && ! printf '%s' "$P1" | grep -q '^PAGE ' \
-   && printf '%s' "$P2" | grep -q '^PAGE '; then
+if grep -q 'VERDICT=REFUSE' <<<"$P1" && ! grep -q '^PAGE ' <<<"$P1" \
+   && grep -q '^PAGE ' <<<"$P2"; then
   ok "it still refuses, pages nothing while a retry is left, and pages once none is"
 else
   bad "THE DEFECT: retry-left paged or no-retry stayed silent: [$(printf '%s' "$P1$P2" | tr '\n' ' ')]"
@@ -412,20 +412,20 @@ guard_rc() { WORK_RC="$1" bash "$GUARD" "$2" 2>&1; }
 
 # The exact line linear-worker.sh:417 emits, and the one that was missed.
 G="$(guard 'INFRA: linear unreachable (HTTPSConnectionPool: Max retries exceeded). Not counted against any issue.')"
-echo "$G" | grep -q '^PAGE linear-down' \
+grep -q '^PAGE linear-down' <<<"$G" \
   && ok "a real 'INFRA: linear unreachable' outage PAGES" \
   || bad "THE DEFECT: the producer's real outage line does not match the guard"
-echo "$G" | grep -q '^CLEAR ' \
+grep -q '^CLEAR ' <<<"$G" \
   && bad "THE DEFECT: a live outage also CLEARED the outage state -- silence dressed as health" \
   || ok "a live outage does not clear the state that would page later"
 
 # linear-worker.sh:251 -- stops the run BEFORE Linear, and self-pages. Must not
 # double-page, and must not clear (a run that never reached Linear proves nothing).
 G="$(guard 'INFRA: git fetch failed in /Users/x/repo. Stopping before any worktree is cut from a stale base.')"
-echo "$G" | grep -q '^PAGE ' \
+grep -q '^PAGE ' <<<"$G" \
   && bad "double-paged: linear-worker.sh:251 already notifies the founder itself" \
   || ok "a pre-Linear environment failure does not double-page"
-echo "$G" | grep -q '^CLEAR ' \
+grep -q '^CLEAR ' <<<"$G" \
   && bad "THE DEFECT: a run that never reached Linear cleared the outage state" \
   || ok "a run that never reached Linear does not count as recovery"
 
@@ -433,10 +433,10 @@ echo "$G" | grep -q '^CLEAR ' \
 # (after the fetch, before Linear) and self-pages the same way. Falling through to
 # page_clear would erase a real outage page on a run that never reached Linear.
 G="$(guard 'INFRA: cannot determine the default branch of /Users/x/repo (origin/HEAD unset, GitHub gave nothing). Stopping before any worktree is cut from a guessed base.')"
-echo "$G" | grep -q '^CLEAR ' \
+grep -q '^CLEAR ' <<<"$G" \
   && bad "THE DEFECT: a run stopped on an unknown default branch cleared the outage state" \
   || ok "a run stopped on an unknown default branch does not count as recovery"
-echo "$G" | grep -q '^PAGE ' \
+grep -q '^PAGE ' <<<"$G" \
   && bad "double-paged: the worker already notifies about an unknown default branch" \
   || ok "an unknown default branch does not double-page"
 
@@ -446,7 +446,7 @@ echo "$G" | grep -q '^PAGE ' \
 for line in 'INFRA: could not create worktree for ASK-1 (not counted against the issue)' \
             'INFRA: claim failed rc=1 on ASK-1 (not counted against the issue)'; do
   G="$(guard "$line")"
-  echo "$G" | grep -q '^PAGE ' \
+  grep -q '^PAGE ' <<<"$G" \
     && bad "false alarm: '${line:0:34}...' does not stop the worker but paged an outage" \
     || ok "a non-stopping INFRA line does not page an outage (${line:0:28}...)"
 done
@@ -458,16 +458,16 @@ done
 # is not evidence Linear recovered; clearing on it ERASES a real outage page and
 # the loop goes quiet on an outage nobody is told about any more.
 G="$(guard_rc 3 "PAUSED: usage breaker holds 'worker' (see /tmp/x.log). No work this run.")"
-echo "$G" | grep -q '^CLEAR ' \
+grep -q '^CLEAR ' <<<"$G" \
   && bad "THE DEFECT: a braked run cleared the outage state -- it never reached Linear" \
   || ok "a braked run does not count as evidence Linear recovered"
-echo "$G" | grep -q '^PAGE ' \
+grep -q '^PAGE ' <<<"$G" \
   && bad "double-paged: the breaker files its own single ticket on the way into the pause" \
   || ok "a braked run does not page an outage that is not happening"
 
 # A healthy run must still clear.
 G="$(guard '3 ready issues; dispatching ASK-9')"
-echo "$G" | grep -q '^CLEAR linear-down' \
+grep -q '^CLEAR linear-down' <<<"$G" \
   && ok "a healthy run clears the outage state" \
   || bad "a healthy run no longer clears, so the outage page is stuck on"
 
@@ -538,7 +538,7 @@ CL="$( LOG="$PR/dispatch.log" bash -c '
 [ -f "$PR/paged-krace" ] \
   && ok "a clear held off while a notifier is mid-decision (no interleave)" \
   || bad "THE DEFECT: page_clear removed a marker while page_once was still deciding"
-echo "$CL" | grep -q 'NOT cleared' \
+grep -q 'NOT cleared' <<<"$CL" \
   && ok "the deferred clear is logged, so the <=15m window is visible" \
   || bad "the clear was skipped with no log line"
 # Once the holder is gone (orphan aged out), the clear must actually happen.

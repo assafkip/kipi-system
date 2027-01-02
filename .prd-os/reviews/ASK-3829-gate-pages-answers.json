@@ -1,0 +1,37 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/test/test-converge.sh",
+      "disposition": "accepted",
+      "finding": "cc25343de20c4bd9bf6620c86afb957e7fd2a525742bce997cab9d96ced3bdb0",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: test-converge.sh line 249: the fake answers the paged request too. 45 of 45 converge checks pass; test_road_repair.py 155 and test_prd_road.py 77 pass.",
+            "path": "q-system/.q-system/scripts/test/test-converge.sh:249",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: a production read of its own, under no hook clock, and the fake still answers it",
+            "path": "q-system/.q-system/scripts/converge.sh:1487",
+            "sha": "31f73f4fef828ee0cfeb3b8bcad1ba8292f52784",
+            "text": "PR_ORDERS=\"$(gh api --paginate \"repos/$TARGET_SLUG/pulls/$PR/files\" --jq '.[].filename' 2>>\"$LOG\" </dev/null)\" || PR_ORDERS_RC=1"
+          },
+          {
+            "answer": "fixed: the row keeps the old call for converge.sh line 1487 and now answers the paged one as well",
+            "path": "q-system/.q-system/scripts/test/test-converge.sh:249",
+            "sha": "9bfa7cf58254abd95ea7684fb0502a13303d8f38",
+            "text": "\"api --paginate \"*\"/files\"*|\"api repos/\"*\"/files?per_page=\"*)"
+          }
+        ],
+        "search": "api --paginate .*/files"
+      },
+      "resolved_at": "2026-12-31T17:52:22Z",
+      "review": "aa138544e1621dee8a66abc3f76a70d1deaaa0a4",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-gate-pages"
+}

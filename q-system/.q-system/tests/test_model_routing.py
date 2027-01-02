@@ -16,10 +16,12 @@ which model and carries the evidence per row, and model_route.py is the only
 reader. This test fails when a governed call site names a model directly again.
 """
 import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -346,13 +348,18 @@ def bare_calls(path_name: str, text: str) -> list:
             tree = ast.parse(text)
         except SyntaxError:
             return [f"{path_name}:unparseable"]
+        root = QS.parents[1]
+        sys.path.insert(0, str(root / "plugins" / "kipi-core"))
+        from voiceloop import call_sites as cs  # noqa: E402
+        other = cs.other_program_argvs(tree)
         scopes = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
         top = ast.Module(body=[n for n in tree.body if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))],
                          type_ignores=[])
         for scope in scopes + [top]:
             nodes = list(ast.walk(scope))
             argvs = [n for n in nodes if isinstance(n, (ast.List, ast.Tuple))
-                     and any(isinstance(e, ast.Constant) and e.value == "-p" for e in n.elts)]
+                     and any(isinstance(e, ast.Constant) and e.value == "-p" for e in n.elts)
+                     and id(n) not in other]
             if not argvs:
                 continue
             consts = {n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)}
@@ -387,6 +394,29 @@ class EveryCallNamesAModel(unittest.TestCase):
         self.assertGreater(len(sites), 10, "the detector found no population; a silent scan is not coverage")
         bare = [rel for rel in sites if not names_its_model(rel, (root / rel).read_text(errors="replace"))]
         self.assertEqual(bare, [], "these claude -p call sites run on the CLI default")
+
+    def test_git_commit_tree_tail_is_not_bare_but_a_real_call_still_is(self):
+        git_text = '''import subprocess
+
+
+def _git_bytes(cwd, *args, stdin=None, env=None):
+    try:
+        r = subprocess.run(["git", "--no-replace-objects", "-C", cwd, *args], input=stdin, env=env)
+    except subprocess.TimeoutExpired:
+        raise Keep(f"check failed (git {args[0]} timed out)") from None
+    return r.stdout
+
+
+def salvage(wt, tree, proof):
+    args = ["commit-tree", tree, "-p", proof.head]
+    for lost in proof.lost:
+        args += ["-p", lost]
+    args += ["-m", f"kept from {wt}"]
+    return _git_bytes(wt, *args, env=None).decode().strip()
+'''
+        self.assertEqual(bare_calls("x.py", git_text), [])
+        claude_text = git_text + 'def bare(prompt):\n    subprocess.run(["claude", "-p", prompt])\n'
+        self.assertTrue(bare_calls("x.py", claude_text))
 
     def test_every_lean_call_names_a_job(self):
         # lean_call is the chokepoint for background calls; each caller names its row
@@ -514,6 +544,168 @@ class SmallDiffRow(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("class=docs-text", r.stderr)
             self.assertEqual(r.stdout.strip(), self.t["jobs"]["review"]["small_diff"]["model"])
+
+
+
+class ReviewFork(unittest.TestCase):
+    """ASK-7844, founder 2026-12-22: "Does this need tools? Go to Opus. Does this not need
+    tools? Go to Kimi or the other one." Decided from the changed files, in code."""
+
+    # Kimi stands before Opus only while its test receipt passes the bar in the table (ASK-7844).
+    KIMI = "bedrock:us.moonshotai.kimi-k3.1"
+    TOOLS = ["codex:primary", "codex:secondary",
+             *([KIMI] if model_route.seat_has_tools(KIMI, json.loads((QS / "model-routing.json").read_text())) else []),
+             "claude:seat"]
+    TEXT = ["bedrock:us.moonshotai.kimi-k3.1", "claude:seat"]
+
+    def chain(self, names, diff=None):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "files"
+            f.write_text("\n".join(names))
+            args = ["--files-from", str(f)]
+            if diff is not None:
+                (Path(d) / "diff").write_text(diff)
+                args += ["--diff-from", str(Path(d) / "diff")]
+            env = {k: v for k, v in os.environ.items() if k != "KIPI_ROUTE_SEAT"}
+            r = subprocess.run([sys.executable, str(QS / "scripts" / "model_route.py"), "pick", "--job", "review", *args],
+                               capture_output=True, text=True, env=env)
+        return r.stdout.split()
+
+    def test_the_real_file_lists(self):
+        # The kinds of files in PRs 1482, 1489 and 1535, all answered by Kimi on main.
+        prd = [".prd-os/prds/prd-one-road-2026-12-23.md", ".prd-os/issues/road-08a-tools-fork.md"]
+        self.assertEqual(self.chain(prd), self.TEXT)
+        self.assertEqual(self.chain(prd + ["q-system/.q-system/model-routing.json"]), self.TOOLS)
+        for path in ("a/run.py", "a/run.sh", "a/x.plist", "a/x.json", "Makefile", "a/x.zzz",
+                     "a/tests/note.txt", "a/fixtures/pr-1482.txt", "a/test/x.md"):
+            self.assertEqual(self.chain(prd + [path]), self.TOOLS, path)
+
+    def test_no_list_needs_tools(self):
+        self.assertEqual(self.chain([]), self.TOOLS)
+
+    def test_a_rename_counts_both_names(self):
+        self.assertEqual(self.chain(["new.md"], "diff --git a/old.py b/new.md\n"), self.TOOLS)
+        self.assertEqual(self.chain(["a b.md"], "diff --git a/a b.md b/a b.md\n"), self.TEXT)
+        self.assertEqual(self.chain(["n.md"], 'diff --git "a/\\303.md" "b/n.md"\n'), self.TOOLS)
+
+    def test_a_seat_without_tools_never_walks_a_code_review(self):
+        t = json.loads((QS / "model-routing.json").read_text())
+        row = dict(t["routes"]["jobs"]["review"], chain=["bedrock:us.amazon.ergo-1.0", "new:seat", "claude:seat"])
+        self.assertEqual(model_route.review_links(row, t, True), ["claude:seat"])
+
+    def test_every_link_has_a_seat_row(self):
+        t = json.loads((QS / "model-routing.json").read_text())
+        review, seats = t["routes"]["jobs"]["review"], t["routes"]["seats"]
+        for link in review["chain"] + review["text_chain"]:
+            if seats[link]["tools"] != "receipt":
+                self.assertIsInstance(seats[link]["tools"], bool, link)
+                continue
+            # A seat that has to pass a test: the bar is in the table, and no bar number may be missing.
+            self.assertEqual(set(seats[link]["bar"]), {"min_true_majors", "min_refused_for_a_true_reason",
+                                                       "min_usable", "max_false_majors"}, link)
+            self.assertTrue(seats[link]["receipt"].endswith(".json"), link)
+        self.assertIn(review["second_claude"], t["known_models"])
+        self.assertIn("opus", review["second_claude"])
+
+    def test_every_review_kind_is_read_by_opus_5_6_and_seconded_by_another_model(self):
+        # ASK-3829 S1. The second read of a risky change is asked with --not-model <the first
+        # reader>. One name for both is one model approving twice, which releases nothing.
+        t = json.loads(TABLE.read_text())
+        rows = {**t["jobs"]["review"]["classes"], "small_diff": t["jobs"]["review"]["small_diff"]}
+        self.assertEqual({k: r["model"] for k, r in rows.items() if r["model"] != "claude-opus-5-6"}, {})
+        for cls in t["jobs"]["review"]["classes"]:
+            self.assertEqual(model_route.pick("review", cls), "claude-opus-5-6", cls)
+        ask = [sys.executable, str(QS / "scripts" / "model_route.py"), "pick", "--job", "review", "--seat", "claude"]
+        first = subprocess.run(ask, capture_output=True, text=True).stdout.strip()
+        second = subprocess.run(ask + ["--not-model", first], capture_output=True, text=True).stdout.strip()
+        self.assertEqual((first, second), ("claude-opus-5-6", "claude-opus-5-5"))
+
+    def test_the_build_job_does_not_fork(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "files"
+            f.write_text("docs/x.md")
+            env = {k: v for k, v in os.environ.items() if k != "KIPI_ROUTE_SEAT"}
+            r = subprocess.run([sys.executable, str(QS / "scripts" / "model_route.py"), "pick", "--job", "worker",
+                                "--files-from", str(f)], capture_output=True, text=True, env=env)
+        self.assertEqual(r.stdout.strip(), "bedrock:us.moonshotai.kimi-k3.1")
+
+
+class ReviewTrial(unittest.TestCase):
+    """ASK-3829 S5. Sonnet 5.6 reads normal changes while a marked trial row stands and its count of misses is live."""
+    SONNET, REPO, NOW = "claude-sonnet-5-6", "assafkip/kipi-system", 1_800_000_000
+    PLAIN = "q-system/x/plain.py"
+
+    def setUp(self):
+        self.t = json.loads(TABLE.read_text())
+        self.row = self.t["jobs"]["review"]["trial"]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        self.count()
+
+    def count(self, **change):
+        (self.state / "review-trial.json").write_text(json.dumps(
+            {"start": self.row["start"], "off": False, "counted_at": self.NOW - 3600, **change}))
+
+    def ask(self, *files, diff=None, repo=REPO):
+        diff = "".join(f"diff --git a/{f} b/{f}\n+x = 1\n" for f in files) if diff is None else diff
+        return model_route.review_trial("review", list(files), repo, diff, self.t, set(), self.state, self.NOW)[0]
+
+    def test_the_normal_kinds_are_read_by_sonnet(self):
+        for files in ([self.PLAIN], [self.PLAIN, "b/y.sh"], ["q/tests/test_x.py"], ["a/b.json"], ["docs/x.md"]):
+            self.assertEqual(self.ask(*files), self.SONNET, files)
+
+    def test_no_whole_row_no_sonnet(self):
+        for key in ("source", "start", "undo", "kinds", "repos", "max_misses", "window_merges", "max_count_age_days"):
+            row = dict(self.row)
+            row.pop(key)
+            self.t["jobs"]["review"]["trial"] = row
+            self.assertIsNone(self.ask(self.PLAIN), key)
+        del self.t["jobs"]["review"]["trial"]
+        self.assertIsNone(self.ask(self.PLAIN))
+
+    def test_a_risky_or_unknown_change_is_refused_with_the_row(self):
+        # A later edit of the row may not widen it either.
+        self.row["kinds"] = [c["name"] for c in self.t["classes"]] + ["unknown"]
+        for files in (["a/merge-gate.py"], ["q/linear-worker.sh"], ["a/lock.py"], ["a/pic.png"], [],
+                      ["a/install-x.sh"], ["a/x.plist"], [self.PLAIN, "a/oauth.py"]):
+            self.assertIsNone(self.ask(*files), files)
+        for repo in ("client-path", "", "o/other"):
+            self.assertIsNone(self.ask(self.PLAIN, repo=repo), repo)
+
+    def test_the_diff_is_read_too(self):
+        head = f"diff --git a/{self.PLAIN} b/{self.PLAIN}\n"
+        for diff in ("", head + "+    fcntl.flock(fh)  # one writer, no race\n",
+                     f"diff --git a/x/merge-gate.py b/{self.PLAIN}\n+x\n", head + 'diff --git "a/\\303.py" "b/\\303.py"\n'):
+            self.assertIsNone(self.ask(self.PLAIN, diff=diff), diff)
+        # Round two's diff: the file round one changed is not in it, so nobody knows what is in that.
+        self.assertIsNone(self.ask(self.PLAIN, "b/y.py", diff=head + "+x = 1\n"))
+
+    def test_no_live_count_no_sonnet(self):
+        for change in ({"off": True}, {"off": None}, {"start": "2026-01-01"}, {"counted_at": self.NOW - 4 * 86400},
+                       {"counted_at": self.NOW + 7200}, {"counted_at": None}):
+            self.count(**change)
+            self.assertIsNone(self.ask(self.PLAIN), change)
+        for text in ("{cut", "[]"):
+            (self.state / "review-trial.json").write_text(text)
+            self.assertIsNone(self.ask(self.PLAIN), text)
+        (self.state / "review-trial.json").unlink()
+        self.assertIsNone(self.ask(self.PLAIN))
+
+    def test_the_call_of_the_reviewer(self):
+        def cli(name, *more):
+            files, diff = self.state / "f", self.state / "d"
+            files.write_text(name + "\n")
+            diff.write_text(f"diff --git a/{name} b/{name}\n+x = 1\n")
+            r = subprocess.run([sys.executable, str(SCRIPTS / "model_route.py"), "pick", "--job", "review", "--seat", "claude",
+                                "--files-from", str(files), "--diff-from", str(diff), "--repo", self.REPO, *more],
+                               capture_output=True, text=True, env={**os.environ, "KIPI_STATE_DIR": str(self.state)})
+            return r.stdout.strip()
+        self.count(counted_at=time.time())
+        self.assertEqual(cli(self.PLAIN), self.SONNET)
+        self.assertEqual(cli("a/merge-gate.py"), "claude-opus-5-6")
+        # Two reads by one model are one read.
+        self.assertIn("opus", cli(self.PLAIN, "--not-model", self.SONNET))
 
 
 if __name__ == "__main__":

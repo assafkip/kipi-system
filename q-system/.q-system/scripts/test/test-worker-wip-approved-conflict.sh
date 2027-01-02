@@ -30,11 +30,11 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 export HOME="$WORK/home"; mkdir -p "$HOME"
 
-for f in attempts_for approved_head_why approved_conflict_why wip_move_why unreviewed_reason \
+for f in attempts_for approved_head_why approved_conflict_why restack_conflicted wip_move_why unreviewed_reason \
          ladder_owner_why conflict_rounds_for drift_rounds_for; do
   body="$(awk -v f="$f" '$0 ~ "^"f"\\(\\) *\\{" {on=1; first=NR} on {print} on && (/^}/ || (NR == first && /\}[[:space:]]*$/)) {exit}' "$WORKER")"
   # approved_conflict_why is new; on origin/main it is absent and wip_move_why never calls it.
-  if [ -z "$body" ]; then [ "$f" = approved_conflict_why ] && continue; bad "$f() exists in the worker"; exit 1; fi
+  if [ -z "$body" ]; then case "$f" in approved_conflict_why|restack_conflicted) continue ;; esac; bad "$f() exists in the worker"; exit 1; fi
   eval "$body"
 done
 # shellcheck disable=SC1091
@@ -75,7 +75,7 @@ world() {  # world <verdict> <head> <merge>
   printf '%s' "$2" > "$W/head"; printf '%s' "$3" > "$W/merge"
 }
 
-echo "== an approved PR at its head is never a WIP close"
+echo "== an approved PR at its head stays with its movers"
 world APPROVE "$REC" DIRTY
 got="$(wip_move_why ASK-7564 1428)"
 case "$got" in approved\|*) ok "1. #1428 as closed at 1:12 AM PT (APPROVE at its head, DIRTY, 4 of 3 rounds): kind approved, a wait" ;;
@@ -106,6 +106,26 @@ printf '{"pr": "1428", "verdict": "APPROVE", "usable": true}\n' > "$REVIEWS_DIR/
 got="$(wip_move_why ASK-7564 1428)"
 case "$got" in approved\|*) bad "6. a record with no head_sha is never read as approved at the head" "got: $got" ;;
   *) ok "6. a record with no head_sha is not read as approved at the head" ;; esac
+
+# 7 and 8 (ASK-7444): pr-owner.py's free merge hit a text conflict at this head. Its own
+# next step is the worker's rebase round, so the PR is judged like any other; at the
+# review cap it is not offered, because nobody may review the head a round would push.
+restack() {  # restack <head>: pr-owner's record of a conflicted merge, in its own shape
+  printf '{"restacks": {"assafkip/kipi-system#1428": {"at": 1, "head": "%s", "main": "m", "outcome": "conflicted", "refusals": 0}}}\n' "$1" > "$WORK/pr-owner.json"
+}
+export KIPI_PR_OWNER_STATE="$WORK/pr-owner.json"
+world APPROVE "$REC" DIRTY; restack "$REC"
+got="$(wip_move_why ASK-7564 1428)"
+case "$got" in approved\|*) ok "7. a text conflict at the review cap: still approved, no round is offered" ;;
+  *) bad "7. approved, conflicted and capped is not offered" "got: $got" ;; esac
+mkdir -p "$WORK/older"; mv "$REVIEWS_DIR"/*-2026122[01]-000000.md "$WORK/older/"   # 2 of 3 rounds left
+got="$(wip_move_why ASK-7564 1428)"
+[ -z "$got" ] && ok "8. a text conflict under the cap: a rebase round is offered" \
+  || bad "8. approved and conflicted has a mover" "got: $got"
+restack "$MOVED"
+got="$(wip_move_why ASK-7564 1428)"
+case "$got" in approved\|*) ok "8b. a conflict recorded at another head: the free merge goes first" ;;
+  *) bad "8b. an old conflict record" "got: $got" ;; esac
 
 echo "PASS: $PASS  FAIL: $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_sana_agent_startup.py -k \"not live_sana_agent\"'",
+  "output": "......................                                                   [100%]\n=============================== warnings summary ===============================\nq-system/.q-system/tests/test_sana_agent_startup.py:229\n  <tree>/q-system/.q-system/tests/test_sana_agent_startup.py:229: PytestUnknownMarkWarning: Unknown pytest.mark.outside_state - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html\n    @pytest.mark.outside_state(\"reads the live ~/.claude/agents/sana.md, which no commit here can \"\n\nq-system/.q-system/tests/test_sana_agent_startup.py:328\n  <tree>/q-system/.q-system/tests/test_sana_agent_startup.py:328: PytestUnknownMarkWarning: Unknown pytest.mark.outside_state - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html\n    @pytest.mark.outside_state(\"reads the live ~/.claude/agents/sana.md, which no commit here can \"\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n22 passed, 2 deselected, 2 warnings in 0.09s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-29T18:00:52+00:00"
+}

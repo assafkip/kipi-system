@@ -76,6 +76,9 @@ assert row["only"] == "" and len(row["skeleton_sha"]) == 40, row
 # ASK-6862: lessons-daily trusts a row only when gate_failed is present and
 # empty, because a red capability gate exits 1 with failed=0.
 assert isinstance(row["gate_failed"], list), row
+# ASK-7953: and, on a pinned run, only when the row says which instances it covered.
+assert row["population"] == ["testinst"], row
+assert row["outcome"] == 1, row
 PY
 echo "PASS: a real sweep appends one row naming the failed instance"
 
@@ -111,4 +114,41 @@ case "$out" in *"UNDECLARED NON-PROPAGATING"*) ;; *) fail "the undeclared instan
 python3 -c "import json,sys; r=json.loads(open(sys.argv[1]).read().splitlines()[-1]); assert 'orphan' in r['failed_names'], r" "$hist" \
   || fail "the undeclared failure is counted but not named: $(tail -1 "$hist")"
 echo "PASS: an undeclared instance is named in the row"
+# ------------------------------------------------------------------ property 5
+# ASK-4617: a repo without the push size door is not everyone (3), in the exit and in the row. No git, a merged row,
+# another repo under --only and a dry run are no failure. HOME holds the registry, so the machine's list counts.
+cp "$ROOT/q-system/.q-system/scripts/size-push-door.py" "$work/skel/q-system/.q-system/scripts/size-push-door.py"
+printf 'raise SystemExit(0)\n' > "$work/skel/q-system/.q-system/scripts/capability-gate.py"
+G -C "$work/skel" add -A && G -C "$work/skel" commit -qm gate
+perl -pi -e 's/^MODEL_FREE_FLOOR_KB=.*/MODEL_FREE_FLOOR_KB=0/' "$work/skel/kipi-update.sh"
+# The updater commits in the instance. A machine without a git identity (GitHub's) fails there with a 1.
+G -C "$work/inst" config user.name test && G -C "$work/inst" config user.email t@t.t
+G -C "$work/inst" checkout -q . && mkdir -p "$work/plain" && G init -q "$work/other"
+printf '%s%s%s\n' '{"instances":[{"name":"testinst","path":"'"$work/inst"'","subtree_prefix":"q-system","type":"subtree"},' \
+  '{"name":"plain","path":"'"$work/plain"'","skeleton_managed":false},' \
+  '{"name":"old","path":"'"$work/gone"'","status":"merged into testinst"}]}' > "$work/skel/instance-registry.json"
+hook=.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/size-push-door.py
+door() {
+  local want="$1" text="$2" rc=0
+  out="$(HOME="$work" KIPI_FLEET_SWEEP_HISTORY="$hist" bash "$work/skel/kipi-update.sh" "${@:3}" 2>&1)" || rc=$?
+  [ "$rc" = "$want" ] && grep -qF "Push size door: $text" <<<"$out" || fail "exit $rc, wanted $want and '$text': $out"
+  grep -qE "\"failed\": 0.*\"outcome\": $want" <<<"$(tail -n 1 "$hist")" || fail "history mismatch: $(tail -n 1 "$hist")"
+}
+door 3 "0 repos covered, NOT covered: this machine's list ("
+door 0 "not set: a dry run" --dry-run
+mkdir -p "$work/.config/kipi" && printf '%s\n' "$work/other  # by hand" > "$work/.config/kipi/size-door-repos.txt"
+mkdir -p "$(dirname "$work/$hook")" && : > "$work/$hook"
+door 0 "2 repos covered, no git: plain"
+G -C "$work/inst" config hook.kipi-size-door.enabled false
+door 3 "1 repos covered, no git: plain, NOT covered: testinst (git does not run the hook here)"
+door 0 "0 repos covered, no git: plain" --only plain && echo "PASS: the push size door is installed and changes the run outcome"
+# ------------------------------------------------------------------ property 6
+# ASK-8224: everyone is updated and a project's own list check is red. That is a 4, never the 1 of a failed sync. A
+# project the check did not reach stays a 1: the sync did not deliver it.
+G -C "$work/inst" config hook.kipi-size-door.enabled true
+printf 'raise SystemExit(1)\n' > "$work/skel/q-system/.q-system/scripts/capability-gate.py"
+G -C "$work/skel" commit -qam "gate red"
+door 4 "2 repos covered, no git: plain"
+grep -qF "CAPABILITY GATE RED in: testinst" <<<"$out" || fail "the red check is not named: $out"
+echo "PASS: updated with a red list check is its own outcome"
 echo "PASS: every sweep leaves a history row (ASK-776)"

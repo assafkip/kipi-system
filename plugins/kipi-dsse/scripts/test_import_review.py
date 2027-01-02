@@ -12,8 +12,10 @@ that answers from a JSON file, so no test reaches GitHub.
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -94,8 +96,28 @@ def _import(repo: Path, env: dict):
     return _issue(repo, "import-review", "--pr", str(PR), "--repo", REPO, env_extra=env)
 
 
+_BUILT: dict = {}   # one built repo per diff, for this process
+# A copy met git's background maintenance: its lock file went away between the listing and the copy (CI, PR 1936).
+os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false")
+
+
+def _built(tmp_path: Path, files: dict) -> Path:
+    """A copy of the repo the real builder makes for `files`, built once per process.
+
+    All 30 tests here start from one of three repos, and each built its own through the
+    splitter, load, approve and verify. That was most of 60 seconds, the capability gate's
+    limit, and CI stopped the file halfway (PR #1511). A test still owns its copy."""
+    key = json.dumps(files, sort_keys=True)
+    if key not in _BUILT:
+        home = tempfile.TemporaryDirectory(prefix="kipi-import-review-")
+        _BUILT[key] = (home, _sz._sized_repo(Path(home.name), files))
+    source = _BUILT[key][1]
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    return Path(shutil.copytree(source, tmp_path / source.name, symlinks=True))
+
+
 def _s_repo(tmp_path):
-    return _sz._sized_repo(tmp_path, {"scripts/tool.py": _sz.SMALL_EDIT})
+    return _built(tmp_path, {"scripts/tool.py": _sz.SMALL_EDIT})
 
 
 def test_an_approve_on_the_current_head_imports_and_writes_the_receipt(tmp_path):
@@ -115,7 +137,7 @@ def test_an_approve_on_the_current_head_imports_and_writes_the_receipt(tmp_path)
 
 
 def _l_repo(tmp_path):
-    return _sz._sized_repo(tmp_path, {"scripts/big.py": _sz.BIG_FILE})
+    return _built(tmp_path, {"scripts/big.py": _sz.BIG_FILE})
 
 
 def test_an_l_diff_with_one_imported_approve_gets_the_reviewed_receipt(tmp_path):
@@ -161,6 +183,35 @@ def test_a_request_changes_verdict_refuses_and_claims_no_slot(tmp_path):
     st = _state(repo)
     assert not st["receipts"].get("reviewed")
     assert st["review_rounds"]["standard"] == 0, "a refused import burned a review slot"
+    assert [(x["severity"], x["affected_path"], x["disposition"]) for x in _ledger(repo)] == [
+        ("nit", "scripts/tool.py", "pending")], _ledger(repo)
+    assert st["refused_head"] == sha
+    assert json.loads(r.stdout)["findings_added"] == 1
+    assert _issue(repo, "triage").returncode != 0
+    again = _import(repo, _env(tmp_path, fx))
+    assert (again.returncode, json.loads(again.stdout)["findings_added"], len(_ledger(repo))) == (2, 0, 1)
+
+
+def test_a_refusal_takes_the_repair_on_top_and_refuses_a_head_this_tree_lacks(tmp_path):
+    repo = _s_repo(tmp_path / "repair")
+    old = _head(repo)
+    _sz._commit(repo, {"scripts/tool.py": _sz.SMALL_EDIT + "\n# repair\n"})
+    r = _import(repo, _env(tmp_path / "repair", {"head": old, **_verdict(old, "failure", CHANGES_BODY)}))
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert (json.loads(r.stdout)["findings_added"], len(_ledger(repo))) == (1, 1)
+    other = _s_repo(tmp_path / "missing")
+    head = "f" * 40
+    r = _import(other, _env(tmp_path / "missing", {"head": head, **_verdict(head, "failure", CHANGES_BODY)}))
+    assert r.returncode == 2 and "this tree is at" in r.stderr and _ledger(other) == [], r.stdout + r.stderr
+
+
+def test_a_failure_status_with_no_comment_imports_nothing(tmp_path):
+    repo = _s_repo(tmp_path)
+    sha = _head(repo)
+    fx = {"head": sha, **_verdict(sha, "failure", CHANGES_BODY)}
+    fx["statuses"][sha][0]["target_url"] = None
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 2 and _ledger(repo) == [] and "Only an approve imports" in r.stderr, r.stdout + r.stderr
 
 
 def test_an_approve_body_under_a_failure_status_still_refuses(tmp_path):
@@ -382,7 +433,7 @@ def test_a_refused_import_writes_no_findings(tmp_path):
 # --- ASK-4990 and PR 815 round 2 minor: a completed kind is skipped, never re-claimed ---
 
 def test_on_m_a_completed_standard_is_kept_and_the_import_fills_adversarial(tmp_path):
-    repo = _sz._sized_repo(tmp_path, {"scripts/mid.py": _sz.MID_FILE})
+    repo = _built(tmp_path, {"scripts/mid.py": _sz.MID_FILE})
     assert json.loads(_issue(repo, "record-review", "standard", "--dry").stdout)["size_class"] == "M"
     assert _issue(repo, "record-review", "standard").returncode == 0
     art = repo / "std.md"
@@ -419,6 +470,21 @@ def test_a_public_counts_only_round_reads_its_rows_from_the_local_review_record(
     assert [(x["severity"], x["affected_path"]) for x in rows] == [("nit", "scripts/tool.py")], rows
 
 
+def test_the_second_seats_local_record_reaches_the_ledger_too(tmp_path):
+    # PR #1511: the second seat asked for changes with three findings, in codex/. The import
+    # read the first seat's folder, wrote one finding, and nothing said three were missing.
+    repo = _l_repo(tmp_path)
+    sha = _head(repo)
+    env = _env(tmp_path, {"head": sha, **_verdict(sha, "success", PUBLIC_BODY)})
+    seat = tmp_path / "pr-reviews/codex"
+    seat.mkdir()
+    (seat / f"{REPO.replace('/', '_')}__pr-{PR}-20261114-000100.md").write_text(
+        "review...\nFINDINGS:\nmajor|the lock is gone|scripts/tool.py:9\nEND FINDINGS\n")
+    r = _import(repo, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sorted(x["severity"] for x in _ledger(repo)) == ["major", "nit"], _ledger(repo)
+
+
 def test_a_public_round_with_no_local_record_refuses_and_claims_nothing(tmp_path):
     repo = _l_repo(tmp_path)
     sha = _head(repo)
@@ -435,7 +501,7 @@ def test_a_completed_request_changes_is_not_skipped(tmp_path):
     # Minor: a completed REQUEST CHANGES was skipped and the import sealed `reviewed` with no
     # override. It stays in the precheck and refuses at its cap, as before the PR. M, so
     # standard's cap is 1 (on L a second standard round is a legitimate new round).
-    repo = _sz._sized_repo(tmp_path, {"scripts/mid.py": _sz.MID_FILE})
+    repo = _built(tmp_path, {"scripts/mid.py": _sz.MID_FILE})
     assert _issue(repo, "record-review", "standard").returncode == 0
     art = repo / "std.md"
     art.write_text("standard reviewer found a blocker\n")
@@ -462,3 +528,272 @@ def test_import_precheck_names_the_second_round_rule_below_the_cap(tmp_path):
     assert r.returncode == 2, r.stdout + r.stderr
     assert "cap reached" not in r.stderr, r.stderr
     assert "blocker or major" in r.stderr, r.stderr
+
+
+# --- the approval forms the reviewer really posts (ASK-3829) -----------------------------
+# Measured on live heads 2026-12-22. Only the linked comment imported; a carried approval and
+# a second-seat release both link nothing, so an approved ticket could not close.
+
+
+def _row(state, desc, url=None, context="kipi/reviewer-approved", by="reviewer"):
+    return {"context": context, "state": state, "description": desc, "target_url": url,
+            "creator": {"login": by}}
+
+
+def _url(n):
+    return f"https://github.com/{REPO}/pull/{PR}#issuecomment-{n}"
+
+
+def _comment(body, by="reviewer"):
+    return {"user": {"login": by}, "body": body,
+            "issue_url": f"https://api.github.com/repos/{REPO}/issues/{PR}"}
+
+
+CARRIED = _row("success", "carried from dc67d525e321 (receipt-only delta): delta a..b: APPROVE")
+
+
+def test_a_carried_approval_imports_the_verdict_it_was_carried_from(tmp_path):
+    repo = _s_repo(tmp_path)
+    fx = {"head": _head(repo), "comments": {"555": _comment(APPROVE_BODY)},
+          "statuses": {_head(repo): [CARRIED],
+                       "dc67d525e321": [_row("success", "APPROVE", _url(555))]}}
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 0, r.stdout + r.stderr
+    imported = _state(repo)["review_completions"]["standard"]["imported"]
+    assert imported["form"] == "carried approval" and imported["carried_from"] == "dc67d525e321"
+    assert imported["comment_url"] == _url(555) and imported["head"] == _head(repo)
+
+
+def test_a_carried_approval_whose_source_did_not_approve_is_refused(tmp_path):
+    repo = _s_repo(tmp_path)
+    for src in ([], [_row("failure", "REQUEST CHANGES", _url(555))],
+                [_row("success", "APPROVE", _url(555), by="somebody")]):
+        fx = {"head": _head(repo), "comments": {"555": _comment(APPROVE_BODY)},
+              "statuses": {_head(repo): [CARRIED], "dc67d525e321": src}}
+        r = _import(repo, _env(tmp_path, fx))
+        assert r.returncode == 2 and "refusing import" in r.stderr, r.stdout + r.stderr
+    assert not _state(repo).get("review_completions")
+
+
+def test_an_approval_carried_by_somebody_else_is_refused(tmp_path):
+    # Anyone with write access can post a status that says "carried from".
+    repo = _s_repo(tmp_path)
+    fx = {"head": _head(repo), "comments": {"555": _comment(APPROVE_BODY)},
+          "statuses": {_head(repo): [{**CARRIED, "creator": {"login": "somebody"}}],
+                       "dc67d525e321": [_row("success", "APPROVE", _url(555))]}}
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 2 and "someone other than" in r.stderr, r.stdout + r.stderr
+
+
+# --- PR 1524: pr-review-agent.sh post_reviewer_status carries to the head it stands on ----
+
+
+def _pr_review_agent_carry(repo, right, left):
+    head = _head(repo)
+    return {"head": head,
+            "comments": {"555": _comment(APPROVE_BODY),
+                         "777": _comment("## Verdict: APPROVE\n\nFindings: 0.\n")},
+            "statuses": {head: [_row(
+                "success",
+                f"carried dc67d525->{right}, PR diff unchanged, no new review: APPROVE")],
+                "dc67d525": left}}
+
+
+def test_pr_review_agent_carry_from_the_approved_head_imports(tmp_path):
+    repo = _s_repo(tmp_path)
+    head = _head(repo)
+    left = [
+        _row("success", "risk: reviewer + second signal: APPROVE"),
+        _row("success", "APPROVE", _url(777), context="kipi/codex-approved"),
+        _row("pending", "risk hold (high x): APPROVE", _url(555)),
+    ]
+    r = _import(repo, _env(tmp_path, _pr_review_agent_carry(repo, head[:8], left)))
+    assert r.returncode == 0, r.stdout + r.stderr
+    imported = _state(repo)["review_completions"]["standard"]["imported"]
+    assert imported["form"] == "carried approval"
+    assert imported["carried_from"] == "dc67d525"
+    assert imported["comment_url"] == _url(555)
+
+
+def test_pr_review_agent_carry_to_another_head_is_refused(tmp_path):
+    repo = _s_repo(tmp_path)
+    head = _head(repo)
+    right = "41f108b5" if head.startswith("41f108b4") else "41f108b4"
+    left = [_row("success", "APPROVE", _url(555))]
+    r = _import(repo, _env(tmp_path, _pr_review_agent_carry(repo, right, left)))
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "refusing import" in r.stderr and "not to this head" in r.stderr
+    assert not _state(repo).get("review_completions")
+
+
+@pytest.mark.parametrize("left", [
+    [],
+    [_row("failure", "REQUEST CHANGES", _url(555))],
+], ids=["no status", "failure status"])
+def test_pr_review_agent_carry_without_an_approval_on_the_left_is_refused(tmp_path, left):
+    repo = _s_repo(tmp_path)
+    head = _head(repo)
+    r = _import(repo, _env(tmp_path, _pr_review_agent_carry(repo, head[:8], left)))
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert not _state(repo).get("review_completions")
+
+
+def test_a_carried_approvals_second_seat_findings_reach_the_ledger(tmp_path):
+    repo = _s_repo(tmp_path)
+    head = _head(repo)
+    left = [_row("success", "APPROVE", _url(555))]
+    fx = _pr_review_agent_carry(repo, head[:8], left)
+    fx["statuses"][head].insert(0, _row(
+        "success", "APPROVE WITH NITS", _url(888), context="kipi/codex-approved"))
+    fx["comments"]["888"] = _comment(
+        "## Verdict: APPROVE WITH NITS\n\n```\nFINDINGS:\n"
+        "minor|the lock is gone|scripts/tool.py:9\n"
+        "END FINDINGS\n```\n")
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 0, r.stdout + r.stderr
+    imported = _state(repo)["review_completions"]["standard"]["imported"]
+    assert imported["comment_url"] == _url(555)
+    assert any(x["severity"] == "minor" for x in _ledger(repo)), _ledger(repo)
+
+
+def _second_seat(repo, second):
+    return {"head": _head(repo),
+            "comments": {"555": _comment(APPROVE_BODY), "777": _comment(second)},
+            "statuses": {_head(repo): [
+                _row("success", "risk: reviewer + second signal: APPROVE"),
+                _row("success", "APPROVE", _url(777), context="kipi/codex-approved"),
+                _row("pending", "risk hold: second seat died once"),
+                _row("pending", "risk hold (high x): delta a..b: APPROVE", _url(555))]}}
+
+
+def test_a_second_seat_release_imports_the_held_verdict_and_names_both_seats(tmp_path):
+    repo = _s_repo(tmp_path)
+    r = _import(repo, _env(tmp_path, _second_seat(repo, "## Verdict: APPROVE\n\nFindings: 0.\n")))
+    assert r.returncode == 0, r.stdout + r.stderr
+    imported = _state(repo)["review_completions"]["standard"]["imported"]
+    assert imported["form"] == "second seat"
+    assert imported["comment_url"] == _url(555) and imported["second_seat_url"] == _url(777)
+
+
+@pytest.mark.parametrize("state, said, code", [
+    ("success", "APPROVE", 0),            # PR 1816: normal risk, so no hold, and two readers were started together
+    ("failure", "REQUEST CHANGES", 2),    # the first reader's newest word counts, not an approval before it
+])
+def test_a_second_reader_that_answers_after_the_first_does_not_hide_its_verdict(tmp_path, state, said, code):
+    repo = _s_repo(tmp_path)
+    fx = _second_seat(repo, "## Verdict: APPROVE\n\nFindings: 0.\n")
+    rows = fx["statuses"][_head(repo)]
+    rows[2:] = [_row(state, said, _url(555)), _row("success", "APPROVE", _url(555))]
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == code, r.stdout + r.stderr
+    if code == 0:
+        imported = _state(repo)["review_completions"]["standard"]["imported"]
+        assert (imported["comment_url"], imported["second_seat_url"]) == (_url(555), _url(777))
+
+
+def test_a_second_seat_that_did_not_approve_is_refused(tmp_path):
+    repo = _s_repo(tmp_path)
+    r = _import(repo, _env(tmp_path, _second_seat(repo, CHANGES_BODY)))
+    assert r.returncode == 2 and "second seat" in r.stderr, r.stdout + r.stderr
+
+
+def test_a_second_seat_status_that_is_not_success_is_refused(tmp_path):
+    # Its comment approves, and the status on this head does not: the status is what binds.
+    repo = _s_repo(tmp_path)
+    fx = _second_seat(repo, "## Verdict: APPROVE\n\nFindings: 0.\n")
+    for row in fx["statuses"][_head(repo)]:
+        if row["context"] == "kipi/codex-approved":
+            row["state"] = "failure"
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 2 and "second seat" in r.stderr, r.stdout + r.stderr
+
+
+def test_a_repost_with_no_approval_behind_it_is_refused(tmp_path):
+    repo = _s_repo(tmp_path)
+    fx = {"head": _head(repo), "comments": {"555": _comment(CHANGES_BODY)},
+          "statuses": {_head(repo): [
+              _row("success", "delta a..b: APPROVE"),
+              _row("failure", "REQUEST CHANGES", _url(555))]}}
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert not _state(repo).get("review_completions")
+
+
+def test_a_repost_whose_link_leads_to_a_refusal_is_refused(tmp_path):
+    repo = _s_repo(tmp_path)
+    fx = {"head": _head(repo), "comments": {"555": _comment(CHANGES_BODY)},
+          "statuses": {_head(repo): [
+              _row("success", "delta a..b: APPROVE", _url(555))]}}
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 2, r.stdout + r.stderr
+
+
+def test_a_light_lane_status_is_not_a_review(tmp_path):
+    # Its own words are "no model review". It opens the merge gate; it proves no review ran.
+    repo = _s_repo(tmp_path)
+    fx = {"head": _head(repo), "comments": {}, "statuses": {_head(repo): [
+        _row("success", "light lane, size S (3 lines), CI green, no model review: APPROVE")]}}
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 2 and "no model review" in r.stderr, r.stdout + r.stderr
+
+
+def test_the_comment_forms_name_themselves(tmp_path):
+    for i, (body, form) in enumerate([
+            (APPROVE_BODY, "linked comment"),
+            ("Verdict: APPROVE. Findings: 0. Blockers: 0.\n", "public floor line")]):
+        base = tmp_path / str(i)
+        base.mkdir()
+        repo = _s_repo(base)
+        sha = _head(repo)
+        r = _import(repo, _env(base, {"head": sha, **_verdict(sha, "success", body)}))
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert _state(repo)["review_completions"]["standard"]["imported"]["form"] == form
+
+
+def test_the_push_gate_reads_the_refused_import(tmp_path):
+    repo = _s_repo(tmp_path)
+    old = _head(repo)
+    r = _import(repo, _env(tmp_path, {"head": old, **_verdict(old, "failure", CHANGES_BODY)}))
+    assert r.returncode == 2, r.stdout + r.stderr
+    script = Path(__file__).resolve().parents[3] / "q-system/.q-system/scripts/prepush-approved-head.py"
+    spec = importlib.util.spec_from_file_location("prepush_approved_head", script)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    reviews = tmp_path / "push-reviews"
+    reviews.mkdir()
+    (reviews / "acme_widget__pr-7.verdict.json").write_text(json.dumps(
+        {"pr": 7, "verdict": "REQUEST CHANGES", "usable": True, "head_sha": old}))
+    _sz._commit(repo, {"scripts/tool.py": _sz.SMALL_EDIT + "\n# repair\n"})
+    new = _head(repo)
+    shutil.copytree(DSSE, repo / "plugins/kipi-dsse/scripts", ignore=shutil.ignore_patterns("test*", "__pycache__"))
+    first = subprocess.check_output(["git", "rev-list", "--max-parents=0", "HEAD"], cwd=repo, text=True).strip()
+    _sz._git(repo, "update-ref", "refs/remotes/origin/main", first)
+    assert not (a := gate.unanswered(repo, "acme/widget", reviews, new, old))[0] and "finding-1" in a[1]
+    r = subprocess.run([sys.executable, str(DSSE / "issue_findings.py"), "set-disposition",
+                        _state(repo)["issue_id"], "finding-1", "rejected", "--rationale", "misread"],
+                       cwd=repo, capture_output=True, text=True,
+                       env={**os.environ, "CLAUDE_PROJECT_DIR": str(repo)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    _sz._git(repo, "add", "-f", ".prd-os/reviews")   # the answer travels with the repair
+    _sz._git(repo, "commit", "-q", "-m", "the answer")
+    assert gate.unanswered(repo, "acme/widget", reviews, _head(repo), old)[0]
+
+
+LIGHT = "light lane, kind page, no model read, CI green, no model review: APPROVE"
+
+
+@pytest.mark.parametrize("files, code", [
+    ({"site/a.html": "<h1>a</h1>\n"}, 0),
+    ({"site/a.html": "<h1>a</h1>\n", "scripts/tool.py": _sz.SMALL_EDIT}, 2),   # the kind of the files counts, not the words
+])
+def test_a_light_approval_closes_only_a_kind_that_no_model_reads(tmp_path, files, code):
+    repo = _built(tmp_path, files)
+    head = _head(repo)
+    r = _import(repo, _env(tmp_path, {"head": head, "comments": {}, "statuses": {head: [_row("success", LIGHT)]}}))
+    assert r.returncode == code, r.stdout + r.stderr
+    if code:
+        assert "no model review ran" in r.stderr and not _state(repo).get("review_completions")
+        return
+    done = _state(repo)["review_completions"]["standard"]
+    assert _state(repo)["receipts"]["reviewed"] and done["imported"]["form"] == "no model read"
+    assert "No model read" in Path(done["artifact_path"]).read_text()   # the record never claims a review

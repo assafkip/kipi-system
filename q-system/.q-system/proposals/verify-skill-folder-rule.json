@@ -1,0 +1,13 @@
+{
+ "schema_version": 1,
+ "slug": "verify-skill-folder-rule",
+ "reason": "ASK-7958: step 2 of the setup plan the founder approved 2026-12-23. Allows that one folder. Its test is tracked by git first. Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/verify-skill-folder-rule.json --root <tree>",
+ "edits": [
+  {
+   "file": ".claude/rules/folder-structure.md",
+   "op": "append",
+   "insert": "\n## The verify skill's home\n\nRule-ID: RULE-2026-12-23-VERIFYHOME\nEnforced by: q-system/.q-system/tests/test_verify_skill_home.py\n\n- Each repo keeps its own verify skill at `.claude/skills/verify/SKILL.md`. A cloud session loads skills from there and loads no marketplace plugin.\n- `verify` is the only folder allowed under `.claude/skills/`. Every other skill goes in `plugins/<group>/skills/`.\n",
+   "reason": "The exception, with its enforcer. The ban's own line stays as it is."
+  }
+ ]
+}

@@ -17,6 +17,8 @@ import sys
 import tempfile
 import textwrap
 import unittest
+
+import pytest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -148,6 +150,7 @@ class TestDeliverSaysWhereTheTextIs(unittest.TestCase):
         self.assertTrue(res["collapsed"])
         self.assertEqual(res["link"], "L/chat")
 
+    @pytest.mark.mac_only  # skips on a GitHub runner, so the commit runs it (ASK-7719)
     def test_the_fake_length_rule_matches_chiefs_when_chief_is_present(self):
         chief = self.mod.DEFAULT_CHIEF_ROOT
         real = os.path.join(chief, "chief", "phone_text.py")

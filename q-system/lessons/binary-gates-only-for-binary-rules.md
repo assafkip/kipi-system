@@ -3,6 +3,7 @@ id: binary-gates-only-for-binary-rules
 kind: pattern
 title: Binary Gates Only for Binary Rules
 date: 2026-11-06
+prose_accepted: 2026-12-24 held in the consulting repo by q-consult/pipeline/tests/test_binary_gates_only_for_binary_rules.py, no check here
 ---
 
 ## Principle

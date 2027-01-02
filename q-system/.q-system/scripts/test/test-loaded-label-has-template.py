@@ -16,14 +16,13 @@ cannot install what is not committed. The existing coverage test
 (test-install-jobs-coverage.py) walks the OTHER direction, committed -> installed,
 so this population was structurally invisible to it.
 
-com.kipi.launchd-health is fixed additively in the same change: its template is
-now committed, transcribed from the live copy. The other two are ALLOWLISTED
-below with a date and a reason rather than silently tolerated, because removing a
-running job is the founder's call, not this script's.
+com.kipi.launchd-health got its template in the same change, transcribed from the
+live copy, and com.kipi.audit-rotate on 2026-12-23. A label with no template here is
+ALLOWLISTED below with a date and a reason rather than silently tolerated.
 
 WHY AN ALLOWLIST AND NOT A CLEAN GATE. A gate that is red on its own population
 on day one gets switched off, and a gate that is off protects nothing. With the
-two entries below this exits 0 on this machine today, which is the only condition
+entries below this exits 0 on this machine today, which is the only condition
 under which it is worth shipping.
 
 THE ENUMERATOR IS BORROWED, NOT REBUILT. The committed set comes from
@@ -57,17 +56,9 @@ PREFIX = "com.kipi."
 # EXEMPTIONS ARE WRITTEN DECISIONS, NOT SILENCE. Each entry names the date it was
 # granted and what was measured. An entry earns removal by the label getting a
 # template or by the founder unloading the job; neither is this script's call.
-ALLOWLIST = {
-    "com.kipi.audit-rotate": (
-        "2026-09-07: rotates ~/.claude/audit/*.log nightly at 23:55. Its program "
-        "lives entirely outside this repo (a 347-byte script in the founder's "
-        "global Claude config, present and executable, created 2026-05-18) and "
-        "nothing in the repo references it. A template here would point at a "
-        "script a machine rebuild does not restore, which is half a fix wearing "
-        "the shape of a whole one. Needs a founder decision: adopt the script "
-        "into the repo, or leave the job machine-local."
-    ),
-}
+_CONSULTING = "2026-12-23: its template is committed in the consulting repo, automation/%s.plist (ASK-7444)"
+ALLOWLIST = {label: _CONSULTING % label for label in (
+    "com.kipi.linear-sana-refresh", "com.kipi.sent-mail-audit", "com.kipi.voice-scope-audit")}
 
 
 def loaded_labels():

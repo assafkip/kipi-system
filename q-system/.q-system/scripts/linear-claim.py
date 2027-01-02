@@ -69,12 +69,15 @@ Exit codes, shared with linear-sync.py so callers can branch:
 from __future__ import annotations
 
 import argparse
+import calendar
+import fcntl
 import glob
 import json
 import os
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 EXIT_OK = 0
@@ -168,16 +171,18 @@ def working_tree_root() -> str:
     return result.stdout.strip()
 
 
-def claims_path() -> str:
+def claims_path(tree: str | None = None) -> str:
     """Single source for the lock location.
 
     KIPI_LINEAR_CLAIMS exists so the suite never touches the live lock -- the
     same override discipline as KIPI_LINEAR_LEDGER and KIPI_LINEAR_QUEUE.
+    `tree` names another working tree for a caller that holds its lock; the
+    default is the caller's own tree.
     """
     override = os.environ.get("KIPI_LINEAR_CLAIMS")
     if override:
         return override
-    return os.path.join(working_tree_root(), ".linear-claims.json")
+    return os.path.join(tree or working_tree_root(), ".linear-claims.json")
 
 
 def session_token(explicit: str | None) -> str | None:
@@ -245,6 +250,20 @@ def _proc_snapshot(pid: int) -> tuple[str, str] | None:
     if len(parts) != 2 or not parts[0].strip():
         return None
     return parts[0].strip(), parts[1].strip()
+
+
+def started_after(pid: int, path: str) -> bool:
+    """Did this process start after the lock file at `path` was written? Then it is not the
+    one that wrote it: macOS gives a number out again. On 2026-12-23 a killed review's
+    number belonged to an iCloud process, so every later review of that PR refused as
+    "busy", and two cleaners kept its tree for good (ASK-7562).
+
+    For a lock that holds a number and no start time. False on any doubt, as above."""
+    try:
+        started = time.strptime(_proc_snapshot(pid)[0], "%a %b %d %H:%M:%S %Y")
+        return calendar.timegm(started) > os.stat(path).st_mtime
+    except (OSError, TypeError, ValueError, OverflowError):
+        return False
 
 
 def holder_death_reason(record: dict) -> str | None:
@@ -362,6 +381,31 @@ def sweep_tmp_files() -> None:
 # Critical section
 
 
+@contextmanager
+def folder_lock(folder: str, timeout: float = 0.0):
+    """The one kernel lock for a claim: an exclusive flock on its FOLDER.
+
+    `timeout` 0 takes it once without waiting and raises BlockingIOError when
+    another process holds it. A positive timeout retries until then. The kernel
+    drops the lock when this process ends, so there is no stale holder to judge.
+    Closing the descriptor releases it on every path.
+    """
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
 class _CriticalSection:
     """O_EXCL guard so two concurrent claims cannot both read "free" and win.
 
@@ -378,23 +422,69 @@ class _CriticalSection:
 
     __exit__ removes the guard only when WE still own it. Blind removal let a
     second process enter while the first was still inside.
+
+    The guard is judged and removed under a kernel lock on its folder. Reading the guard and
+    removing it are two steps, and a second waiter fitted between them twice (PR 1642, two
+    reviews). The kernel lock ends with its process, so it has no old holder to judge. It is
+    on the folder because a lock file would stay in every tree as an untracked file. The
+    guard itself stays for the copies of this script in older trees, which know nothing of
+    the kernel lock. folder_lock() is that one lock, shared with worktree-reaper.py.
     """
 
     def __init__(self, timeout: float = GUARD_TIMEOUT_SECONDS) -> None:
         self.guard = f"{claims_path()}.guard"
         self.timeout = timeout
         self.token = f"{os.getpid()}:{time.time()}"
+        self.lock = None
 
-    def _read_guard_pid(self) -> int | None:
+    def _take_kernel_lock(self, deadline: float) -> None:
+        folder = os.path.dirname(self.guard) or "."
+        self.lock = folder_lock(folder, timeout=max(0.0, deadline - time.monotonic()))
+        try:
+            self.lock.__enter__()
+        except BlockingIOError:
+            self.lock = None
+            raise CorruptLock(
+                f"another live process has held the claim lock on {folder} for more "
+                f"than {self.timeout}s; refusing rather than barging into the critical section"
+            ) from None
+        except BaseException:
+            self.lock = None
+            raise
+
+    def _free_kernel_lock(self) -> None:
+        if self.lock is not None:
+            self.lock.__exit__(None, None, None)
+            self.lock = None
+
+    def _read_guard(self) -> str:
         try:
             with open(self.guard, encoding="utf-8") as fh:
-                return int(fh.read().split(":")[0])
-        except (OSError, ValueError, IndexError):
-            return None
+                return fh.read()
+        except (OSError, ValueError):
+            return ""
+
+    def _drop_guard(self, seen: str) -> None:
+        """Remove the guard only while it still holds `seen`. Asking about a process takes
+        time, and by then another waiter can have taken the guard (PR 1642 review)."""
+        if self._read_guard() != seen:
+            return
+        try:
+            os.remove(self.guard)
+        except FileNotFoundError:
+            pass
 
     def __enter__(self) -> "_CriticalSection":
         os.makedirs(os.path.dirname(self.guard) or ".", exist_ok=True)
         deadline = time.monotonic() + self.timeout
+        self._take_kernel_lock(deadline)
+        try:
+            return self._take_guard(deadline)
+        except BaseException:
+            self._free_kernel_lock()
+            raise
+
+    def _take_guard(self, deadline: float) -> "_CriticalSection":
         while True:
             try:
                 fd = os.open(self.guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -402,15 +492,20 @@ class _CriticalSection:
                     fh.write(self.token)
                 return self
             except FileExistsError:
-                holder = self._read_guard_pid()
+                seen = self._read_guard()
+                try:
+                    holder = int(seen.split(":")[0])
+                except ValueError:
+                    holder = None
                 if holder is not None and not _pid_alive(holder):
                     # The writer is gone; the guard is debris, not a lock.
-                    try:
-                        os.remove(self.guard)
-                    except FileNotFoundError:
-                        pass
+                    self._drop_guard(seen)
                     continue
                 if time.monotonic() >= deadline:
+                    # Asked once, at the end: a number given out again is no writer (ASK-7562).
+                    if holder is not None and started_after(holder, self.guard):
+                        self._drop_guard(seen)
+                        continue
                     raise CorruptLock(
                         f"another live process ({holder}) has held {self.guard} "
                         f"for more than {self.timeout}s; refusing rather than "
@@ -420,15 +515,9 @@ class _CriticalSection:
 
     def __exit__(self, *_exc) -> None:
         try:
-            with open(self.guard, encoding="utf-8") as fh:
-                if fh.read() != self.token:
-                    return  # someone else owns it now; not ours to remove
-        except OSError:
-            return
-        try:
-            os.remove(self.guard)
-        except FileNotFoundError:
-            pass
+            self._drop_guard(self.token)  # someone else's guard is not ours to remove
+        finally:
+            self._free_kernel_lock()
 
 
 # ---------------------------------------------------------------------------
@@ -694,6 +783,14 @@ def cmd_status(_args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_started_after(args: argparse.Namespace) -> int:
+    """For a shell script with a lock that holds a number: 0 = not the holder, 1 = no proof."""
+    try:
+        return 0 if started_after(int(args.pid), args.lock) else 1
+    except ValueError:
+        return 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd")
@@ -725,6 +822,11 @@ def main() -> int:
 
     p = sub.add_parser("status", help="who holds this working tree")
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("started-after", help="exit 0 when PID started after LOCK was written")
+    p.add_argument("pid")
+    p.add_argument("lock")
+    p.set_defaults(func=cmd_started_after)
 
     args = ap.parse_args()
     if not getattr(args, "cmd", None):

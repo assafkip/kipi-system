@@ -19,6 +19,8 @@ Codex output shape directly).
    - Does the `## Issues` manifest split work into independently verifiable units?
    - Does every issue name `allowed_files` and at least one `required_check`?
    - Any two issues overlap on `allowed_files`? (Serialization risk.)
+   - Does each issue fit in one PR under 300 changed lines, tests counted, and work when it lands alone?
+   - Does an issue that repairs a fault cover the same fault everywhere?
 
 4. **Risk surface**
    - Blast radius, migration/rollback, hidden coupling to production systems.

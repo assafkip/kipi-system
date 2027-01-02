@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Low-disk trigger, every 5 minutes: cleans only when free space is under the floor.
+     TEMPLATE, not a loadable plist: install-plist.sh renders __HOME__.
+     Install: install-plist.sh com.kipi.disk-janitor-floor
+
+     WHY IT IS COMMITTED (ASK-7444). This job was a hand-written plist with no template,
+     so neither install-plist.sh nor fleet-health's plist-drift check could reach it, and
+     it ran throttled: over 70 minutes for a 5 minute job, 2026-12-23.
+
+     It runs the deployed copy ~/.config/kipi/disk_janitor.py, never a checkout: see
+     deployed-copies.json, which is also why it is not in job-checkouts.json.
+     kipi-scope: skeleton-only -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.disk-janitor-floor</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>__HOME__/.config/kipi/disk_janitor.py</string>
+    <string>--floor-check</string>
+  </array>
+  <key>StartInterval</key><integer>300</integer>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>KIPI_FLEET_API_KEYS</key><string>0</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StandardOutPath</key><string>__HOME__/.config/kipi/disk-janitor-floor.out</string>
+  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/disk-janitor-floor.err</string>
+</dict>
+</plist>

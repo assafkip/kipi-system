@@ -93,6 +93,9 @@ for e in codex claude; do
   printf '#!/usr/bin/env bash\necho "STUB %s ran" >> "%s/engine.txt"\nexit 0\n' "$e" "$WORK" > "$STUB/$e"
   chmod +x "$STUB/$e"
 done
+# pr-review-agent.sh waits 3 s between its two reads of the PR head. The stubbed head cannot
+# move, so only that wait returns at once here; both reads still run (ASK-7719).
+printf '#!/bin/sh\n[ "$*" = 3 ] || exec /bin/sleep "$@"\n' > "$STUB/sleep"; chmod +x "$STUB/sleep"
 export PATH="$STUB:$PATH"
 
 run() {  # run <cwd> <out> <args...>

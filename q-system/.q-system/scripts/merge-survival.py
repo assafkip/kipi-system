@@ -62,6 +62,7 @@ Exit: 0 report printed, 2 usage, 3 a source could not be read.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -76,7 +77,9 @@ REVERT_TITLE_RE = re.compile(r'Revert ".*?\(#(\d+)\)"')
 REVERTS_PR_RE = re.compile(r"Reverts [\w.-]+/[\w.-]+#(\d+)")
 
 
-CAP_ROUNDS = 3                        # pr-review-agent.sh MAX_ROUNDS; cap-ladder.py passes its REVIEW_MAX_ROUNDS
+_spec = importlib.util.spec_from_file_location("cap_states_ms", os.path.join(os.path.dirname(os.path.abspath(__file__)), "cap_states.py"))
+_caps = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_caps)
+CAP_ROUNDS = _caps.review_rounds_max()
 APPROVES = ("APPROVE", "APPROVE WITH NITS")
 VERDICT_RE = re.compile(r"^(?P<slug>.+)__pr-(?P<n>\d+)\.verdict\.json$")
 CAP_MARKER = "." + "round-cap-"       # the reviewer's refusal marker: <CAP_MARKER><slug_>-pr-<n>

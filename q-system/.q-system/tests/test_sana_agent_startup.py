@@ -18,6 +18,8 @@ The rule_gate reads this file as the enforcer named in sana.md's preamble.
 import json
 from pathlib import Path
 
+import pytest
+
 QS = Path(__file__).resolve().parents[1]
 DECISION = QS / "sana-startup.json"
 PROPOSAL = QS / "proposals" / "sana-lean-startup.json"
@@ -90,10 +92,13 @@ def test_proposal_is_additive_and_scoped_to_the_sana_agent():
 OMIT_PROPOSAL = QS / "proposals" / "sana-omit-claude-md.json"
 # Separate file: the engine refuses a partly applied proposal, and the key landed first.
 BLOCK_PROPOSAL = QS / "proposals" / "sana-fleet-rules-block.json"
+# Separate file: the live agent has the older bullets, so a longer block proposal would duplicate them.
+SIZE_PROPOSAL = QS / "proposals" / "sana-size-line.json"
 
 
 def _omit_edits():
-    return [e for f in (OMIT_PROPOSAL, BLOCK_PROPOSAL) for e in json.loads(f.read_text())["edits"]]
+    return [e for f in (OMIT_PROPOSAL, BLOCK_PROPOSAL, SIZE_PROPOSAL)
+            for e in json.loads(f.read_text())["edits"]]
 
 
 def _frontmatter(text):
@@ -106,7 +111,9 @@ def test_omit_claude_md_proposal_matches_the_decision():
     assert d["omit_claude_md"] is True
     assert d["omit_claude_md_why"].strip(), "the reversal says why"
     assert "omitClaudeMd" not in d["not_cut"], "a choice is cut or not_cut, never both"
-    assert [e["insert"] for e in _omit_edits()] == ["omitClaudeMd: true\n", d["fleet_rules_block"]]
+    edits = _omit_edits()
+    assert edits[0]["insert"] == "omitClaudeMd: true\n"
+    assert "".join(e["insert"] for e in edits[1:]) == d["fleet_rules_block"]
 
 
 def test_omit_claude_md_proposal_is_additive_on_sana_only():
@@ -142,22 +149,89 @@ def test_omit_key_never_lands_in_the_body():
 
 def test_fleet_rules_block_covers_the_rules_a_builder_needs():
     block = _decision()["fleet_rules_block"]
-    for must in ("git worktree", "Linear id", "spillover add", "Same failure twice", "Cap 3 rounds"):
+    for must in ("git worktree", "Linear id", "spillover add", "Same failure twice", "Cap 3 rounds",
+                 "changed lines", "same fault everywhere", "- [ ] Part 1:", "**Parts:**"):
         assert must in block, must
     # rule_gate reverted a headed block that reused RULE-2026-11-13-LEAN (one Rule-ID
     # per section). The block lives in the preamble that rule's lines already cover:
     # no heading of its own, no Rule-ID of its own, inserted right above those lines.
     assert "Rule-ID" not in block
     assert not any(line.startswith("#") for line in block.splitlines())
-    assert _omit_edits()[1]["op"] == "insert_before"
-    assert _omit_edits()[1]["anchor"] == "Rule-ID: RULE-2026-11-13-LEAN\n"
+    for edit in _omit_edits()[1:]:
+        assert edit["op"] == "insert_before"
+        assert edit["anchor"] == "Rule-ID: RULE-2026-11-13-LEAN\n"
 
 
+def test_size_line_brings_an_older_agent_file_to_the_record():
+    import sys
+    sys.path.insert(0, str(QS / "scripts"))
+    import apply_claude_changes as engine
+    omit, block, size = _omit_edits()
+    text = omit["anchor"] + "---\n\nPreamble.\n\n" + block["insert"] + size["anchor"]
+    d = _decision()
+    assert d["fleet_rules_block"] not in text
+    new, already = engine.apply_edit(text, size, ".claude/agents/sana.md")
+    assert not already
+    assert d["fleet_rules_block"] in new
+    assert new.count("Fleet rules. You start without CLAUDE.md") == 1
+    assert engine.apply_edit(new, size, ".claude/agents/sana.md") == (new, True)
+
+
+WHOLE_PROPOSAL = QS / "proposals" / "sana-whole-first.json"
+
+
+def _whole_edit():
+    edits = json.loads(WHOLE_PROPOSAL.read_text())["edits"]
+    assert len(edits) == 1
+    return edits[0]
+
+
+def test_whole_first_proposal_is_generated_from_the_record():
+    d = _decision()
+    assert _whole_edit()["insert"] == d["whole_first_block"]
+    assert d["whole_first_block_why"].strip()
+
+
+def test_whole_first_proposal_is_additive_on_sana_only():
+    e = _whole_edit()
+    assert e["file"] == ".claude/agents/sana.md"
+    assert e["op"] == "insert_before"
+    assert e["anchor"] == "## Do not circle (founder-directed 2026-10-05)\n"
+
+
+def test_whole_first_section_carries_its_own_rule_id_once():
+    insert = _whole_edit()["insert"]
+    assert len([line for line in insert.splitlines() if line.startswith("## ")]) == 1
+    assert [line for line in insert.splitlines() if line.startswith("Rule-ID:")] == [
+        "Rule-ID: RULE-2026-12-29-WHOLE-FIRST"]
+    assert len([line for line in insert.splitlines() if line.startswith("Enforced by:")]) == 1
+    assert insert.endswith("\n\n")
+
+
+def test_an_agent_file_without_the_section_gains_it_once():
+    import sys
+    sys.path.insert(0, str(QS / "scripts"))
+    import apply_claude_changes as engine
+    e = _whole_edit()
+    block = e["insert"]
+    text = "---\nname: sana\n---\n\n## Definition of done\n\nShip it.\n\n" + e["anchor"] + "Keep the circle closed.\n"
+    new, already = engine.apply_edit(text, e, ".claude/agents/sana.md")
+    assert already is False
+    assert new.count(block) == 1
+    assert new.replace(block, "") == text
+    assert _frontmatter(new) == _frontmatter(text)
+    assert new.count(block + e["anchor"]) == 1
+    assert engine.apply_edit(new, e, ".claude/agents/sana.md") == (new, True)
+    with pytest.raises(engine.Refusal):
+        engine.apply_edit(text.replace(e["anchor"], ""), e, ".claude/agents/sana.md")
+
+
+@pytest.mark.outside_state("reads the live ~/.claude/agents/sana.md, which no commit here can "
+                           "change; fleet-health-daily.py runs it daily (ASK-7719)")
 def test_live_sana_agent_carries_the_decision():
     # Ties the record to the file the CLI reads, so a re-cut sana.md (ASK-6034) that
     # drops the key or the block goes red here. Read-only; skipped where it is absent.
     import os
-    import pytest
     live = Path(os.path.expanduser("~/.claude/agents/sana.md"))
     if not live.is_file():
         pytest.skip("no live sana agent on this machine")
@@ -165,6 +239,7 @@ def test_live_sana_agent_carries_the_decision():
     d = _decision()
     assert ("omitClaudeMd: true" in _frontmatter(text)) is d["omit_claude_md"]
     assert d["fleet_rules_block"] in text
+    assert text.count(d["whole_first_block"]) == 1
 
 
 # ---- ASK-6034: built-in tool allowlist ------------------------------------------------
@@ -250,11 +325,12 @@ def test_tools_line_never_lands_in_the_body():
     raise AssertionError("no omitClaudeMd anchor must refuse, not edit")
 
 
+@pytest.mark.outside_state("reads the live ~/.claude/agents/sana.md, which no commit here can "
+                           "change; fleet-health-daily.py runs it daily (ASK-7719)")
 def test_live_sana_agent_carries_the_allowlist():
     # The record is only true if the file the CLI loads matches it. Set comparison: a
     # later add-a-tool insert puts its name at the front of the line.
     import os
-    import pytest
     live = Path(os.path.expanduser("~/.claude/agents/sana.md"))
     if not live.is_file():
         pytest.skip("no live sana agent on this machine")

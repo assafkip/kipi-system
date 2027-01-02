@@ -12,6 +12,7 @@ Fixtures are the real producers via test_size_class_depth (real prd_split, load,
 approve, verify, review, triage) in a tmp git repo. Nothing touches a live ledger.
 """
 import importlib.util
+import subprocess
 from pathlib import Path
 
 DSSE = Path(__file__).resolve().parent
@@ -20,6 +21,11 @@ _sz = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_sz)
 _issue, _state, _commit = _sz._issue, _sz._state, _sz._commit
 _sized_repo, _close_ready, SMALL_EDIT = _sz._sized_repo, _sz._close_ready, _sz.SMALL_EDIT
+_git = _sz._git
+
+_runner_spec = importlib.util.spec_from_file_location("_ask7790_issue_runner", DSSE / "issue_runner.py")
+_runner = importlib.util.module_from_spec(_runner_spec)
+_runner_spec.loader.exec_module(_runner)
 
 EDITED = SMALL_EDIT + "\n\ndef folded_in_after_verify():\n    return 9\n"
 
@@ -89,3 +95,20 @@ def test_control_verify_before_commit_then_commit_still_closes(tmp_path):
     r = _issue(repo, "close")
     assert "after the verified receipt" not in r.stderr, r.stderr
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_worktree_tree_includes_a_new_picture_on_a_hidden_sparse_path(tmp_path):
+    # ASK-7790: a plain add refuses this path in a lean tree, which would make
+    # every later drift check a silent no-op.
+    repo = _sized_repo(tmp_path, {"scripts/tool.py": SMALL_EDIT})
+    _git(repo, "sparse-checkout", "set", "--no-cone", "/*", "!/pics/*.png")
+    (repo / "pics").mkdir(exist_ok=True)
+    (repo / "pics" / "new.png").write_bytes(b"new")
+
+    tree = _runner._worktree_tree(repo)
+
+    assert isinstance(tree, str) and len(tree) == 40, tree
+    listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", tree],
+                            cwd=repo, capture_output=True, text=True)
+    assert listed.returncode == 0, listed.stderr
+    assert "pics/new.png" in listed.stdout.splitlines()

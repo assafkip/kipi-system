@@ -345,6 +345,7 @@ def test_the_watchdog_closes_recovered_tickets_when_every_job_is_healthy(monkeyp
     # Review minor 3: the all-healthy state is the one a recovery produces.
     calls = []
     monkeypatch.setattr(wd, "discover_problems", lambda: [])
+    monkeypatch.setattr(wd, "ladder_problems", lambda problems, _state: problems)
     monkeypatch.setattr(wd, "run_intent_check", lambda dry_run, broken_labels=None: None)
     monkeypatch.setattr(wd, "publish_heartbeat_pauses", lambda dry_run: None)
     monkeypatch.setattr(wd, "close_recovered_tickets", lambda dry_run: calls.append(dry_run))

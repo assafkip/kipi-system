@@ -1,0 +1,79 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "rejected",
+      "finding": "182dcea7c530cd7ff0a22ba2633818e389d9b3318b377f1abc31ab82e56d10fc",
+      "id": "finding-1",
+      "rationale": "Every other age gate of decide() on main reads the same value, the date of the newest commit. It needs a push of a commit older than 96 hours on a ticket the worker leaves alone for good; the branch is kept and a reopen undoes the close for that head.",
+      "resolved_at": "2026-12-31T09:14:05Z",
+      "review": "c617aa480bf7d1ca695827337391627b3bbdfc64",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "e59c6a4e9bc20bc1b2e0eb6b73099cc93ccdabbfd56e6cee69a89b55a518ec28",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: linear-worker.sh prints a hold that its own window ends as lane, a mover, so pr-owner.py waits. All three windows of linear-sync.py started_hold_reason carry the same words. Only a lasting hold reaches the close.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1607",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: only a lasting hold comes here, linear-worker.sh:4351 names the others a mover",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1607",
+            "sha": "2bf0224e7dc6ff12c1a51818ead8eafdf3b6ca8f",
+            "text": "\"reason\": f\"{why}; the worker leaves {ticket['id']} alone: {said}; \""
+          }
+        ],
+        "search": "the worker leaves \\{ticket"
+      },
+      "resolved_at": "2026-12-31T09:14:04Z",
+      "review": "c617aa480bf7d1ca695827337391627b3bbdfc64",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "187a43de2987895f8ae63ec0c0b6678f61f63013b89c5739318bad35d799ab91",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: decide() names the mover and wait-has-consumer.py answers yes with that name.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1606",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the wait names its mover",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1605",
+            "sha": "2bf0224e7dc6ff12c1a51818ead8eafdf3b6ca8f",
+            "text": "return {\"action\": \"wait\", \"ticket\": ticket, \"mover\": actor, \"reason\": f\"{why}; next is {actor}: {said}\"}"
+          },
+          {
+            "answer": "not the same: a held ticket has no mover, so nobody is the right answer",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1606",
+            "sha": "2bf0224e7dc6ff12c1a51818ead8eafdf3b6ca8f",
+            "text": "return {\"action\": \"wait\" if quiet < 2 * AGE_S else \"close-requeue\", \"ticket\": ticket,"
+          },
+          {
+            "answer": "fixed: the reader takes the name",
+            "path": "q-system/.q-system/scripts/wait-has-consumer.py:503",
+            "sha": "5fac6e22904d9ab956130756c6770768c56ea343",
+            "text": "if d.get(\"mover\"):"
+          }
+        ],
+        "search": "\"mover\": actor|\"wait\" if quiet|d.get\\(\"mover\"\\)"
+      },
+      "resolved_at": "2026-12-31T09:14:04Z",
+      "review": "c617aa480bf7d1ca695827337391627b3bbdfc64",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-owner-asks-2"
+}

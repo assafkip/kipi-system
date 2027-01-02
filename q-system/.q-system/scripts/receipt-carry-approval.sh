@@ -121,7 +121,7 @@ receipt_paths_only() {
     n=$((n + 1))
     [ "$path" = "$RECEIPT_LEDGER" ] && continue
     [ "$status" = "A" ] || return 1
-    printf '%s\n' "$path" | grep -Eq "$RECEIPT_FRAGMENT_RE" || return 1
+    grep -Eq "$RECEIPT_FRAGMENT_RE" <<<"$path" || return 1
   done
   [ "$n" -gt 0 ]
 }

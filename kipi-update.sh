@@ -108,12 +108,23 @@ SYNC_CARRY_HANDOFF=""
 SYNC_CARRY_OPENED=""
 carry_unlanded_sync() {
   local path="$1" name="$2" mode="$3" prefix="$4" cur remote merge base up tmp tree branch n
-  local skipped edits sha url tip tip_tree rurl
+  local skipped edits sha url tip tip_tree rurl blob may=0
   local -a parents repo_arg
   cur="$(git -C "$path" symbolic-ref -q --short HEAD)" || return 0
-  remote="$(git -C "$path" config --get "branch.$cur.remote")" || return 0
-  merge="$(git -C "$path" config --get "branch.$cur.merge")" || return 0
-  base="${merge#refs/heads/}"
+  # A case branch that was never pushed has no upstream; its sync is carried too.
+  remote="$(git -C "$path" config --get "branch.$cur.remote")" || remote=origin
+  git -C "$path" remote get-url "$remote" >/dev/null 2>&1 || return 0
+  merge="$(git -C "$path" config --get "branch.$cur.merge")" || merge=""
+  # A case branch's sync PR still goes to main; otherwise main may never get one.
+  base="$(git -C "$path" symbolic-ref -q --short "refs/remotes/$remote/HEAD" 2>/dev/null)" || base=""
+  base="${base#"$remote"/}"
+  [ -n "$base" ] || base="$(GIT_TERMINAL_PROMPT=0 git -C "$path" ls-remote --symref "$remote" HEAD 2>/dev/null |
+    sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD$|\1|p')" || base=""
+  if [ -z "$base" ]; then
+    base="${merge#refs/heads/}"
+    echo "  WARN: sync carry: could not read the default branch of $remote for $name; next: ${base:-the next kipi-update.sh run retries}"
+    [ -n "$base" ] || return 0
+  fi
   up="$(git -C "$path" rev-parse -q --verify "refs/remotes/$remote/$base^{commit}")" || return 0
   tmp="$(mktemp -d)"
   git -C "$path" log --no-merges --fixed-strings --grep='[no-issue: fleet updater skeleton sync]' \
@@ -158,6 +169,26 @@ for meta, p in zip(f[0::2], f[1::2]):
         out.write(m[1] + b" " + m[3] + b"\t" + p + b"\0")
 ' "$tmp/sync" "$tmp/other" "$tmp/raw" "$prefix" "$tmp/skipped" "$tmp/edited" "${INSTANCE_OWNED_SUBTREES[@]}" |
         GIT_INDEX_FILE="$tmp/index" git -C "$path" update-index -z --index-info &&
+      # The checkout may stand on an old branch, and its merge has no hook that main got since. So it is made on main's file.
+      { GIT_INDEX_FILE="$tmp/index" git -C "$path" diff --cached --quiet "$up" -- .claude/settings.json ||
+        ! git -C "$path" show "$up:.claude/settings.json" > "$tmp/settings.json" 2>/dev/null || {
+        git -C "$SCRIPT_DIR" show HEAD:settings-template.json > "$tmp/template.json" &&
+        python3 "$SCRIPT_DIR/kipi-settings-merge.py" "$tmp/template.json" "$tmp/settings.json" >/dev/null &&
+        blob="$(git -C "$path" hash-object -w "$tmp/settings.json")" &&
+        GIT_INDEX_FILE="$tmp/index" git -C "$path" update-index --cacheinfo 100644 "$blob" .claude/settings.json
+      }; } &&
+      { ! git -C "$SCRIPT_DIR" show HEAD:q-system/.q-system/project-road.yml > "$tmp/road.yml" 2>/dev/null || {
+        printf '.github/workflows/road.yml\0' |
+          python3 "$SCRIPT_DIR/q-system/.q-system/scripts/skeleton_bytes.py" edited --repo "$path" \
+            --base "$up" --skeleton "$SCRIPT_DIR" > "$tmp/road-edited" &&
+        if ! git -C "$path" cat-file -e "$up:.github/workflows/road.yml" 2>/dev/null || [ ! -s "$tmp/road-edited" ]; then
+          blob="$(git -C "$path" hash-object -w "$tmp/road.yml")" &&
+          GIT_INDEX_FILE="$tmp/index" git -C "$path" update-index --add --cacheinfo 100644 "$blob" ".github/workflows/road.yml"
+        else
+          edits="$(cat "$tmp/edited.txt")"
+          printf '%s' "${edits:+$edits, }.github/workflows/road.yml" > "$tmp/edited.txt"
+        fi
+      }; } &&
       tree="$(GIT_INDEX_FILE="$tmp/index" git -C "$path" write-tree)"; }; then
     rm -r -- "$tmp"
     echo "  WARN: sync carry: could not build the carry tree for $name"
@@ -178,6 +209,19 @@ for meta, p in zip(f[0::2], f[1::2]):
   fi
   n="$(git -C "$path" diff --name-only "$up" "$tree" | wc -l | tr -d ' ')" || n="?"
   branch="kipi-sync/$base"
+  # A PUBLIC REPO GETS NO CARRY (ASK-7405), and one whose visibility cannot be read gets none
+  # either. This is the only push in this script. The project itself is updated and counted as
+  # before, so the run's result does not change. The next run asks again.
+  python3 "$SCRIPT_DIR/q-system/.q-system/scripts/instance-mirror-push.py" --may-carry "$path" "$remote" \
+    >/dev/null 2>&1 || may=$?
+  if [ "$may" = "3" ]; then
+    echo "  sync carry: held, $remote is a public repo; nothing pushed"
+    return 0
+  elif [ "$may" != "0" ]; then
+    echo "  WARN: sync carry: held, could not read whether $remote is public; nothing pushed, the next kipi-update.sh run retries"
+    SYNC_CARRY_HANDOFF="$SYNC_CARRY_HANDOFF $name(visibility-unknown)"
+    return 0
+  fi
   if [ "$mode" = "model" ]; then
     echo "  sync carry: would push $n synced file(s) to $remote $branch and open or update a PR to $base"
     return 0
@@ -206,9 +250,11 @@ for meta, p in zip(f[0::2], f[1::2]):
     # Captured, never `| grep -q`: grep -q exits on the first hit, git log
     # takes EPIPE (this script traps PIPE to ""), and pipefail turned the hit
     # into a miss on about 1 run in 3 (PR #1170 review round 3).
+    # The merge that GitHub itself commits for "update branch" is no human commit: pr-owner.py asks for it,
+    # and two projects got no carry after one (ASK-8339). A merge somebody made by hand still stops the carry.
     local foreign
-    foreign="$(git -C "$path" log --format=%s "$up..$tip" 2>/dev/null |
-      grep -v -F '[no-issue: fleet updater skeleton sync carry]' || true)"
+    foreign="$(git -C "$path" log --format='%cn|%s' "$up..$tip" 2>/dev/null |
+      grep -v -F -e '[no-issue: fleet updater skeleton sync carry]' -e "GitHub|Merge branch '$base' into $branch" || true)"
     if [ -n "$foreign" ]; then
       echo "  WARN: sync carry: $branch on $remote holds a commit the carry did not write; not overwriting it. Land or close that PR, then the next kipi-update.sh run carries again"
       SYNC_CARRY_HANDOFF="$SYNC_CARRY_HANDOFF $name(branch-has-human-commit)"
@@ -241,7 +287,7 @@ for meta, p in zip(f[0::2], f[1::2]):
     echo "  sync carry: updated the open PR for $branch: $url"
   elif url="$(cd "$path" && gh pr create ${repo_arg[@]+"${repo_arg[@]}"} --base "$base" --head "$branch" \
       --title "chore: carry skeleton sync to $base [no-issue: fleet updater skeleton sync carry]" \
-      --body "kipi-update.sh carried $n synced file(s) from the running checkout of $name so origin, worktrees and CI run the synced plugin (ASK-6783). Only paths touched by skeleton sync commits, by no other commit, and outside instance-owned subtrees are included." \
+      --body "kipi-update.sh carried $n synced file(s) from the running checkout of $name so origin, worktrees and CI run the synced plugin (ASK-6783). Only paths touched by skeleton sync commits, by no other commit, and outside instance-owned subtrees are included. One file comes on top, unless the project edited its own: .github/workflows/road.yml, the road judge. It runs the main of kipi-system and may write checks and commit statuses." \
       2>&1)"; then
     echo "  sync carry: opened PR for $n file(s): $(printf '%s\n' "$url" | tail -n 1)"
     SYNC_CARRY_OPENED="$SYNC_CARRY_OPENED $name"
@@ -267,6 +313,18 @@ while [ $# -gt 0 ]; do
     --refuse-instance-ahead) REFUSE_INSTANCE_AHEAD=1; shift ;;
     --refuse-unlanded-sync) REFUSE_UNLANDED_SYNC=1; shift ;;
     --skip-reach-preflight) SKIP_REACH_PREFLIGHT=1; shift ;;
+    # WHICH FLEET, SAID OUT LOUD (ASK-7953). A pinned source tree holds origin's registry,
+    # which lacks the machine-local rows (ASK-7012), so lessons-daily.sh names the primary's.
+    # A FLAG, NOT KIPI_INSTANCE_REGISTRY: a pinned job that opts in exports that to every child, so a test
+    # fixture running this script would have inherited it and synced into the live fleet.
+    --registry)
+      if [ -z "${2:-}" ] || [ "${2#-}" != "$2" ]; then
+        echo "ERROR: --registry needs a path" >&2
+        exit 1
+      fi
+      REGISTRY="$2"
+      shift 2
+      ;;
     --only)
       ONLY="${2:-}"
       # A dash value is a flag eaten as a name (ASK-6894): `--only --dry-run` made
@@ -279,7 +337,7 @@ while [ $# -gt 0 ]; do
       ;;
     *)
       echo "ERROR: unknown argument: $1" >&2
-      echo "Usage: kipi-update.sh [--dry-run] [--only <instance-name>] [--refuse-instance-ahead] [--refuse-unlanded-sync] [--skip-reach-preflight]" >&2
+      echo "Usage: kipi-update.sh [--dry-run] [--only <instance-name>] [--refuse-instance-ahead] [--refuse-unlanded-sync] [--skip-reach-preflight] [--registry <path>]" >&2
       exit 1
       ;;
   esac
@@ -463,9 +521,34 @@ dry_filter() {
   fi
 }
 
+UPDATE_HOLDS=(); HELD_TOTAL=0
+is_held_path() {
+  local row
+  for row in ${UPDATE_HOLDS[@]+"${UPDATE_HOLDS[@]}"}; do
+    [ "${row%%$'\t'*}" = "$1" ] && return 0
+  done
+  return 1
+}
+
+# Remove openrsync's deletion records for files the plugin copy puts back.
+held_preview_filter() {
+  local scope="$1" line rel
+  while IFS= read -r line; do
+    case "$line" in
+      # GNU rsync pads "*deleting" with three spaces, openrsync with one.
+      '*deleting'*|'>f'*) rel="${line#* }"; rel="${rel#"${rel%%[! ]*}"}"; is_held_path "$scope/$rel" && continue ;;
+    esac
+    printf '%s\n' "$line"
+  done
+}
+
 rsync_owned_excludes() {
-  local sub
+  local sub row rel
   for sub in "${INSTANCE_OWNED_SUBTREES[@]}"; do printf -- '--exclude=/%s/\n' "$sub"; done
+  for row in ${UPDATE_HOLDS[@]+"${UPDATE_HOLDS[@]}"}; do
+    rel="${row%%$'\t'*}"
+    case "$rel" in q-system/*) printf -- '--exclude=/%s\n' "${rel#q-system/}" ;; esac
+  done
 }
 
 pathspec_owned_excludes() {
@@ -700,6 +783,97 @@ fleet_authored_blob() {
   grep -Fxq -- "$rel	$blob" "$SHIPPED_BLOB_MAP"
 }
 
+# One reviewed list per project; a parse failure is never an empty list. This repository is
+# public, so rows of a project it may not name stand in the same file under ~/.config/kipi.
+load_update_holds() {
+  local name="$1" root="$2" file
+  local parsed="" row rel reason rc=0
+  UPDATE_HOLDS=()
+  for file in "$SCRIPT_DIR/kipi-update-holds.json" "$HOME/.config/kipi/kipi-update-holds.json"; do
+  row="$(python3 - "$file" "$name" <<'PY'
+import json, re, sys
+def bad(message):
+    print("invalid kipi-update-holds.json: " + message, file=sys.stderr)
+    raise SystemExit(1)
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        data = json.load(handle)
+except FileNotFoundError:
+    raise SystemExit(0)
+except (OSError, ValueError) as exc:
+    bad(str(exc))
+if type(data) is not dict or type(data.get("schema_version")) is not int or data["schema_version"] != 1:
+    bad("schema_version must be 1")
+if type(data.get("holds")) is not list:
+    bad("holds must be a list")
+for number, row in enumerate(data["holds"], 1):
+    if type(row) is not dict: bad(f"hold {number} is not an object")
+    missing = [key for key in ("project", "path", "reason", "since") if key not in row]
+    if missing: bad(f"hold {number} missing {', '.join(missing)}")
+    if any(type(row[key]) is not str or not row[key].strip() for key in ("project", "path", "reason", "since")):
+        bad(f"hold {number} has an empty or non-string value")
+    path = row["path"]
+    if (path.startswith("/") or path.endswith("/") or ".." in path.split("/")
+            or any(char in path for char in "*?[]\t\r\n") or path in ("", ".")):
+        bad(f"hold {number} has an unsafe path")
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", row["since"]): bad(f"hold {number} has a non-YYYY-MM-DD since")
+    if any(char in row["reason"] for char in "\t\r\n"):
+        bad(f"hold {number} has a multiline reason")
+    if row["project"] == sys.argv[2]:
+        print(path + "\t" + row["reason"])
+PY
+)" || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  parsed="$parsed$row"$'\n'
+  done
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    rel="${row%%$'\t'*}"; reason="${row#*$'\t'}"
+    if [ ! -f "$root/$rel" ] || fleet_authored_blob "$rel" "$root/$rel" </dev/null; then
+      say "  hold not needed: $rel"; continue
+    fi
+    # The sync commits and pushes what it stages, so a hold covers committed bytes only (review of PR 1974);
+    # without one the older guards decide. The .claude copy step reads no holds.
+    if [[ "$rel" != q-system/* && "$rel" != plugins/* ]] ||
+        ! git -C "$root" cat-file -e "HEAD:$rel" 2>/dev/null || ! git -C "$root" diff --quiet HEAD -- "$rel"; then
+      say "  hold not applied: $rel is not committed as it stands, or is outside q-system/ and plugins/"; continue
+    fi
+    UPDATE_HOLDS+=("$row"); HELD_TOTAL=$((HELD_TOTAL + 1))
+    say "  held: $rel ($reason)"
+  done <<< "$parsed"
+}
+
+# THE ENGINE HAS ONE MORE PROOF: A MERGED PULL REQUEST (ASK-8119). An instance that got the
+# voiceloop engine from a branch holds blobs the squash merge left off the fan-out ref, and
+# the no-flag refusal then blocked its sync. Only pull requests merged into the fan-out ref
+# count, never every ref in the clone: see "SHIPPED" IS THE FAN-OUT BRANCH above. A clone
+# without the pull request heads proves nothing more and refuses as before.
+MERGED_ENGINE_MAP=""
+MERGED_ENGINE_WARNED=0
+merged_engine_map_ensure() {
+  local ship_ref map
+  [ -z "$MERGED_ENGINE_MAP" ] || return 0
+  ship_ref="$(fleet_ship_ref)" || return 1
+  map="$(mktemp "${TMPDIR:-/tmp}/kipi-merged-engine.XXXXXX")" || return 1
+  if ! python3 "$SCRIPT_DIR/kipi-update-shipped-blobs.py" merged "$SCRIPT_DIR" "$ship_ref" \
+      plugins/kipi-core/voiceloop > "$map" </dev/null; then
+    rm -- "$map"
+    [ "$MERGED_ENGINE_WARNED" = "1" ] ||
+      echo "  WARN: the merged pull requests could not be read; engine files from them will read as instance-ahead" >&2
+    MERGED_ENGINE_WARNED=1
+    return 1
+  fi
+  MERGED_ENGINE_MAP="$map"
+}
+
+engine_blob_merged() {
+  local rel="$1" file="$2" blob
+  blob="$(git -C "$SCRIPT_DIR" hash-object -- "$file" 2>/dev/null </dev/null || true)"
+  [ -n "$blob" ] || return 1
+  merged_engine_map_ensure || return 1
+  grep -Fxq -- "$rel	$blob" "$MERGED_ENGINE_MAP"
+}
+
 # INSTALL THE VENDORED HOOKS INTO THE TREE THAT RUNS THEM (ASK-1144).
 #
 # The fleet updater is the one deterministic, founder-invoked path that already
@@ -773,10 +947,63 @@ apply_user_level_proposals() {
   done
 }
 
+# LAND THE REVIEWED BACKGROUND WAIT GUARD (ASK-7634).
+#
+# ~/.claude/settings.json runs it from ~/.config/kipi, and until 2026-12-24 that copy was
+# the only one, so a change to it was read by no reviewer. The source is now in gates/.
+# Only a machine that already runs the guard gets it: this step wires nothing. The guard's
+# own tests decide first, because a broken one could hold or free every agent here. The
+# file it replaces stays beside it as .previous.
+#
+# Never fatal, and not in the exit code either: that is the propagation verdict (see
+# JOBS_NOT_ARMED). A warning alone has no reader in the daily run (PR #1680 round 1), so
+# an install that did not land goes to Sana's triage through slack-notify.sh, one ticket
+# for all repeats, and to the summary. The next install that lands closes the ticket.
+WAIT_GUARD_NOT_INSTALLED=""
+install_wait_guard() {
+  local notify="${KIPI_NOTIFY:-$SCRIPT_DIR/q-system/.q-system/scripts/slack-notify.sh}"
+  local alert="kipi-update: the reviewed background wait guard is not installed, this machine still runs the previous one"
+  local dir="$SCRIPT_DIR/gates/subagent-bg-wait-guard" name="subagent_bg_wait_guard.py"
+  local dst="$HOME/.config/kipi/subagent-bg-wait-guard/hooks/$name"
+  [ -f "$dir/$name" ] && [ -f "$dst" ] || return 0
+  if cmp -s "$dir/$name" "$dst"; then echo "==> background wait guard: installed copy is the reviewed one"; return 0; fi
+  if ! python3 "$dir/test_$name" Guard >/dev/null 2>&1; then
+    WAIT_GUARD_NOT_INSTALLED="its tests fail here: python3 $dir/test_$name Guard"
+  elif cp -p "$dst" "$dst.previous" && cp "$dir/$name" "$dst.new" && mv -f "$dst.new" "$dst" && cmp -s "$dir/$name" "$dst"; then
+    echo "==> background wait guard: installed the reviewed copy"
+    bash "$notify" --recovered "$alert" "installed by kipi-update.sh" >/dev/null 2>&1 || true
+    return 0
+  else
+    WAIT_GUARD_NOT_INSTALLED="the copy did not land: compare $dir/$name with $dst"
+  fi
+  echo "WARNING: background wait guard NOT installed, $WAIT_GUARD_NOT_INSTALLED" >&2
+  bash "$notify" "$alert" >/dev/null 2>&1 || echo "WARNING: the alert for it was not filed either" >&2
+}
+
 plugin_copy_rsync_flags() {
-  local entry
+  local entry row rel
   for entry in "${PLUGIN_COPY_EXCLUDES[@]}"; do
     printf -- '--exclude=%s\n' "${entry%%::*}"
+  done
+  # openrsync deletes excluded files here; the real copy saves and restores them.
+  for row in ${UPDATE_HOLDS[@]+"${UPDATE_HOLDS[@]}"}; do
+    rel="${row%%$'\t'*}"
+    case "$rel" in
+      "plugins/${plugin_name:-}/"*) printf -- '--exclude=/%s\n' "${rel#plugins/${plugin_name:-}/}" ;;
+    esac
+  done
+}
+
+plugin_holds_copy() { # save|restore, instance root, plugin, snapshot root
+  local direction="$1" root="$2" plugin="$3" saved="$4" row path rel src dst
+  for row in ${UPDATE_HOLDS[@]+"${UPDATE_HOLDS[@]}"}; do
+    path="${row%%$'\t'*}"
+    case "$path" in "plugins/$plugin/"*) rel="${path#plugins/$plugin/}" ;; *) continue ;; esac
+    if [ "$direction" = save ]; then src="$root/$path"; dst="$saved/$plugin/$rel"
+    else src="$saved/$plugin/$rel"; dst="$root/$path"
+    fi
+    mkdir -p "$(dirname "$dst")" && cp -p "$src" "$dst" || return 1
+    [ "$direction" = save ] || cmp -s "$src" "$dst" || return 1
   done
 }
 
@@ -888,6 +1115,10 @@ instance_ahead_report() {
     - $name: $shown (instance-only file; the sync would delete it)"
       continue
     fi
+    # Below the deletion branch on purpose: a deletion takes the only copy.
+    case "$blob_rel" in
+      plugins/kipi-core/voiceloop/*) if engine_blob_merged "$blob_rel" "$file"; then continue; fi ;;
+    esac
     detail="$(python3 "$SCRIPT_DIR/kipi-update-instance-ahead.py" "$file" "$skel_file" 2>/dev/null </dev/null)" \
       || detail="differs"
     echo "  instance ahead: $shown ($detail)"
@@ -917,6 +1148,7 @@ instance_ahead_candidates() {
         rel="${rel#"${rel%%[! ]*}"}"
         shown="$rel"
         [ -n "$inst_rel" ] && shown="$inst_rel/$rel"
+        is_held_path "$shown" && continue
         case "$shown" in
           */) continue ;;
           plugins/kipi-core/voiceloop/*) ;;
@@ -938,11 +1170,28 @@ instance_ahead_candidates() {
     [ -f "$inst_file" ] && [ -f "$skel_file" ] || continue
     shown="$rel"
     [ -n "$inst_rel" ] && shown="$inst_rel/$rel"
+    is_held_path "$shown" && continue
     # Tracked only: an untracked or unstaged local edit is the dirty guard's
     # business further down, and it refuses the whole instance. The tracked and
     # shipped-blob checks run in the batch filter.
     printf 'mod\t%s\t%s\t%s\t%s\n' "$shown" "$skel_rel/$rel" "$inst_file" "$skel_file"
   done < <(rsync -ain "$src/" "$dest/" "$@" 2>/dev/null || true)
+}
+
+# The skeleton's committed q-system/, unpacked into the empty folder $1.
+#
+# THROUGH A FILE, NEVER `git archive | tar` (ASK-7854). tar stops at the archive's end
+# marker while git may still be writing the padding behind it; git then takes SIGPIPE and
+# pipefail reports a COMPLETE export as failed. Measured 2026-12-23 on a busy machine:
+# 14 of 1600 exports, git 141, tar 0, every file there. The instance was then counted as
+# Failed and kept its old version, and the instance-ahead scan was skipped.
+export_q_system() {
+  local dest="$1" tarball rc=0
+  tarball="$(mktemp)" || return 1
+  { git -C "$SCRIPT_DIR" archive --format=tar -o "$tarball" HEAD -- q-system/ \
+      && tar -x -f "$tarball" -C "$dest"; } || rc=1
+  rm -- "$tarball"
+  return "$rc"
 }
 
 # Every scope the run writes, from the same sources: the skeleton's committed
@@ -954,8 +1203,7 @@ instance_ahead_preflight() {
   INSTANCE_AHEAD_HITS=0
   VOICELOOP_AHEAD_HITS=0
   src_tmp="$(mktemp -d)"
-  if git -C "$SCRIPT_DIR" archive --format=tar HEAD -- q-system/ 2>/dev/null \
-      | tar -x -C "$src_tmp" 2>/dev/null; then
+  if export_q_system "$src_tmp"; then
     dest="$path"
     [ -n "$prefix" ] && dest="$path/$prefix"
     # shellcheck disable=SC2046
@@ -1347,7 +1595,7 @@ else
   LEAK_RC=$?
 fi
 printf '%s\n' "$LEAK_OUT"
-if ! printf '%s' "$LEAK_OUT" | grep -q "^propagation leak gate: "; then
+if ! grep -q "^propagation leak gate: " <<<"$LEAK_OUT"; then
   echo ""
   echo "ABORT: the propagation leak gate did not report a verdict."
   echo "It exists but did not run as a gate. Restore it or revert; do not"
@@ -1440,14 +1688,15 @@ fi
 # printed DISARMED and fanned an unproven HEAD to every instance.
 if [ -n "${KIPI_SKELETON_REMOTE:-}" ] || git -C "$SCRIPT_DIR" remote get-url origin >/dev/null 2>&1; then
   SKELETON_HEAD_BRANCH="$(git -C "$SCRIPT_DIR" symbolic-ref --short -q HEAD || true)"
-  if [ "$SKELETON_HEAD_BRANCH" != "$SKELETON_BRANCH" ]; then
+  # A DETACHED HEAD GOES TO THE PROOF, NOT TO A REFUSAL (ASK-7953). A checkout pinned to
+  # origin/main is detached by construction, and refusing its shape is what kept this job in
+  # the checkout people edit: 19 aborts in its log, the last over a single untracked file. A
+  # detached HEAD has no branch name to be wrong about. What matters is the commit, and
+  # skeleton-provenance.sh below refuses any commit that is not the tip of the branch.
+  if [ -n "$SKELETON_HEAD_BRANCH" ] && [ "$SKELETON_HEAD_BRANCH" != "$SKELETON_BRANCH" ]; then
     echo ""
     echo "ABORT: the skeleton is not on $SKELETON_BRANCH."
-    if [ -z "$SKELETON_HEAD_BRANCH" ]; then
-      echo "  HEAD is detached."
-    else
-      echo "  HEAD is on $SKELETON_HEAD_BRANCH."
-    fi
+    echo "  HEAD is on $SKELETON_HEAD_BRANCH."
     echo ".claude/ and plugins/ rsync from this working tree, so a feature"
     echo "branch fans its unmerged -- or merely older -- copy to every instance."
     echo "Check out $SKELETON_BRANCH and pull before propagating."
@@ -1482,6 +1731,7 @@ if [ -n "${KIPI_SKELETON_REMOTE:-}" ] || git -C "$SCRIPT_DIR" remote get-url ori
     exit 1
   fi
   if ! bash "$PROVENANCE" "$SCRIPT_DIR" "$SKELETON_REMOTE" "$SKELETON_BRANCH"; then
+    [ -n "$SKELETON_HEAD_BRANCH" ] || echo "  HEAD is detached."
     exit 1
   fi
   PROVENANCE_OK=1     # fleet_ship_ref ships HEAD from here on: it is the proven ref
@@ -1542,7 +1792,7 @@ fi
 # fleet against a tree it was not going to copy from -- reproduced against a
 # 137-commit unmerged branch. One reader of "which tree is the source", and it is
 # the script doing the copying.
-if REPLICA_OUT="$(python3 "$REPLICA_GATE" --registry "$SCRIPT_DIR/instance-registry.json" --skeleton "$SCRIPT_DIR" "${REPLICA_SCOPE[@]+"${REPLICA_SCOPE[@]}"}" 2>&1)"; then
+if REPLICA_OUT="$(python3 "$REPLICA_GATE" --registry "$REGISTRY" --skeleton "$SCRIPT_DIR" "${REPLICA_SCOPE[@]+"${REPLICA_SCOPE[@]}"}" 2>&1)"; then
   REPLICA_RC=0
 else
   REPLICA_RC=$?
@@ -1552,7 +1802,7 @@ printf '%s\n' "$REPLICA_OUT"
 # valid program that exits 0 with no output, and a truncated write is likelier
 # than a deletion. The verdict line is printed on every outcome INCLUDING the
 # refusals, so its absence means the gate did not run at all.
-if ! printf '%s' "$REPLICA_OUT" | grep -q "^fleet replica divergence: "; then
+if ! grep -q "^fleet replica divergence: " <<<"$REPLICA_OUT"; then
   echo ""
   echo "ABORT: the fleet replica divergence gate did not report a verdict."
   echo "It exists but did not run as a gate. Restore it or revert; do not"
@@ -1576,7 +1826,7 @@ if [ "$REPLICA_RC" -ne 0 ]; then
     # (PR #460 review, minor).
     echo "ABORT: the divergence gate resolved NO instance roots (named above)."
     echo "Nothing was compared, so this is not a drift report. Fix"
-    echo "$SCRIPT_DIR/instance-registry.json; a gate with an empty population"
+    echo "$REGISTRY; a gate with an empty population"
     echo "cannot report on a fleet it never read."
   else
     echo "ABORT: a replica has drifted ahead of the skeleton (named above)."
@@ -1590,6 +1840,7 @@ fi
 PASS=0
 FAIL=0
 SKIP=0
+PLANNED_SKIP=0   # the skips the registry declares; any other skip makes the run PARTIAL
 GATE_FAIL=""
 UNDECLARED=""
 MODEL_RUN=0
@@ -1611,6 +1862,7 @@ DRY_TMP=""
 if [ "$DRY_RUN" != "--dry-run" ]; then
   install_vendored_hooks
   apply_user_level_proposals
+  install_wait_guard
   echo ""
 fi
 
@@ -1733,7 +1985,7 @@ SYNC_GUARD_REFUSED=""
 sync_guard_stream() {
   local path="$1" prefix="$2" itype="$3" src_tmp="$4" plugin_name kept
   if [ "$itype" != "direct-clone" ] && [ -d "$path/$prefix" ]; then
-    git -C "$SCRIPT_DIR" archive --format=tar HEAD -- q-system/ | tar -x -C "$src_tmp" || return 1
+    export_q_system "$src_tmp" || return 1
     # Same function, same archive shape as the real sync, so the guard judges
     # against the list that sync restores. stdout here is the guard's stdin.
     mkdir -p "$src_tmp/.snap" &&
@@ -1752,7 +2004,8 @@ sync_guard_stream() {
         "$path/plugins/$plugin_name" "plugins/$plugin_name" "plugins/$plugin_name"
       # shellcheck disable=SC2046
       rsync -ain --delete --delete-excluded $(plugin_copy_rsync_flags) \
-        "$SKELETON_PLUGIN_ROOT/$plugin_name/" "$path/plugins/$plugin_name/" 2>/dev/null || return 1
+        "$SKELETON_PLUGIN_ROOT/$plugin_name/" "$path/plugins/$plugin_name/" 2>/dev/null \
+        | held_preview_filter "plugins/$plugin_name" || return 1
     done < <(managed_plugin_names)
   fi
   # The guard requires this line, so a producer that died halfway is a refusal,
@@ -1811,6 +2064,10 @@ cleanup_updater_temps() {
   if [ -n "${SHIPPED_BLOB_MAP:-}" ]; then
     rm -f -- "$SHIPPED_BLOB_MAP"
     SHIPPED_BLOB_MAP=""
+  fi
+  if [ -n "${MERGED_ENGINE_MAP:-}" ]; then
+    rm -- "$MERGED_ENGINE_MAP"
+    MERGED_ENGINE_MAP=""
   fi
   if [ -n "${PRESTAGED_FILE:-}" ]; then
     rm -f -- "$PRESTAGED_FILE"
@@ -2264,8 +2521,7 @@ stage_config_sync() {
         # matches its --exclude patterns against. Matching the repo-relative path
         # would let a `.env` anywhere above the plugin root change the answer.
         case "${source#"$SKELETON_PLUGIN_ROOT/$plugin_name/"}" in
-          *) printf '%s' "${source#"$SKELETON_PLUGIN_ROOT/$plugin_name/"}" \
-               | grep -qE "$plugin_excl_re" && continue ;;
+          *) grep -qE "$plugin_excl_re" <<<"${source#"$SKELETON_PLUGIN_ROOT/$plugin_name/"}" && continue ;;
         esac
         plugin_paths+=("$relative")
       done < <(
@@ -2294,7 +2550,7 @@ stage_config_sync() {
       stage_paths=()
       for relative in "${plugin_paths[@]}"; do
         if [ -n "$ignored_paths" ] &&
-            printf '%s\n' "$ignored_paths" | grep -Fxq -- "$relative"; then
+            grep -Fxq -- "$relative" <<<"$ignored_paths"; then
           continue
         fi
         stage_paths+=("$relative")
@@ -3001,7 +3257,7 @@ reach_preflight() {
   # --gates: run each target's own pre-commit gates in a scratch worktree BEFORE
   # any write (ASK-3621). Scoped to --only so a red gate in one instance cannot
   # stop a run aimed at another. A dry run probes too: the probe is read-only.
-  local audit_args=(--json --gates)
+  local audit_args=(--json --gates --registry "$REGISTRY")
   [ -n "${ONLY:-}" ] && audit_args+=(--only "$ONLY")
   out="$(python3 "$audit" "${audit_args[@]}")" && rc=0 || rc=$?
   if [ -z "$out" ] || [ "$rc" -ne 0 ]; then
@@ -3124,7 +3380,7 @@ PYEOF
     echo "pathspec. It does NOT cover a stale skeleton or a dangling symlink;"
     echo "those are separate gates, above and inside the loop."
     echo ""
-    echo "  clear what is attributable:  python3 $SCRIPT_DIR/fleet-unblock.py --apply"
+    echo "  clear what is attributable:  python3 $SCRIPT_DIR/fleet-unblock.py --apply --registry $REGISTRY"
     echo "  re-measure:                  python3 $audit"
     echo "  proceed anyway:              $0 $UPDATE_ARGV --skip-reach-preflight"
     echo ""
@@ -3177,6 +3433,8 @@ while IFS='|' read -r name path prefix itype declared; do
   if [ ! -d "$path" ]; then
     echo "  SKIP: path $path does not exist"
     SKIP=$((SKIP + 1))
+    # A row declared not managed gets nothing either way, so its missing folder is no news.
+    [ "$declared" != "declared" ] || PLANNED_SKIP=$((PLANNED_SKIP + 1))
     echo ""
     continue
   fi
@@ -3196,6 +3454,7 @@ while IFS='|' read -r name path prefix itype declared; do
     if [ "$declared" = "declared" ]; then
       echo "  SKIP: declared not skeleton-managed (skeleton_managed=false)"
       SKIP=$((SKIP + 1))
+      PLANNED_SKIP=$((PLANNED_SKIP + 1))
     else
       echo "  UNDECLARED NON-PROPAGATING: registered as an instance but receives"
       echo "    no skeleton propagation, and nothing on record says that is intended."
@@ -3571,6 +3830,10 @@ PY
         abandon_instance "  ERROR: could not configure isolated direct-clone origin" && continue
       fi
     fi
+  fi
+
+  if ! load_update_holds "$name" "$path"; then
+    abandon_instance "  ERROR: invalid kipi-update-holds.json; refusing, nothing staged, nothing written" && continue
   fi
 
   if [ "$DRY_RUN" != "--dry-run" ] || [ "$MODEL_RUN" = "1" ]; then
@@ -4244,7 +4507,7 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
     echo "  Syncing $prefix/ from skeleton..."
     if [ "$DRY_RUN" != "--dry-run" ] || [ "$MODEL_RUN" = "1" ]; then
       ARCHIVE_TMP=$(mktemp -d)
-      if git -C "$SCRIPT_DIR" archive --format=tar HEAD -- q-system/ 2>/dev/null | tar -x -C "$ARCHIVE_TMP" 2>/dev/null; then
+      if export_q_system "$ARCHIVE_TMP"; then
         # Snapshot untracked instance files before the destructive --delete.
         # `git ls-files --others` lists untracked files INCLUDING gitignored ones
         # (so it covers q-system/sources/ etc. that `git stash -u` would miss).
@@ -4256,6 +4519,7 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
         fi
         COLLISION=0
         while IFS= read -r -d '' uf; do
+          is_held_path "$uf" && continue
           relative="${uf#"$prefix/"}"
           if [ "$relative" = "$uf" ]; then
             continue
@@ -4360,7 +4624,7 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
       # source AND the same excludes the real run uses, so --dry cannot drift from
       # what a real run would change/delete.
       DRY_TMP=$(mktemp -d)
-      if git -C "$SCRIPT_DIR" archive --format=tar HEAD -- q-system/ 2>/dev/null | tar -x -C "$DRY_TMP" 2>/dev/null; then
+      if export_q_system "$DRY_TMP"; then
         CHANGED=$(rsync -ain --delete "$DRY_TMP/q-system/" "$path/$prefix/" \
           $(rsync_owned_excludes) 2>/dev/null)
         if [ -n "$CHANGED" ]; then
@@ -4506,7 +4770,12 @@ print("\n".join(mod.EXTRA_WATCHED))
     # leaving every instance permanently dirty on plugins/<name> in git status.
     if [ -d "$SKELETON_PLUGIN_ROOT" ]; then
       mkdir -p "$path/plugins"
+      PLUGIN_HOLD_SAVE="$(mktemp -d)" || { PLUGIN_HOLD_SAVE=""; CONFIG_FAILED=1; }
       while IFS= read -r -d '' plugin_name; do
+        PLUGIN_HOLD_OK=1
+        if [ -z "$PLUGIN_HOLD_SAVE" ] || ! plugin_holds_copy save "$path" "$plugin_name" "$PLUGIN_HOLD_SAVE"; then
+          PLUGIN_HOLD_OK=0; CONFIG_FAILED=1
+        fi
         # .venv/ is a uv-built virtualenv, not source: uv writes a
         # `.gitignore` of `*` inside it, pyvenv.cfg pins it to ONE machine's
         # Python (home = /Users/<name>/... macos-aarch64), and nothing
@@ -4520,14 +4789,19 @@ print("\n".join(mod.EXTRA_WATCHED))
         # and a hand-listed copy is how a plugin-root .env shipped fleet-wide
         # (ASK-772). Word-splitting the generator output is intended -- every
         # pattern is a shell-safe token by construction.
-        # shellcheck disable=SC2046
-        if ! rsync -a --delete --delete-excluded \
-            $(plugin_copy_rsync_flags) \
-            "$SKELETON_PLUGIN_ROOT/$plugin_name/" \
-            "$path/plugins/$plugin_name/" 2>/dev/null; then
-          CONFIG_FAILED=1
+        if [ "$PLUGIN_HOLD_OK" = "1" ]; then
+          # shellcheck disable=SC2046
+          if ! rsync -a --delete --delete-excluded \
+              $(plugin_copy_rsync_flags) \
+              "$SKELETON_PLUGIN_ROOT/$plugin_name/" \
+              "$path/plugins/$plugin_name/" 2>/dev/null; then
+            CONFIG_FAILED=1
+          fi
+          # --delete-excluded removes the excluded hold: put back bytes and mode.
+          plugin_holds_copy restore "$path" "$plugin_name" "$PLUGIN_HOLD_SAVE" || CONFIG_FAILED=1
         fi
       done < <(managed_plugin_names)
+      [ -z "$PLUGIN_HOLD_SAVE" ] || rm -r -- "$PLUGIN_HOLD_SAVE"
     fi
 
     # An instance's declared post-sync step (ASK-4726), run AFTER the rsyncs and
@@ -4733,6 +5007,35 @@ timing_mark instance-loop-done
 echo "=== Launchd jobs ==="
 arm_new_jobs
 
+# ASK-4617. A repo without the door makes the run a 3, not a 1: lessons-daily.sh counts a 1 as a failed propagation.
+DOOR_LINE="not set: a dry run, or a skeleton without it" DOOR_RC=0
+if [ -z "$DRY_RUN" ] && [ -f "$SCRIPT_DIR/q-system/.q-system/scripts/size-push-door.py" ]; then
+  echo "=== Push size door ==="
+  DOOR_OUT="$(python3 "$SCRIPT_DIR/q-system/.q-system/scripts/size-push-door.py" install --fleet "$REGISTRY" "${ONLY:-}" 2>&1)" || DOOR_RC=$?
+  DOOR_LINE="$(printf '%s\n' "$DOOR_OUT" | tail -1)"; printf '%s\n' "$DOOR_OUT" | sed 's/^/  /'
+fi
+# WHO SHOULD HAVE GOT IT, AGAINST WHO DID (ASK-7953, rca-ask7953-pr1554-review-rounds). The
+# one place a run's outcome is decided. Exit 0 used to mean "no failure was counted", so each
+# way of missing an instance needed its own flag, and one without a flag was a success: a
+# registered path that was gone, a list that broke half-way. EXPECTED is read from the registry
+# and not counted in the loop, which cannot count a row it never reached. An unreadable list is
+# "unknown", which equals no number.
+#   0 everyone   1 something failed   3 nothing failed, and still not everyone
+#   4 everyone, and a project's own list check is red (ASK-8224): 13 of 13 updated was told as a failed sync
+# 3 is its own code because lessons-daily.sh counts a 1 as a failed propagation.
+# Decided before the history row is written, and the row carries it: a half run whose row said
+# nothing read as a full one, so the next daily run skipped the sync (PR #1554 review).
+EXPECTED="$(python3 -c '
+import json, sys
+print(sum(1 for i in json.load(open(sys.argv[1], encoding="utf-8"))["instances"]
+          if not str(i.get("status", "")).startswith("merged") and sys.argv[2] in ("", i.get("name"))))
+' "$REGISTRY" "${ONLY:-}" 2>/dev/null || echo unknown)"
+REACHED=$((PASS + PLANNED_SKIP))
+RUN_OUTCOME=0
+if [ "$FAIL" -ne 0 ] || [[ "${GATE_FAIL:-}" == *"(missing-gate)"* ]]; then RUN_OUTCOME=1
+elif [ "$REACHED" != "$EXPECTED" ] || [ "$DOOR_RC" -ne 0 ]; then RUN_OUTCOME=3
+elif [ -n "${GATE_FAIL:-}" ]; then RUN_OUTCOME=4; fi
+
 # ASK-776. The summary below went to stdout and nothing else: no history, no
 # alert. On 2026-09-23 a read-only audit found 21 of 24 instances syncing and
 # nothing had ever said so. One row per run, appended; this function is the only
@@ -4753,15 +5056,19 @@ record_sweep_history() {
   fi
   [ "$DRY_RUN" = "--dry-run" ] && mode="dry"
   sha="$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
-  python3 - "$hist" "$mode" "$sha" "$PASS" "$FAIL" "$SKIP" "${ONLY:-}" "$FAILED_IDS" "${GATE_FAIL:-}" <<'PYEOF' ||
+  python3 - "$hist" "$mode" "$sha" "$PASS" "$FAIL" "$SKIP" "${ONLY:-}" "$FAILED_IDS" "${GATE_FAIL:-}" "$REGISTRY" "$RUN_OUTCOME" <<'PYEOF' ||
 import json, os, sys
 from datetime import datetime, timezone
-hist, mode, sha, updated, failed, skipped, only, ids, gates = sys.argv[1:10]
+hist, mode, sha, updated, failed, skipped, only, ids, gates, registry, outcome = sys.argv[1:12]
+# Who this run covered (ASK-7953): with --registry, two runs at one SHA can cover different
+# fleets, and fleet_sweep_current.py must not read the smaller one as "every instance".
+with open(registry, encoding="utf-8") as handle:
+    population = sorted(i["name"] for i in json.load(handle)["instances"])
 row = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": mode,
        "skeleton_sha": sha, "updated": int(updated), "failed": int(failed),
        "skipped": int(skipped), "only": only,
        "failed_names": [n for n in ids.splitlines() if n],
-       "gate_failed": gates.split()}
+       "gate_failed": gates.split(), "population": population, "outcome": int(outcome)}
 os.makedirs(os.path.dirname(hist) or ".", exist_ok=True)
 with open(hist, "a", encoding="utf-8") as handle:
     handle.write(json.dumps(row) + "\n")
@@ -4780,18 +5087,20 @@ record_sweep_history
 CHARS_AUDIT="$SCRIPT_DIR/q-system/.q-system/scripts/instruction-chars-audit.py"
 CHARS_LINE=""
 if [ -z "$DRY_RUN" ] && [ -f "$CHARS_AUDIT" ]; then
-  CHARS_LINE="$(python3 "$CHARS_AUDIT" --apply 2>&1 | tail -1)" || true
+  CHARS_LINE="$(python3 "$CHARS_AUDIT" --apply --registry "$REGISTRY" 2>&1 | tail -1)" || true
 fi
 
 timing_mark summary
 echo "=== Summary ==="
 [ -n "$CHARS_LINE" ] && echo "  Instruction excludes: $CHARS_LINE"
+echo "  Push size door: $DOOR_LINE"
 echo "  Updated: $PASS"
 echo "  Failed:  $FAIL"
 if [ -n "$FAILED_NAMES" ]; then
   echo "  NOT UPDATED (still on their previous skeleton version):$FAILED_NAMES"
 fi
 echo "  Skipped: $SKIP"
+[ "$HELD_TOTAL" -eq 0 ] || echo "  HELD: $HELD_TOTAL file(s) kept as the project has them (kipi-update-holds.json)"
 if [ -n "${GATE_FAIL:-}" ]; then
   echo "  CAPABILITY GATE RED in:$GATE_FAIL"
 fi
@@ -4830,5 +5139,11 @@ fi
 if [ -n "$JOBS_NOT_ARMED" ]; then
   echo "  LAUNCHD JOBS NOT ARMED:$JOBS_NOT_ARMED"
 fi
+if [ -n "$WAIT_GUARD_NOT_INSTALLED" ]; then
+  echo "  BACKGROUND WAIT GUARD NOT INSTALLED: $WAIT_GUARD_NOT_INSTALLED"
+fi
 
-[ "$FAIL" -eq 0 ] && [ -z "${GATE_FAIL:-}" ] && exit 0 || exit 1
+if [ "$RUN_OUTCOME" = 3 ]; then
+  echo "  PARTIAL: $REACHED of $EXPECTED instance(s) on the fleet list are accounted for; see the SKIP lines and the push size door above"
+fi
+exit "$RUN_OUTCOME"

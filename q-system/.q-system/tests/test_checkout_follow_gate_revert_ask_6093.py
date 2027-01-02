@@ -182,7 +182,8 @@ def test_a_tool_call_in_the_middle_of_the_move_does_not_stop_it(tmp_path, mode):
 
 def test_a_refused_move_leaves_nothing_staged(world):
     reverted(world)
-    world.push({"in-the-way.txt": "origin\n", "CLAUDE.md": MERGED + "\nmore\n"})
+    world.push({"in-the-way.txt/new.txt": "origin\n", "CLAUDE.md": MERGED + "\nmore\n"})
+    # A file where main needs a directory: git still refuses this one.
     (world.run / "in-the-way.txt").write_text("untracked local\n")
     world.tick()
     assert world.behind() == 2 and git(world.run, "diff", "--cached", "--name-only") == ""
@@ -274,7 +275,8 @@ def test_a_row_origin_already_names_holds(world):
 def test_a_refused_move_puts_the_local_rows_back(world):
     local = _dump([{"name": "a"}, ROW])
     registry(world, local)
-    world.push({"in-the-way.txt": "origin\n"})
+    world.push({"in-the-way.txt/new.txt": "origin\n"})
+    # A file where main needs a directory: git still refuses this one.
     (world.run / "in-the-way.txt").write_text("untracked local\n")
     world.tick()
     assert world.behind() == 2 and world.text(REG) == local

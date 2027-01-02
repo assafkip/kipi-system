@@ -1,0 +1,6 @@
+{
+  "command": "python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_worktree_reaper_ends.py",
+  "output": ".....................                                                    [100%]\n21 passed in 18.67s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-29T21:27:30+00:00"
+}

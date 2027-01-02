@@ -17,13 +17,14 @@ required_checks:
   - bash q-system/.q-system/scripts/test/test-worker-ready-cap.sh
   - bash q-system/.q-system/scripts/test/test-worker-refusal.sh
   - bash q-system/.q-system/scripts/test/test-worker-starts-review.sh
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-21-hermetic-tests.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q plugins/prd-os/skills/fable-discipline/scripts/test_fable_discipline_lint.py"
 gate_lifecycle: regression
 depends_on: [road-01-red-base, road-03-prdos-takes-tickets, road-29-ask-ledger]
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-23 at=2026-12-23T02:04:20Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-23 at=2026-12-23T11:58:48Z -->
 
 # A test cannot use the clock, the network or a live file unless it asks
 
@@ -41,7 +42,7 @@ Linear ticket: ASK-7804. Size: medium.
 
 1490 steadied the refusal test on 2026-12-22. This issue proves all three.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

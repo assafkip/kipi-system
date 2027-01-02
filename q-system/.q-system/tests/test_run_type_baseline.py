@@ -18,6 +18,7 @@ import os
 import shutil
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -82,6 +83,15 @@ def test_dollars_per_model_match_hand_computation():
     # opus-5-5 must not be priced as claude-opus-5 ($5 in / $0.50 read): the longest prefix wins
     assert b.price("claude-opus-5-5-20261101") == (4, 20, 0.2)
     assert b.price("claude-opus-5-20261101") == (5, 25, 0.5)
+
+
+def test_a_version_with_no_row_is_unpriced_and_every_routed_model_has_one():
+    # PR 1805 review: claude-opus-5-6 had no row and was priced as claude-opus-5.
+    assert b.price("claude-opus-5-9") is None
+    assert b.price("claude-opus-5-9-20270101") is None
+    assert b.price("claude-opus-5-6") == (4, 20, 0.2)
+    table = json.loads((Path(b.__file__).resolve().parents[1] / "model-routing.json").read_text())
+    assert [m for m in table["known_models"] if m not in b.PRICES] == []
 
 
 def test_component_split_sums_to_the_total():

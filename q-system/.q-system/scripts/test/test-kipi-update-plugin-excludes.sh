@@ -135,7 +135,7 @@ assert_excluded_files_do_not_abort_the_preflight() {
   plant_excludables "$sk"
 
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  if echo "$out" | grep -q "ABORT: the skeleton"; then
+  if grep -q "ABORT: the skeleton" <<<"$out"; then
     fail "the source-provenance preflight aborted over files that can never be copied:
 $(echo "$out" | grep -A8 'ABORT: the skeleton')"
   fi
@@ -153,9 +153,9 @@ assert_a_copied_untracked_plugin_file_still_aborts() {
   printf 'unreviewed, and rsync WILL copy this\n' > "$sk/plugins/demo/scratch.md"
 
   local out; out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  echo "$out" | grep -q "ABORT: the skeleton" || \
+  grep -q "ABORT: the skeleton" <<<"$out" || \
     fail "an untracked plugin file that IS copied did not abort the preflight: $out"
-  echo "$out" | grep -q "plugins/demo/scratch.md" || \
+  grep -q "plugins/demo/scratch.md" <<<"$out" || \
     fail "the abort did not name the file: $out"
 
   echo "PASS: an untracked plugin file that IS copied still aborts"

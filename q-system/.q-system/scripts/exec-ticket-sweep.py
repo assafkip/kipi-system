@@ -150,16 +150,21 @@ query($team: String!, $since: DateTimeOrDuration!, $after: String) {
 }"""
 
 
-def merged_prs_naming(ident: str) -> list:
-    """Merged PRs on the owner's repos whose title or body names this ticket."""
+def merged_prs_naming(ident: str):
+    """Merged PRs on the owner's repos whose title or body names this ticket; None = could not read.
+
+    [] used to stand for both, so a search GitHub refused flagged a Done ticket as closed with
+    no merged PR (ASK-7444)."""
     import subprocess
     try:
         out = subprocess.run(["gh", "search", "prs", ident, "--owner", "assafkip", "--merged",
                               "--json", "repository,number,title,body", "--limit", "20"],
                              capture_output=True, text=True, timeout=30)
-        rows = json.loads(out.stdout or "[]") if out.returncode == 0 else []
+        if out.returncode != 0:
+            return None
+        rows = json.loads(out.stdout or "[]")
     except (OSError, ValueError, subprocess.SubprocessError):
-        return []
+        return None
     rx = re.compile(rf"\b{re.escape(ident)}\b")
     return [f"{r['repository']['name']}#{r['number']}" for r in rows
             if rx.search(f"{r.get('title') or ''}\n{r.get('body') or ''}")]
@@ -180,7 +185,11 @@ def closed_sweep(days: int) -> int:
         urls = gate.merged_pr_urls((it.get("attachments") or {}).get("nodes") or [])
         why = "plan title" if gate.check(it["title"], desc)["plan"] else ""
         if not why and gate.unchecked_items(desc):
-            if not urls and not merged_prs_naming(it["identifier"]):
+            named = [] if urls else merged_prs_naming(it["identifier"])
+            if named is None:
+                print(f"could not read GitHub for {it['identifier']}: not judged this run")
+                continue
+            if not urls and not named:
                 # Measured 2026-12-11: 13 of 13 Done tickets with no merged PR
                 # ATTACHED had merged PRs that NAME them (work landed under a
                 # sibling ticket's PR). Only a ticket no merged PR names is flagged.

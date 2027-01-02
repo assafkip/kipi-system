@@ -17,7 +17,9 @@ g rm -q q-system/.q-system/scripts/skeleton-deleted.py; g commit -qm "remove ske
 
 # --- skeleton ARCHIVE = current skeleton HEAD's q-system/ (what rsync syncs) ---
 ARCH="$T/archive"; mkdir -p "$ARCH"
-git -C "$SKEL" archive --format=tar HEAD -- q-system/ | tar -x -C "$ARCH"
+# Through a file: under pipefail a complete `git archive | tar` can read as failed (ASK-7854).
+git -C "$SKEL" archive --format=tar -o "$ARCH.tar" HEAD -- q-system/
+tar -x -f "$ARCH.tar" -C "$ARCH"
 
 # --- fake INSTANCE: four no-flag cases + file and directory-symlink preserves ---
 INST="$T/instance"; mkdir -p "$INST/q-system/.q-system/scripts" "$INST/q-system/output"; cd "$INST"; g init -q
@@ -38,8 +40,8 @@ python3 "$HELPER" --skeleton-archive "$ARCH" --instance "$INST" \
 OUT="$(cat "$OUT_FILE")"
 
 fail=0
-assert_in()    { echo "$OUT" | grep -qx "$1" && echo "  PASS flagged: $1"     || { echo "  FAIL not flagged: $1"; fail=1; }; }
-assert_out()   { echo "$OUT" | grep -q  "$1" && { echo "  FAIL wrongly flagged: $1"; fail=1; } || echo "  PASS not flagged: $1"; }
+assert_in()    { grep -qx "$1" <<<"$OUT" && echo "  PASS flagged: $1"     || { echo "  FAIL not flagged: $1"; fail=1; }; }
+assert_out()   { grep -q  "$1" <<<"$OUT" && { echo "  FAIL wrongly flagged: $1"; fail=1; } || echo "  PASS not flagged: $1"; }
 
 echo "=== preserve-scan assertions ==="
 assert_in  "q-system/.q-system/scripts/instance-only.py"

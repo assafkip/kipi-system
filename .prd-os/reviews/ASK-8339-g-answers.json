@@ -1,0 +1,107 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "a4dbfcce664b21165982d46b4ecd8e550e4b1247f2ca24a2ab09afb7df501075",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The close asks for the pull request's own 48 hours too, and closes a head once. Three cases and a run of the contract show it.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1604",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the smaller of age and quiet decides, and a head closed before is not closed again",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1609",
+            "sha": "1359c7c170623eff18b24cc273ecb180cc958fe9",
+            "text": "if min(age, quiet) >= AGE_S and not closed_here:"
+          },
+          {
+            "answer": "not the same: a sync pull request never gets here, and every other one passed the 48 hour age gate first",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1647",
+            "sha": "1359c7c170623eff18b24cc273ecb180cc958fe9",
+            "text": "return {\"action\": \"wait\" if quiet < 2 * AGE_S else \"close-requeue\", \"ticket\": ticket,"
+          },
+          {
+            "answer": "not the same: an old work order that quotes the line above for a held ticket",
+            "path": ".prd-os/issues/ASK-3829-owner-asks-2.md:49",
+            "sha": "3aae032ad5a3592ac0e83ac58d5a3b39256bd016",
+            "text": "Deliberate break: the item quiet < 2 * AGE_S, a branch of pr-owner.py decide proven by the script test-pr-owner.py, is made always false: a held ticket's PR is closed at 95 hours"
+          }
+        ],
+        "search": "quiet\\) >= AGE_S|quiet < 2 \\* AGE_S"
+      },
+      "resolved_at": "2027-01-02T05:09:39Z",
+      "review": "bde274521efb11149177aa2ca8f65bd9bc52f8d0",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/test/test-pr-owner-contract.py",
+      "disposition": "accepted",
+      "finding": "2211e9b5c6174a45102d8824c4980c1a469238cb13a6e6f5eac58ec45bc13f59",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Row P60, its anchors and a scenario 48 hours later say what the code does, the head comment too, and the order runs the contract test.",
+            "path": "q-system/.q-system/scripts/test/test-pr-owner-contract.py:223",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: the promise about a live lane, which this change does not touch",
+            "path": "q-system/.q-system/scripts/test/test-pr-owner-contract.py:144",
+            "sha": "fcd6bdf9c7f31fa63bae701586e85a896321bd08",
+            "text": "promise(\"P29\", \"a live lane is never closed or reworked\", \"A LIVE LANE IS NEVER CLOSED\")"
+          },
+          {
+            "answer": "not the same: a capped pull request in the worker, not a sync",
+            "path": "q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh:12",
+            "sha": "fac19b86ac1f4c43a0a7b16fca22f1c698ba410d",
+            "text": "#      never offered; it waits on cap-ladder.py and is never closed here (case 3)."
+          },
+          {
+            "answer": "not the same: a live lane in the worker, not a sync",
+            "path": "q-system/.q-system/scripts/test/test-worker-wip-liveness.sh:423",
+            "sha": "2cd59fa1016eb9f4e9d8dc1d84eb43dc9b995c50",
+            "text": "|| bad \"L6 (negative): a lane is never closed here\" \"releases: ${REL:-none}. Output: $(flat \"$WORK/l6.out\")\""
+          }
+        ],
+        "search": "never closed here|never closed or reworked"
+      },
+      "resolved_at": "2027-01-02T05:09:25Z",
+      "review": "bde274521efb11149177aa2ca8f65bd9bc52f8d0",
+      "severity": "major"
+    },
+    {
+      "affected_path": "kipi-update.sh",
+      "disposition": "accepted",
+      "finding": "6346dadde5527462ad2dfbe95b6fe4188171c4e1de8a262a68853cad3fe03618",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The committer has to be GitHub. The test now pushes a merge of main made by hand, and the sync still stops at it.",
+            "path": "kipi-update.sh:257",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the line is matched with its committer, GitHub",
+            "path": "kipi-update.sh:257",
+            "sha": "603b1504aad0abe4f7a660d83981e8d35effa261",
+            "text": "grep -v -F -e '[no-issue: fleet updater skeleton sync carry]' -e \"GitHub|Merge branch '$base' into $branch\" || true)\""
+          }
+        ],
+        "search": "Merge branch '.base'"
+      },
+      "resolved_at": "2027-01-02T05:09:26Z",
+      "review": "bde274521efb11149177aa2ca8f65bd9bc52f8d0",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-8339-g"
+}

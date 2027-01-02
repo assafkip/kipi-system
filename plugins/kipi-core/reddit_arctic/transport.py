@@ -1,8 +1,15 @@
-"""THE ONE WAY THE FLEET READS REDDIT. Arctic Shift, PullPush as the fallback.
+"""THE ONE WAY THE FLEET READS REDDIT. Arctic Shift, and nothing behind it.
 
 Founder-directed 2026-09-04: "change any reddit searches on the entire kipi
 corpus into arctic shift. Any collection from reddit that is not using arctic
 shift should be changed to it. this must be the only way we scrape reddit."
+
+Founder-directed 2026-12-24: "the only reddit that should be used anywehre in
+the fleet on automated work is the arctic shift one." That retired the PullPush
+fallback this module carried until then. PullPush is a different archive: it
+ignored `after`/`before`, so a fallback read handed back rows of any date under
+the caller's day window, and it put a second source under every consumer without
+saying so. When Arctic is down the read FAILS, with Arctic's own reason.
 
 This module is the single home for that. It lives in the kipi-core PLUGIN, not
 in one instance, because the audit that produced it found the same transport
@@ -54,7 +61,7 @@ honest shape of a busy room, not starvation.
 ## THE RULE THIS MODULE EXISTS TO HOLD
 
 An empty list is never returned for a failed read. `RedditFetchFailed` is
-raised. A quiet subreddit and two dead mirrors produce the same empty list, and
+raised. A quiet subreddit and a dead mirror produce the same empty list, and
 a caller cannot tell them apart afterwards, so the distinction has to be made
 HERE or it is lost forever. That is the drift this module was built to end: two
 copies of the same transport, one raising and one swallowing, and the swallowing
@@ -84,7 +91,6 @@ import urllib.parse
 import urllib.request
 
 ARCTIC_BASE = "https://arctic-shift.photon-reddit.com"
-PULLPUSH_BASE = "https://api.pullpush.io"
 # NO COMPANY DOMAIN HERE. This module ships to every instance through the
 # skeleton, and validate-separation.py fails the build on a hardcoded brand
 # reference for exactly that reason: one instance's domain baked into fleet code
@@ -125,24 +131,24 @@ RETIRED_ACTOR = "trudax/reddit-scraper-lite"
 # EITHER. Round 8 expressed the first half by letting bare TimeoutError through
 # every handler here, which was wrong for a reason worth stating plainly:
 # `socket.timeout` IS `TimeoutError` since Python 3.10. So a genuinely hung
-# mirror stopped falling back to PullPush and crashed out of read_thread, at
-# exactly the moment a fallback matters most (PR 307 round 9).
+# mirror crashed out of read_thread as a bare TimeoutError instead of the
+# RedditFetchFailed every caller handles (PR 307 round 9).
 #
 # The distinction is a DEDICATED class, not a builtin somebody else also raises.
 # ReadDeadlineExceeded is raised only by a caller's own budget and only that
-# propagates; a socket timeout is a refusal like any other and takes the
-# fallback.
+# propagates; a socket timeout is a refusal like any other and raises
+# RedditFetchFailed.
 
 
 class ReadDeadlineExceeded(Exception):
     """A CALLER ran out of its own time budget. Never raised by this module and
     never caught by it: the caller sets the budget, so the caller hears about
-    it. Distinct from socket.timeout, which is a host problem and gets the
-    ordinary fallback."""
+    it. Distinct from socket.timeout, which is a host problem and is raised as
+    RedditFetchFailed."""
 
 
 class RedditFetchFailed(RuntimeError):
-    """Every mirror refused. Raised, never returned as an empty list, because an
+    """Arctic Shift refused the read. Raised, never returned as an empty list, because an
     empty list is indistinguishable from an empty subreddit."""
 
 
@@ -166,9 +172,8 @@ def _get_json(url: str, timeout: int, _opener=None, _get=None):
         try:
             # BOTH SEAMS RETRY. PR 1152 review: `_get` returned before the loop,
             # so kipi-mcp's competitive-intel harvest (its default fetch_json is a
-            # raw urlopen) still dropped Arctic on the first 422 and fell back to a
-            # PullPush URL with no lookback window. Two seams with two failure
-            # semantics is the defect this module exists to end.
+            # raw urlopen) still gave up on Arctic at the first 422. Two seams with
+            # two failure semantics is the defect this module exists to end.
             if _get is not None:
                 return _get(url)
             with opener(req, timeout=timeout) as resp:
@@ -187,8 +192,8 @@ def _get_json(url: str, timeout: int, _opener=None, _get=None):
 
 
 def _items(payload) -> list:
-    """Arctic wraps rows in {"data": [...]}. PullPush does the same. A bare list
-    is accepted because one PullPush deployment returns one.
+    """Arctic wraps rows in {"data": [...]}. A bare list is accepted too, because
+    callers' injected `_get` doubles hand back plain rows.
 
     AN UNRECOGNISED BODY IS A FAILURE, NOT AN EMPTY ROOM. This returned [] for
     anything it did not recognise, so a 200 carrying an error object, an HTML
@@ -227,12 +232,6 @@ def arctic_url(subreddit: str, limit: int, *, after: str = "",
     return f"{ARCTIC_BASE}/api/posts/search?{urllib.parse.urlencode(q)}"
 
 
-def pullpush_url(subreddit: str, limit: int) -> str:
-    q = {"subreddit": _clean_sub(subreddit), "size": min(limit, MAX_LIMIT),
-         "sort": "desc"}
-    return f"{PULLPUSH_BASE}/reddit/search/submission?{urllib.parse.urlencode(q)}"
-
-
 def _clean_sub(subreddit: str) -> str:
     return (subreddit or "").lstrip("/").removeprefix("r/").strip().rstrip("/")
 
@@ -241,10 +240,11 @@ def fetch_posts(subreddit: str, *, limit: int = DEFAULT_MAX_ITEMS,
                 after: str = "", before: str = "",
                 timeout: int = DEFAULT_TIMEOUT,
                 _opener=None, _get=None) -> tuple[list, str]:
-    """Arctic Shift first, PullPush second. Returns (raw posts, which mirror).
+    """Arctic Shift, or RedditFetchFailed. Returns (raw posts, "arctic").
 
-    The fallback is a DIFFERENT HOST, which is what makes it a fallback rather
-    than the identical-retry shape that made Apify's `retries=1` worthless.
+    The second value stays in the return shape because every caller unpacks it
+    and stamps it on the row as provenance. It has one possible value now: there
+    is no second mirror to fall back to (founder, 2026-12-24).
     """
     try:
         return _items(_get_json(arctic_url(subreddit, limit, after=after,
@@ -252,23 +252,27 @@ def fetch_posts(subreddit: str, *, limit: int = DEFAULT_MAX_ITEMS,
                                 timeout, _opener, _get)), "arctic"
     except ReadDeadlineExceeded:
         raise
-    except Exception as arctic_exc:
-        try:
-            return _items(_get_json(pullpush_url(subreddit, limit),
-                                    timeout, _opener, _get)), "pullpush"
-        except ReadDeadlineExceeded:
-            raise
-        except Exception as pullpush_exc:
-            raise RedditFetchFailed(
-                "both mirrors refused r/%s: arctic=%s: %s; pullpush=%s: %s"
-                % (_clean_sub(subreddit), type(arctic_exc).__name__, arctic_exc,
-                   type(pullpush_exc).__name__, pullpush_exc))
+    except Exception as exc:
+        raise RedditFetchFailed("arctic shift refused r/%s: %s: %s"
+                                % (_clean_sub(subreddit), type(exc).__name__, exc))
+
+
+# The one list of fields any narrowed read asks for: what `normalize` reads, plus
+# `parent_id` for thread shape. Two hand-written lists stood here and both were
+# short: `author_url` left out the author, score and every link field, so a saved
+# user history had no author and an empty urls.tsv behind exit 0 (2026-12-24).
+#
+# Only names Arctic's API page documents. `permalink` is not one of them, for
+# either endpoint, so it is not requested; `normalize` builds it from the ids.
+_ROW_FIELDS = "id,created_utc,author,subreddit,score"
+FIELDS = {"posts": _ROW_FIELDS + ",title,selftext,url,num_comments",
+          "comments": _ROW_FIELDS + ",body,link_id,parent_id"}
 
 
 def comments_url(link_id: str, limit: int, after=None) -> str:
     q = {"link_id": str(link_id).removeprefix("t3_"), "limit": min(limit, MAX_LIMIT),
          "sort": "asc",
-         "fields": "id,created_utc,author,parent_id,body,score"}
+         "fields": FIELDS["comments"]}
     if after is not None:
         q["after"] = after
     return f"{ARCTIC_BASE}/api/comments/search?{urllib.parse.urlencode(q)}"
@@ -292,8 +296,7 @@ def author_url(kind: str, author: str, limit: int) -> str:
     if kind not in ("posts", "comments"):
         raise ValueError("kind must be posts or comments, got %r" % (kind,))
     q = {"author": author, "limit": min(limit, MAX_LIMIT), "sort": "desc",
-         "fields": ("id,created_utc,subreddit,title,selftext" if kind == "posts"
-                    else "id,created_utc,subreddit,body")}
+         "fields": FIELDS[kind]}
     return f"{ARCTIC_BASE}/api/{kind}/search?{urllib.parse.urlencode(q)}"
 
 
@@ -318,12 +321,28 @@ def author_items(author: str, *, limit: int = 25, timeout: int = DEFAULT_TIMEOUT
 # one shape for every consumer
 
 
+def _permalink(r: dict) -> str:
+    """The row's own permalink, or the one its ids spell. A row read through
+    `FIELDS` carries none, and without this a link post's only URL is the page it
+    links to, which is not where the author posted."""
+    if r.get("permalink"):
+        return r["permalink"]
+    rid = str(r.get("id") or "")
+    room = "/r/%s" % r["subreddit"] if r.get("subreddit") else ""
+    if rid and r.get("link_id"):
+        return "%s/comments/%s/_/%s/" % (
+            room, str(r["link_id"]).removeprefix("t3_"), rid.removeprefix("t1_"))
+    if rid and "title" in r and "created_utc" in r:      # an Arctic post
+        return "%s/comments/%s/" % (room, rid.removeprefix("t3_"))
+    return ""
+
+
 def normalize(r: dict, subreddit: str = "", term: str = "") -> dict:
     """One shape for every consumer, so scoring code never re-learns a source's
     field aliases. Bodies are ALWAYS carried: the tell lives in bodies, not
     titles, and a title-only corpus produced a confident n=0 on 2026-08-04.
 
-    Arctic Shift and PullPush both return Reddit's OWN post object, so the field
+    Arctic Shift returns Reddit's OWN post object, so the field
     names here are Reddit's (`selftext`, `num_comments`, `created_utc`) rather
     than a scraper's rewording of them. The old Apify aliases are kept as a
     second choice so a corpus captured before 2026-08-31 still loads; every one
@@ -336,7 +355,7 @@ def normalize(r: dict, subreddit: str = "", term: str = "") -> dict:
     created = r.get("created_utc") or r.get("created")
     if isinstance(created, (int, float)):
         created = dt.datetime.fromtimestamp(created, dt.timezone.utc).isoformat()
-    permalink = r.get("permalink") or ""
+    permalink = _permalink(r)
     return {
         "subreddit": (r.get("subreddit") or r.get("communityName")
                       or r.get("parsedCommunityName") or _clean_sub(subreddit)),
@@ -616,7 +635,7 @@ def posts_by_id(ids, *, timeout: int = DEFAULT_TIMEOUT, _opener=None,
     VERIFIED LIVE 2026-09-04: /api/posts/ids?ids=1w67dpg returned one row with
     num_comments 108 and the full permalink.
 
-    There is no PullPush fallback on this endpoint. A caller that loses it loses
+    A caller that loses this endpoint loses
     `declared`, not the thread, so it raises here and the caller decides.
     """
     try:

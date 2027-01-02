@@ -217,6 +217,13 @@ r=$(rc claim ASK-701 --agent agent-a --session sess-A)
 [ "$r" = "$EXIT_COLLISION" ] || \
   fail "a guard held by a LIVE process was barged into (exit $r)"
 ok "a guard held by a live process is still respected"
+# macOS gives a number out again (ASK-7562): this shell started after such a guard was written.
+touch -t 202001010000 "${KIPI_LINEAR_CLAIMS}.guard"
+r=$(rc claim ASK-702 --agent agent-a --session sess-A)
+[ "$r" = "$EXIT_OK" ] || \
+  fail "a guard older than the process with its number still blocks every claim (exit $r)"
+ok "a guard older than the process with its number is reclaimed"
+run release ASK-702 --agent agent-a --session sess-A
 rm -f "${KIPI_LINEAR_CLAIMS}.guard"
 
 # --- 18. leftover .tmp files from dead writers are swept ------------------

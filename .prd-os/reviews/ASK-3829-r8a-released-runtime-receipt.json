@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/scripts/test/test_ladder_project_pause.py'",
+  "output": "...............                                                          [100%]\n15 passed in 5.80s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-29T08:51:28+00:00"
+}

@@ -48,7 +48,7 @@ echo "PR-review live-wiring check -- PRIMARY engine: claude ($(date -u +%Y-%m-%d
 # propagates that as the pipeline's status. This check gave a false NOT-LOADED the
 # first time it ran, on a job `launchctl print` resolves fine.
 LAUNCHCTL_LIST="$(launchctl list 2>/dev/null || true)"
-if printf '%s\n' "$LAUNCHCTL_LIST" | grep -q "$LABEL"; then
+if grep -q "$LABEL" <<<"$LAUNCHCTL_LIST"; then
   pass "launchd job $LABEL is loaded"
 else
   fail "launchd job $LABEL is NOT loaded, so nothing runs on a schedule at all"

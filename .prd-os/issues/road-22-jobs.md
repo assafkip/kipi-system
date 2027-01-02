@@ -37,13 +37,14 @@ required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_job_pinned_refusal_evidence_ask_7133.py
   - python3 -m pytest -q q-system/.q-system/tests/test_checkout_follow_merge_ask_7062.py
   - python3 q-system/.q-system/scripts/test/test-fleet-health-daily.py
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-22-jobs.md
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_job_effect.py"
 gate_lifecycle: regression
-depends_on: [road-11-work-order, road-17-closers-and-switch]
+depends_on: [road-11-work-order, road-17-closers-and-switch, road-31-stale-worktrees]
 deliverables_count: 5
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-24 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-24 at=2026-12-23T11:58:48Z -->
 
 # Every job runs from a pinned copy and proves it changed something
 
@@ -59,9 +60,9 @@ RUN step (the deployed path, output kept): `launchctl kickstart` each job whose 
 
 Linear ticket: ASK-7575. Size: large.
 
-Starts after: Waits for 1452, which edits the launchd health job, and for 1488 and 1492, which edit checkout-follow.py.
+Starts after: Waits for 1452, which edits the launchd health job. 1488 and 1492, which edit checkout-follow.py, have merged. The reaper itself is `road-31-stale-worktrees`. This issue changes only its plist.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

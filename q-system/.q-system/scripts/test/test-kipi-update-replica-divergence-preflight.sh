@@ -148,11 +148,11 @@ assert_aborts_untouched() {
   before_a="$(instance_fingerprint "$a")"; before_b="$(instance_fingerprint "$b")"
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
   after_a="$(instance_fingerprint "$a")"; after_b="$(instance_fingerprint "$b")"
-  if echo "$out" | grep -q -- "--- insta"; then
+  if grep -q -- "--- insta" <<<"$out"; then
     fail "$what: the instance loop was ENTERED instead of aborting:
 $out"
   fi
-  echo "$out" | grep -qi "ABORT" || fail "$what aborted without saying so:
+  grep -qi "ABORT" <<<"$out" || fail "$what aborted without saying so:
 $out"
   [ "$before_a" = "$after_a" ] || fail "$what: inst-a was touched"
   [ "$before_b" = "$after_b" ] || fail "$what: inst-b was touched"
@@ -217,17 +217,17 @@ assert_agreeing_replicas_pass_the_preflight() {
   work="$(mktemp -d)"; sk="$work/skel"; a="$work/inst-a"; b="$work/inst-b"
   build_skeleton "$work"
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  echo "$out" | grep -q "^fleet replica divergence: OK" \
+  grep -q "^fleet replica divergence: OK" <<<"$out" \
     || fail "agreeing replicas did not produce an OK verdict:
 $out"
   # The gate must be ARMED, not disarmed. A fixture whose declared paths resolve
   # nowhere would print DISARMED and pass every assertion above without the
   # comparison ever running.
-  if echo "$out" | grep -q "fleet replica divergence: DISARMED"; then
+  if grep -q "fleet replica divergence: DISARMED" <<<"$out"; then
     fail "the fixture disarmed the gate; nothing was actually compared:
 $out"
   fi
-  echo "$out" | grep -q "ABORT: a replica has drifted ahead" \
+  grep -q "ABORT: a replica has drifted ahead" <<<"$out" \
     && fail "agreeing replicas were reported as divergence:
 $out"
   echo "PASS: agreeing replicas produce an armed OK verdict and the run continues"
@@ -246,13 +246,13 @@ assert_skeleton_ahead_is_not_divergence() {
     > "$sk/$REPLICA_REL"
   ( cd "$sk" && G add -A -f && G commit -qm ahead )
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  echo "$out" | grep -q "ABORT: a replica has drifted ahead" \
+  grep -q "ABORT: a replica has drifted ahead" <<<"$out" \
     && fail "a skeleton AHEAD of its replicas was reported as replica drift:
 $out"
-  echo "$out" | grep -q "^fleet replica divergence: OK" \
+  grep -q "^fleet replica divergence: OK" <<<"$out" \
     || fail "skeleton-ahead did not produce an OK verdict:
 $out"
-  echo "$out" | grep -q "behind the skeleton" \
+  grep -q "behind the skeleton" <<<"$out" \
     || fail "the OK verdict did not NAME the behind copies; a silent pass here is
 indistinguishable from nothing having differed:
 $out"
@@ -271,10 +271,10 @@ assert_only_scopes_the_population() {
   # Unscoped: b's drift must still abort, or the case below proves nothing.
   assert_aborts_untouched "$sk" "$a" "$b" "unscoped run with instb diverged"
   out="$(bash "$sk/kipi-update.sh" --only insta 2>&1)" || true
-  echo "$out" | grep -q "ABORT: a replica has drifted ahead" \
+  grep -q "ABORT: a replica has drifted ahead" <<<"$out" \
     && fail "--only insta aborted on drift in instb, a root it never writes:
 $out"
-  echo "$out" | grep -q "^fleet replica divergence: OK" \
+  grep -q "^fleet replica divergence: OK" <<<"$out" \
     || fail "--only insta did not produce an OK verdict:
 $out"
   echo "PASS: --only scopes the gate to the root the run will actually write"
@@ -291,10 +291,10 @@ assert_empty_population_says_so() {
   build_skeleton "$work"
   printf '{"instances":[]}\n' > "$sk/instance-registry.json"
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  echo "$out" | grep -q "ABORT: a replica has drifted ahead" \
+  grep -q "ABORT: a replica has drifted ahead" <<<"$out" \
     && fail "an empty population was reported as replica drift:
 $out"
-  echo "$out" | grep -q "ABORT: the divergence gate resolved NO instance roots" \
+  grep -q "ABORT: the divergence gate resolved NO instance roots" <<<"$out" \
     || fail "an empty population did not name itself:
 $out"
   echo "PASS: an empty population aborts as an empty population, not as drift"

@@ -18,13 +18,19 @@ required_checks:
   - bash q-system/.q-system/scripts/test/test-worker-build-route.sh
   - bash q-system/.q-system/scripts/test/test-linear-worker-refusal.sh
   - bash q-system/.q-system/scripts/test/test-worker-rework-prompt.sh
+  - grep -qE '^DRY RUN exit 0 .+' .prd-os/issues/road-13-worker-joins.md
 required_reviews: []
 bypass_check: "bash q-system/.q-system/scripts/test/test-worker-road-calls.sh"
 gate_lifecycle: regression
-depends_on: [road-08a-tools-fork, road-08b-cap-keeps-the-work, road-10-pick-asks-classes, road-12-road-commands]
+depends_on: [road-08a-tools-fork, road-08b-cap-keeps-the-work, road-10-pick-asks-classes, road-12-road-commands, road-35-builder-scratch, road-36-done-answers-the-open-finding, road-36b-builders-get-the-finding]
 deliverables_count: 5
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-15 at=2026-12-23T02:04:20Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-15 at=2026-12-23T11:58:48Z -->
+
+> **REPLACED on 2026-12-28 by steps R3 and R4 of the plan of 2026-12-27. Do not build this issue.**
+> R3 makes the worker open and verify. R4 makes it seal before auto merge. The 20 tickets in a row are no longer a condition. The proof set of the plan is.
+> The status above still says open, because the merge check knows no word for replaced. The text below is history.
+> See "Sixth amendment" in `.prd-os/prds/prd-one-road-2026-12-23.md`.
 
 # The fleet worker opens and verifies every ticket through the road commands
 
@@ -40,7 +46,7 @@ RUN step (the deployed path, output kept): `launchctl kickstart gui/501/com.kipi
 
 Linear ticket: ASK-3829. Size: large.
 
-The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED only.
+The status words are PLANNED, BUILT, RUN, VERIFIED. The spec closes at BUILT with its dry run, before the last push. The ticket stays open until the output of the RUN step is on it and the done number is met.
 
 ## Deliverables
 

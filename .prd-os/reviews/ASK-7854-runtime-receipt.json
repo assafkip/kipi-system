@@ -1,0 +1,6 @@
+{
+  "command": "bash kipi-update.sh --dry-run --only brag",
+  "output": "=== Kipi System Update ===\nRemote: https://github.com/assafkip/kipi-system.git\nBranch: main\nMODE: DRY RUN (no changes)\n\nall 1 vendored hook(s) match the installed copy\n\npropagation leak gate: clean (1 baselined, 10237 warnings)\n\nABORT: the skeleton is not on main.\n  HEAD is on sana/ask-7854-export.\n.claude/ and plugins/ rsync from this working tree, so a feature\nbranch fans its unmerged -- or merely older -- copy to every instance.\nCheck out main and pull before propagating.\n",
+  "exit_code": 1,
+  "ran_at": "2026-12-24T02:54:25+00:00"
+}

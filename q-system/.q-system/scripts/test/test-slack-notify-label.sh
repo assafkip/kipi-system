@@ -32,7 +32,7 @@ run_case() {
   local out
   out="$( "$@" env KIPI_LINEAR_API_URL="$FIXTURE_URL" \
             bash "$NOTIFY" "test message" 2>&1 )"
-  if printf '%s' "$out" | grep -Fq "[$want]"; then
+  if grep -Fq "[$want]" <<<"$out"; then
     echo "  OK [$desc]: prefixed [$want]"
   else
     echo "  FAIL [$desc]: expected [$want], got:"
@@ -41,7 +41,7 @@ run_case() {
   fi
   # The forbidden check is what makes the assertion discriminating: without it,
   # a message containing every label would pass every positive case.
-  if [ -n "$forbid" ] && printf '%s' "$out" | grep -Fq "[$forbid]"; then
+  if [ -n "$forbid" ] && grep -Fq "[$forbid]" <<<"$out"; then
     echo "  FAIL [$desc]: ALSO contained the wrong label [$forbid]"
     FAILURES=$((FAILURES + 1))
   fi
@@ -69,10 +69,10 @@ echo "=== a degenerate label never ships as [/] ==="
 # cd / so the git-toplevel fallback fails and \$PWD is "/".
 out="$(cd / && env -u KIPI_NOTIFY_LABEL -u KIPI_INSTANCE_NAME \
         KIPI_LINEAR_API_URL="$FIXTURE_URL" bash "$NOTIFY" "test message" 2>&1)"
-if printf '%s' "$out" | grep -Fq "[/]"; then
+if grep -Fq "[/]" <<<"$out"; then
   echo "  FAIL: still posts as [/]"
   FAILURES=$((FAILURES + 1))
-elif printf '%s' "$out" | grep -Fq "[unknown-project]"; then
+elif grep -Fq "[unknown-project]" <<<"$out"; then
   echo "  OK: degenerate label became [unknown-project]"
 else
   echo "  FAIL: expected [unknown-project], got:"

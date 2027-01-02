@@ -1,48 +1,27 @@
 #!/usr/bin/env bash
-# H8b+H9: emphasis-opener + rhetorical-QA WARN detectors. Pairs with issue voice-lint-warn-detectors.
+# The two note rules print and exit 0; his blocking rules exit 2; a deleted rule prints nothing.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 VL="$ROOT/q-system/.q-system/scripts/voice-lint.py"
 fail() { echo "FAIL: $1" >&2; exit 1; }
 T="$(mktemp -d)"
 
-# cli_mode lints any path and exits 2 only on BLOCK violations; WARN rules exit 0.
+run() { printf '%s\n' "$1" > "$T/d.md"; OUT="$(python3 "$VL" "$T/d.md" 2>&1)" && RC=0 || RC=$?; }
 
-# 1. emphasis opener should FLAG and stay WARN (exit 0)
-printf 'Importantly, the gate holds.\n' > "$T/e1.md"
-OUT="$(python3 "$VL" "$T/e1.md" 2>&1)" && rc=0 || rc=$?
-echo "$OUT" | grep -q "emphasis-opener" || fail "sentence-initial 'Importantly,' not flagged: $OUT"
-[ "$rc" -eq 0 ] || fail "emphasis-opener exited $rc (must be 0 = WARN, not BLOCK): $OUT"
+run 'It ran on Monday. It ran on Tuesday. It ran on Friday.'
+grep -q "rule-of-three" <<<"$OUT" || fail "three same openers not noted: $OUT"
+[ "$RC" -eq 0 ] || fail "rule-of-three exited $RC, a note must exit 0: $OUT"
 
-# 2. emphasis opener should NOT flag mid-sentence
-printf 'This runs significantly faster, notably under load.\n' > "$T/e2.md"
-OUT="$(python3 "$VL" "$T/e2.md" 2>&1)" || true
-echo "$OUT" | grep -q "emphasis-opener" && fail "mid-sentence 'significantly/notably' wrongly flagged: $OUT" || true
+run 'McKinsey says 70% of them fail.'
+grep -q "stats-citation" <<<"$OUT" || fail "a cited statistic not noted: $OUT"
+[ "$RC" -eq 0 ] || fail "stats-citation exited $RC, a note must exit 0: $OUT"
 
-# 3. rhetorical Q-then-answer should FLAG and stay WARN (exit 0)
-printf 'The result? A cleaner pipeline.\n' > "$T/q1.md"
-OUT="$(python3 "$VL" "$T/q1.md" 2>&1)" && rc=0 || rc=$?
-echo "$OUT" | grep -q "rhetorical-qa" || fail "'The result? A cleaner pipeline.' not flagged: $OUT"
-[ "$rc" -eq 0 ] || fail "rhetorical-qa exited $rc (must be 0 = WARN, not BLOCK): $OUT"
+run 'Just checking in on the build.'
+[ "$RC" -eq 2 ] || fail "his phrase exited $RC, it must block: $OUT"
 
-# 4. a real reader-directed question + substantive answer should NOT flag
-printf 'What do you think about gated workflows? I have run them on three projects now and the receipts changed how my team trusts the output.\n' > "$T/q2.md"
-OUT="$(python3 "$VL" "$T/q2.md" 2>&1)" || true
-echo "$OUT" | grep -q "rhetorical-qa" && fail "reader-directed question wrongly flagged: $OUT" || true
+for t in 'Importantly, the gate holds.' 'The result? A cleaner pipeline.' 'We leverage it.'; do
+  run "$t"
+  [ "$RC" -eq 0 ] && grep -q "clean" <<<"$OUT" || fail "a deleted rule still speaks on '$t': $OUT"
+done
 
-# 5. WARN_RULES membership is unchanged except the two new names (no existing rule re-tiered)
-python3 - "$VL" <<'PY'
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("vl", sys.argv[1])
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-new = {"emphasis-opener", "rhetorical-qa"}
-orig = {"rule-of-three", "rule-of-three-density", "comma-triplet", "cross-paragraph-fragments",
-        "sentence-uniformity", "hedge-density", "no-single-sentence-paragraph",
-        "bold-restatement", "missing-contraction"}
-assert new <= m.WARN_RULES, "new rules missing from WARN_RULES"
-assert orig <= m.WARN_RULES, "an existing WARN rule was dropped/renamed"
-assert m.WARN_RULES == orig | new, f"WARN_RULES membership drifted: {sorted(m.WARN_RULES)}"
-print("WARN_RULES membership OK (orig 9 + 2 new, nothing re-tiered)")
-PY
-
-echo "PASS: emphasis-opener + rhetorical-qa flag the AI tells as WARN (exit 0), do not flag mid-sentence use or real reader-directed questions, and WARN_RULES membership is unchanged except the two new names"
+echo "PASS: two notes exit 0, his phrase blocks, three deleted rules are silent"

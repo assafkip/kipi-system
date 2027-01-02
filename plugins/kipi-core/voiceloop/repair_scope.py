@@ -147,9 +147,7 @@ STATISTIC_WHY = {
 SURGICAL_WHY = {
     "emdash": "punctuation",
     "double-dash": "punctuation",
-    "capitalization": "capitalization",
     "slash-command": "one token",
-    "banned-word": "one word swap",
     "banned-phrase": "one phrase swap or deletion",
     "stats-citation": "one figure in one sentence",
     "figure-unsourced": "the sentence carrying the figure",
@@ -349,14 +347,6 @@ def _source_shaped(sentence):
 SENTENCE_DETECTORS = {"source-shape": _source_shaped}
 
 
-_BARE_I = re.compile(r"(?<![\w'])i(?![\w'])")
-
-
-def _starts_lowercase(sentence):
-    letter = re.search(r"[A-Za-z]", sentence)
-    return bool(letter) and letter.group().islower()
-
-
 _MAX_RUN = 3
 
 
@@ -414,22 +404,10 @@ def flagged_sentences(violations, sentences):
             hit.add(last)
         elif at == "fold" and sentences:
             hit |= {i for i, s in enumerate(sentences) if s[0] < FOLD_CHARS} or {0}
-        if rule == "capitalization":
-            # Case-sensitive on purpose: the flag IS the lowercase letter.
-            if "bare" in str(v.get("detail") or ""):
-                hit |= {i for i, s in enumerate(sentences) if _BARE_I.search(s[2])}
-            elif "proper noun" in str(v.get("detail") or ""):
-                # "proper noun miscased: 'railway' should be 'Railway'" names the word,
-                # not a lowercase start; locating it by lowercase starts flagged the
-                # wrong sentence and refused the right fix (PR review round 2, minor).
-                hit |= _locate_spans(v, sentences)
-            else:
-                hit |= {i for i, s in enumerate(sentences) if _starts_lowercase(s[2])}
-        else:
-            hit |= _locate_spans(v, sentences)
-            detector = SENTENCE_DETECTORS.get(rule)
-            if detector is not None:
-                hit |= {i for i, s in enumerate(sentences) if detector(s[2])}
+        hit |= _locate_spans(v, sentences)
+        detector = SENTENCE_DETECTORS.get(rule)
+        if detector is not None:
+            hit |= {i for i, s in enumerate(sentences) if detector(s[2])}
         if not hit and rule not in ADDITIVE_RULES and rule not in FORM_RULES:
             unlocated.append(rule)
         flagged |= hit

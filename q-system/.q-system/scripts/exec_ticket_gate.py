@@ -7,8 +7,11 @@ of a plan. A ticket of a plan makes no sense. It needs to be a ticket for
 execution of the code."
 
 ONE CHECK, THREE CALLERS. The same `check()` runs in:
-  * the PreToolUse hook on mcp__linear__save_issue (create only):
+  * the PreToolUse hook on every tool of a Linear connector, whatever the server is
+    called (linear_connector.py holds the tool names and the input shapes):
         python3 exec_ticket_gate.py --hook   < hook payload on stdin
+    A create, a restore and a move out of a closed state are judged as a new ticket;
+    a move to Done meets the close guard; a write no check knows is refused by name.
   * every script that files tickets (alert-to-linear.py, prd_runner.py
     spillover add, linear-dor-drafter.py, and every other create path in
     ticket-producers.json; test_exec_ticket_gate.py fails CI when one is missing)
@@ -39,6 +42,7 @@ import os
 import re
 import sys
 import time
+from datetime import datetime
 
 RULE_ID = "RULE-2026-12-11-EXECTICKET"
 LOG = os.path.join(os.path.expanduser("~"), ".config", "kipi", "rule-gate", "exec-ticket-gate.jsonl")
@@ -158,7 +162,8 @@ def is_machine_report(title: str, description: str) -> bool:
 
 # ---------------------------------------------------------------------------
 # A ticket is created only for a named consumer with a concrete action
-# (RULE-2026-12-13-CONSUMER, ASK-7043).
+# (RULE-2026-12-13-CONSUMER, ASK-7043). RULE-2026-12-24-CONSUMER is the same rule after its
+# text changed; copies not yet synced still name the first id, so both stay here (ASK-6093).
 #
 # Founder, 2026-12-13: "if you can provide a reason to why a ticket should be
 # created and then if that reason shows that there isn't an agent that will
@@ -169,7 +174,7 @@ def is_machine_report(title: str, description: str) -> bool:
 # (ASK-3816, ASK-4306) only look AFTER creation, so the board kept growing.
 #
 # ONE DEFINITION, TWO DOORS. consumer_problems() is the only judge. ensure()
-# (every script create path) and hook() (mcp__linear__save_issue) both call
+# (every script create path) and hook() (a Linear connector tool) both call
 # consumer_verdict(), which calls it. A script's consumer and action come from
 # its row in ticket-producers.json, so the ruling lives in a file code reads;
 # a row's `routes` can name a shape with no consumer (disk-low), and a hand
@@ -189,6 +194,11 @@ PAUSED_LABEL_FILES = (
 PAUSED_FILE = PAUSED_LABEL_FILES[0]
 FLEET_WORKER = "q-system/.q-system/scripts/linear-worker.sh"
 FLEET_WORKER_ACTION = "builds the named change and merges the PR"
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+Q_SYSTEM_DIR = os.path.dirname(SCRIPT_DIR)
+HEARTBEAT_JOBS_FILE = os.path.join(Q_SYSTEM_DIR, "heartbeat-jobs.json")
+LAUNCHD_PLIST_DIR = SCRIPT_DIR
+_PLIST_SCRIPT = re.compile(r"q-system/\.q-system/scripts/[\w.-]+\.(?:py|sh)\b")
 
 # "owner: sana" is a label, not a consumer with an action (coordinator,
 # 2026-12-13): a consumer must be a fleet agent or a script, and the founder is
@@ -253,14 +263,84 @@ def _script_stem(consumer) -> str:
     return re.sub(r"\.(?:py|sh)$", "", os.path.basename(match.group(0)))
 
 
-def paused_consumer_labels(consumer, paused=None) -> set:
-    """The paused launchd labels that make this script consumer dead."""
-    stem = _script_stem(consumer)
-    if not stem:
+def _consumer_script_path(consumer) -> str:
+    """The repo-relative script path a consumer names, when it has one."""
+    match = _SCRIPT.search(consumer or "")
+    if not match:
+        return ""
+    path = match.group(0).replace("\\", "/")
+    marker = "q-system/.q-system/scripts/"
+    if marker in path:
+        return path[path.index(marker):]
+    return path
+
+
+def _launchd_labels_by_script() -> dict:
+    """{script path: launchd labels} from heartbeat-jobs.json and the plists.
+
+    A consumer's script basename is not always its launchd label: the DoR
+    drafter runs as com.kipi.linear-dor and fleet-health-daily.py as
+    com.kipi.fleet-health. The tree already declares those bindings.
+    """
+    labels = {}
+    try:
+        with open(HEARTBEAT_JOBS_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+        jobs = data.get("jobs") or {}
+        rows = jobs.values() if isinstance(jobs, dict) else jobs
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            producer, label = row.get("producer"), row.get("launchd")
+            if producer and label:
+                labels.setdefault(producer, set()).add(label)
+    except (OSError, ValueError):
+        pass
+    try:
+        names = os.listdir(LAUNCHD_PLIST_DIR)
+    except OSError:
+        names = []
+    for name in names:
+        if not name.endswith(".plist"):
+            continue
+        label = name[:-len(".plist")]
+        try:
+            with open(os.path.join(LAUNCHD_PLIST_DIR, name), encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        for match in _PLIST_SCRIPT.finditer(text):
+            producer = match.group(0)
+            if os.path.basename(producer) in ("install-plist.sh", "kipi-job-pinned.sh",
+                                              "heartbeat.py"):
+                continue
+            labels.setdefault(producer, set()).add(label)
+    return labels
+
+
+def declared_launchd_labels(consumer) -> set:
+    """The launchd labels this tree says run `consumer`, else an empty set."""
+    path = _consumer_script_path(consumer)
+    if not path:
         return set()
+    return set(_launchd_labels_by_script().get(path, ()))
+
+
+def paused_consumer_labels(consumer, paused=None) -> set:
+    """The paused launchd labels that make this script consumer dead.
+
+    Uses the declared script->label map first, and keeps the basename-stem
+    fallback for consumers whose plist is not in this tree.
+    """
     labels = load_paused_labels() if paused is None else set(paused)
-    return {label for label in labels
-            if label == stem or label.rsplit(".", 1)[-1] == stem}
+    if not labels:
+        return set()
+    matched = declared_launchd_labels(consumer) & labels
+    stem = _script_stem(consumer)
+    if stem:
+        matched |= {label for label in labels
+                    if label == stem or label.rsplit(".", 1)[-1] == stem}
+    return matched
 
 
 def _paused_consumer(consumer) -> bool:
@@ -358,7 +438,7 @@ def route(caller: str, text: str, path=None):
 
     caller: the filing script's path (matched on the create path's file name, so
     a deployed copy resolves the same) or an external ref such as
-    mcp:mcp__linear__save_issue. None when no row names it: a script that is no
+    mcp:mcp__linear__CreateIssue. None when no row names it: a script that is no
     create path (prd_runner.py spillover add records a ledger row, not a ticket)
     is judged on shape only; test_ticket_producers.py fails CI for an
     unregistered Linear create call, so that is not a bypass for a new filer.
@@ -438,7 +518,7 @@ def admission_problems(title: str, description: str, row: dict | None, path=None
         if s in (adm.get("status_refuse") or ()):
             return [f"not a failure: the ticket declares Status: {s}, a report with nothing to fix"]
     # A machine report reaching the hand-filed door (/linear-drain re-filing a
-    # queued alert through mcp__linear__save_issue) is still a report. Only
+    # queued alert through the Linear connector) is still a report. Only
     # there: a registered `work` row (spillover carries a machine marker) keeps
     # its own kind (PR #1201 round 1, minor 2).
     kind = (row or {}).get("admission")
@@ -607,17 +687,22 @@ class FounderRouteRefused(PlanTicketRefused):
     """ensure() raises this when the ticket's action routes to the founder."""
 
 
-def founder_route_problems(title: str, description: str, transcript_path=None) -> list:
-    """The founder-route judge lives in founder_route_gate.py (ASK-6247), shared
-    with the Stop hook so the two doors read one phrase list. Loaded by path,
-    like this module is: callers load exec_ticket_gate.py by path, so its
-    directory is not on sys.path. A load failure raises: a missing judge must
-    not turn into "nothing routes to the founder"."""
+def _sibling(name, filename):
+    """A module beside this one, loaded by path: callers load exec_ticket_gate.py by
+    path, so its directory is not on sys.path."""
     import importlib.util
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "founder_route_gate.py")
-    spec = importlib.util.spec_from_file_location("founder_route_gate", path)
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    return mod
+
+
+def founder_route_problems(title: str, description: str, transcript_path=None) -> list:
+    """The founder-route judge lives in founder_route_gate.py (ASK-6247), shared
+    with the Stop hook so the two doors read one phrase list. A load failure
+    raises: a missing judge must not turn into "nothing routes to the founder"."""
+    mod = _sibling("founder_route_gate", "founder_route_gate.py")
     probs = mod.ticket_problems(title, description, transcript_path)
     return [mod.ticket_refusal_text(probs)] if probs else []
 
@@ -690,7 +775,105 @@ _DOC_FILE = re.compile(
 
 
 def unchecked_items(description: str) -> list:
-    return [m.group(1).strip()[:120] for m in _UNCHECKED.finditer(description or "")]
+    return [m.group(1).strip()[:120] for m in _UNCHECKED.finditer(description or "")
+            if not m.group(1).startswith("~~")]   # a line he dropped (ASK-8277)
+
+
+# ASK-4617: a DoR part line is the ticket's build order, one PR per part.
+_PART_LINE = re.compile(r"^[ \t]*[-*][ \t]+\[(?P<box>[ xX])\][ \t]+Part[ \t]+(?P<num>\d+):"
+                        r"[ \t]*(?P<text>\S.*?)[ \t]*$", re.M)
+
+
+def ticket_parts(desc) -> list:
+    return [(m.group("box").lower() == "x", f"Part {m.group('num')}: {m.group('text').strip()}")
+            for m in _PART_LINE.finditer(desc or "")]
+
+
+def land_part(desc):
+    for match in _PART_LINE.finditer(desc or ""):
+        if match.group("box").lower() == "x":
+            continue
+        at = match.start("box")
+        new = f"{desc[:at]}x{desc[at + 1:]}"
+        label = f"Part {match.group('num')}: {match.group('text').strip()}"
+        return new, label, sum(1 for landed, _label in ticket_parts(new) if not landed)
+    return desc, "", 0
+
+
+def part_numbers_problem(old, body):
+    """Refuse instead of dropping: a landed number under another text is either
+    the landed part reworded or new work numbered from 1 again. Kept, the first
+    is built twice; dropped, the second is never built (PR #1788)."""
+    landed = {int(m.group("num")): m.group("text").strip()
+              for m in _PART_LINE.finditer(old or "") if m.group("box").lower() == "x"}
+    opened = set()
+    for match in _PART_LINE.finditer(body or ""):
+        number = int(match.group("num"))
+        if match.group("box").lower() == "x":
+            if number not in landed:
+                return f"draft ticks Part {number}, which has not merged"
+            continue
+        if number in opened:
+            return f"draft has two open parts with the number {number}"
+        opened.add(number)
+        if number in landed and match.group("text").strip() != landed[number]:
+            return f"draft gives the number of landed Part {number} to another text"
+    return ""
+
+
+def carry_parts(old, body):
+    """`body` with the landed part lines of `old`. The prompt asks a redraft to keep them, but an
+    answer that drops or reopens one would have a merged part built twice (ASK-4617)."""
+    landed = [m for m in _PART_LINE.finditer(old or "") if m.group("box").lower() == "x"]
+    if not landed:
+        return body
+    numbers = {int(m.group("num")) for m in landed}
+    lines = []
+    for line in (body or "").splitlines():
+        match = _PART_LINE.match(line)
+        if match and (match.group("box").lower() == "x" or int(match.group("num")) in numbers):
+            continue
+        lines.append(line)
+    rows = [m.group(0) for m in landed]
+    at = next((i for i, line in enumerate(lines)
+               if (m := _PART_LINE.match(line)) and m.group("box") == " "), None)
+    if at is not None:
+        lines[at:at] = rows
+    else:
+        at = next((i for i, line in enumerate(lines)
+                   if re.match(r"^[ \t]*[-*+][ \t]+\*\*Parts", line)), None)
+        if at is None:
+            lines.append("- **Parts:**")
+            at = len(lines) - 1
+        lines[at + 1:at + 1] = rows
+    return "\n".join(lines) + ("\n" if body.endswith("\n") else "")
+
+
+def part_note(desc) -> str:
+    rows = ticket_parts(desc)
+    if not rows:
+        return ""
+    open_parts = [label for done, label in rows if not done]
+    out = ["", "", "## THIS RUN BUILDS ONE PART OF THE TICKET (ASK-4617)"]
+    if any(done for done, _label in rows):
+        out.append("already merged, do not build again:")
+        out.extend(f"- [x] {label}" for done, label in rows if done)
+    tail = ["If this part does not fit, write why into the file .sana-needs-scope at the top "
+            "of this worktree and name smaller parts that each work alone.",
+            "If this part already holds on main, write .sana-already-done for this part only."]
+    if not open_parts:
+        return "\n".join(out + ["No part is open: every listed part has merged; "
+                                "build only what the Definition of Ready still scopes beyond them."])
+    work = [f"This run's only work: {open_parts[0]}", "Open one new PR within the PR size limit.",
+            f'Write "part {len(rows) - len(open_parts) + 1} of {len(rows)}" in the PR title.']
+    if len(open_parts) == 1:
+        work.append("This is the last part.")
+    else:
+        work += ["Later parts, not this run's work:"]
+        work += [f"- [ ] {label}" for label in open_parts[1:]]
+        work.append("The ticket is not done after this PR: linear-not-done-reopen.py "
+                    "brings it back for the next part.")
+    return "\n".join(out + work + tail)
 
 
 def doc_only(files) -> bool:
@@ -715,12 +898,224 @@ def plan_merge_close(description: str, merged_pr_files: list) -> str:
             f"item(s) are unchecked, first: {left[0]!r}")
 
 
+# The finish list and its lock (ASK-8277). Founder, 2026-12-30: "work needs to have an end
+# state". That day 24 of 24 Linear projects had never completed and one ticket had 144 PRs:
+# a text edit was never judged, so any agent could add a line. This is the one reader of the
+# list. LIMIT: only edits through the connector; that a quote fits its line, or that a "Seen"
+# is true, is the reviewer's.
+_HEADING = re.compile(r"^\s*#{1,6}\s")
+_FIELD = re.compile(r"^\s*(?:[-*+]\s+)?\*\*[^*]+(?::\*\*|\*\*:|\*\*\s*$)")
+_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(?:\[(?P<box>[ xX])\]\s*)?(?P<text>\S.*)$")
+_DONE_WHEN = re.compile(r"^[\s#>*+-]*done[ -]when\b[\s*:]*(?P<text>.*)$", re.I)
+_OUTCOME = re.compile(r"^[\s#>*+-]*outcome\b[\s*:]*(?P<text>.*)$", re.I)
+_SEEN = re.compile(r"\bSeen \d{4}-\d\d-\d\d:\s*\S")
+_HIS_WORDS = re.compile(r'\bFounder (\d{4}-\d\d-\d\d):\s*["\u201c]([^"\u201d]+)["\u201d]')
+_STAMP = re.compile(r"\b(?:Seen|Founder) \d{4}-\d\d-\d\d:")
+_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_HARNESS_TEXT = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+
+
+def _words(text) -> str:
+    return " ".join(re.findall(r"\w+", (text or "").replace("\\", "").lower()))
+
+
+def _finish_row(text, box=None) -> dict:
+    wish = _STAMP.split(text, maxsplit=1)[0]
+    seen, his, ticked = bool(_SEEN.search(text)), _HIS_WORDS.search(text), box in ("x", "X")
+    return {"key": _words(_LINK.sub(r"\1", wish)), "text": text.strip()[:120], "ticked": ticked,
+            "seen": seen, "struck": wish.lstrip().startswith("~~"), "his": his and his.groups(),
+            "proven": seen and (ticked or box is None), "wish": wish.strip()}
+
+
+def _whole_lines(text) -> list:
+    """The text with each wrapped line joined to the line it goes on from."""
+    out, goes_on = [], False
+    for line in (text or "").splitlines():
+        label, done = _HEADING.match(line), _DONE_WHEN.match(line)
+        if goes_on and line.strip() and not (label or done or _FIELD.match(line) or _ITEM.match(line)):
+            out[-1] += " " + line.strip()
+            continue
+        out.append(line)
+        goes_on = bool(line.strip()) and not (label or (done and not done["text"].strip()) or (
+            _FIELD.match(line) and line.rstrip().endswith((":", "**"))))
+    return out
+
+
+def _items_below(top, lines) -> list:
+    """The lines of the section `top` opens. A smaller heading or a bold group is part of it."""
+    out, depth = [], top.split()[0].count("#")
+    for line in lines:
+        if (_HEADING.match(line) and not 0 < depth < line.split()[0].count("#")
+                or _FIELD.match(line) and (not depth or ":**" in line or "**:" in line)):
+            break
+        out.append(line)
+    # useless_tickets.py writes its Done when as a paragraph, so prose is a line too.
+    return _finish_rows(out) or [_finish_row(line) for line in out if line.strip()
+                                 and not _PART_LINE.match(line) and not _words(line).startswith("no finish line known")]
+
+
+def _finish_rows(lines) -> list:
+    hits = [_ITEM.match(line) for line in lines if not _PART_LINE.match(line)]
+    return [_finish_row(m["text"], m["box"]) for m in hits if m]
+
+
+def finish_list(text) -> tuple:
+    """(own, rows): the section "The work is finished when", else (False, what an older
+    ticket says with Done when and its boxes). Part lines are a build order, never rows."""
+    lines, rows = _whole_lines(text), []
+    for i, line in enumerate(lines):
+        if "the work is finished when" in line.lower() and (_HEADING.match(line) or _FIELD.match(line)):
+            return True, _items_below(line, lines[i + 1:])
+    for i, line in enumerate(lines):
+        if m := _DONE_WHEN.match(line):
+            # With its text on the line, the bullets below are other fields (ASK-8240).
+            rows += [_finish_row(m["text"])] if m["text"].strip() else _items_below(line, lines[i + 1:])
+    rows += _finish_rows([line for line in lines if (m := _ITEM.match(line)) and m["box"]])
+    return False, list({r["key"]: r for r in reversed(rows)}.values())[::-1]
+
+
+def open_lines(text) -> list:
+    own, rows = finish_list(text)
+    return [r["text"] for r in rows if not (r["struck"] or r["proven"])] if own and rows else unchecked_items(text)
+
+
+def land_seen(text, ran, day) -> str:
+    """`text` with each `Line N: <what it saw>` of a run behind line N of its own list. A run that
+    finds the work done opens no PR, so this is how its proof reaches the line."""
+    lines = text.split("\n")
+    top = next((i for i, ln in enumerate(lines) if "the work is finished when" in ln.lower()), 0) + 1
+    for number, saw in re.findall(r"^\s*Line (\d+): *(\S.*)$", ran or "", re.M):
+        own, rows = finish_list("\n".join(lines))
+        row = rows[int(number) - 1] if own and 0 < int(number) <= len(rows) else None
+        if not row or row["struck"] or row["proven"]:
+            continue
+        for first, last in ((i, j) for i in range(top, len(lines)) for j in range(i, min(i + 9, len(lines)))):
+            whole = " ".join(ln.strip() for ln in lines[first:last + 1])
+            if lines[first].strip() and _finish_row((_ITEM.match(whole) or {"text": whole})["text"])["key"] == row["key"]:
+                lines[first] = lines[first].replace("[ ]", "[x]", 1)
+                lines[last] += f" Seen {day}: {saw}"
+                break
+    return "\n".join(lines)
+
+
+def served_lines(text) -> list:
+    """Rows an order may name, so older Outcome-only tickets still have one finish line."""
+    own, rows = finish_list(text)
+    if not own and not rows:
+        for line in (text or "").splitlines():
+            match = _OUTCOME.match(line)
+            if match and match["text"].strip():
+                rows = [_finish_row(match["text"])]
+                break
+    # A ticket cut into parts says its end in them (test-linear-worker-already-done.sh, run 14).
+    rows = rows or [{**_finish_row(name), "proven": landed} for landed, name in ticket_parts(text)]
+    return [row for row in rows if not row["struck"]]
+
+
+def founder_said(day, words, transcript_path) -> bool:
+    """True when he typed these words that day in this session. The brief one agent writes for
+    another is a `user` record too; only a typed one has origin.kind "human" (2026-12-30)."""
+    want = _words(words)
+    if not transcript_path or len(want.split()) < 4:
+        return False
+    route = _sibling("founder_route_gate", "founder_route_gate.py")
+    for rec in route.load_records(transcript_path):
+        if (rec.get("origin") or {}).get("kind") != "human" or not route._is_human_prompt(rec):
+            continue
+        said = route._content(rec)
+        if isinstance(said, list):
+            said = " ".join(b.get("text", "") for b in said if isinstance(b, dict))
+        try:
+            at = datetime.fromisoformat(str(rec.get("timestamp")).replace("Z", "+00:00"))
+        except ValueError:
+            continue   # an error here would let the call through
+        if (day in (str(at.date()), str(at.astimezone().date()))
+                and f" {want} " in f" {_words(_HARNESS_TEXT.sub(' ', said))} "):
+            return True
+    return False
+
+
+def list_refusal(name, old, new, transcript_path=None) -> str:
+    """'' when the finish list of `name` may go from `old` to `new`, else why not."""
+    had, has = ({r["key"]: r for r in finish_list(t)[1]} for t in (old, new))
+    changed = [r for k, r in had.items() if k not in has]
+    for key, row in has.items():
+        was = had.get(key)
+        if row["ticked"] and not row["seen"] and not (was and was["ticked"]):
+            return (f"exec-ticket-gate: {name}: a line is ticked with what was seen, not with a merge. "
+                    f"Write `Seen YYYY-MM-DD: <the run, query or page>` behind it: {row['text']!r} (ASK-8277)")
+        if had and (not was or was["struck"] != row["struck"]) and not (
+                row["his"] and founder_said(*row["his"], transcript_path)):
+            changed.append(row)
+    if not changed:
+        return ""
+    return (f"exec-ticket-gate: {name}: only the founder changes the list of when the work is finished, so "
+            f"this goes into a fleet ticket, or nowhere: {changed[0]['text']!r}. If he said it in this session, put "
+            f"`Founder YYYY-MM-DD: \"his words\"` behind the line; a line he drops or rewords stays, in ~~ ~~ (ASK-8277)")
+
+
+def edit_refusal(lc, name, old, change, transcript_path=None) -> str:
+    if finish_list(old)[1] and not lc.can_place(old, change):
+        return (f"exec-ticket-gate: {name} has a finish list, and this patch names lines its text does not "
+                f"have. Send the whole text with a `replace` (ASK-8277)")
+    return list_refusal(name, old, lc.edited(old, change), transcript_path)
+
+
+_PROJECT_Q = "query($f:ProjectFilter){projects(first:1,filter:$f){nodes{name content status{type}}}}"
+
+
+def _project(lc, ident) -> dict:
+    """By id or by name: the connector takes both, and a name in an id query fails (PR 1957)."""
+    key = "id" if lc.UUID.match(ident) else "name"
+    return _linear(_PROJECT_Q, {"f": {key: {"eq": ident}}})["projects"]["nodes"][0]
+
+
+def finished_project(lc, ident) -> str:
+    """Why no ticket goes into this project, or ''. An unread project does not stop a ticket."""
+    if not ident:
+        return ""
+    try:
+        project = _project(lc, ident)
+    except Exception as exc:  # noqa: BLE001 - said in the log, as main() does
+        _log({"ts": time.time(), "verdict": "project-unread", "id": ident, "why": repr(exc)})
+        return ""
+    if project["status"]["type"] not in ("completed", "canceled"):
+        return ""
+    return (f"exec-ticket-gate: the project {project['name']} is finished and takes nothing more. "
+            f"New work is a new ticket in an open project (ASK-8277)")
+
+
+def project_refusal(lc, shape, tin, transcript_path=None) -> str:
+    change = tin.get("content") if tin.get("content") is not None else (
+        tin.get("description") if shape == "project-legacy" else None)
+    ident = lc.ref(tin.get("project")) or lc.ref(tin.get("id"))
+    if not ident:
+        return "" if finish_list(lc.edited("", change))[0] else (
+            "exec-ticket-gate: a new project says when it ends. Add `## The work is finished when` with "
+            "its lines to the content, or `No finish line known.` under it (ASK-8277)")
+    if change is None and not tin.get("status"):
+        return ""
+    project = _project(lc, ident)
+    name, old = project["name"], project.get("content") or ""
+    why = edit_refusal(lc, name, old, change, transcript_path)
+    if why or not tin.get("status"):
+        return why
+    states = _linear("query{projectStatuses{nodes{id name type}}}", {})["projectStatuses"]["nodes"]
+    if not any(s["type"] == "completed" and lc.ref(tin["status"]).lower() in map(str.lower, s.values()) for s in states):
+        return ""
+    text = lc.edited(old, change)
+    own, rows = finish_list(text)
+    left = open_lines(text) if own and rows else ["it has no list to prove"]
+    return (f"exec-ticket-gate: {name} cannot be completed, {len(left)} line(s) without proof, first: "
+            f"{left[0]!r} (ASK-8277)") if left else ""
+
+
 def done_refusal(description: str, merged_pr_files: list) -> str:
     """The hook's rule for an agent setting Done: '' allows, else why not."""
-    left = unchecked_items(description)
+    left = open_lines(description)
     if left:
         return (f"{len(left)} Done-when item(s) are unchecked, first: {left[0]!r}. Tick each "
-                f"item that is done, with its evidence on the ticket, or move the ticket to "
+                f"item that is done, with `Seen YYYY-MM-DD: <what>` behind it, or move the ticket to "
                 f"Canceled with the reason.")
     if merged_pr_files and all(f is not None and doc_only(f) for f in merged_pr_files):
         return ("its only merged PRs changed plan or doc files. A plan merged is not the work "
@@ -728,12 +1123,45 @@ def done_refusal(description: str, merged_pr_files: list) -> str:
     return ""
 
 
+def open_prs(attachments) -> list:
+    """A draft is open too (4 on the board, 2026-12-30)."""
+    return [a["url"] for a in attachments if "/pull/" in (a.get("url") or "")
+            and str((a.get("metadata") or {}).get("status")).lower() not in ("merged", "closed")]
+
+
+def close_refusal(text, attachments, files, ran="") -> str:
+    """'' when Done has its proof, else what is missing. A merge is none by itself: ASK-3829 went to
+    Done 8 times in 8 days by merges of one of its parts (ASK-8277). `files`: {PR url: its files}."""
+    own, rows = finish_list(text)
+    left = [r["text"] for r in rows if not (r["struck"] or r["proven"])]
+    if own and left:
+        return f"{len(left)} line(s) of the finish list have no proof, first: {left[0]!r}"
+    if rows and not left or (ran or "").strip():
+        return ""
+    merged = merged_pr_urls(attachments)
+    if open_prs(attachments) or not merged:
+        return f"{open_prs(attachments)[0]} is still open" if open_prs(attachments) else (
+            "no proof: no merged PR, no run's output, and no line with `Seen YYYY-MM-DD: <what>`")
+    url = merged[0]
+    if files.get(url) is None:
+        return f"the files of {url} could not be read"
+    has = {part for part in ("issues/", "receipts.d/") for f in files[url] if f.startswith(".prd-os/" + part)}
+    return f"{url} merged with an order and without its close receipt" if has == {"issues/"} else ""
+
+
+def done_state(states, proof) -> str:
+    """The id of Done, the one place that hands it out, and only for a proof."""
+    done = sorted((s.get("position") or 0, s["id"]) for s in states if s.get("type") == "completed")
+    return done[0][1] if done and (proof or "").strip() else ""
+
+
 # ---------------------------------------------------------------------------
 # Network half of the hook (Done guard only). Fails open on every error: a
 # Linear or GitHub outage must not wedge every ticket update.
 # ---------------------------------------------------------------------------
 
-_ISSUE_Q = ("query($id:String!){issue(id:$id){description team{states{nodes{id name type}}}"
+_ISSUE_Q = ("query($id:String!){issue(id:$id){identifier title state{type} description project{id}"
+            " team{states{nodes{id name type}}}"
             " attachments(first:30){nodes{url metadata}}}}")
 
 
@@ -759,7 +1187,9 @@ def _linear(query, variables):
 
 
 def merged_pr_urls(attachments: list) -> list:
-    return [a["url"] for a in attachments
+    """The newest merge first."""
+    return [a["url"] for a in sorted(attachments, reverse=True, key=lambda a: str(
+                (a.get("metadata") or {}).get("mergedAt") or ""))
             if "/pull/" in (a.get("url") or "")
             and str((a.get("metadata") or {}).get("status") or "").lower() == "merged"]
 
@@ -778,22 +1208,33 @@ def pr_files(url: str):
     return out.stdout.split() if out.returncode == 0 else None
 
 
-def _is_done_state(wanted: str, states: list) -> bool:
+_CLOSED_TYPES = ("completed", "canceled", "duplicate")
+_STATE_TYPES = ("triage", "backlog", "unstarted", "started") + _CLOSED_TYPES
+
+
+def _state_type(wanted: str, states: list) -> str:
+    """The type of the state a call names by id, name or type; '' when nothing has it."""
     w = (wanted or "").strip().lower()
     for s in states:
         if w in ((s.get("id") or "").lower(), (s.get("name") or "").lower()):
-            return s.get("type") == "completed"
-    return w in ("completed",)
+            return s.get("type") or ""
+    return w if w in _STATE_TYPES else ""
 
 
-def done_guard(tin: dict):
+def _is_done_state(wanted: str, states: list) -> bool:
+    return _state_type(wanted, states) == "completed"
+
+
+def done_guard(tin: dict, issue: dict | None = None):
     """(refusal, detail) for an update that moves a ticket to a completed state."""
-    issue = _linear(_ISSUE_Q, {"id": tin["id"]})["issue"]
+    issue = issue or _linear(_ISSUE_Q, {"id": tin["id"]})["issue"]
     if not _is_done_state(str(tin.get("state")), (issue.get("team") or {}).get("states", {}).get("nodes", [])):
         return "", "not a completed state"
     desc = tin.get("description") if isinstance(tin.get("description"), str) else issue.get("description") or ""
-    urls = merged_pr_urls((issue.get("attachments") or {}).get("nodes") or [])[:5]
-    return done_refusal(desc, [pr_files(u) for u in urls]), f"{len(urls)} merged PR(s)"
+    prs = (issue.get("attachments") or {}).get("nodes") or []
+    files = {u: pr_files(u) for u in merged_pr_urls(prs)[:5]}
+    why = done_refusal(desc, list(files.values())) or close_refusal(desc, prs, files)
+    return "" if why.endswith("could not be read") else why, f"{len(files)} merged PR(s)"
 
 
 def _log(row):
@@ -811,27 +1252,9 @@ def _log(row):
         pass
 
 
-def hook(stdin) -> int:
-    """PreToolUse contract: print a deny decision on stdout, exit 0. Updates pass."""
-    try:
-        data = json.load(stdin)
-    except ValueError:
-        return 0
-    if not (data.get("tool_name") or "").endswith("save_issue"):
-        return 0
-    tin = data.get("tool_input") or {}
-    if tin.get("id"):
-        # An update. Only a move to a completed state is judged here; every
-        # other edit of an existing ticket belongs to the sweep.
-        if not tin.get("state"):
-            return 0
-        why, detail = done_guard(tin)
-        _log({"ts": time.time(), "verdict": "deny-done" if why else "allow-done",
-              "id": tin.get("id"), "detail": detail, "reason": why})
-        if why:
-            _deny(f"exec-ticket-gate: {tin.get('id')} cannot move to Done: {why} ({RULE_ID})")
-        return 0
-    title, desc = tin.get("title") or "", tin.get("description") or ""
+def new_ticket_refusal(title: str, desc: str, transcript_path=None) -> str:
+    """'' when this text may become an open ticket, else why not. A create, a restore
+    and a reopen all ask here, so the three cannot drift apart."""
     v = check(title, desc)
     # A machine-marked defect report gets ensure(defect=True)'s answer: only a
     # plan shape is refused, a thin report is filed and the sweep counts it.
@@ -841,23 +1264,149 @@ def hook(stdin) -> int:
                                          "allow" if allowed else "deny"),
           "title": title[:80], "reasons": v["reasons"]})
     if not allowed:
-        _deny(refusal_text(v))
-        return 0
+        return refusal_text(v)
     cv = consumer_verdict(title, desc, HOOK_CALLER)
     if not cv["ok"]:
         _log({"ts": time.time(), "verdict": "deny-consumer", "title": title[:80],
               "reasons": cv["reasons"]})
-        _deny(consumer_refusal_text(cv))
-        return 0
-    fr = founder_route_problems(title, desc, data.get("transcript_path"))
+        return consumer_refusal_text(cv)
+    fr = founder_route_problems(title, desc, transcript_path)
     if fr:
         _log({"ts": time.time(), "verdict": "deny-founder-route", "title": title[:80]})
-        _deny(fr[0])
+        return fr[0]
+    return ""
+
+
+# One bulk call is judged ticket by ticket over the network, inside the hook's 60 s. A
+# Done move also reads up to five PRs from GitHub, about 3 s a ticket. A hook that runs
+# out of time lets the call through, so a longer list is split instead.
+BULK_MAX = 10
+
+
+def update_refusal(lc, shape: str, tin: dict, transcript_path=None) -> str:
+    """'' when an update may run, else why not. A new text meets the lock of the finish list.
+    Of the states, Done meets the close guard, and leaving a closed one opens the ticket again."""
+    wanted, ids = lc.ref(tin.get("state")), lc.issue_ids(shape, tin)
+    why = finished_project(lc, lc.ref(tin.get("project")))
+    for ident in ids if tin.get("description") is not None and not why else ():
+        issue = _linear(_ISSUE_Q, {"id": ident})["issue"]
+        why = why or edit_refusal(lc, issue.get("identifier") or ident, issue.get("description") or "",
+                                  tin["description"], transcript_path)
+    if why:
+        _log({"ts": time.time(), "verdict": "deny-finish-list", "id": str(ids)[:80], "reason": why})
+        return why
+    if shape != "restore" and (not wanted or wanted.lower() in ("canceled", "duplicate")):
+        return ""
+    if len(ids) > BULK_MAX:
+        return (f"exec-ticket-gate: this call changes the state of {len(ids)} tickets and each one "
+                f"is checked. Split it into calls of {BULK_MAX} or fewer ({RULE_ID}).")
+    for ident in ids:
+        issue = _linear(_ISSUE_Q, {"id": ident})["issue"]
+        name = issue.get("identifier") or ident
+        states = ((issue.get("team") or {}).get("states") or {}).get("nodes") or []
+        now = (issue.get("state") or {}).get("type") or ""
+        title = lc.edited(issue.get("title"), tin.get("title"))
+        desc = lc.edited(issue.get("description"), tin.get("description"))
+        to = now if shape == "restore" else _state_type(wanted, states)
+        if not to and lc.UUID.match(wanted):
+            # A state of another team, or no state at all. A state this check cannot
+            # name could be Done, so it is not waved through.
+            try:
+                to = _linear(_STATE_Q, {"id": wanted})["workflowState"]["type"]
+            except RuntimeError:
+                return (f"exec-ticket-gate: Linear knows no state with the id {wanted} on {name}. "
+                        f"Name the state by its type or its name ({RULE_ID}).")
+            states = [{"id": wanted, "type": to}]
+        if to == "completed" and shape != "restore":
+            why, detail = done_guard({"id": ident, "state": wanted, "description": desc},
+                                     {**issue, "team": {"states": {"nodes": states}}})
+            _log({"ts": time.time(), "verdict": "deny-done" if why else "allow-done",
+                  "id": name, "detail": detail, "reason": why})
+            if why:
+                return f"exec-ticket-gate: {name} cannot move to Done: {why} ({RULE_ID})"
+        elif to and to not in _CLOSED_TYPES and (shape == "restore" or now in _CLOSED_TYPES):
+            why = finished_project(lc, "" if tin.get("project") else (issue.get("project") or {}).get("id"))
+            why = why or new_ticket_refusal(title, desc, transcript_path)
+            if why:
+                return (f"{name} would be open again, so it is judged like a new ticket. Put what is "
+                        f"missing in its description, in the same call or before it.\n{why}")
+    return ""
+
+
+_STATE_Q = "query($id:String!){workflowState(id:$id){type}}"
+
+UNKNOWN_HOWTO = (
+    "exec-ticket-gate: {tool} looks like a write to Linear and no check knows it, so it is refused ({rule}).\n"
+    "The connector was renamed or has a new tool. Read the tool's input schema, then add its name to\n"
+    "q-system/.q-system/scripts/linear_connector.py: to TICKET_TOOLS when it makes, changes or\n"
+    "reopens a ticket, else to the list of other writes. Reading tools are never refused."
+)
+PROJECT_HOWTO = (
+    "exec-ticket-gate: a new ticket needs a `project`. With no project the worker, the DoR drafter\n"
+    "and the alert lane skip it (RULE-2026-11-08-PROJECT)."
+)
+AUTOMATION_HOWTO = (
+    "exec-ticket-gate: this automation could file tickets inside Linear, where no check of ours runs\n"
+    "({rule}). Set capabilities.allowChangesOutsideTrigger to false, or write a script that files\n"
+    "through ensure() in exec_ticket_gate.py."
+)
+
+
+def connector_refusal(tool_name: str, tin: dict, transcript_path=None) -> str:
+    """THE Linear door: '' lets the call through, else the text of the refusal."""
+    lc = _sibling("linear_connector", "linear_connector.py")
+    shape = lc.kind(tool_name)
+    if shape in ("", "read"):
+        return ""
+    # The client names first, and for every write: the text is about to leave this Mac
+    # whatever kind of record it lands in. One judge, shared with the gh hook.
+    names = _sibling("client_name_pretool", "client-name-pretool.py")
+    if names.GUARD.is_file():
+        rc, msg = names.check_linear_comment(lc.prose(lc.linear_tool(tool_name), tin))
+        if rc:
+            _log({"ts": time.time(), "verdict": "deny-client-name", "tool": tool_name})
+            return msg
+    if shape == "unknown":
+        _log({"ts": time.time(), "verdict": "deny-unknown-tool", "tool": tool_name})
+        return UNKNOWN_HOWTO.format(tool=tool_name, rule=RULE_ID)
+    if shape in ("automation-create", "automation-edit"):
+        if lc.automation_can_file(shape, tin):
+            _log({"ts": time.time(), "verdict": "deny-automation", "tool": tool_name})
+            return AUTOMATION_HOWTO.format(rule=RULE_ID)
+        return ""
+    if shape == "create" or shape == "legacy" and not tin.get("id"):
+        # The project rule's own hook (gate-locked/hooks/linear_gate.py) returns early on
+        # every name but save_issue, and that file is root's.
+        if shape == "create" and not lc.ref(tin.get("project")):
+            _log({"ts": time.time(), "verdict": "deny-project", "title": str(tin.get("title"))[:80]})
+            return PROJECT_HOWTO
+        return finished_project(lc, lc.ref(tin.get("project"))) or new_ticket_refusal(
+            tin.get("title") or "", tin.get("description") or "", transcript_path)
+    if shape.startswith("project-"):
+        why = project_refusal(lc, shape, tin, transcript_path)
+        if why:
+            _log({"ts": time.time(), "verdict": "deny-finish-list", "tool": tool_name, "reason": why})
+        return why
+    if shape in ("legacy", "update", "bulk", "restore"):
+        return update_refusal(lc, shape, tin, transcript_path)
+    return ""
+
+
+def hook(stdin) -> int:
+    """PreToolUse contract: print a deny decision on stdout, exit 0."""
+    try:
+        data = json.load(stdin)
+    except ValueError:
+        return 0
+    why = connector_refusal(data.get("tool_name") or "", data.get("tool_input") or {},
+                            data.get("transcript_path"))
+    if why:
+        _deny(why)
     return 0
 
 
 # The hand-filed door's create path in ticket-producers.json.
-HOOK_CALLER = "mcp:mcp__linear__save_issue"
+HOOK_CALLER = "mcp:mcp__linear__CreateIssue"
 
 
 def _deny(reason: str) -> None:

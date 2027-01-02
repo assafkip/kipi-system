@@ -30,6 +30,9 @@
   <dict>
     <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). -->
     <key>KIPI_FLEET_API_KEYS</key><string>0</string>
+    <!-- The run log leaves the checkout with the other two (ASK-7953). Named here because
+         fleet-health-daily.py reads this plist to find it. -->
+    <key>KIPI_LESSONS_LOG</key><string>__HOME__/.config/kipi/logs/lessons-daily.log</string>
     <key>HOME</key><string>__HOME__</string>
     <key>USER</key><string>__USER__</string>
     <key>LOGNAME</key><string>__USER__</string>
@@ -44,8 +47,8 @@
   <key>RunAtLoad</key><false/>
   <!-- Logs live outside the checkout (ASK-6093): launchd opens these before the
        script runs, and the tracked q-system/output/lessons-daily.out it used to
-       append to kept the shared checkout dirty and is one of the two holds on
-       pinning this job (job-checkouts.json). -->
+       append to kept the shared checkout dirty. The job itself is pinned
+       (job-checkouts.json, ASK-7953): it runs from its own tree at origin/main. -->
   <key>StandardOutPath</key><string>__HOME__/.config/kipi/logs/lessons-daily.out</string>
   <key>StandardErrorPath</key><string>__HOME__/.config/kipi/logs/lessons-daily.err</string>
 </dict>

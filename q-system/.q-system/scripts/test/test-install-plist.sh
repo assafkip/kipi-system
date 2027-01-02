@@ -22,6 +22,19 @@ fail() { echo "  FAIL $1"; FAILS=$((FAILS + 1)); }
 
 echo "test-install-plist.sh"
 
+# The top-level ProcessType of a rendered plist, comments stripped; empty when absent.
+ptype_of() {
+  python3 -c 'import plistlib,re,sys; print(plistlib.loads(re.sub(r"<!--.*?-->","",open(sys.argv[1]).read(),flags=re.S).encode()).get("ProcessType",""))' "$1"
+}
+
+# THE EXCEPTION LIST (ASK-7444): `<label>) echo <type> ;;  # why`. Empty on purpose. Every
+# kipi job ends by itself, and one that is throttled holds its locks and memory for longer.
+own_type_of() {
+  case "$1" in
+    *) ;;
+  esac
+}
+
 # The set is what GIT tracks, not one directory (ASK-2277). A glob of
 # "$PLIST_DIR" counted 15 of the 17 committed templates and never rendered the
 # two under automation/, so a broken one there could not go red here.
@@ -56,6 +69,15 @@ while IFS= read -r rel; do
       fail "$label: placeholder survived the render"
     else
       pass "$label: renders placeholder-free"
+    fi
+    # 2b. It says what kind of process it is (ASK-7444): launchd throttles a job with no
+    #     ProcessType to a few percent of a core when the machine is busy.
+    ptype="$(ptype_of "$out")"
+    want="$(own_type_of "$label")"
+    if [ "$ptype" = "${want:-Interactive}" ]; then
+      pass "$label: ProcessType $ptype"
+    else
+      fail "$label: ProcessType is '$ptype', want '${want:-Interactive}' (a template with its own type needs a line in own_type_of)"
     fi
     # 3. The render is a plist launchd can actually load.
     if command -v plutil >/dev/null 2>&1; then
@@ -151,6 +173,60 @@ if [ "$BROKEN_EXIT" -ne 0 ]; then
   pass "an UNKNOWN placeholder is rejected too (exit $BROKEN_EXIT), so the guard covers the class"
 else
   fail "unknown-token render exited 0: assert_rendered is back to an allowlist of known placeholders, which is how __ROOT__ went unnoticed"
+fi
+
+# --- ProcessType (ASK-7444): its own type is kept, a comment is not a setting, and the
+# --- check above can fail: an installer without the stage renders no type at all.
+probe() {  # probe <label> <installer> <extra xml>
+  printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' "<plist version=\"1.0\"><dict><key>Label</key><string>$1</string>$3</dict></plist>" > "$PT/$1.plist"
+  bash "$2" "$1" --render-only "$TMP/$1.out" >/dev/null 2>&1 && ptype_of "$TMP/$1.out"
+}
+PT="$TMP/pt/q-system/.q-system/scripts"
+mkdir -p "$PT"
+cp "$INSTALLER" "$PT/install-plist.sh"
+sed 's/ | set_process_type$//' "$INSTALLER" > "$PT/mutant.sh"
+if [ "$(probe com.kipi.pt-own "$PT/install-plist.sh" '<key>ProcessType</key><string>Background</string>')" = "Background" ]; then
+  pass "a template that names its own ProcessType keeps it"
+else
+  fail "a template's own ProcessType was changed"
+fi
+if [ "$(probe com.kipi.pt-comment "$PT/install-plist.sh" '<!-- <key>ProcessType</key> -->')" = "Interactive" ]; then
+  pass "a comment that mentions the key is not a setting"
+else
+  fail "a comment that mentions ProcessType stopped the renderer from setting it"
+fi
+if cmp -s "$INSTALLER" "$PT/mutant.sh"; then
+  fail "the ProcessType mutant changed nothing, so it proves nothing"
+elif [ -z "$(probe com.kipi.pt-mutant "$PT/mutant.sh" '')" ]; then
+  pass "mutant: without the stage the render has no ProcessType, so the check above can fail"
+else
+  fail "mutant: the render still has a ProcessType without the stage"
+fi
+
+# A reload of the dispatcher is followed by one start, a reload of worktree-reaper by none
+# (ASK-7444). The shipped installer runs beside plain templates, in a scratch HOME.
+KICK="$TMP/kick/a/b/c"
+mkdir -p "$KICK" "$TMP/kick/home"
+cp "$INSTALLER" "$KICK/install-plist.sh"
+for l in com.kipi.dispatch com.kipi.worktree-reaper; do sed "s#/tmp/clean#$l#" "$NEG/com.kipi.clean-probe.plist" > "$KICK/$l.plist"; done
+cat > "$TMP/kick/launchctl" <<'LC'
+#!/bin/bash
+echo "$*" >> "$LCLOG"
+[ "$1" != "list" ] || printf '%s\t0\t%s\n' "${LCPID:--}" com.kipi.dispatch "-" com.kipi.worktree-reaper
+LC
+chmod +x "$TMP/kick/launchctl"
+starts() {  # starts <label> [pid of a live run]
+  : > "$TMP/kick/log"
+  LCPID="${2:--}" LCLOG="$TMP/kick/log" KIPI_LAUNCHCTL="$TMP/kick/launchctl" HOME="$TMP/kick/home" \
+    bash "$KICK/install-plist.sh" "$1" >"$TMP/kick/out" 2>&1 || { echo "install failed: $(tail -1 "$TMP/kick/out")"; return 0; }
+  grep -q "^bootstrap " "$TMP/kick/log" || { echo "no reload"; return 0; }
+  { grep "^kickstart" "$TMP/kick/log" || true; } | sed "s#gui/[0-9]*/##" | paste -sd'|' -
+}
+got="$(starts com.kipi.dispatch)/$(starts com.kipi.dispatch 4242)/$(starts com.kipi.worktree-reaper)"
+if [ "$got" = "kickstart com.kipi.dispatch//" ]; then
+  pass "a reloaded dispatcher is started once, a running one and the reaper are not"
+else
+  fail "start after a reload (dispatcher idle/dispatcher running/reaper): $got"
 fi
 
 echo

@@ -1,0 +1,14 @@
+--- ASK_AI_consultant (subtree) ---
+  capability gate: RED
+      RED: present-but-undeclared: q-system/.q-system/scripts/test/test_stacked_branch_guard.py — declare it by creating q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_stacked_branch_guard.py.json
+      RED: present-but-undeclared: q-system/.q-system/scripts/test/test_third_party_fork_guard.py — declare it by creating q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_third_party_fork_guard.py.json
+    capability-gate: RED (22)
+--- brag (subtree) ---
+  capability gate: RED
+      RED: inert-engine: q-system/.q-system/scripts/notify-callsite-audit.py has no reference on any wiring surface and no declared_inert entry
+    capability-gate: RED (23)
+=== Summary ===
+  Updated: 13
+  Failed:  0
+  Skipped: 0
+  CAPABILITY GATE RED in: ASK_AI_consultant brag

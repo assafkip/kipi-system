@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/tests/test_gh_read.py",
+ "runner": "pytest"
+}

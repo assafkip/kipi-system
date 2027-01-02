@@ -1,0 +1,137 @@
+{
+  "answers": [
+    {
+      "affected_path": "plugins/kipi-dsse/scripts/issue_findings.py",
+      "disposition": "accepted",
+      "finding": "b40d013b23f1f1d1c4871d623feb795ccbba8fcea6efdad53e162f135627947d",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The rows come from the branch when the checkout has no ledger, so the answers are asked before the push. The four again-order tests seal, and a test opens an order in a checkout without a ledger. An import does not add a row that was brought.",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:496",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: also gives an open order in a new checkout its own rows back",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:485",
+            "sha": "9352bd6cb1149b1b8f1073915198a4f520bcbe31",
+            "text": "def take_over(repo_root, issue_id: str, state_dir=None) -> None:"
+          },
+          {
+            "answer": "fixed: the local ledger is still read first, it holds the full text",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:499",
+            "sha": "9352bd6cb1149b1b8f1073915198a4f520bcbe31",
+            "text": "if kept.is_file():"
+          },
+          {
+            "answer": "fixed: without a local ledger the rows are made from the committed answers file",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:501",
+            "sha": "9352bd6cb1149b1b8f1073915198a4f520bcbe31",
+            "text": "if rows := committed_answers(repo_root, old):   # another machine or a new checkout has the branch alone"
+          },
+          {
+            "answer": "fixed: the one caller, every open passes it, also for an order that is there already",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:205",
+            "sha": "1eb3caa3305ad86b6f21a88294625d6f22674d67",
+            "text": "issue_runner.issue_findings.take_over(tree, order, state_dir)"
+          },
+          {
+            "answer": "not the same: it copies a ledger that exists; when there is none, the open before it has made the rows",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:389",
+            "sha": "1eb3caa3305ad86b6f21a88294625d6f22674d67",
+            "text": "if kept.is_file() and (not ledger.exists() or kept.stat().st_mtime > ledger.stat().st_mtime):"
+          },
+          {
+            "answer": "not the same: it reads the state of the order, not its findings",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:415",
+            "sha": "1eb3caa3305ad86b6f21a88294625d6f22674d67",
+            "text": "held = json.loads(kept.read_text()) if kept.is_file() else {}"
+          }
+        ],
+        "search": "take_over\\((repo_root|tree)|if kept\\.is_file\\(\\)|rows := committed_answers"
+      },
+      "resolved_at": "2026-12-30T13:50:58Z",
+      "review": "fd5f85e285f62d6a503aa3c97864eb4d26f17159",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/prepush-approved-head.py",
+      "disposition": "accepted",
+      "finding": "58de38220c372ab7b2a287096b652576875304c05ac5c0e6641f8f1ebdf7242f",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The held repair that another job approved merges now in the rehearsal with the real push check and real scripts, 8 builds; on main it never merges. A test pushes from a tree without the state file.",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:181",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the pushed answers file names the order, no state file is read",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:180",
+            "sha": "e4c265be333b5278bdb259bb1b67002747110109",
+            "text": "def answers_out_of_date(root: Path, old: str, new: str, changed: set | None) -> str:"
+          },
+          {
+            "answer": "not the same: the second rule needs the state, which says whether the refusal was read in",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:195",
+            "sha": "e4c265be333b5278bdb259bb1b67002747110109",
+            "text": "def work_order(root: Path, new: str) -> dict | None:"
+          },
+          {
+            "answer": "not the same: a worker tree is left out here on purpose, a refused push of a held repair would leave that repair on one machine only; the worker asks by itself, and its comment and the docstring now say so",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:217",
+            "sha": "e4c265be333b5278bdb259bb1b67002747110109",
+            "text": "state = work_order(root, new)"
+          }
+        ],
+        "search": "work_order\\(root|def answers_out_of_date"
+      },
+      "resolved_at": "2026-12-30T14:27:10Z",
+      "review": "9f4911ce67a7d172fb64b9c53d19bb5319f03d7e",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/prepush-approved-head.py",
+      "disposition": "accepted",
+      "finding": "055db9ebd317008b3472f946a0961c5492e009f259a4e854a012371342b77545",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A push that only answers a minor of the approving review is refused again; the test has that case and the closed order.",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:199",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: it lists, the caller decides",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:170",
+            "sha": "e4c265be333b5278bdb259bb1b67002747110109",
+            "text": "def _open_finding_ids(root: Path, issue_id: str, at: str = \"HEAD\") -> list[dict]:"
+          },
+          {
+            "answer": "fixed: a minor or nit without an answer is left out, as the close does; an order that is closed is no reason either",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:190",
+            "sha": "e4c265be333b5278bdb259bb1b67002747110109",
+            "text": "rows = [r[\"id\"] for r in _open_finding_ids(root, order, old)"
+          },
+          {
+            "answer": "not the same: a repair is pushed here, and before a repair each finding gets its answer, a minor too",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:244",
+            "sha": "e4c265be333b5278bdb259bb1b67002747110109",
+            "text": "rows = _open_finding_ids(root, state[\"issue_id\"])"
+          }
+        ],
+        "search": "_open_finding_ids\\("
+      },
+      "resolved_at": "2026-12-30T14:27:10Z",
+      "review": "9f4911ce67a7d172fb64b9c53d19bb5319f03d7e",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-stale-answers"
+}

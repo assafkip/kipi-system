@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Nightly Definition-of-Ready pass over the Linear backlog.
+<!-- Every-2h Definition-of-Ready pass over the Linear backlog.
      TEMPLATE, not a loadable plist: __KIPI_REPO__ and __HOME__ are materialized by
      install-plist.sh. Born hardcoding the founder's home directory (b2df00e,
      ASK-113), which made the skeleton unusable on any other machine and failed
@@ -32,7 +32,10 @@
     <string>/bin/bash</string><string>-lc</string>
     <string>cd __KIPI_REPO__ &amp;&amp; ./kipi dor --limit 8 --apply --heartbeat</string>
   </array>
-  <key>StartCalendarInterval</key><dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>0</integer></dict>
+  <!-- Every 2h, not once a night (founder ruling 2026-11-27: no time-of-day waits). Both
+       queues drain to 0 in a run, and a ticket nothing changed on costs no model call, so
+       the cost follows the inflow. launchd never overlaps two runs of one label. -->
+  <key>StartInterval</key><integer>7200</integer>
   <key>RunAtLoad</key><false/>
   <key>StandardOutPath</key><string>__HOME__/.config/kipi/linear-dor.out</string>
   <key>StandardErrorPath</key><string>__HOME__/.config/kipi/linear-dor.err</string>

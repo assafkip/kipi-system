@@ -25,7 +25,7 @@ _repo, _issue, _state = _fx._repo, _fx._issue, _fx._state
 
 # A new decision point: the branch a mutant flips.
 TOOL = "def answer(flag=True):\n    if flag:\n        return 42\n    return 0\n"
-MUTANT = TOOL.replace("if flag:", "if not flag:")
+FLIP = ("if flag:", "if not flag:")
 TEST = (
     "import importlib.util, unittest\nfrom pathlib import Path\n"
     "HERE = Path(__file__).resolve().parents[1]\n"
@@ -43,15 +43,9 @@ def _tool_repo(tmp_path, extra="", check="python3 tests/test_tool.py"):
                  ["scripts/tool.py", "tests/test_tool.py"], check)
 
 
-def _mutant_run(repo: Path, name: str, mutate: bool = True):
-    """Apply the mutant, record the run with the runner's own verb, put the code back."""
-    tool = repo / "scripts/tool.py"
-    if mutate:
-        tool.write_text(MUTANT)
-    try:
-        return _issue(repo, "mutant", name)
-    finally:
-        tool.write_text(TOOL)
+def _mutant_run(repo: Path, name: str, line=FLIP):
+    """Record one run against the tool with `line[0]` replaced by `line[1]`."""
+    return _issue(repo, "mutant", name, "--file", "scripts/tool.py", "--anchor", line[0], "--replacement", line[1])
 
 
 def _mutants(repo: Path) -> dict:
@@ -101,7 +95,7 @@ def test_a_caught_mutant_is_recorded_with_its_file_and_sealed(tmp_path):
 
 def test_a_mutant_with_zero_new_failures_is_refused_by_name(tmp_path):
     repo = _tool_repo(tmp_path)
-    assert _mutant_run(repo, "noop-mutant", mutate=False).returncode == 0
+    assert _mutant_run(repo, "noop-mutant", ("return 42", "return 40 + 2")).returncode == 0
     r = _issue(repo, "verify")
     assert r.returncode == 2, r.stdout + r.stderr
     assert "noop-mutant" in r.stderr
@@ -166,12 +160,7 @@ def test_a_crash_mutant_is_named_in_the_gap_not_told_to_record_one(tmp_path):
     # prints a count, so the run shows no failing test. The gap said "no mutant run" and
     # told the engineer to record the mutant they had just recorded.
     repo = _tool_repo(tmp_path)
-    tool = repo / "scripts/tool.py"
-    tool.write_text("def answer(flag=True:\n    return 42\n")
-    try:
-        assert _issue(repo, "mutant", "crash-import").returncode == 0
-    finally:
-        tool.write_text(TOOL)
+    assert _mutant_run(repo, "crash-import", ("(flag=True)", "(flag=True")).returncode == 0
     r = _issue(repo, "verify")
     assert r.returncode == 0, r.stdout + r.stderr
     m = _mutants(repo)

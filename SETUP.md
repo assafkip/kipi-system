@@ -30,7 +30,7 @@ cd q-founder-os
 The system uses environment variable references for secrets. Set these in your shell profile:
 
 ```bash
-# Optional (for X/Twitter scraping only - LinkedIn uses Chrome, Reddit uses Reddit MCP, Medium uses RSS)
+# Optional (for X/Twitter scraping only - LinkedIn uses Chrome, Reddit uses the shared Arctic Shift tool, Medium uses RSS)
 export APIFY_TOKEN="your-apify-token"
 ```
 
@@ -79,6 +79,8 @@ The system will detect `{{SETUP_NEEDED}}` in `founder-profile.md` and walk you t
 6. **Your tools** (which MCP servers to configure)
 7. **Your CRM** (Notion, Obsidian, or local-only mode)
 8. **Your network** (top 10 contacts to seed the system)
+
+To compare a setup with the way the creator of Claude Code works, ask: `Read q-system/methodology/claude-code-setup-check.md and check this repo's setup against it.`
 
 ### 8. Run your first morning
 ```

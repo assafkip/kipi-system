@@ -105,7 +105,7 @@ def check(root: Path, frags: list[Path]) -> list[str]:
         if not test_rel or not full.is_file():
             problems.append(f"{rel_frag}: declares `covers` but its `path` {test_rel!r} is not a file")
             continue
-        if not cs.scans_the_tree(full.read_text(errors="ignore")):
+        if not cs.scans_the_tree(full.read_text(errors="ignore"), test_rel):
             problems.append(
                 f"{rel_frag}: `covers` is INERT here -- change-size.py does not call "
                 f"{test_rel} a scanner, and `covers` only ever takes a scanner OFF the "

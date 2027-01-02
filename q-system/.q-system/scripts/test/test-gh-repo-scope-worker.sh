@@ -175,7 +175,7 @@ PRLIST_SLUGS="$(awk -F'\t' '$2 ~ /pr list/ {print $1}' "$GH_LOG" | sort -u)"
   || fail "the worker made NO 'gh pr list' call at all (rc=$RC). The reproducer never reached the call site it is about. Last output:
 $(tail -15 "$WORK/run.out")"
 
-if printf '%s\n' "$PRLIST_SLUGS" | grep -qx "$HOME_SLUG"; then
+if grep -qx "$HOME_SLUG" <<<"$PRLIST_SLUGS"; then
   fail "CROSS-REPO LEAK at linear-worker.sh:902 -- the existing-PR lookup resolved to the HOME repo ($HOME_SLUG) while the work targets $TARGET_SLUG.
       resolved slugs seen: $(printf '%s' "$PRLIST_SLUGS" | tr '\n' ' ')
       gh calls:

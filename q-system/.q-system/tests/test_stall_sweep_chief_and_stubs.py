@@ -124,13 +124,13 @@ def test_owner_search_keeps_chief():
     assert sweep.owner_repos({"assafkip"}, set(), run=R()) == ["assafkip/chief"]
 
 
-def test_an_idle_chief_pr_gets_its_line_and_is_closable():
-    d = sweep.plan_pr_lines([chief_pr()], {}, {"owners": {}, "fixers": {}, "closable": {"assafkip/chief"},
+def test_an_idle_chief_pr_gets_its_line():
+    d = sweep.plan_pr_lines([chief_pr()], {}, {"owners": {}, "fixers": {},
                                                "repos_read": {"assafkip/chief"}}, NOW)
     assert [sweep.pr_key(p) for p, _ in d["file"]] == ["assafkip/chief#597"]
     # Negative control: under 24h it is fresh, never lined.
     d = sweep.plan_pr_lines([chief_pr(hours=10)], {}, {"owners": {}, "fixers": {},
-                                                       "closable": set(), "repos_read": set()}, NOW)
+                                                       "repos_read": set()}, NOW)
     assert d["file"] == [] and d["fresh"] == 1
 
 
@@ -213,6 +213,21 @@ def test_a_failed_alert_keeps_the_stub_for_the_next_run(tmp_path):
     bill = _review(tmp_path, "assafkip_chief__pr-597-20261216-160648.md", BILLING, 29)
     report, failed = sweep.retire_review_stubs([bill], lambda text: "")
     assert bill.exists() and len(failed) == 1
+
+
+def test_stub_alerts_for_different_repos_have_distinct_fingerprints(tmp_path):
+    chief = _review(tmp_path, "assafkip_chief__pr-597-20261216-160648.md", BILLING, 29)
+    kipi = _review(tmp_path, "assafkip_kipi-system__pr-1210-20261215-145337.md", BILLING, 29)
+    sink = _load("alert_to_linear_for_stubs", SCRIPTS / "alert-to-linear.py")
+    sent = []
+
+    def notify(text):
+        sent.append(text)
+        return "ASK-9999"
+
+    report, failed = sweep.retire_review_stubs([chief, kipi], notify)
+    assert failed == [] and len(report) == 2 and len(sent) == 2
+    assert len({sink.fingerprint(text) for text in sent}) == 2
 
 
 def test_the_rename_suffix_is_the_reviews_own():

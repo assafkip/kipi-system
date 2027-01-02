@@ -40,7 +40,7 @@ STAGED=$(git diff --cached --name-only)
 PROTECTED_CHANGED=()
 
 for pf in "${PROTECTED_FILES[@]}"; do
-    if echo "$STAGED" | grep -q "^${pf}$"; then
+    if grep -q "^${pf}$" <<<"$STAGED"; then
         PROTECTED_CHANGED+=("$pf")
     fi
 done

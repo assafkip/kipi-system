@@ -221,7 +221,7 @@ PY
   while IFS= read -r _p; do
     [ -e "$_p" ] || continue
     _label="$(basename "$_p" .plist)"
-    if [ "$MODE" = "--pinned" ] && ! printf '%s\n' "$_pinned" | grep -qxF "$_label"; then
+    if [ "$MODE" = "--pinned" ] && ! grep -qxF "$_label" <<<"$_pinned"; then
       continue
     fi
     # RETIREMENT DECLARED IN THE TREE, and this is the signal that travels.
@@ -271,7 +271,7 @@ PY
         _n_skipped=$((_n_skipped + 1))
         continue
       fi
-      if printf '%s\n' "$_disabled" | grep -qxF "$_label"; then
+      if grep -qxF "$_label" <<<"$_disabled"; then
         echo "  skipped (disabled): $_label"
         _n_skipped=$((_n_skipped + 1))
         continue
@@ -402,7 +402,31 @@ JOB_WRAPPER="$RENDER_REPO/q-system/.q-system/scripts/kipi-job-pinned.sh"
 
 render() {
   # sed with | as the delimiter: the path replacements contain /.
-  sed -e "s|__KIPI_REPO__|$RENDER_REPO|g" -e "s|__ROOT__|$RENDER_REPO|g" -e "s|__HOME__|$HOME|g" -e "s|__USER__|$RENDER_USER|g" "$TEMPLATE" | wrap_pinned
+  sed -e "s|__KIPI_REPO__|$RENDER_REPO|g" -e "s|__ROOT__|$RENDER_REPO|g" -e "s|__HOME__|$HOME|g" -e "s|__USER__|$RENDER_USER|g" "$TEMPLATE" | wrap_pinned | set_process_type
+}
+
+# EVERY JOB SAYS WHAT KIND OF PROCESS IT IS (ASK-7444). A launchd job with no
+# ProcessType is throttled, and so is one that says Standard. Measured 2026-12-23 at
+# load 250, one 3 s busy loop: no key 0.056 and 0.089 of a core at priority 20,
+# Standard 0.054, Interactive 0.929 and 0.940 at priority 31. The throttled queue jobs
+# held the machine commit lock for over an hour each. Chief met this on 2026-12-04
+# (ASK-6399, 197 s against 22 s for one step) and set the key in its own templates only.
+# Set here, in the one renderer, so a new template cannot miss it. A template that names
+# its own ProcessType keeps it; test-install-plist.sh lists those, each with a reason.
+# This does not lift the founder limit of 2026-12-16 (verify-throttle.sh): one verify
+# per machine and nice 15 both stay. The key is read with comments stripped, because a
+# template comment that mentions it is not a setting.
+set_process_type() {
+  python3 -c '
+import re, sys
+text = sys.stdin.read()
+if "<key>ProcessType</key>" not in re.sub(r"<!--.*?-->", "", text, flags=re.S):
+    text, n = re.subn(r"</dict>(\s*</plist>\s*)$",
+                      "  <key>ProcessType</key>\n  <string>Interactive</string>\n</dict>\\1", text)
+    if n != 1:
+        sys.exit("no closing </dict></plist>; cannot set ProcessType")
+sys.stdout.write(text)
+'
 }
 
 # A pinned job runs `/bin/bash <its tree>/.../kipi-job-pinned.sh <its own argv>`.
@@ -517,3 +541,11 @@ UID_="$(id -u)"
 "${KIPI_LAUNCHCTL:-launchctl}" bootstrap "gui/$UID_" "$PLIST"
 echo "installed $LABEL -> $PLIST (KIPI_REPO=$KIPI_REPO, runs from $RENDER_REPO)"
 "${KIPI_LAUNCHCTL:-launchctl}" list | grep "$LABEL" || echo "  WARN: not loaded"
+# A RELOAD RESTARTS THE 15 MINUTE CLOCK (ASK-7444). Reloaded at 11:56 AM on 2026-12-23, the
+# dispatcher started no ticket until it was started by hand at 12:09. So it gets one plain start
+# (never -k, which kills a run), and only while idle. No other job: a cleanup job or one that
+# messages a person must not run because it was installed.
+if [ "$LABEL" = "com.kipi.dispatch" ] \
+   && "${KIPI_LAUNCHCTL:-launchctl}" list | awk -v l="$LABEL" '$3 == l && $1 == "-" { f = 1 } END { exit !f }'; then
+  "${KIPI_LAUNCHCTL:-launchctl}" kickstart "gui/$UID_/$LABEL" || echo "  WARN: $LABEL was not started; its next run is one interval away"
+fi

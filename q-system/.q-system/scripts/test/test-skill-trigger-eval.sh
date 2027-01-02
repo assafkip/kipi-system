@@ -20,8 +20,8 @@ cat > "$FX/testskill.json" <<'J'
 ]}
 J
 OUT="$(SKILL_EVAL_DIR="$FX" SKILL_EVAL_CLAUDE_CMD="$MOCK" python3 "$H" testskill 2>&1)" || fail "harness errored: $OUT"
-echo "$OUT" | grep -q "trigger_rate=1.00" || fail "expected trigger_rate=1.00, got: $OUT"
-echo "$OUT" | grep -qi "ADVISORY" || fail "missing advisory note"
+grep -q "trigger_rate=1.00" <<<"$OUT" || fail "expected trigger_rate=1.00, got: $OUT"
+grep -qi "ADVISORY" <<<"$OUT" || fail "missing advisory note"
 
 # 2. a should_trigger=false case that fires -> rate drops to 0.50
 cat > "$FX/testskill.json" <<'J'
@@ -31,7 +31,7 @@ cat > "$FX/testskill.json" <<'J'
 ]}
 J
 OUT2="$(SKILL_EVAL_DIR="$FX" SKILL_EVAL_CLAUDE_CMD="$MOCK" python3 "$H" testskill 2>&1)" || fail "harness errored (case2)"
-echo "$OUT2" | grep -q "trigger_rate=0.50" || fail "expected 0.50 (one false-positive), got: $OUT2"
+grep -q "trigger_rate=0.50" <<<"$OUT2" || fail "expected 0.50 (one false-positive), got: $OUT2"
 
 # 3. malformed fixture -> non-zero exit
 printf '{"skill":"bad"}\n' > "$FX/bad.json"

@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_road_exits.py'",
+  "output": "..........                                                               [100%]\n10 passed in 24.04s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-28T23:44:35+00:00"
+}

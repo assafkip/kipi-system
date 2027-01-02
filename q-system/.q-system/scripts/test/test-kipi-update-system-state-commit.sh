@@ -135,7 +135,7 @@ assert_the_carve_out_clears_tracked_system_dirt() {
 
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
 
-  if echo "$out" | grep -q "refusing to commit unrelated work"; then
+  if grep -q "refusing to commit unrelated work" <<<"$out"; then
     fail "the instance was refused over dirt the carve-out announced it handled:
 $(echo "$out" | grep -A12 -- '--- testinst')"
   fi

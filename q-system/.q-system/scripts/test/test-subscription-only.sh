@@ -154,6 +154,8 @@ _RUNNERS = {"subprocess", "lean_call", "claude_failover"}
 
 
 def _argv_list(node):
+    if getattr(node, "other_program", False):
+        return False
     elts = node.elts
     # OpenCode runs Anthropic models too and reads the same key, so its argv is a
     # model call (codex minor on #464: prompt_render.py's OpenCode branch had no env=).
@@ -349,6 +351,10 @@ def _helper_ok(tree, text, path):
 
 def py_violations(text, path="<src>"):
     tree = ast.parse(text)
+    other = cs.other_program_argvs(tree)
+    for node in ast.walk(tree):
+        if id(node) in other:
+            node.other_program = True
     funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     scopes = [tree] + list(funcs.values())
     calls = []
@@ -609,6 +615,33 @@ _got = py_violations(INJECTED.replace("{ENV}", ", env=subscription_env()")
                      .replace("run = run or subprocess.run", "run = run or my_runner"))
 (ok if _got and "no model subprocess call" in _got[0] else bad)(
     "control: a runner never bound to subprocess is not read as one (%s)" % _got[:1])
+
+# ASK-2201. A git helper's commit-tree tail is not a model call; a real bare
+# claude call in the same file is still the only thing reported.
+_ASK2201 = ('import subprocess\n'
+            'def _git_bytes(cwd, *args, stdin=None, env=None):\n'
+            '    try:\n'
+            '        r = subprocess.run(["git", "--no-replace-objects", "-C", cwd, *args], input=stdin, env=env)\n'
+            '    except subprocess.TimeoutExpired:\n'
+            '        raise Keep(f"check failed (git {args[0]} timed out)") from None\n'
+            '    return r.stdout\n'
+            'def salvage(wt, tree, proof):\n'
+            '    args = ["commit-tree", tree, "-p", proof.head]\n'
+            '    for lost in proof.lost:\n'
+            '        args += ["-p", lost]\n'
+            '    args += ["-m", f"kept from {wt}"]\n'
+            '    return _git_bytes(wt, *args, env=None).decode().strip()\n'
+            'def bare(prompt):\n'
+            '    subprocess.run(["claude", "-p", prompt])\n')
+_got = py_violations(_ASK2201)
+(ok if len(_got) == 1 and "inherits os.environ" in _got[0] else bad)(
+    "negative control caught: the git commit-tree tail is not a call, the bare claude call is (%s)"
+    % _got[:2])
+_got = py_violations('import subprocess\ndef f(tree):\n'
+                     '    args = ["git", "commit-tree", tree, "-p", "HEAD"]\n'
+                     '    subprocess.run(args)\n')
+(ok if _got and "no model subprocess call" in _got[0] else bad)(
+    "control: an argv proven to run git is not read as a model call (%s)" % _got[:1])
 
 # A helper with an instance-relative import is CALLED, with the import stubbed truthy,
 # so a key kept under `if decide.lane():` is caught rather than skipped.

@@ -12,7 +12,9 @@ whose removal nothing notices is decoration.
 import importlib.util
 import json
 import os
+import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -231,7 +233,8 @@ def case_recursive_grep_is_a_tree_walk(cs):
     repo_root = Path(__file__).resolve().parents[3]
     for rel in REAL_GREP_R_SCANNERS:
         text = (repo_root / rel).read_text(errors="ignore")
-        assert cs.scans_the_tree(text), rel
+        # The grep pattern itself: both files know the root too, and that alone picks them.
+        assert cs._SCAN_RE.search(text), rel
     # THE BOUNDARY, STATED AS A TEST. `rg` is NOT recognised, on purpose: zero
     # declared tests invoke it (measured 2026-09-20 over 278 fragments), and the
     # Not-doing line on ASK-1921 forbids widening a pattern for a shape the corpus
@@ -259,6 +262,137 @@ def case_every_scanner_always_runs(cs):
 
 def test_a_test_that_walks_the_tree_runs_on_every_diff(cs):
     case_every_scanner_always_runs(cs)
+
+
+# What PR 1870 changed. It merged green and test_lean_tree.py was red on main with it, because the
+# picker did not run it: that test calls git with a list, and the pattern knew one string only.
+PR_1870 = ("q-system/.q-system/scripts/cut-change.py", "q-system/.q-system/scripts/cut_groups.py")
+LEAN_TREE = "q-system/.q-system/tests/test_lean_tree.py"
+
+
+def case_pr_1870_picks_the_test_that_was_red_on_main(cs):
+    root = Path(__file__).resolve().parents[3]
+    declared, fragments, covers = cs.read_declared(root)
+    code, stems = cs.read_code(root)
+    v = cs.plan([(p, 10) for p in PR_1870], declared, code, local_stems=stems, fragments=fragments, covers=covers)
+    assert not v["full_suite"] and LEAN_TREE in v["selected_tests"]
+
+
+def test_pr_1870_picks_the_test_that_was_red_on_main(cs):
+    case_pr_1870_picks_the_test_that_was_red_on_main(cs)
+
+
+# Each form is from a declared test of this repo.
+GIT_LIST_FORMS = ('run(["git", "ls-files", "*.py"], cwd=top)', '_git(top, "ls-files", "lesson-candidates")',
+                  'run(["git", "ls-tree", "-r", "--name-only", ref])', "git -C x ls-files -- y", "git grep -n word",
+                  'run(["git", "grep", "-l", word])')
+ROOT_FORMS = ("ROOT = Path(__file__).resolve().parents[3]\nrun([PY, 'lint.py', str(ROOT)])",
+              "ROOT = Path(__file__).resolve().parent.parent.parent", "from paths import REPO_ROOT",
+              'ROOT="$(cd "$HERE/../../.." && pwd)"; bash lint.sh "$ROOT"', 'ROOT="$(git rev-parse --show-toplevel)"')
+
+
+# Review of PR 1880: declared tests that build the root in other ways, each from a real file.
+STEP_FORMS = ('ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))',
+              "REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))",
+              "HERE = Path(__file__).resolve().parent\nDOTQ = HERE.parent\nQ = DOTQ.parent\nROOT = Q.parent")
+DEEP = "a/b/c/test_scans.py"        # three folders under the root
+REAL_ROOT_TESTS = ("q-system/.q-system/tests/test_ticket_admission.py", "q-system/.q-system/tests/test_ticket_consumer_gate.py",
+                   "q-system/.q-system/scripts/test_voiceloop_migrate.py", "automation/test_voice_refresh_schedule.py",
+                   "test_fleet_unblock.py", "test-kipi-update-target-gate-preflight.sh")
+
+
+def picks(cs, text, path=DEEP):
+    v = cs.plan([(SCRIPT, 1)], dict(DECLARED, **{path: text}), CODE)
+    return path in v["selected_tests"]
+
+
+def case_steps_up_reach_the_root(cs):
+    for form in STEP_FORMS:
+        assert picks(cs, form), form
+    root = Path(__file__).resolve().parents[3]
+    for rel in REAL_ROOT_TESTS:
+        assert picks(cs, (root / rel).read_text(), rel), rel
+
+
+def case_a_test_at_the_root_is_picked(cs):
+    assert picks(cs, "assert compute(2) == 4", "test_top.py") and not picks(cs, "assert compute(2) == 4")
+
+
+def case_git_lists_files_in_any_form(cs):
+    for form in GIT_LIST_FORMS:
+        assert picks(cs, form), form
+
+
+def case_a_test_that_knows_the_root_is_picked(cs):
+    for form in ROOT_FORMS:
+        assert picks(cs, form), form
+    # Its own folder is no root: a test that loads the script beside it stays off.
+    assert not picks(cs, "HERE = Path(__file__).resolve().parent\nload(HERE / 'x.py')")
+    assert not picks(cs, 'bash "$HERE/../x.sh"')
+
+
+def case_a_root_test_with_covers_stays_off(cs):
+    declared = dict(DECLARED, **{SCANNER: ROOT_FORMS[0]})
+    pick = lambda path: cs.plan([(path, 1)], declared, CODE, covers={SCANNER: ["**/*.plist"]})["selected_tests"]
+    assert SCANNER not in pick(SCRIPT) and SCANNER in pick(PLIST)
+
+
+@pytest.mark.parametrize("case", (case_git_lists_files_in_any_form, case_a_test_that_knows_the_root_is_picked,
+                                  case_steps_up_reach_the_root, case_a_test_at_the_root_is_picked,
+                                  case_a_root_test_with_covers_stays_off))
+def test_a_test_that_can_read_the_whole_repository(cs, case):
+    case(cs)
+
+
+# THE SLOW TESTS THAT SAY WHAT THEY COVER (ASK-3829). Each list is what the test really opened on a
+# GitHub machine (strace and fatrace, 2026-12-30), plus what those scripts name in their code. Beside
+# each test one file it reaches only through another script, which its own text would not give away.
+# NOT here, on purpose: a test that copies or lists the whole repository (test-kipi-update-reach-preflight.sh
+# and its kind), and the cap-ladder tests, whose scripts name half the fleet. They run on every change.
+SCRIPTS = "q-system/.q-system/scripts/"
+DSSE = "plugins/kipi-dsse/scripts/"
+SLOW_TESTS = {
+    DSSE + "test_issue_runner_verifiable_green.py": "plugins/prd-os/templates/issue.md",
+    DSSE + "test_prd_road.py": "plugins/prd-os/scripts/one_job.py",
+    DSSE + "test_ticket_passes.py": "plugins/prd-os/scripts/findings_xref.py",
+    SCRIPTS + "test/test-kipi-update-post-sync-step.sh": "kipi-settings-merge.py",
+    SCRIPTS + "test/test-review-cap-confirm-delta.sh": SCRIPTS + "ci_red.py",
+    SCRIPTS + "test/test-review-delta-round.sh": DSSE + "issue_runner.py",
+    SCRIPTS + "test/test-review-large-pr-local-diff.sh": "plugins/prd-os/scripts/review_discipline.py",
+    SCRIPTS + "test/test-review-reopen-refused.sh": SCRIPTS + "linear_registry.py",
+    SCRIPTS + "test/test-review-round-cap.sh": SCRIPTS + "reviewer-token-lib.sh",
+}
+# A library a script sources, imports, or opens beside itself.
+_USES_RE = re.compile(r"""^\s*(?:\.|source)\s+[^\n#]*?/([\w.-]+\.sh)|^\s*(?:import|from)\s+(\w+)"""
+                      r"""|\w\s*(?:/|,)\s*["']([\w.-]+\.(?:py|sh|json))["']""", re.M)
+
+
+def test_a_slow_test_stays_off_a_change_that_cannot_reach_it(cs):
+    root = Path(__file__).resolve().parents[3]
+    declared, fragments, covers = cs.read_declared(root)
+    code, stems = cs.read_code(root)
+    v = cs.plan([("docs/SECURITY.md", 1)], declared, code, local_stems=stems, fragments=fragments, covers=covers)
+    assert not v["full_suite"] and not set(SLOW_TESTS) & set(v["selected_tests"])
+
+
+@pytest.mark.parametrize("test", SLOW_TESTS)
+def test_a_slow_test_runs_when_what_it_reaches_changes(cs, test):
+    # The hour the lists were measured, PR 1950 gave cap-ladder.py one more script to load. So a covered
+    # script that starts to use a neighbour brings it into the list, or this is red on that same change.
+    # Not asked when the picker's one step out finds the neighbour: the test names the script, and both are
+    # code. For a test helper or a data file it takes no such step (review of PR 1961).
+    root = Path(__file__).resolve().parents[3]
+    declared, _, covers = cs.read_declared(root)
+    covered = lambda path: path == test or any(cs.covers_matches(p, path) for p in covers.get(test, []))
+    assert covered(SLOW_TESTS[test])
+    missing = set()
+    for script in (p for p in covers[test] if p.endswith((".sh", ".py")) and "*" not in p):
+        one_step = cs.is_code(script) and cs.mentions(declared[test], script)
+        for sourced, module, opened in _USES_RE.findall(cs.executable_text((root / script).read_text())):
+            used = str(Path(script).with_name(sourced or opened or module + ".py"))
+            if (root / used).is_file() and not covered(used) and not (one_step and cs.is_code(used)):
+                missing.add(f"{script} uses {used}")
+    assert not missing
 
 
 PLIST_SCANNER = "t/test-install-plist.sh"
@@ -603,6 +737,11 @@ def test_a_run_that_executes_nothing_is_never_silently_green(gate, repo):
 
 # --------------------------------------------------------------- the mutants
 CS_MUTANTS = [
+    ("git lists files in any form", r"\bls-(?:files|tree)\b", r"git\s+ls-files", case_git_lists_files_in_any_form),
+    ("a test that knows the root is picked", " or knows_the_root(text, path)", "", case_a_test_that_knows_the_root_is_picked),
+    ("steps on more lines are added up", """> path.count("/"))""", "> 99)", case_steps_up_reach_the_root),
+    ("two steps on one line", ">= 2 for line in lines)", ">= 99 for line in lines)", case_a_test_that_knows_the_root_is_picked),
+    ("a test in the root folder", ' or "/" not in path:', ":", case_a_test_at_the_root_is_picked),
     ("the machinery escalator", "        if why:\n            escalators.append(why)", "        if False:\n            escalators.append(why)", case_escalator_beats_line_count),
     ("imports scoped to app code", 'if line.startswith("+++") or is_test_path(current) or not own(current):', 'if line.startswith("+++"):', case_import_scoping),
     ("a comment is not an edge", 'if not l.lstrip().startswith("#"))', "if True)", case_comment_is_not_a_caller),
@@ -662,7 +801,7 @@ def test_gate_mutants_are_killed(label, old, new, case, tmp_path, repo):
 
 
 # ------------------------------------------- instance vs skeleton (ASK-4648)
-def _repo(tmp: Path, skeleton: bool, files: dict[str, str]) -> Path:
+def _repo(tmp: Path, skeleton: bool, files: dict[str, str], base_files=None) -> Path:
     """A real throwaway git repo: base commit on `main`, then `files` on a branch."""
     tmp.mkdir(parents=True, exist_ok=True)
 
@@ -673,6 +812,8 @@ def _repo(tmp: Path, skeleton: bool, files: dict[str, str]) -> Path:
     (tmp / "README.md").write_text("x\n")
     if skeleton:
         (tmp / "instance-registry.json").write_text("{}\n")
+    for rel, text in (base_files or {}).items():
+        (tmp / rel).write_text(text)
     git("add", "-A"); git("commit", "-qm", "base"); git("checkout", "-qb", "feat")
     for rel, text in files.items():
         f = tmp / rel
@@ -901,3 +1042,370 @@ def test_speed_mutants_are_killed(label, old, new, case, tmp_path):
     mutant = load(CS_SRC.replace(old, new, 1), "cs_speed_mutant", tmp_path)
     with pytest.raises(AssertionError):
         case(mutant)
+
+
+# ------------------------------------------------------- PR size door (ASK-4617)
+
+
+@pytest.mark.parametrize("app,want,files", [
+    (200, "too-big", [["app/x.py", 200], ["tests/test_x.py", 150]]),
+    (150, "fits", [["app/x.py", 150], ["tests/test_x.py", 150]]),
+    (151, "too-big", [["app/x.py", 151], ["tests/test_x.py", 150]]),
+])
+def test_pr_door_limit_boundaries(cs, tmp_path, app, want, files):
+    root = _repo(tmp_path, True, {"app/x.py": "x = 1\n" * app, "tests/test_x.py": "x = 1\n" * 150})
+    v = cs.pr_door(root, "main")
+    assert (v["answer"], v["lines"], v["files"]) == (want, app + 150, files)
+
+
+def test_pr_size_skips_uncounted_deleted_and_moved_files(cs, tmp_path):
+    uncounted = {rel: "x\n" * 500 for rel in (
+        ".prd-os/x.json", "lesson-candidates/x.md", "q-system/lessons/x.md",
+        "package-lock.json", "vendor/v.js", "node_modules/n.js", "vendored/v.js",
+        "third_party/t.js", "a.min.js", "b.min.css", "c.map",
+        "q-system/.q-system/test-seconds.json")}
+    root = _repo(tmp_path, True, {"keep.txt": "k\n", **uncounted},
+                 {"old.txt": "o\n" * 500, "gone.txt": "g\n" * 500})
+    git(root, "mv", "old.txt", "moved.txt")
+    git(root, "rm", "-q", "gone.txt")
+    v = cs.pr_size(root, "main")
+    assert (v["lines"], v["limit"], v["files"]) == (1, 300, [["keep.txt", 1]])
+    with (root / "moved.txt").open("a") as fh:
+        fh.write("one\ntwo\nthree\n")
+    git(root, "commit", "-qam", "edit moved")
+    v = cs.pr_size(root, "main")
+    assert v["lines"] == 4 and v["files"][0] == ["moved.txt", 3], v
+
+
+@pytest.mark.parametrize("skeleton,want", [(True, 10), (False, 0)])
+def test_pr_size_q_system_depends_on_the_registry(cs, tmp_path, skeleton, want):
+    root = _repo(tmp_path, skeleton, {"q-system/own.py": "x = 1\n" * 10})
+    assert cs.pr_size(root, "main")["lines"] == want
+
+
+# ASK-3829 size-data: the real path list of ASK-8258 with its line counts, 21,650 lines, no contents.
+COCONUT = """
+labs/data/lab3.records.json:1292 labs/tests/check_browser.py:953 labs/data/course.json:881
+labs/data/lab2.records.json:862 labs/data/lab4.records.json:850 labs/data/lab3.answers.json:833
+labs/data/lab5.records.json:797 labs/data/lab1.records.json:756 labs/data/lab5.answers.json:555
+labs/tests/check_data.py:550 labs/app/css/app.css:524 labs/data/lab2.answers.json:498 labs/data/lab13.records.json:408
+labs/data/lab1.answers.json:362 labs/data/lab7.records.json:356 labs/app/js/steps.js:353
+labs/data/lab11.records.json:340 labs/data/lab6.records.json:339 labs/data/lab12.records.json:334
+labs/data/lab9.records.json:318 labs/data/lab14.records.json:314 labs/BUILD-SPEC.md:312
+labs/data/lab8.records.json:309 labs/app/js/engine.js:305 labs/data/lab10.records.json:301
+labs/data/lab16.records.json:298 labs/data/lab15.records.json:295 labs/data/lesson-diamond.json:285
+labs/data/lab4.answers.json:284 q-system/output/plans/threat-intel-labs-course-2026-12-30.md:267
+labs/data/lesson-pivot.json:248 labs/data/lesson-actor.json:236 labs/data/lesson-scam.json:234
+labs/data/lesson-ai.json:228 labs/data/lesson-chain.json:221 labs/data/lesson-supply.json:218
+labs/data/lesson-malware.json:214 labs/data/lesson-pain.json:209 labs/data/lesson-crowd.json:203
+labs/data/lesson-cluster.json:202 labs/data/lesson-record.json:199 labs/data/lesson-verify.json:197
+labs/data/lesson-compete.json:192 labs/data/lesson-label.json:180 labs/app/js/evidence.js:176
+labs/data/lesson-report.json:175 labs/app/js/board.js:159
+q-system/output/research/coconut-technique-origins-2026-12-29.md:154
+q-system/output/plans/threat-intel-labs-ryan-review-2026-12-30.md:153 labs/app/js/finish.js:140
+labs/app/js/picture.js:136 labs/app/js/store.js:115 labs/app/js/main.js:112 labs/app/js/lab.js:112
+labs/app/js/lesson.js:110 labs/README.md:108 labs/data/lab14.answers.json:105 labs/data/lab10.answers.json:105
+labs/app/js/home.js:105 labs/app/js/walk.js:103 labs/SOURCES.md:103 labs/data/lab16.answers.json:99
+labs/app/js/dom.js:95 labs/data/lab9.answers.json:89 q-system/output/plans/coconut-full-class-2026-12-29.md:88
+labs/data/lab7.answers.json:88 labs/data/lab15.answers.json:87 labs/data/lab11.answers.json:87
+labs/data/lab13.answers.json:81 labs/data/lab12.answers.json:81 labs/data/lab6.answers.json:77
+q-system/output/research/threat-intel-labs-sources-2026-12-29.md:75 labs/data/lab8.answers.json:72
+labs/app/js/brief.js:64 labs/release.py:60 labs/tests/run.py:52 labs/app/index.html:42
+q-system/output/plans/threat-intel-labs-ryan-review-2-2026-12-29.md:37 labs/app/js/display.js:33
+q-system/output/research/threat-intel-labs-founder-methods-2026-12-29.md:31 labs/app/img/coconut.svg:29
+"""
+
+
+def _filler(path, n):
+    if path.endswith(".svg"):
+        return "<svg>\n" + "x\n" * (n - 2) + "</svg>\n" if n > 1 else "<svg/>\n"
+    return "[\n" + "1,\n" * (n - 2) + "1]\n" if path.endswith(".json") else "x = 1\n" * n
+
+
+def test_the_real_import_counts_its_code_and_not_its_data(cs, tmp_path):
+    rows = {p: int(n) for p, n in (row.rsplit(":", 1) for row in COCONUT.split())}
+    assert sum(rows.values()) == 21650
+    v = cs.pr_size(_repo(tmp_path, False, {p: _filler(p, n) for p, n in rows.items()}), "main")
+    assert v["lines"] == 4538 and v["broken"] == []
+    assert v["lines"] + sum(n for _, n in v["unread"]) == 21650
+    assert not [p for p, _ in v["files"] if p.startswith("labs/data/")]
+
+
+@pytest.mark.parametrize("path", [
+    ".claude/rules/x.md", ".github/x.json", "plugins/p/data/x.json", "q-system/x.md", "CLAUDE.md", "docs/AGENTS.md",
+    "site/SKILL.md", "bots/amber/notes.md", "docs/rules/tone.md", "docs/commands/go.md", "app/prompts/system.txt",
+    "app/lib/system-prompt.md", "app/lib/settings.json", "app/lib/manifest.json", "web/app/package.json",
+    "web/app/tsconfig.json", "web/app/vercel.json", "app/lib/theme.config.json", "app/lib/client-registry.json",
+    "db/migrations/001.csv", "app/billable.json", "requirements/dev/requirements.txt", "firebase.json",
+    "web/.hidden/x.json", "tests/fixtures/rows.csv", "app/tests/rows.json", "gtm/voice/dna.md", "a/b/allowlist.txt",
+    "a/b/policies.json", "a/b/kb-switches.json", "app/x.py", "app/x.js", "a/b/x.yml", "A/B/Settings.JSON"])
+def test_what_steers_a_machine_or_an_agent_still_counts(cs, path):
+    assert not cs.pr_uncounted(path, True, "")
+
+
+def test_data_texts_and_page_look_do_not_count_new_or_changed(cs, tmp_path):
+    kinds = {f"site/data/x{end}": "1\n" * 400 for end in (".json", ".jsonl", ".csv", ".tsv", ".ndjson")}
+    kinds["site/data/x.json"] = "[" + "1,\n" * 399 + "1]\n"
+    kinds.update({f"site/look/x{end}": "<a>\n" + "b\n" * 398 + "</a>\n" for end in (
+        ".xml", ".svg", ".md", ".txt", ".css", ".html")})
+    root = _repo(tmp_path, True, {**kinds, "app/x.py": "x = 1\n" * 120})
+    v = cs.pr_size(root, "main")
+    assert (v["lines"], v["files"], len(v["unread"]), v["broken"]) == (120, [["app/x.py", 120]], len(kinds), [])
+    (root / "site/look/x.md").write_text("changed\n" * 500)
+    git(root, "commit", "-qam", "change")
+    assert cs.pr_size(root, "feat~1")["lines"] == 0
+
+
+@pytest.mark.parametrize("body", ["<script>\n" + "go();\n" * 90 + "</script>\n", "<p onclick='" + "go();" * 90 + "'>\n"])
+@pytest.mark.parametrize("end", ["html", "svg"])
+def test_a_page_or_picture_with_its_own_script_counts(cs, body, end):
+    assert not cs.pr_uncounted(f"site/look/x.{end}", True, body)
+    assert cs.pr_uncounted(f"site/look/x.{end}", True, "<script src='main.js'></script>\n" + "<p>\n" * 400)
+    assert not cs.pr_uncounted(f"site/look/x.{end}", True)  # text not known: it counts
+
+
+@pytest.mark.parametrize("name, body", [("x.json", "{"), ("x.jsonl", "{}\n{"), ("x.csv", 'a,"b\n'), ("x.xml", "<a>")])
+def test_a_broken_data_file_is_named(cs, tmp_path, name, body):
+    root = _repo(tmp_path, True, {f"site/data/{name}": body, f"site/evidence/{name}": body, f"site/tests/{name}": body})
+    assert cs.pr_size(root, "main")["broken"] == [f"site/data/{name}"]
+    v = cs.pr_door(root, "main")
+    assert v["answer"] == "broken-data" and f"site/data/{name}" in v["why"]
+
+
+def _diff(root):
+    return subprocess.run(["git", "-C", str(root), "diff", "main...feat"], capture_output=True, text=True).stdout
+
+
+def _shortened(root, tmp_path):
+    out = tmp_path / "pr.diff"
+    out.write_text(_diff(root))
+    r = subprocess.run([sys.executable, Path(__file__).with_name("change-size.py"), "--shorten", str(out), "--repo-root", str(root)],
+                       capture_output=True, text=True, check=True)
+    return out.read_text(), [tuple(row.split("\t")) for row in r.stdout.splitlines()]
+
+
+def test_a_reader_of_the_real_import_gets_all_code_and_only_the_names_of_the_data(cs, tmp_path):
+    rows = {p: int(n) for p, n in (row.rsplit(":", 1) for row in COCONUT.split())}
+    root = _repo(tmp_path / "r", False, {p: _filler(p, n) for p, n in rows.items()})
+    text, named = _shortened(root, tmp_path)
+    light = {p: n for p, n in rows.items() if cs.is_light(p, "")}
+    assert dict((p, int(n)) for n, p in named) == light and len(light) == 55
+    blocks = dict((b.split("\n")[0].rsplit(" b/", 1)[1], b) for b in ("\n" + text).split("\ndiff --git ")[1:])
+    assert set(blocks) == set(rows)
+    for path, n in rows.items():
+        assert blocks[path].count("\n+") == (0 if path in light else n + 1), path
+        assert (f"{path}: {n} changed lines, NOT READ" in blocks[path]) == (path in light)
+
+
+def test_a_reader_still_gets_small_data_steering_files_and_a_renamed_rule(cs, tmp_path):
+    root = _repo(tmp_path / "small", True, {"site/data/x.csv": "1\n" * 300})
+    assert _shortened(root, tmp_path) == (_diff(root), [])
+    root = _repo(tmp_path / "r", True, {"site/data/x.csv": "1\n" * 301, "docs/rules/tone.md": "r\n" * 400},
+                 {"CLAUDE.md": "c\n" * 400, "old.html": "h\n" * 400,
+                  "app.html": "<script>\n" + "go();\n" * 400 + "</script>\n"})
+    git(root, "mv", "CLAUDE.md", "site/note.md")
+    git(root, "rm", "-q", "old.html", "app.html")
+    (root / "site/note.md").write_text("c\n" * 400 + "new order\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "more")
+    text, named = _shortened(root, tmp_path)
+    assert sorted(named) == [("301", "site/data/x.csv"), ("400", "old.html")]
+    assert text.count("\n+r") == 400 and "+new order" in text and text.count("\n-go();") == 400
+
+
+@pytest.mark.parametrize("base", ["no-such-ref", ""])
+def test_pr_door_says_unknown_when_it_cannot_count(cs, tmp_path, base):
+    v = cs.pr_door(_repo(tmp_path, True, {"app/tool.py": "x = 1\n" * 400}), base)
+    assert v["answer"] == "unknown" and "could not count" in v["why"]
+    assert cs.main(["--pr-door", "--base", base, "--repo-root", str(tmp_path)]) == 0
+
+
+@pytest.mark.parametrize("how", ["squash", "merge", "copy"])
+def test_pr_rule_start(cs, tmp_path, how):
+    base_day = "2000-01-01T00:00:00Z"
+    branch_day = "2000-01-02T00:00:00Z"
+    main_day = "2000-01-03T00:00:00Z"
+
+    def g(repo, *args, day):
+        env = dict(os.environ, GIT_AUTHOR_DATE=day, GIT_COMMITTER_DATE=day)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t",
+                        "-c", "user.email=t@t", *args],
+                       check=True, capture_output=True, env=env)
+
+    def init(repo):
+        repo.mkdir(parents=True, exist_ok=True)
+        g(repo, "init", "-q", "-b", "main", day=base_day)
+        (repo / "README.md").write_text("x\n")
+        (repo / "change-size.py").write_text("# the rule is not here yet\n")
+        g(repo, "add", "-A", day=base_day)
+        g(repo, "commit", "-qm", "base", day=base_day)
+
+    src = tmp_path / how / "src"
+    init(src)
+    g(src, "checkout", "-qb", "feat", day=branch_day)
+    (src / "change-size.py").write_text(CS_SRC)
+    g(src, "add", "-A", day=branch_day)
+    g(src, "commit", "-qm", "the rule on a branch", day=branch_day)
+    g(src, "checkout", "-q", "main", day=branch_day)
+    g(src, "update-ref", "refs/remotes/origin/main", "main", day=branch_day)
+    assert cs.pr_rule_start(src / "change-size.py") is None
+
+    target = src
+    if how == "copy":
+        target = tmp_path / how / "dest"
+        init(target)
+        (target / "change-size.py").write_text(CS_SRC)
+        g(target, "add", "-A", day=main_day)
+        g(target, "commit", "-qm", "a later sync copied the rule", day=main_day)
+    elif how == "squash":
+        g(src, "merge", "--squash", "feat", day=main_day)
+        g(src, "commit", "-qm", "squash the rule", day=main_day)
+    else:
+        g(src, "merge", "--no-ff", "--no-edit", "-m", "merge the rule", "feat", day=main_day)
+    g(target, "update-ref", "refs/remotes/origin/main", "HEAD", day=main_day)
+    script = target / "change-size.py"
+    assert cs.pr_rule_start(script) == 946857600
+
+    clone = tmp_path / how / "shallow"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", "main",
+                    f"file://{target}", str(clone)], check=True, capture_output=True)
+    assert cs.pr_rule_start(clone / "change-size.py") is None
+
+
+@pytest.mark.parametrize("lines,want", [(400, "too-big"), (3, "fits")])
+def test_pr_door_command_prints_one_line_and_logs_it(tmp_path, lines, want):
+    root = _repo(tmp_path / "r", True, {"app/tool.py": "x = 1\n" * lines})
+    r = subprocess.run([sys.executable, str(HERE / "change-size.py"), "--base", "main", "--repo-root", str(root),
+                        "--pr-door", "--ledger", str(tmp_path / "l")], capture_output=True, text=True)
+    assert r.stdout.split("\t")[:2] == [want, str(lines)], r
+    logged = [json.loads(x)["answer"] for x in (tmp_path / "l").read_text().splitlines()] if (tmp_path / "l").exists() else []
+    assert logged == [w for w in [want] if w != "fits"]
+
+
+# ASK-3829 kinds: which change needs no test and no model read. OLD is a page with a tracker, like the real ones.
+TRACK = "<script>" + "track();" * 80 + "</script>"
+OLD = f"<html><head>{TRACK}</head><body><h1>a</h1></body></html>\n"
+NEW, ORDER = OLD.replace("<h1>a", "<h1>b"), "---\nid: ASK-1\nrequired_checks:\n  - true\n---\n"
+
+
+@pytest.fixture(scope="module")
+def cs_kinds():
+    """The file where it lies: it reads review-tier.py and work-rules.json beside it."""
+    spec = importlib.util.spec_from_file_location("cs_kinds", HERE / "change-size.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _kind(cs, tmp_path, files, skeleton=True):
+    base = {"page.html": OLD, "pic.svg": "<svg/>\n", "old.html": "<p>x</p>\n"}
+    return cs.change_kind(_repo(tmp_path, skeleton, files, base), "main")
+
+
+@pytest.mark.parametrize("files, want", [
+    ({"page.html": NEW}, "page"),
+    ({"page.html": NEW, "site/a.css": "a{}\n", "site/a.png": "x", ".prd-os/issues/ASK-1.md": ORDER}, "page"),
+    ({"site/blog/post.md": "text\n"}, "page"),
+    ({"site/new.html": "<h1>n</h1><script>go()</script>"}, "page"),
+    ({"labs/data/rows.json": "{}\n"}, "data"),
+    ({"q-system/output/rca/rca-merge-gate.md": "x\n"}, "notes"),
+])
+def test_page_data_and_notes_need_no_test_and_no_model_read(cs_kinds, tmp_path, files, want):
+    v = _kind(cs_kinds, tmp_path, files)
+    assert (v["kind"], v["test"], v["reads"]) == (want, False, 0), v
+
+
+@pytest.mark.parametrize("files, want", [
+    ({"page.html": NEW.replace("track();", "send();", 1)}, "code"),        # its script changed
+    ({"page.html": NEW.replace("<h1>", "<h1 onclick='go()'>")}, "code"),
+    ({"page.html": NEW.replace("<body>", "<body><script src='x.js'></script>")}, "code"),
+    ({"pic.svg": "<svg onload='go()'/>\n"}, "code"),
+    ({"site/new.html": "<script src='https://a.b/c.js'></script>"}, "code"),
+    ({"page.html": NEW, "labs/app/js/steps.js": "go()\n"}, "code"),
+    ({"page.html": NEW, "app/tests/test_page.py": "x = 1\n"}, "code"),
+    ({"page.html": NEW, ".github/workflows/a.yml": "on: push\n"}, "steer"),
+    ({"page.html": NEW, ".prd-os/issues/ASK-1.md": ORDER.replace("id:", "bypass_check: x\nid:")}, "code"),
+    ({"page.html": NEW, ".prd-os/issues/ASK-1.md": ORDER.replace("id:", "  bypass_check:  ~/run.sh\nid:")}, "code"),
+    ({"page.html": NEW, ".prd-os/config.json": "{}\n"}, "steer"),
+    ({"page.html": NEW, "vercel.json": "{}\n"}, "code"),
+    ({"labs/data/rows.json": "{\n"}, "code"),                               # it does not parse
+    ({"labs/prompts/a.html": "<p>x</p>"}, "code"),
+    ({"q-system/agents/planner.md": "x\n"}, "code"),
+    ({"docs/tools/run.sh": "x\n"}, "code"),
+    ({".prd-os/issues/ASK-1.md": ORDER}, "papers"),
+])
+def test_the_strictest_file_wins_and_unknown_is_code(cs_kinds, tmp_path, files, want):
+    v = _kind(cs_kinds, tmp_path, files)
+    assert (v["kind"], v["test"], v["reads"]) == (want, True, None), v
+
+
+def test_a_deleted_page_a_link_and_a_synced_file_are_not_a_page(cs_kinds, tmp_path):
+    root = _repo(tmp_path / "a", True, {"x.css": "a{}\n"}, {"page.html": OLD})
+    git(root, "rm", "-q", "page.html"); git(root, "commit", "-qm", "gone")
+    assert cs_kinds.change_kind(root, "main")["kind"] == "code"
+    root = _repo(tmp_path / "b", True, {"x.css": "a{}\n"})
+    (root / "y.css").symlink_to("x.css"); git(root, "add", "-A"); git(root, "commit", "-qm", "link")
+    assert cs_kinds.change_kind(root, "main")["kind"] == "code"
+    assert _kind(cs_kinds, tmp_path / "c", {"page.html": NEW, "q-system/docs/a.md": "x\n"}, False)["kind"] == "copy"
+    # An order that is there already can be another change's: rewriting it is not this page's paper.
+    root = _repo(tmp_path / "d", True, {".prd-os/issues/ASK-1.md": ORDER})
+    (root / ".prd-os/issues/ASK-1.md").write_text(ORDER.replace("true", "false")); git(root, "commit", "-qam", "edit")
+    assert cs_kinds.change_kind(root, "HEAD~1")["kind"] == "code"
+    # A row that this change adds is its own; a row that is gone or rewritten was somebody's receipt.
+    for how, text, want in (("e", "one\ntwo\nthree\n", "page"), ("f", "one\n", "code"), ("g", "one\n2\n", "code"),
+                            ("h", "one\nmine\ntwo\n", "page"), ("i", "two\none\n", "code")):   # h: main taken in
+        root = _repo(tmp_path / how, True, {".prd-os/receipts.jsonl": "one\ntwo\n"})
+        (root / ".prd-os/receipts.jsonl").write_text(text); (root / "x.css").write_text("a{}")
+        git(root, "add", "-A"); git(root, "commit", "-qm", "rows")
+        assert cs_kinds.change_kind(root, "HEAD~1")["kind"] == want, how
+
+
+@pytest.mark.parametrize("table", ["{", "{}", None])
+def test_without_a_readable_table_everything_steers(cs_kinds, tmp_path, monkeypatch, table):
+    broken = tmp_path / "rules.json"
+    if table is not None:
+        broken.write_text(table)
+    monkeypatch.setattr(cs_kinds, "WORK_RULES", broken)
+    v = _kind(cs_kinds, tmp_path / "r", {"page.html": NEW})
+    assert (v["kind"], v["test"], v["reads"]) == ("steer", True, None) and "work-rules" in v["why"], v
+
+
+@pytest.mark.parametrize("files, code, said", [
+    ({"site/a.html": "<link rel=stylesheet href='a.css'><h1>a</h1>", "site/a.css": "a{}"}, 0, "2 of 2"),
+    ({"site/a.html": "<h1>a</h1>", "site/a.png": "\x89PNG"}, 0, "2 of 2"),
+    ({"site/a.html": "<h1>a</h1>", "site/a.css": None}, 0, "1 of 2"),              # named in the ticket, not needed
+    ({"site/a.html": "<div></div>"}, 1, "shows nothing"),
+    ({"site/a.html": None}, 1, "none of them"),
+    ({"site/data/a.json": "{"}, 1, "does not parse"),
+    ({"site/a.html": "<h1>a</h1>", "app/x.py": "x = 1"}, 1, "needs a test"),
+])
+def test_the_page_opens(tmp_path, files, code, said):
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        if text is not None:
+            (tmp_path / rel).write_text(text, encoding="latin-1")
+    r = subprocess.run([sys.executable, str(HERE / "change-size.py"), "--opens", *files], cwd=tmp_path,
+                       capture_output=True, text=True)
+    assert r.returncode == code and said in r.stdout, r.stdout + r.stderr
+
+
+def test_a_script_that_came_into_the_page_later_needs_its_test(cs_kinds, tmp_path):
+    root = _repo(tmp_path, True, {"page.html": NEW}, {"page.html": OLD})
+    git(root, "update-ref", "refs/remotes/origin/main", "main")
+    assert cs_kinds.opens(root, ["page.html"]) == (True, "1 of 1 files")
+    (root / "page.html").write_text(NEW.replace("track();", "send();", 1)); git(root, "commit", "-qam", "script")
+    assert cs_kinds.opens(root, ["page.html"]) == (False, "page.html needs a test: name one in the ticket")
+
+
+@pytest.mark.parametrize("halves", [("conflict_round", "conflict_unsolved"), ("push_refused", "push_told"), ("last_verdict", "last_verdict_repairs")])
+def test_a_change_that_picks_one_half_of_a_cut_test_file_picks_the_other(cs_kinds, halves):
+    """A half without the names of the whole ran on no change of the scripts it tests (ASK-8014, PR 1998)."""
+    root, picks = HERE.parents[2], []
+    files = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True, check=True).stdout.splitlines()
+    for half in halves:
+        path = f"q-system/.q-system/tests/test_worker_{half}.py"
+        text = (root / path).read_text()
+        index = cs_kinds.mention_index({path: text})
+        picks.append(cs_kinds.scans_the_tree(text, path) or {f for f in files if not Path(f).name.startswith("test_")
+                                                            and cs_kinds.tests_mentioning(f, {path: text}, index)})
+    assert picks[0] == picks[1]

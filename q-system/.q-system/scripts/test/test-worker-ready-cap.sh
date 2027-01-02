@@ -128,6 +128,12 @@ git -C "$ROOT" push --quiet -u origin HEAD:main 2>/dev/null
 
 board() { python3 "$WORK/boards.py" "$1" "$WORK/board.json"; }
 
+# STEP 0 ANSWERS AT ONCE HERE (ASK-7719). This suite walks 215 tickets, and searching the
+# lessons for each took half of its 154 s. What step 0 decides is not the subject: that is
+# test-worker-step0.sh and test_ticket_step0.py. Here it still runs, once per ticket.
+printf '%s\n' 'print("""{"verdict": "adopt", "cites": []}""")' > "$WORK/ground.py"
+export KIPI_STEP0_GROUND="$WORK/ground.py"
+
 # KIPI_NOTIFY=/usr/bin/true: a suite that can reach slack-notify.sh pages the founder.
 run_worker() {  # run_worker <worker> <limit>   (dry: no --apply, ever, in this suite)
   local w="$1"; shift
@@ -246,7 +252,7 @@ OUT4="$(env KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" KIPI_LINEAR_API_URL="
     bash "$WORKER" --icebox-only 2>&1)"
 NREM="$(python3 -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if json.loads(l)["op"]=="remove" and json.loads(l)["vars"]["labelId"]=="L-icebox"))' "$WORK/mut.log")"
 NADD="$(python3 -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if json.loads(l)["op"]=="add"))' "$WORK/mut.log")"
-if [ "$NREM" = "61" ] && [ "$NADD" = "0" ] && ! printf '%s' "$OUT4" | grep -q 'would work\|starting\|claim'; then
+if [ "$NREM" = "61" ] && [ "$NADD" = "0" ] && ! grep -q 'would work\|starting\|claim' <<<"$OUT4"; then
   ok "--icebox-only unlabels the 61 in one tick, adds none, and starts no issue"
 else
   bad "--icebox-only unlabels and starts nothing" "removes=$NREM adds=$NADD $(printf '%s\n' "$OUT4" | tail -3 | cut -c1-200)"
@@ -256,11 +262,13 @@ fi
 # The dispatcher runs the --icebox-only pass when the worker prints its cap line.
 # The line still prints while iceboxed tickets remain ("N back from icebox").
 DISPATCH="$(git -C "$REPO_SCRIPTS" rev-parse --show-toplevel 2>/dev/null)/kipi-dispatch.sh"
-board real
-DRYOUT="$(run_worker "$WORKER" 999)"
+# The dry run of case 2: same board, same worker, and a dry run changes neither.
+DRYOUT="$OUT2"
 PAT="$(grep -o "grep -q 'worker: ready cap: '" "$DISPATCH" | sed "s/grep -q '//;s/'$//")"
-if [ -n "$PAT" ] && printf '%s' "$DRYOUT" | grep -qF "$PAT" \
-   && printf '%s' "$DRYOUT" | grep -q 'ready cap: 0 to icebox, 61 back from icebox' \
+# No pipe into grep -q: it exits at the first match, printf dies on the closed pipe, and
+# pipefail reads that as "no match" on a busy runner (validate run 51189308760).
+if [ -n "$PAT" ] && grep -qF "$PAT" <<<"$DRYOUT" \
+   && grep -q 'ready cap: 0 to icebox, 61 back from icebox' <<<"$DRYOUT" \
    && grep -q 'kipi work \$WORK_ARGS --icebox-only' "$DISPATCH"; then
   ok "the dispatcher sees the drain line (0 to icebox, 61 back) and runs the label pass"
 else
@@ -270,7 +278,9 @@ fi
 # --- 6. NEGATIVE SELF-TEST: each mutant must turn its own check red ----------
 MUT="$WORK/mutant-scripts"
 mkdir -p "$MUT"
-(cd "$REPO_SCRIPTS" && tar --exclude=./test --exclude=./__pycache__ -cf - .) | tar -xf - -C "$MUT"
+# Through a file: under pipefail a complete archive piped into tar can read as failed (ASK-7854).
+(cd "$REPO_SCRIPTS" && tar --exclude=./test --exclude=./__pycache__ -cf "$MUT.tar" .)
+tar -xf "$MUT.tar" -C "$MUT"
 if grep -q '"refill": cold, "expire": \[\],' "$MUT/linear-sync.py"; then
   sed -i.bak 's/"refill": cold, "expire": \[\],/"refill": [], "expire": [],/' "$MUT/linear-sync.py"
   if refill_holds "$MUT"; then

@@ -171,7 +171,7 @@ while IFS=$'\t' read -r -u 3 name path remote; do
     [ "$(degraded_from_record "$rec")" = "1" ] || continue
     N_DEGRADED=$((N_DEGRADED+1))
     verdict="$(verdict_from_record "$rec")"
-    rsha="$(head_sha_from_record "$rec")"
+    rsha="$(approved_head_from_record "$rec")"
     rework_gate "$verdict" "$mstate" "$rsha" "$head" >/dev/null 2>&1; gate=$?
     tag="$slug#$num ($name)"
     if [ -z "$rsha" ] || [ -z "$head" ]; then

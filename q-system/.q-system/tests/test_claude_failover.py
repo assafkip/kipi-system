@@ -294,7 +294,10 @@ def test_shell_door_streams_so_a_killed_run_keeps_its_bytes(rig, monkeypatch, tm
         proc = subprocess.Popen(["bash", str(SCRIPTS / "claude-failover.sh"), "--caller", "t",
                                  "--", rig.stub, "-p", "x"], stdout=fh,
                                 stderr=subprocess.STDOUT, start_new_session=True)
-        time.sleep(1.5)
+        # Killed once the line is out, not after a set time: on a busy machine 1.5 s came first.
+        end = time.time() + 60
+        while not out.read_text() and proc.poll() is None and time.time() < end:
+            time.sleep(0.05)
         os.killpg(proc.pid, signal.SIGTERM)
         proc.wait(timeout=10)
     assert out.read_text() == "agent line 1\n"

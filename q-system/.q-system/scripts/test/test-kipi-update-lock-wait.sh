@@ -287,13 +287,13 @@ SH
   out="$(bash "$work/case.sh" "$work" "$work/repo" flaky 2>&1)" && rc=0 || rc=$?
   [ "$rc" -eq 0 ] || fail "a commit that succeeds on attempt 3 returned rc=$rc: $out"
   [ "$(wc -l < "$work/count" | tr -d ' ')" -eq 3 ] || fail "expected 3 attempts, got $(wc -l < "$work/count")"
-  echo "$out" | grep -q "attempt 1 of 3" || fail "attempt 1 was not logged: $out"
-  echo "$out" | grep -q "attempt 2 of 3" || fail "attempt 2 was not logged: $out"
+  grep -q "attempt 1 of 3" <<<"$out" || fail "attempt 1 was not logged: $out"
+  grep -q "attempt 2 of 3" <<<"$out" || fail "attempt 2 was not logged: $out"
 
   out="$(bash "$work/case.sh" "$work" "$work/repo" other 2>&1)" && rc=0 || rc=$?
   [ "$rc" -eq 1 ] || fail "a non-lock failure did not return its own rc (got $rc): $out"
   [ "$(wc -l < "$work/count" | tr -d ' ')" -eq 1 ] || fail "a non-lock failure was retried"
-  echo "$out" | grep -q "did not match" || fail "the original stderr was swallowed: $out"
+  grep -q "did not match" <<<"$out" || fail "the original stderr was swallowed: $out"
   echo "PASS: a commit that dies on the live lock is retried up to the cap; any other error returns on attempt 1"
 }
 

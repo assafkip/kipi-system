@@ -53,6 +53,8 @@ WORKTREE_GUARD = REPO_ROOT / "q-system/.q-system/token-guard.py"
 
 failures = []
 _tmpdir = tempfile.TemporaryDirectory(prefix="tg-commit-forms-")
+# The guard logs a refusal into the checkout unless told; no test leaves a file there (ASK-7854).
+os.environ["KIPI_FABLE_LEDGER_DIR"] = os.path.join(_tmpdir.name, "escalations")
 SANDBOX = pathlib.Path(_tmpdir.name)
 
 # A directory that is deliberately NOT a git repo: _head_commit_epoch() returns

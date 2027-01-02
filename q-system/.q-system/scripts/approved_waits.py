@@ -15,12 +15,13 @@ A PR waits on GitHub when all of these hold:
 Anything else (head moved, conflict, CI red, no CI at all) is not waiting: the
 closer keeps its own exit for that state, so nothing is kept forever by this.
 
-Stdlib plus ci-redrive.py's slot rule; no I/O but the one verdict file read. Never a write.
+Stdlib plus ci-redrive.py's slot rule; the approval-head command reads one JSON file. Never a write.
 """
 from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 APPROVES = ("APPROVE", "APPROVE WITH NITS")
@@ -40,14 +41,33 @@ def is_reviewer_slot(name: str) -> bool:
                                                       str(Path(__file__).resolve().parent / "ci-redrive.py"))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        _SLOT.append(mod.is_reviewer_slot)
-    return _SLOT[0](name)
+        _SLOT.append(mod)
+    return _SLOT[0].is_reviewer_slot(name)
+
+
+def is_not_ci(name: str, workflow: str = "") -> bool:
+    if not _SLOT:
+        is_reviewer_slot(name)
+    return _SLOT[0].is_not_ci(name, workflow)
+
+
+def approval_head(rec: dict) -> str:
+    """The head this verdict stands on: the commit a model read, or the one its approval was carried to.
+
+    ASK-3829: PR 1839 used four review rounds because each reader compared head_sha by itself after an
+    order close moved the head. pr-verdict-lib.sh approved_head_from_record asks this for the shell.
+    """
+    rec = rec if isinstance(rec, dict) else {}
+    head = rec.get("head_sha") or ""
+    if head and rec.get("verdict") in APPROVES and rec.get("carried_head_of") == head:
+        return rec.get("carried_head") or head
+    return head
 
 
 def approved_at(rec: dict, head: str) -> bool:
     """A usable APPROVE recorded for exactly this head sha."""
     rec = rec if isinstance(rec, dict) else {}
-    return bool(head) and rec.get("verdict") in APPROVES and rec.get("head_sha") == head
+    return bool(head) and rec.get("verdict") in APPROVES and approval_head(rec) == head
 
 
 def record(reviews: Path | str | None, slug: str, pr_number) -> dict:
@@ -62,29 +82,45 @@ def record(reviews: Path | str | None, slug: str, pr_number) -> dict:
     return d if isinstance(d, dict) and d.get("usable") is True else {}
 
 
-def ci_word(rollup) -> str:
-    """"green" | "pending" | "red" | "none" for a statusCheckRollup. Reviewer slots skipped."""
-    red = running = seen = 0
-    for c in rollup or []:
-        if is_reviewer_slot(c.get("name") or c.get("context") or ""):
+def ci_answer(rows) -> tuple[str, list]:
+    """The one tests answer for a statusCheckRollup or gh's bucket rows."""
+    red, running, seen = [], [], False
+    for c in rows or []:
+        name = c.get("name") or c.get("context") or "?"
+        if is_not_ci(name, c.get("workflowName") or c.get("workflow") or ""):
             continue
-        seen += 1
-        if c.get("__typename") == "CheckRun" or "conclusion" in c:
-            if (c.get("status") or "COMPLETED") != "COMPLETED":
-                running += 1
-            elif (c.get("conclusion") or "") not in GREEN_RUN:
-                red += 1
+        bucket = "bucket" in c
+        check = not bucket and (c.get("__typename") == "CheckRun" or "conclusion" in c)
+        if bucket:
+            result = {"pass": "SUCCESS", "fail": "FAILURE", "cancel": "CANCELLED",
+                      "pending": "PENDING", "skipping": "SKIPPED"}.get(c.get("bucket"), c.get("bucket") or "")
+            status = "COMPLETED"
+        elif check:
+            result, status = c.get("conclusion") or "", c.get("status") or "COMPLETED"
         else:
-            st = (c.get("state") or "").upper()
-            if st in RUNNING:
-                running += 1
-            elif st != "SUCCESS":
-                red += 1
+            result = c.get("state") or ""
+            status = "IN_PROGRESS" if result.upper() in RUNNING else "COMPLETED"
+        result = result.upper()
+        if result == "SKIPPED":
+            continue
+        seen = True
+        if status != "COMPLETED" or result in RUNNING:
+            running.append(name)
+        elif result not in (GREEN_RUN if bucket or check else {"SUCCESS"}):
+            red.append(name if bucket else f"{name}={result or '?'}")
     if red:
-        return "red"
+        return "red", red
     if running:
-        return "pending"
-    return "green" if seen else "none"
+        return "running", running
+    return ("green", []) if seen else ("none", [])
+
+
+def ci_word(rollup) -> str:
+    return "pending" if (word := ci_answer(rollup)[0]) == "running" else word
+
+
+def has_tests(files) -> bool:
+    return any((name := Path(f).name) != "road.yml" and name.endswith((".yml", ".yaml")) for f in files if f)
 
 
 GATE = "kipi/reviewer-approved"
@@ -116,7 +152,7 @@ def _running(rollup) -> list:
     out = []
     for c in rollup or []:
         name = c.get("name") or c.get("context") or ""
-        if is_reviewer_slot(name):
+        if is_not_ci(name, c.get("workflowName")):
             continue
         if c.get("__typename") == "CheckRun" or "conclusion" in c:
             if (c.get("status") or "COMPLETED") != "COMPLETED":
@@ -154,7 +190,28 @@ def waits_on(rec: dict, head: str, mergeable: str, ci: str, draft: bool = False,
     elif ci == "pending":
         names = _running(rollup)
         what = "CI to finish" + (f" ({', '.join(names[:3])})" if names else "")
+    elif any((c.get("name") or c.get("context")) == "kipi/road"
+             and (c.get("conclusion") or c.get("state")) != "SUCCESS" for c in rollup or []):
+        what = "its work order (kipi/road goes green when the order is closed)"
     else:
         armed = "" if rollup is None else (", auto-merge armed" if auto_merge else ", auto-merge not armed")
         what = f"GitHub to merge it (CI green{armed})"
     return f"approved at its head {head[:8]} ({rec['verdict']}), no conflict, waiting on {what}"
+
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "ci":
+    try:
+        rows = [r for r in json.load(sys.stdin) if r.get("name") not in ("reviewer-floor", "reviewer-hosted")]
+        word, names = ci_answer(rows)
+        print({"green": "pass", "running": "pending", "none": "empty"}.get(word)
+              or "fail:" + ",".join(sorted(set(names))))
+    except (ValueError, TypeError, AttributeError):
+        print("pending")
+elif __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "has-tests":
+    print("yes" if has_tests(sys.stdin.read().splitlines()) else "no")
+elif __name__ == "__main__":   # approval-head <record>
+    try:
+        found = json.loads(Path(sys.argv[2]).read_text())
+    except (OSError, ValueError):
+        found = {}
+    print(approval_head(found))

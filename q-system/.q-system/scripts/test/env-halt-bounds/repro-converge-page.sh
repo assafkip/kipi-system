@@ -9,6 +9,9 @@ CONV="$ROOT/q-system/.q-system/scripts/converge.sh"
 LEDGER="$ROOT/q-system/.q-system/scripts/attempts-ledger.py"
 
 WORK="$(mktemp -d)"
+# The free disk of this Mac decides nothing here (ASK-7562): the worker reads a floor of 0.
+printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"
+export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/bin" "$WORK/state/pr-reviews"
 

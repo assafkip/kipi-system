@@ -51,13 +51,13 @@ $(extract_fn tree_holds_pr_head "$WORKER")
 $(extract_fn position_tree_on_pr_head "$WORKER")
 $(extract_fn recut_diverged_tree "$WORKER")"
 for fn in tree_holds_pr_head position_tree_on_pr_head recut_diverged_tree; do
-  if printf '%s\n' "$SRC" | grep -q "^$fn() {"; then
+  if grep -q "^$fn() {" <<<"$SRC"; then
     ok "self-test: $fn was lifted from the worker"
   else
     bad "self-test: $fn was lifted from the worker" "not found in $WORKER; the cases below would be vacuous"
   fi
 done
-if printf '%s\n' "$SRC" | grep -q "RUNNER_SENTINEL_EXCLUDES+="; then
+if grep -q "RUNNER_SENTINEL_EXCLUDES+=" <<<"$SRC"; then
   ok "self-test: the sentinel list was lifted from the worker"
 else
   bad "self-test: the sentinel list was lifted from the worker" "RUNNER_SENTINEL_EXCLUDES block not found"

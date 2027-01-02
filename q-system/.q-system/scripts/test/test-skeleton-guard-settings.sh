@@ -96,7 +96,7 @@ print("%d hook commands across" % (len(rows) - drop), "%d template hooks dropped
 PY
 )"
 KEPT_PART="${WANT%% across*} across"; DROP_PART="${WANT#* across }"
-{ echo "$OUT" | grep -qF "$KEPT_PART" && echo "$OUT" | grep -qF "$DROP_PART"; } \
+{ grep -qF "$KEPT_PART" <<<"$OUT" && grep -qF "$DROP_PART" <<<"$OUT"; } \
   && ok "--check counts what it names: '$KEPT_PART', '$DROP_PART'" \
   || bad "--check numbers disagree with the template (want '$WANT'): $OUT"
 
@@ -135,7 +135,7 @@ grep -q "$G/" <(python3 "$G/q-system/.q-system/scripts/skeleton-guard-settings.p
 M="$(fake_skel missing)"
 rm -f "$M/q-system/.q-system/scripts/merge-bypass-gate.py"
 OUT="$(python3 "$M/q-system/.q-system/scripts/skeleton-guard-settings.py" --check 2>&1)"; RC=$?
-{ [ "$RC" != "0" ] && echo "$OUT" | grep -q 'merge-bypass-gate.py'; } \
+{ [ "$RC" != "0" ] && grep -q 'merge-bypass-gate.py' <<<"$OUT"; } \
   && ok "a wired guard absent from the skeleton refuses, naming it" \
   || bad "a missing guard did not refuse or did not name itself (rc=$RC): $OUT"
 python3 "$M/q-system/.q-system/scripts/skeleton-guard-settings.py" >/dev/null 2>&1 \

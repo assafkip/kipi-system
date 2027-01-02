@@ -42,7 +42,7 @@ lift() {  # lift <fn>: eval the function from the worker; 1 when it is not there
   [ -n "$body" ] || return 1
   eval "$body"
 }
-for f in attempts_for approved_head_why approved_conflict_why wip_move_why unreviewed_reason ladder_owner_why \
+for f in attempts_for approved_head_why approved_conflict_why restack_conflicted wip_move_why unreviewed_reason ladder_owner_why \
          conflict_rounds_for drift_rounds_for closed_head_why; do
   lift "$f" || { bad "$f() exists in the worker"; echo "PASS: $PASS  FAIL: $FAIL"; exit 1; }
 done
@@ -58,10 +58,12 @@ fi
 
 SCRIPT_DIR="$SCRIPTS"; LEDGER="$SCRIPTS/attempts-ledger.py"; SYNC="$SCRIPTS/linear-sync.py"
 STATE="$WORK/state"; STATE_DIR="$STATE"; REVIEWS_DIR="$STATE/pr-reviews"; ATTEMPTS="$STATE/linear-worker-attempts.json"
+CAP_LADDER_STATE="$STATE/ladder-state.json"; export CAP_LADDER_STATE
 TARGET_SLUG="assafkip/kipi-system"; TARGET_REPO="$WORK/repo"   # one real repo per row, cut in the loop
 REVIEW_MAX_ROUNDS=3; MAX_ATTEMPTS=3; MAX_CONFLICT_ROUNDS=2; MAX_DRIFT_ROUNDS=2
 CODEX_OUTAGE_MAX_AGE=86400; KIPI_GH_REPO_ARGS=""; LOG="$WORK/worker.log"
 say() { echo "$*"; }
+road_open_order() { :; }   # no row carries an open order; test_worker_red_round.py runs the one that does
 export KIPI_LANES_DIR="$WORK/lanes" GH_WORLD="$WORK/world"
 
 STUBS="$WORK/bin"; mkdir -p "$STUBS"
@@ -76,6 +78,7 @@ case "$*" in
   *"pr view"*headRefOid*)       cat "$W/head" ;;
   *"pr view"*autoMergeRequest*) cat "$W/armed" ;;
   *"pr view"*mergeStateStatus*) cat "$W/merge" ;;
+  *"pr checks"*)              cat "$W/checks" ;;
   *"api repos/"*"/branches/"*)  [ -f "$W/no_branch" ] && { echo "gh: Branch not found (HTTP 404)" >&2; exit 1; }
                                 cat "$W/branch" ;;
   *"api repos/"*"/commits/"*)   cat "$W/remote_head" ;;
@@ -93,15 +96,22 @@ import glob, json, os, shutil, sys
 cases, idx, w, rev, att, revfix, slug = sys.argv[1:8]
 c = json.load(open(cases))["cases"][int(idx)]
 put = lambda n, v: open(os.path.join(w, n), "w").write(v)
-branch = "sana/" + c["issue"].lower()
+branch = c.get("pr_branch") or ("sana/" + c["issue"].lower())
 put("branch", branch); put("open_pr", c.get("pr", "")); put("head", c.get("head", ""))
 put("merge", c.get("merge", "")); put("remote_head", c.get("remote_head", c.get("head", "")))
 put("armed", "true" if c.get("armed") else "false")
+put("checks", json.dumps(c.get("checks", [])))
 put("closed.json", json.dumps(c.get("closed", [])))
 for flag in ("gh_fail", "no_branch"):
     if c.get(flag): put(flag, "1")
 row = {"count": 0}; row.update(c.get("ledger", {}))
 json.dump({c["issue"]: row}, open(att, "w"))
+state_path = os.environ["CAP_LADDER_STATE"]
+if c.get("bad_finish_state"):
+    open(state_path, "w").write("{not json")
+else:
+    state = {c["issue"]: {"finish": c["finish"]}} if c.get("finish") else {}
+    json.dump(state, open(state_path, "w"))
 key = slug.replace("/", "_") + "__pr-" + c.get("pr", "")
 if c.get("pr") and c.get("verdict"):
     json.dump({"pr": c["pr"], "verdict": c["verdict"], "head_sha": c["reviewed"], "usable": True},
@@ -146,7 +156,8 @@ for i in $(seq 0 $((N - 1))); do
   git init -q "$TARGET_REPO"
   git -C "$TARGET_REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
   if [ ! -f "$WORK/world/no_branch" ]; then
-    git -C "$TARGET_REPO" update-ref -- "refs/remotes/origin/sana/$(echo "$issue" | tr 'A-Z' 'a-z')" HEAD
+    branch="$(cat "$WORK/world/branch")"
+    git -C "$TARGET_REPO" update-ref -- "refs/remotes/origin/$branch" HEAD
   fi
   if [ "$lane" = "1" ]; then python3 "$SCRIPTS/lane-mark.py" start "$issue" --agent fixture-lane --hours 6 >/dev/null 2>&1; fi
   got="$(ask "$issue")"
@@ -169,8 +180,8 @@ if [ "$MODE" = new ]; then
     bad "next_actor runs before the dry pick line" "call=${CALL:-none} dry=${DRY:-none}"
   fi
   BLOCK="$(awk '/^  NEXT_ACTOR="\$\(next_actor/ {on=1} on {print} on && /^  esac$/ {exit}' "$WORKER")"
-  printf '%s\n' "$BLOCK" | grep -qxF '    worker|worker-resume|reviewer|handoff) ;;' \
-    && printf '%s\n' "$BLOCK" | grep -q 'continue ;;' \
+  grep -qxF '    worker|worker-resume|worker-red|reviewer|handoff|cut) ;;' <<<"$BLOCK" \
+    && grep -q 'continue ;;' <<<"$BLOCK" \
     && ok "only worker and reviewer pass; every other actor is said and skipped" \
     || bad "the call site passes only worker and reviewer" "$BLOCK"
   # worker-resume is only true if the tree really starts from the branch. This pins
@@ -179,10 +190,29 @@ if [ "$MODE" = new ]; then
   RES="$(grep -nF '"${NEXT_ACTOR%%|*}" = "worker-resume"' "$WORKER" | head -1 | cut -d: -f1)"
   CUT="$(grep -n 'worktree add -q -B "$BRANCH" "$TREE" "$BASE"' "$WORKER" | head -1 | cut -d: -f1)"
   BLK="$(awk '/"\$\{NEXT_ACTOR%%\|\*\}" = "worker-resume"/ {on=1} on {print} on && /^  fi$/ {exit}' "$WORKER")"
-  if [ -n "$RES" ] && [ -n "$CUT" ] && [ "$RES" -lt "$CUT" ] && printf '%s\n' "$BLK" | grep -qxF '    BASE="origin/$BRANCH"'; then
+  if [ -n "$RES" ] && [ -n "$CUT" ] && [ "$RES" -lt "$CUT" ] && grep -qxF '    BASE="origin/$BRANCH"' <<<"$BLK"; then
     ok "worker-resume sets BASE to origin/<branch> before the worktree is cut (line $RES < $CUT)"
   else
     bad "worker-resume starts the tree from the branch" "resume=${RES:-none} cut=${CUT:-none}"
+  fi
+
+  echo "== a crash of the finish-branch reader exits 1, as every Python crash does"
+  printf '{"ASK-7814":{"finish":{"pr":1482,"branch":"sana/ask-7814-base-red"}}}\n' > "$CAP_LADDER_STATE"
+  # An unbalanced quote makes the real reader die on its own command line.
+  CRASH="$(export CAP_LADDER_GH='"'; next_actor ASK-7814)"
+  case "$CRASH" in
+    unknown\|*"could not be read"*) ok "next_actor: a crash is unknown, not a first build" ;;
+    *) bad "next_actor: a crash is unknown, not a first build" "$CRASH" ;;
+  esac
+  READ="$(awk '/^  FINISH_RC=0$/ {on=1} on {print} on && /^  BRANCH="sana/ {exit}' "$WORKER")"
+  LOOP="$(export CAP_LADDER_GH='"'; eval "for ISSUE in ASK-7814; do
+$READ
+echo LANE-CHOSEN
+done")"
+  if [ -n "$READ" ] && grep -q 'could not be read' <<<"$LOOP" && ! grep -q LANE-CHOSEN <<<"$LOOP"; then
+    ok "the issue loop skips the ticket before it picks a lane"
+  else
+    bad "the issue loop skips the ticket before it picks a lane" "$LOOP"
   fi
 fi
 

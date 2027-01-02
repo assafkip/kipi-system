@@ -2,7 +2,7 @@
  "_doc": [
   "Problem classes: one row per PROBLEM, not per ticket or PR (ASK-7785). Read by scripts/problem_classes.py, which holds the rules.",
   "symptom: the line as a log prints it (paths are under the home folder; carry = the line has no stamp of its own, take the one above).",
-  "question: the one question no earlier fix asked. match.words: this class's words in a title or body. match.not_tickets: {ticket: why it is not this class}.",
+  "question: the one question no earlier fix asked. match.words: this class's words in a title or body. match.not_tickets: {ticket or order id: why it is not this class}; an order id exempts the branch of that order only.",
   "fixes: fixes known when the class was added. Later ones are found by `problem_classes.py refresh`, never typed here.",
   "rca: set only for an RCA written before the `Problem-class:` line existed. A new RCA names its class itself.",
   "symptom [] = no log line is printed only when the problem happens (C13, C14, C18), so the class has no live reader and stops nothing.",
@@ -37,7 +37,9 @@
      "q-system/.q-system/scripts/approved_waits.py"
     ],
     "tickets": [],
-    "not_tickets": {}
+    "not_tickets": {
+     "ASK-3829-approved-order-red": "The class is about a head nobody reviewed and a closed PR reopened at the same head; its two log lines say so. This order matches the words 'approved head' only: the head was reviewed, its work order's own check then failed, and the push check refused the repair. It changes when a repair may be pushed, not what counts as reviewed, and the new head is read again."
+    }
    },
    "rca": null,
    "fixes": [
@@ -134,7 +136,7 @@
    "symptom": [
     {
      "log": ".config/kipi/linear-worker.log",
-     "re": "commit of the runner's edits was refused|uncommitted edits stashed"
+     "re": "commit of the runner's edits was refused|commit refused for good|uncommitted edits stashed"
     }
    ],
    "target": 0,
@@ -231,7 +233,9 @@
      "q-system/.q-system/scripts/no-pr-reason-lib.sh"
     ],
     "tickets": [],
-    "not_tickets": {}
+    "not_tickets": {
+     "ASK-7747": "The worker closed this ticket although a branch of it held unmerged work. A false close, not a run paid to learn what a ticket needs; no run is saved or added by its repair."
+    }
    },
    "rca": null,
    "fixes": [
@@ -304,7 +308,10 @@
     "tickets": [],
     "not_tickets": {}
    },
-   "rca": null,
+   "rca": {
+    "file": "rca-codex-down-holds-tickets-2026-12-23.md",
+    "whole_fix": "One chain row, walked by one function that both worker call sites use; the hold, its claim and its flag are deleted (ASK-3817)."
+   },
    "fixes": [
     {
      "pr": "chief#187",
@@ -546,7 +553,10 @@
      "scripts/passive_canary.py"
     ],
     "tickets": [],
-    "not_tickets": {}
+    "not_tickets": {
+     "ASK-3829": "The PRD OS issue runner and the One Road plan in kipi-system. 'live check' there is a field of a work order; nothing in it touches Chief's live gate, its receipts or its canary.",
+     "ASK-7470": "The turn order between repos in the fleet dispatcher. 'live check' there is the run_step field of its PRD OS spec, a grep of dispatch.log; nothing in it touches Chief."
+    }
    },
    "rca": null,
    "fixes": [
@@ -778,6 +788,10 @@
     {
      "log": ".config/kipi/job-pinned.log",
      "re": "could not advance"
+    },
+    {
+     "log": ".local/state/kipi/kipi-system/logs/checkout-follow.out.log",
+     "re": " tick: (?!(?:(?:ok|busy|delegated|fetch-failed|missing|no-upstream|diverged|unlanded) \\d+(?:, )?)+$)"
     }
    ],
    "target": 0,
@@ -1025,7 +1039,9 @@
      "conftest.py"
     ],
     "tickets": [],
-    "not_tickets": {}
+    "not_tickets": {
+     "ASK-3829-c4m-nightly-seen": "The order of the nightly's follow-up (PR #1907). In the PRD OS and One Road plan, the nightly commit says 'flaky' about a wrong word in the text of a filed issue; no test there reaches the clock, the network or a live file."
+    }
    },
    "rca": null,
    "fixes": [
@@ -1111,6 +1127,10 @@
     {
      "log": ".config/kipi/dispatch.log",
      "re": "hook parity with the skeleton is incomplete"
+    },
+    {
+     "log": ".config/kipi/dispatch.log",
+     "re": "FAIL branch-protection: could not read the default branch"
     }
    ],
    "target": 0,
@@ -1334,7 +1354,10 @@
     "tickets": [],
     "not_tickets": {}
    },
-   "rca": null,
+   "rca": {
+    "file": "rca-cleanup-misses-trees-2026-12-22.md",
+    "whole_fix": "The cleanup jobs take what they consider from the record that already knows: git's own worktree list for trees, the session id for scratch folders, git's stored bytes for documents. What they leave out is a written list, and what they could not read is counted."
+   },
    "fixes": [
     {
      "pr": "kipi-system#556",
@@ -1640,6 +1663,135 @@
     {
      "pr": "kipi-system#1453",
      "at": "2026-12-22T12:01:31Z"
+    }
+   ]
+  },
+  {
+   "id": "C21",
+   "name": "Each door decides alone which tests run and where",
+   "question": "Has GitHub already run this test on this code, and if so, why does this door run it again?",
+   "symptom": [
+    {
+     "log": ".local/state/kipi/ticket-repeats.jsonl",
+     "re": "\"where\": \"mac\""
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "(runs?|only) (only )?the (owning )?tests (its|a|the) (diff|change)|runs only the owning tests",
+     "(whole|full)[- ]suite (run|fits)|runs its naming tests, not the suite",
+     "tested once, on GitHub|GitHub passes|passes (from|on) GitHub",
+     "always[- ]run(ning)? (set|tests?)|instead of always running",
+     "runs its (declared )?tests (on|in) (up to|a bounded)|one run per machine",
+     "repeats? (its|the|a) (checks?|tests?) .{0,30}on the Mac"
+    ],
+    "files": [
+     "plugins/kipi-dsse/scripts/issue_runner.py",
+     "plugins/kipi-dsse/scripts/ticket_passes.py",
+     "q-system/.q-system/scripts/change-size.py",
+     "q-system/.q-system/scripts/capability-gate.py",
+     "q-system/.q-system/verify.sh",
+     ".github/workflows/validate.yml"
+    ],
+    "tickets": [],
+    "not_tickets": {}
+   },
+   "rca": {
+    "file": "rca-each-door-decides-its-own-tests-2026-12-23.md",
+    "whole_fix": "A test run is proven once, by GitHub, and every door reads that proof: the commit, the ticket runner, and GitHub's own pick by a derived declaration (ASK-7804)."
+   },
+   "fixes": [
+    {
+     "pr": "ASK_AI_consultant#139",
+     "at": "2026-09-20T01:03:32Z"
+    },
+    {
+     "pr": "kipi-system#377",
+     "at": "2026-09-20T05:20:08Z"
+    },
+    {
+     "pr": "kipi-system#385",
+     "at": "2026-09-20T06:24:12Z"
+    },
+    {
+     "pr": "kipi-system#490",
+     "at": "2026-10-01T05:32:42Z"
+    },
+    {
+     "pr": "kipi-system#491",
+     "at": "2026-10-01T06:30:03Z"
+    },
+    {
+     "pr": "kipi-system#500",
+     "at": "2026-10-02T05:08:22Z"
+    },
+    {
+     "pr": "kipi-system#900",
+     "at": "2026-11-27T12:18:29Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#866",
+     "at": "2026-12-11T20:10:49Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#946",
+     "at": "2026-12-15T05:33:17Z"
+    },
+    {
+     "pr": "ASK_AI_consultant#1013",
+     "at": "2026-12-17T14:52:58Z"
+    },
+    {
+     "pr": "kipi-system#1541",
+     "at": "2026-12-24T00:58:44Z"
+    }
+   ]
+  },
+  {
+   "id": "C23",
+   "name": "A repo with ready work is passed over",
+   "question": "Which repo has the next turn, and does every way to start a run move it?",
+   "symptom": [
+    {
+     "log": ".config/kipi/dispatch.log",
+     "re": "turn: uneven: \\S+ started \\d+ runs in a row"
+    }
+   ],
+   "target": 0,
+   "match": {
+    "words": [
+     "repos? take turns|turn order|the turn moves",
+     "fills every free (repo|lane)",
+     "enters? a free repo|ends a repo's turn",
+     "repo rotation|dispatch cursor"
+    ],
+    "files": [
+     "kipi-dispatch.sh",
+     "kipi-dispatch-pinned.sh"
+    ],
+    "tickets": [
+     "ASK-7470"
+    ],
+    "not_tickets": {}
+   },
+   "rca": null,
+   "fixes": [
+    {
+     "pr": "kipi-system#650",
+     "at": "2026-11-08T17:30:41Z"
+    },
+    {
+     "pr": "kipi-system#660",
+     "at": "2026-11-08T21:35:12Z"
+    },
+    {
+     "pr": "kipi-system#1298",
+     "at": "2026-12-20T07:00:44Z"
+    },
+    {
+     "pr": "kipi-system#1530",
+     "at": "2026-12-23T22:06:21Z"
     }
    ]
   }

@@ -49,7 +49,7 @@ PR = {"slug": "assafkip/ASK_AI_consultant", "number": 956, "path": str(TMP),
 D = {"action": "review", "reason": "CI green, no reviewer verdict at this head"}
 TAIL = ("2026-12-19T20:51:41Z run_bounded: 2400s timeout expired; sending SIGTERM to pid 45186 "
         "2026-12-19T20:51:46Z no verdict this run, so no round spent; partial output kept at "
-        "/Users/assafkipnis/.config/kipi/pr-reviews/review.md.no-verdict")
+        "/Users/someone/.config/kipi/pr-reviews/review.md.no-verdict")
 
 real_run_logged = po.run_logged
 try:
@@ -104,7 +104,7 @@ alert = po.held_text(PR, D, what, write)
 check("a machine-condition exit with an empty log has no empty alert clause", ": ." in alert, False)
 
 last = ("2026-12-19T20:51:46Z no verdict this run, so no round spent; partial output kept at "
-        "/Users/assafkipnis/.config/kipi/pr-reviews/assafkip_ASK_AI_consultant__pr-956-20261219-121113.md.no-verdict")
+        "/Users/someone/.config/kipi/pr-reviews/assafkip_ASK_AI_consultant__pr-956-20261219-121113.md.no-verdict")
 tail_log = TMP / "tail.log"
 rc, tail = po.run_logged(["bash", "-c", 'printf "%s\\n" "$1"', "_", last], tail_log, timeout=10)
 check("the log tail fixture ran", rc, 0)
@@ -114,7 +114,7 @@ fn = TMP / "run_bounded.sh"
 extracted = subprocess.run(
     ["awk", r"/^run_bounded\(\) \{/{on=1} on{print} on && /^\}/{exit}", str(AGENT)],
     capture_output=True, text=True, timeout=10)
-fn.write_text(extracted.stdout)
+fn.write_text((SCRIPTS / "env-failure-lib.sh").read_text() + extracted.stdout)  # end_run lives there
 check("run_bounded was extracted from the shipping script", "run_bounded() {" in extracted.stdout, True)
 run = subprocess.run(
     ["bash", "-c", f'. "{fn}"; run_bounded 1 sleep 30; echo rc=$?'],

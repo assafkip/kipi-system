@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- kipi-retired: 2026-12-22 ASK-7778. stopped on 2026-12-14 (ASK-592); the one-road plan removes it (road-17-closers-and-switch).
+     On 12-22 only the installed copy was renamed, so the fleet kept asking to
+     install it (ASK-7949). install-plist.sh, fleet-health-daily.py and
+     heartbeat.py read this line. To run it again: install-plist.sh com.kipi.linear-route-decide -->
 <!-- Nightly no-project decision pass (ASK-3959 stage 2): a ticket no rule can route
      gets ROUTE, CLOSE or SPLIT, one validated model decision per ticket.
      TEMPLATE, not a loadable plist: __KIPI_REPO__ and __HOME__ are materialized by

@@ -1,0 +1,145 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "4bf15892e7c5b7ab454191f8f6846f0590c10f338b1e6ff55ee1c13a7101770d",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The mark is no longer what is left when the known bad ends are taken away. It is written only when the builder wrote .sana-already-done in a red round and already_done_exit accepted it: head not moved, no edit left, no commit refused. A crash, a refused commit, a refusal file, an unpushed repair and a silent builder leave no mark, the round is charged and the next run builds again until the attempts cap. Test: test_a_red_round_without_an_accepted_statement_is_built_again and test_a_silent_builder_is_asked_until_the_cap in test_worker_red_round.py, five ends, red before the repair; the crash is in test_a_red_check_after_the_close_is_repaired_and_armed.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6260",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the only writer of the mark, it needs the accepted statement of the builder",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6494",
+            "sha": "062329291bb4cf3ef21f907c799f0edeb7863a2d",
+            "text": "|| python3 \"$LEDGER\" \"$ATTEMPTS\" claim-flag \"$ISSUE\" \"red_still_${RUN_HEAD_BEFORE:0:12}\" >/dev/null 2>&1 || true"
+          }
+        ],
+        "search": "claim-flag .*red_still"
+      },
+      "resolved_at": "2026-12-30T01:27:53Z",
+      "review": "2b4c90e702bd3f8cc3ea634ffad33ca3c65a6226",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "b981d2f0bcb5f76337711d42232f41f7d50d873762a174e12a432e3da6a32465",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Both named readers now ask required_red: the open-PR offer through road_due, and converge.sh before its done page. Repaired in 2b4c90e70 and confirmed fixed by the readers of rounds 2 and 3.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:3830",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: road_due asks required_red and offers a red approved PR below the attempts cap, and names cap-ladder.py at the cap",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:3845",
+            "sha": "062329291bb4cf3ef21f907c799f0edeb7863a2d",
+            "text": "if ap=\"$(approved_head_why \"$pr\")\"; then due=\"$(road_due \"$pr\" \"$issue\")\" || printf '%s' \"${due:-$ap}\"; return 0; fi"
+          },
+          {
+            "answer": "not the same: the pick already asks approved_waits.ci_word and keeps a PR whose CI is red (PR 1384)",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4275",
+            "sha": "062329291bb4cf3ef21f907c799f0edeb7863a2d",
+            "text": "approved_head_why \"$w_pr\" >/dev/null || continue"
+          },
+          {
+            "answer": "not the same: it only stops the close of an approved PR under a completed ticket; no worker round runs for a completed ticket",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:4304",
+            "sha": "062329291bb4cf3ef21f907c799f0edeb7863a2d",
+            "text": "w_ap=\"$(approved_head_why \"$w_pr\" || approved_conflict_why \"$w_pr\")\" && w_why=\"$w_ap\""
+          },
+          {
+            "answer": "fixed: required_red is asked on the next lines and turns gate 10 into red before the done page",
+            "path": "q-system/.q-system/scripts/converge.sh:1432",
+            "sha": "a7bc1074eea0c1d8bea73d713cd23448f010af18",
+            "text": "GATE_NOTE=\"$(rework_gate \"$VERDICT\" \"\" \"$REVIEWED_SHA\" \"$SHA\")\"; GATE=$?"
+          },
+          {
+            "answer": "not the same: a frozen old copy that a lint test reads, it never runs",
+            "path": "q-system/.q-system/scripts/test/fixtures/silent-success/GREEN-checked-swallow.converge.sh:873",
+            "sha": "a924d914242ffb6537a004303a28ec8f30938830",
+            "text": "GATE_NOTE=\"$(rework_gate \"$VERDICT\" \"\" \"$REVIEWED_SHA\" \"$SHA\")\"; GATE=$?"
+          },
+          {
+            "answer": "not the same: the test's pinned copy of the repaired line",
+            "path": "q-system/.q-system/scripts/test/test-worker-wip-liveness.sh:799",
+            "sha": "2cd59fa1016eb9f4e9d8dc1d84eb43dc9b995c50",
+            "text": "'  if ap=\"$(approved_head_why \"$pr\")\"; then due=\"$(road_due \"$pr\" \"$issue\")\" || printf '\"'%s'\"' \"${due:-$ap}\"; return 0; fi"
+          },
+          {
+            "answer": "not the same: the test's pinned copy of the completed-ticket line",
+            "path": "q-system/.q-system/scripts/test/test-worker-wip-liveness.sh:802",
+            "sha": "2cd59fa1016eb9f4e9d8dc1d84eb43dc9b995c50",
+            "text": "'          w_ap=\"$(approved_head_why \"$w_pr\" || approved_conflict_why \"$w_pr\")\" && w_why=\"$w_ap\"' '          :'"
+          }
+        ],
+        "search": "approved_head_why \"|rework_gate \"\\$VERDICT\" \"\""
+      },
+      "resolved_at": "2026-12-30T01:28:05Z",
+      "review": "2b4c90e702bd3f8cc3ea634ffad33ca3c65a6226",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "4bd41429d9ed4d5f197657483a65fde2980f5d6d540376ddb240391a5900cb22",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The mark is no longer what is left when the known bad ends are taken away. It is written only when the builder wrote .sana-already-done in a red round and already_done_exit accepted it: head not moved, no edit left, no commit refused. A crash, a refused commit, a refusal file, an unpushed repair and a silent builder leave no mark, the round is charged and the next run builds again until the attempts cap. Test: test_a_red_round_without_an_accepted_statement_is_built_again and test_a_silent_builder_is_asked_until_the_cap in test_worker_red_round.py, five ends, red before the repair; the crash is in test_a_red_check_after_the_close_is_repaired_and_armed.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6260",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the only writer of the mark, it needs the accepted statement of the builder",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6494",
+            "sha": "062329291bb4cf3ef21f907c799f0edeb7863a2d",
+            "text": "|| python3 \"$LEDGER\" \"$ATTEMPTS\" claim-flag \"$ISSUE\" \"red_still_${RUN_HEAD_BEFORE:0:12}\" >/dev/null 2>&1 || true"
+          }
+        ],
+        "search": "claim-flag .*red_still"
+      },
+      "resolved_at": "2026-12-30T01:27:54Z",
+      "review": "2b4c90e702bd3f8cc3ea634ffad33ca3c65a6226",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "fb1763f0886584fc9b80e74d37c263ae8610f86889e47debbbb9dbd41ff33263",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The mark is no longer what is left when the known bad ends are taken away. It is written only when the builder wrote .sana-already-done in a red round and already_done_exit accepted it: head not moved, no edit left, no commit refused. A crash, a refused commit, a refusal file, an unpushed repair and a silent builder leave no mark, the round is charged and the next run builds again until the attempts cap. Test: test_a_red_round_without_an_accepted_statement_is_built_again and test_a_silent_builder_is_asked_until_the_cap in test_worker_red_round.py, five ends, red before the repair; the crash is in test_a_red_check_after_the_close_is_repaired_and_armed.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6483",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the only writer of the mark, it needs the accepted statement of the builder",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6494",
+            "sha": "062329291bb4cf3ef21f907c799f0edeb7863a2d",
+            "text": "|| python3 \"$LEDGER\" \"$ATTEMPTS\" claim-flag \"$ISSUE\" \"red_still_${RUN_HEAD_BEFORE:0:12}\" >/dev/null 2>&1 || true"
+          }
+        ],
+        "search": "claim-flag .*red_still"
+      },
+      "resolved_at": "2026-12-30T02:58:23Z",
+      "review": "293818bfadbe087948459d1aacee0f6568fa47a5",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-red-after-approval"
+}

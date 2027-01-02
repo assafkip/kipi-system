@@ -191,7 +191,8 @@ def test_fleet_merge_keeps_one_pinned_form(tmp_path):
     assert not hp.unpinned(merged, REG)
     runs = [c for e, _, c in hp.iter_hooks(merged)
             if e == "PreToolUse" and "exec_ticket_gate.py" in c]
-    assert len(runs) == 1 and hp.parse_pinned(runs[0])
+    # Two groups: the old tool name, and every tool of a Linear connector (ASK-6861).
+    assert len(runs) == 2 and all(hp.parse_pinned(c) for c in runs)
 
 
 def test_enforced_claim_lint_sees_the_script_a_pinned_hook_invokes():

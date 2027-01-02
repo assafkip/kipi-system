@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_ticket_route.py'",
+  "output": "...............uuuuuuu.....uu.........................uuuuuuuuu........  [100%]\n=============================== warnings summary ===============================\nq-system/.q-system/tests/test_ticket_route.py:208\n  <tree>/q-system/.q-system/tests/test_ticket_route.py:208: PytestUnknownMarkWarning: Unknown pytest.mark.mac_only - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html\n    @pytest.mark.mac_only\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n53 passed, 1 warning, 18 subtests passed in 50.59s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-29T01:54:48+00:00"
+}

@@ -140,10 +140,10 @@ GOT1="$(picks "$(run_worker 1)")"
 # would work, on its own line; unasked, the line is absent, so no other reader of
 # the dry output sees a change.
 OUTP="$(KIPI_PICK_PRIORITY=1 run_worker 1)"
-printf '%s\n' "$OUTP" | grep -qE '\[dry\] pick priority ASK-955 1$' \
+grep -qE '\[dry\] pick priority ASK-955 1$' <<<"$OUTP" \
   && ok "asked, the worker names the priority of its one pick (ASK-955, Urgent)" \
   || bad "asked, the worker names the pick priority" "$(printf '%s\n' "$OUTP" | grep -E 'dry|Traceback' | head -3)"
-printf '%s\n' "$(run_worker 1)" | grep -q 'pick priority' \
+grep -q 'pick priority' <<<"$(run_worker 1)" \
   && bad "unasked, the worker prints no pick priority line" "it printed one" \
   || ok "unasked, the worker prints no pick priority line"
 

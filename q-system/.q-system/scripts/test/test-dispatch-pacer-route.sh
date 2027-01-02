@@ -24,6 +24,7 @@ bad() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; [ -n "${2:-}" ] && printf '       
 REAL_GIT="$(command -v git)" || { echo "FATAL: git not on PATH"; exit 1; }
 
 WORK="$(mktemp -d)"
+printf 'echo 9\n' > "$WORK/lanes.sh"   # room for 9 more runs: never the reason here
 trap '[ -n "${KEEP:-}" ] && echo "kept: $WORK" || rm -rf "$WORK"' EXIT
 G() { "$REAL_GIT" -c user.email=t@t.t -c user.name=t "$@"; }
 
@@ -118,7 +119,7 @@ run_dispatch() {  # run_dispatch <home> <registry> <seat> <tag>
     KIPI_DISPATCH_TURNLOCK="$WORK/turn-$tag.lock"
     KIPI_NOTIFY="$WORK/notify" KIPI_DISPATCH_NOW=1800000000
     KIPI_DISPATCH_LIVE_PATTERN="no-such-process-pacer-route-$$"
-    KIPI_DISPATCH_MEM_READING="free=90 procs=0"
+    KIPI_DISPATCH_LANES_SH="$WORK/lanes.sh"
     KIPI_DISPATCH_DAILY_MAX=96 KIPI_DISPATCH_MAX=1
   )
   if [ "$seat" = claude ]; then
@@ -179,7 +180,7 @@ picks() {  # picks <seat> <tag> [registry]
     KIPI_DISPATCH_TURNLOCK="$WORK/turn-$2.lock" KIPI_NOTIFY="$WORK/notify"
     KIPI_DISPATCH_NOW=1800000000 KIPI_DISPATCH_PICK_DRY=1
     KIPI_DISPATCH_LIVE_PATTERN="no-such-process-pacer-picks-$$"
-    KIPI_DISPATCH_MEM_READING="free=90 procs=0" KIPI_DISPATCH_MAX=1
+    KIPI_DISPATCH_LANES_SH="$WORK/lanes.sh" KIPI_DISPATCH_MAX=1
   )
   if [ "$1" = claude ]; then
     ( cd "$HOMEREPO" && env "${envs[@]}" KIPI_ROUTE_SEAT=claude bash "$DISPATCH" 2>/dev/null )

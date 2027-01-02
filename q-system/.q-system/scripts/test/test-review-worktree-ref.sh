@@ -165,6 +165,68 @@ command git -C "$WT3" update-ref -d refs/remotes/pr/97 >/dev/null 2>&1
   && ok "an absent ref is allowed through" \
   || bad "an absent ref is allowed through"
 
+# LEAN TREE CASES (ASK-7790). The review tree is cut with a plain `worktree add`,
+# so the script beside the agent must remove the pictures after each move.
+LEAN_SEED="$TMP/lean-seed"
+LEAN_ORIGIN="$TMP/lean-origin.git"
+LEAN_REPO="$TMP/lean-repo"
+git init -q -b main "$LEAN_SEED"
+git -C "$LEAN_SEED" config user.email t@t
+git -C "$LEAN_SEED" config user.name t
+echo base > "$LEAN_SEED/README.md"
+mkdir -p "$LEAN_SEED/pics"
+echo old > "$LEAN_SEED/pics/old.png"
+printf 'pics/*.png\n' > "$LEAN_SEED/.kipi-copy-skip"
+git -C "$LEAN_SEED" add -A
+git -C "$LEAN_SEED" commit -qm base
+git clone -q --bare "$LEAN_SEED" "$LEAN_ORIGIN"
+git -C "$LEAN_ORIGIN" symbolic-ref HEAD refs/heads/main
+git clone -q "$LEAN_ORIGIN" "$LEAN_REPO"
+git -C "$LEAN_REPO" config user.email t@t
+git -C "$LEAN_REPO" config user.name t
+git -C "$LEAN_REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+
+echo no-picture > "$LEAN_REPO/README.md"
+git -C "$LEAN_REPO" add -A
+git -C "$LEAN_REPO" commit -qm no-picture
+NO_PIC="$(git -C "$LEAN_REPO" rev-parse HEAD)"
+mkdir -p "$LEAN_REPO/pics"
+echo new > "$LEAN_REPO/pics/new.png"
+git -C "$LEAN_REPO" add -A
+git -C "$LEAN_REPO" commit -qm picture
+PIC="$(git -C "$LEAN_REPO" rev-parse HEAD)"
+
+LEAN_TREE_SH="$HERE/../lean-tree.sh"
+LEAN_WT="$TMP/lean-review-wt"
+PR=96
+REVIEW_REPO="$LEAN_REPO"
+REVIEW_SLUG="t/lean"
+review_tree_path() { echo "$LEAN_WT"; }
+
+# Case one: a commit with no picture change leaves the picture out.
+OUT1="$(review_worktree "$NO_PIC" 2>"$TMP/lean-case1.err")"; RC1=$?
+if [ "$RC1" -eq 0 ] && [ "$OUT1" = "$LEAN_WT" ] && [ ! -e "$LEAN_WT/pics/old.png" ]; then
+  ok "a review commit without a picture change gets a lean tree"
+else
+  bad "a review commit without a picture change gets a lean tree (rc=$RC1 out=$OUT1)"
+fi
+
+# Case two: the same tree moved to a commit adding a picture gets that picture.
+OUT2="$(review_worktree "$PIC" 2>"$TMP/lean-case2.err")"; RC2=$?
+if [ "$RC2" -eq 0 ] && [ "$OUT2" = "$LEAN_WT" ] && [ -f "$LEAN_WT/pics/new.png" ]; then
+  ok "moving the review tree to a picture commit brings the picture back"
+else
+  bad "moving the review tree to a picture commit brings the picture back (rc=$RC2 out=$OUT2)"
+fi
+
+# Case three: the lean line is on stderr, not in the path the caller parses.
+OUT3="$(review_worktree "$NO_PIC" 2>"$TMP/lean-case3.err")"; RC3=$?
+if [ "$RC3" -eq 0 ] && [ "$OUT3" = "$LEAN_WT" ] && grep -q 'lean-tree:' "$TMP/lean-case3.err"; then
+  ok "review_worktree stdout is only the tree path"
+else
+  bad "review_worktree stdout is only the tree path (rc=$RC3 out=$OUT3)"
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "PASS: $PASS checks green"; exit 0; fi
 echo "FAILED: $FAIL"; exit 1

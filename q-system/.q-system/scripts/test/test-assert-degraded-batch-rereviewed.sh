@@ -81,7 +81,7 @@ case_run() {
     rm -r "$dir"
     return
   fi
-  if [ -n "$want_sub" ] && ! printf '%s' "$out" | grep -qF "$want_sub"; then
+  if [ -n "$want_sub" ] && ! grep -qF "$want_sub" <<<"$out"; then
     no "$name: exit $rc correct but output lacks '$want_sub'"
     printf '%s\n' "$out" | sed 's/^/        /'
     rm -r "$dir"

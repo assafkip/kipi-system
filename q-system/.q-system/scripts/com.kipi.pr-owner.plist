@@ -7,8 +7,8 @@
 
      WHY IT EXISTS. The dead-end audit of 2026-11-08 found kipi-system #526 (fix/,
      open since 10-07), brag #2 (since 10-24) and acme #8 (since 11-01) with no
-     mover: every PR selector read only sana/ heads, and wip_release moves a PR only
-     at 5 open sana/ PRs. A consumer nothing invokes is the same dead end, so this is
+     mover: every PR selector read only sana/ heads, and wip_release moved a PR only
+     at 5 open sana/ PRs (that limit is gone since 2026-12-23). A consumer nothing invokes is the same dead end, so this is
      its caller.
 
      PINNED (job-checkouts.json). It runs from its own worktree, advanced to
