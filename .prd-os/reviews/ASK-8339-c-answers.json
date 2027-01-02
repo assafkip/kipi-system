@@ -1,0 +1,85 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "37334097d2ddf65559a23cea69b72caa93c6342b04867fff01234bc4267584e7",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A candidate that a lane holds wins in any state, so every caller sees its claim. Test with a held closed branch ticket and an open title ticket, red on the code before.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1068",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the one place that picks the ticket",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1059",
+            "sha": "91f3c9e2b0256312aa6675ff8bb83e4f0a03ccd9",
+            "text": "def resolve_ticket(pr: dict, load):"
+          },
+          {
+            "answer": "fixed: a closed ticket with a live claim is picked before any open one",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1068",
+            "sha": "91f3c9e2b0256312aa6675ff8bb83e4f0a03ccd9",
+            "text": "if t and (t.get(\"claim\") or t[\"state_type\"] not in (\"completed\", \"canceled\", \"duplicate\")):"
+          },
+          {
+            "answer": "fixed: the seal check gets the claimed ticket from the pick",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1463",
+            "sha": "91f3c9e2b0256312aa6675ff8bb83e4f0a03ccd9",
+            "text": "ticket, err = resolve_ticket(pr, load_ticket)"
+          },
+          {
+            "answer": "fixed: the take-in check gets the claimed ticket from the pick",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1476",
+            "sha": "91f3c9e2b0256312aa6675ff8bb83e4f0a03ccd9",
+            "text": "ticket, err = resolve_ticket(pr, load_ticket)"
+          },
+          {
+            "answer": "fixed: the close table gets the claimed ticket from the pick",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1575",
+            "sha": "91f3c9e2b0256312aa6675ff8bb83e4f0a03ccd9",
+            "text": "ticket, err = resolve_ticket(pr, load_ticket)"
+          },
+          {
+            "answer": "not the same: it only names the ticket for a comment",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2042",
+            "sha": "91f3c9e2b0256312aa6675ff8bb83e4f0a03ccd9",
+            "text": "ticket, _ = resolve_ticket(pr, read_ticket)"
+          },
+          {
+            "answer": "not the same: the ladder asks for a dead ticket by its own number",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5479",
+            "sha": "effa4654ce9de89fd6cb54cc2332e57b12846e18",
+            "text": "if t and t.get(\"state_type\") in DEAD_TYPES:"
+          },
+          {
+            "answer": "not the same: a list of words, no ticket",
+            "path": "q-system/.q-system/scripts/test/test-review-public-repo-post.sh:214",
+            "sha": "d885c3e89eb19df829ea2635d5e3ad8d26f8033a",
+            "text": "sys.exit(1 if t and m.hits(sys.stdin.read(), t) else 0)'"
+          },
+          {
+            "answer": "not the same: a test of the pick",
+            "path": "q-system/.q-system/scripts/test/test-pr-owner.py:1255",
+            "sha": "a9e83d2cadffee58d02dee8728a926f2972cd51d",
+            "text": "_pick = lambda title, **t: (po.resolve_ticket(pr(branch=\"sana/ask-2540-own\", title=title), lambda i: {k.replace(\"_\", \"-\"): ticket(k.replace(\"_\", \"-\"), v) for k, v in t.items()}.get(i))[0] or {}).get(\""
+          },
+          {
+            "answer": "not the same: the new test of this finding",
+            "path": "q-system/.q-system/scripts/test/test-pr-owner.py:1260",
+            "sha": "a9e83d2cadffee58d02dee8728a926f2972cd51d",
+            "text": "po.resolve_ticket(pr(branch=\"sana/ask-2540-own\", title=\"x (ASK-9)\"), lambda i: ticket(i, \"completed\", claim=\"lane marker\") if i == \"ASK-2540\" else ticket(i))[0][\"id\"], \"ASK-2540\")"
+          }
+        ],
+        "search": "resolve_ticket\\(|if t and"
+      },
+      "resolved_at": "2027-01-02T02:16:48Z",
+      "review": "0d4eb0f18489cbb37879db16fb30542ba84dc967",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-8339-c"
+}
