@@ -158,19 +158,15 @@ risk_kick_second_seat() {
   by="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("reviewed_by",""))' \
           "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" 2>/dev/null)"
   case "$by" in claude*|opus*|anthropic*) seat="route" ;; *) seat="claude" ;; esac
-  if [ -n "${KIPI_RISK_SECOND_SEAT_KICK:-}" ]; then
-    # Test seam: a stub replaces the start and runs in the foreground, once per sha.
-    [ -f "$stamp" ] && { echo "  second seat already started for ${sha:0:12}"; return 0; }
-    mkdir -p "$(dirname "$stamp")" && : > "$stamp"
-    KIPI_ROUTE_SEAT="$seat" KIPI_REVIEW_SEAT="$seat" $KIPI_RISK_SECOND_SEAT_KICK "$PR" "$sha" >/dev/null 2>&1 || true
-    return 0
-  fi
   # Never from a fixture world: a run whose HOME is not the account's home would
   # start a real paid review (same guard as kick_cap_ladder). A test that points
-  # SCRIPT_DIR at a stub agent sets KIPI_RISK_SEAT_STUB_OK=1 to pass it.
-  acct_home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
-  if [ "${KIPI_RISK_SEAT_STUB_OK:-0}" != 1 ]; then
-    [ -n "$acct_home" ] && [ "$HOME" = "$acct_home" ] || return 0
+  # SCRIPT_DIR at a stub agent sets KIPI_RISK_SEAT_STUB_OK=1 to pass it. The
+  # foreground kick below is the older test seam and cannot start a paid review.
+  if [ -z "${KIPI_RISK_SECOND_SEAT_KICK:-}" ]; then
+    acct_home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
+    if [ "${KIPI_RISK_SEAT_STUB_OK:-0}" != 1 ]; then
+      [ -n "$acct_home" ] && [ "$HOME" = "$acct_home" ] || return 0
+    fi
   fi
   mkdir -p "$(dirname "$stamp")" || return 0
   local args=("$PR" --engine codex --post) out
@@ -178,12 +174,19 @@ risk_kick_second_seat() {
   [ -n "${TARGET_REPO_ARG:-}" ] && args+=(--repo "$TARGET_REPO_ARG")
   out="$(KIPI_ROUTE_SEAT="$seat" KIPI_REVIEW_SEAT="$seat" KIPI_CAP_LADDER_RUN="${KIPI_CAP_LADDER_RUN:-}" python3 - "$stamp" "$sha" \
            "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" \
+           "$SCRIPT_DIR" "$seat" "$by" "$PR" "${PR_CONTEXT_DIR:-}" \
            bash "$SCRIPT_DIR/pr-review-agent.sh" "${args[@]}" <<'PY'
-import fcntl, json, os, subprocess, sys, time
-stamp, sha, sec, argv = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+import fcntl, importlib.util, json, os, subprocess, sys, time
+stamp, sha, sec = sys.argv[1], sys.argv[2], sys.argv[3]
+script_dir, seat, by, pr, context = sys.argv[4:9]
+argv = sys.argv[9:]
 MAX_STARTS = 2
 lock = open(stamp + ".lock", "a")
 fcntl.flock(lock, fcntl.LOCK_EX)
+kick = os.environ.get("KIPI_RISK_SECOND_SEAT_KICK", "")
+# The foreground test kick keeps its old one-start-per-sha contract, now under the same lock.
+if kick and os.path.exists(stamp):
+    print("stubbed"); sys.exit(0)
 try:
     s = json.load(open(stamp)) if os.path.exists(stamp) else None
 except ValueError:
@@ -207,6 +210,51 @@ def alive(pid):
         return False
     ps = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
     return "pr-review-agent.sh" in ps.stdout
+def another_model_up():
+    # Read the same route and the same remembered outages as the reviewer. A bare model id is
+    # the Claude seat. A generic route link for the first readers own model is not a second signal.
+    if not by:
+        return True
+    router = os.path.join(script_dir, "model_route.py")
+    tier_path = os.path.join(script_dir, "review-tier.py")
+    if not os.path.isfile(router) or not os.path.isfile(tier_path):
+        return True
+    try:
+        spec = importlib.util.spec_from_file_location("risk_second_seat_tier", tier_path)
+        tier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tier)
+        pick = [sys.executable, router, "pick", "--job", "review", "--seat", seat, "--not-model", by]
+        if context:
+            files = os.path.join(context, "pr.fork")
+            if not os.path.isfile(files):
+                files = os.path.join(context, "pr.files")
+            if os.path.isfile(files):
+                pick += ["--files-from", files]
+            diff = os.path.join(context, "pr.diff")
+            if os.path.isfile(diff):
+                pick += ["--diff-from", diff]
+        chosen = subprocess.run(pick, capture_output=True, text=True)
+        candidates = [x for x in chosen.stdout.splitlines() if x.strip()]
+        if chosen.returncode != 0 or not candidates:
+            return True
+        for candidate in candidates:
+            if not tier.different_model(by, candidate):
+                continue
+            link = candidate if candidate.startswith(("codex:", "bedrock:", "claude:")) else "claude:seat"
+            look = [sys.executable, router, "seat", "look", "--link", link]
+            if link.startswith("codex:"):
+                model = os.environ.get("CODEX_MODEL") or os.environ.get("KIPI_REVIEW_CODEX_MODEL", "gpt-6-astra")
+                look += ["--model", model]
+            health = subprocess.run(look, capture_output=True, text=True)
+            if health.returncode == 0:
+                return True
+            if health.returncode != 77:
+                return True
+    except Exception:
+        # A health reader must never become a new reason for a hold with no consumer.
+        return True
+    return False
+
 starts = 0
 if s is not None:
     s = s if isinstance(s, dict) else {}
@@ -220,6 +268,14 @@ if s is not None:
 time.sleep(float(os.environ.get("KIPI_RISK_SEAT_DECIDE_DELAY", "0") or 0))
 if starts >= MAX_STARTS:
     print(f"dead {starts}"); sys.exit(0)
+if not another_model_up():
+    # No stamp and no process: the next evaluation asks again, so a recovered model can read.
+    print("waiting"); sys.exit(0)
+if kick:
+    open(stamp, "a").close()
+    subprocess.run([kick, pr, sha], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print("stub-started"); sys.exit(0)
 log = open(stamp + ".log", "ab", buffering=0)
 log.write(f"\n===== seat start {starts + 1} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} =====\n".encode())
 # NO APOSTROPHE IN THIS PYTHON (ASK-7787): it is a heredoc inside a command substitution, and
@@ -244,6 +300,9 @@ print(f"started {p.pid} {starts + 1}")
 PY
 )" || { echo "  WARN: second seat launcher failed for ${sha:0:12}: $out" >&2; return 0; }
   case "$out" in
+    stubbed)  echo "  second seat already started for ${sha:0:12}" ;;
+    stub-started) : ;;
+    waiting)  echo "  second seat waits for a model other than ${by:-the first reader}; no start spent for ${sha:0:12}" ;;
     answered) echo "  second seat already answered ${sha:0:12}" ;;
     # THE SEAT'S REFUSAL STANDS AT ITS HEAD (ASK-7787). PR 1428 at 2616012f: the seat's
     # REQUEST CHANGES (07:13Z) demoted the gating record; after the ladder's raise the

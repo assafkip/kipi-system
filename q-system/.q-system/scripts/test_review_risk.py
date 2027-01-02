@@ -4,6 +4,8 @@
 Runs the REAL script by subprocess. Every input (path lists, verdict records,
 receipts) is written into a throwaway tempdir; no case reads a live data path.
 
+  outage    a held approval starts no second reader while only its own model is up;
+            a later evaluation starts one when another model is back
   high      a launchd plist is HIGH and refused (exit 11) with no second signal
   normal    a docs-only change is NORMAL (exit 0)
   seat      a second approval on the same head from a DIFFERENT seat allows it;
@@ -16,6 +18,7 @@ receipts) is written into a throwaway tempdir; no case reads a live data path.
             must flip to exit 0, or this test proves nothing
 """
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -60,9 +63,70 @@ def record(tmp, name, **fields):
     return p
 
 
+def seat_result(tmp, link, rc, why=""):
+    env = dict(os.environ, KIPI_STATE_DIR=str(tmp / "state"))
+    r = subprocess.run([sys.executable, str(HERE / "model_route.py"), "seat", "result",
+                        "--link", link, "--rc", str(rc), "--why", why],
+                       capture_output=True, text=True, timeout=20, env=env)
+    check(f"seat health fixture: {link} result is recorded", r.returncode == 0,
+          f"rc={r.returncode} stderr={r.stderr}")
+
+
+def second_seat_outage(tmp):
+    """The first reader is Claude; every different routed seat is remembered down.
+
+    The real launcher and seat-memory CLI run against a temp state directory. The kick is the
+    existing foreground test seam, so no review or network call can escape the fixture.
+    """
+    work = tmp / "second-seat-outage"
+    out = work / "out"
+    out.mkdir(parents=True)
+    calls = work / "kick.calls"
+    kick = work / "kick"
+    kick.write_text(f"""#!/usr/bin/env bash
+printf '%s %s %s\n' "$KIPI_ROUTE_SEAT" "$1" "$2" >> '{calls}'
+""")
+    kick.chmod(0o755)
+    record(out, "17.verdict.json", head_sha=SHA, usable=True, verdict="APPROVE",
+           reviewed_by="claude-opus-5-6")
+    caller = work / "caller.sh"
+    caller.write_text(f"""#!/usr/bin/env bash
+set -u
+verdict_record_path() {{ printf '%s/%s.verdict.json\n' "$1" "$3"; }}
+. '{HERE / "review-risk-lib.sh"}'
+SCRIPT_DIR='{HERE}'; OUT_DIR='{out}'; REVIEW_SLUG=repo; PR=17; REPLAY=0
+risk_kick_second_seat '{SHA}'
+""")
+    env = dict(os.environ, KIPI_STATE_DIR=str(work / "state"),
+               KIPI_RISK_SECOND_SEAT_KICK=str(kick))
+    for link in ("codex:primary", "codex:secondary", "bedrock:us.moonshotai.kimi-k3.1"):
+        seat_result(work, link, 1, "ERROR fixture outage")
+
+    r = subprocess.run(["bash", str(caller)], capture_output=True, text=True, timeout=20, env=env)
+    stamp = work / "state" / "risk-second-seat" / f"repo__pr-17.{SHA}"
+    check("second seat: only the first reader's model is up starts nobody and spends no start",
+          r.returncode == 0 and not calls.exists() and not stamp.exists(),
+          f"rc={r.returncode} calls={calls.read_text() if calls.exists() else ''} "
+          f"stamp={stamp.exists()} out={r.stdout} err={r.stderr}")
+
+    # Recovery is a later evaluation of the SAME head. Clearing one real health row must be
+    # enough: a start wrongly spent during the outage would suppress or mis-count this start.
+    if calls.exists():
+        calls.unlink()
+    seat_result(work, "codex:secondary", 0)
+    r = subprocess.run(["bash", str(caller)], capture_output=True, text=True, timeout=20, env=env)
+    check("second seat: another model back starts one reader on the later evaluation",
+          r.returncode == 0 and calls.exists()
+          and calls.read_text() == f"route 17 {SHA}\n" and stamp.exists(),
+          f"rc={r.returncode} calls={calls.read_text() if calls.exists() else '<none>'} "
+          f"stamp={stamp.exists()} out={r.stdout} err={r.stderr}")
+
+
 def main():
     with tempfile.TemporaryDirectory() as d:
         tmp = pathlib.Path(d)
+
+        second_seat_outage(tmp)
 
         rc, out = run(tmp, PLIST)
         check("high: plist is HIGH, exit 11", rc == 11 and out.get("risk") == "high"
@@ -158,6 +222,10 @@ def main():
         return 1
     print("PASS: review-tier --risk")
     return 0
+
+
+def test_review_risk():
+    assert main() == 0
 
 
 if __name__ == "__main__":
