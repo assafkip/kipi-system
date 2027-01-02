@@ -1251,6 +1251,11 @@ po.read_ticket = _saved_ticket_reader
 for _k, _v in _lane_env.items():
     os.environ.pop(_k) if _v is None else os.environ.__setitem__(_k, _v)
 shutil.rmtree(_lane_scratch)
+# A PR was told to name an open ticket in its title, and its branch's closed one won for ever (ASK-8339).
+_pick = lambda title, **t: (po.resolve_ticket(pr(branch="sana/ask-2540-own", title=title), lambda i: {k.replace("_", "-"): ticket(k.replace("_", "-"), v) for k, v in t.items()}.get(i))[0] or {}).get("id")
+check("an open ticket in the title wins over the branch's closed one; else the branch's stands",
+      (_pick("x (ASK-9)", ASK_2540="canceled", ASK_9="backlog"), _pick("x (ASK-9)", ASK_2540="backlog", ASK_9="backlog"),
+       _pick("x (ASK-9)", ASK_2540="canceled", ASK_9="completed"), _pick("x (ASK-9)")), ("ASK-9", "ASK-2540", "ASK-2540", None))
 # ASK-7790: 6 kipi-sync PRs sat in registry repos outside the dispatch set,
 # and no script read those repos. Now they are read; only kipi-sync PRs are owned.
 keep = PRS[:]
