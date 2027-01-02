@@ -13,8 +13,11 @@ import json
 import os
 import pathlib
 import plistlib
+import runpy
 import subprocess
 import sys
+
+import pytest
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 SCRIPT = SCRIPTS / "secret-reach-inventory.py"
@@ -433,11 +436,21 @@ def write_json(path, value):
     path.write_text(json.dumps(value))
 
 
-def fake_aws(home, status):
+def fake_aws(home, status, overrides=None, diagnostic=None):
     path = home / ".local" / "bin" / "aws"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\nprintf '%s\n' "
-                    f"'{{\"agreementAvailability\":{{\"status\":\"{status}\"}}}}'\n")
+    response = {
+        "agreementAvailability": {"status": status},
+        "authorizationStatus": {"status": "AUTHORIZED"},
+        "entitlementAvailability": {"status": "AVAILABLE"},
+        "regionAvailability": {"status": "AVAILABLE"},
+    }
+    response.update(overrides or {})
+    if diagnostic is None:
+        script = f"printf '%s\n' '{json.dumps(response)}'\n"
+    else:
+        script = f"printf '%s\n' '{diagnostic}' >&2\nexit 1\n"
+    path.write_text("#!/bin/sh\n" + script)
     path.chmod(0o755)
 
 
@@ -488,8 +501,8 @@ def test_launchd_bedrock_model_refused_is_red(tmp_path):
     home.mkdir()
     fake_aws(home, "NOT_AVAILABLE")
     proc, _ = launchd_run(tmp_path, [
-        {"kind": "aws_profile", "profile": "ktlyst", "region": "us-east-1",
-         "model": "anthropic.claude-opus-5"}])
+        {"kind": "aws_profile", "profile": "test-profile", "region": "us-east-1",
+         "model": "test-model"}])
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "[WRONG-IDENTITY]" in proc.stdout and "use-case form" in proc.stdout
 
@@ -516,10 +529,106 @@ def test_launchd_all_present_is_green(tmp_path):
          "founder_file": "~/.config/kipi/linear-api-key"},
         {"kind": "codex_home", "path": "~/.codex", "account_group": "codex"},
         {"kind": "codex_home", "path": "~/.codex-alt", "account_group": "codex"},
-        {"kind": "aws_profile", "profile": "ktlyst", "region": "us-east-1",
-         "model": "anthropic.claude-opus-5"}], plist_env={"NEEDED_ENV": SECRET_VALUE})
+        {"kind": "aws_profile", "profile": "test-profile", "region": "us-east-1",
+         "model": "test-model"}], plist_env={"NEEDED_ENV": SECRET_VALUE})
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert proc.stdout.count("[OK]") == 7, proc.stdout
     assert "GREEN: 0 launchd need(s) red" in proc.stdout
     for value in (SECRET_VALUE, "account-one", "account-two"):
         assert value not in proc.stdout + proc.stderr
+
+
+def test_real_bedrock_need_uses_route_owner_and_all_routed_models():
+    registry = json.loads((SCRIPTS.parent / "secret-reach-registry.json").read_text())
+    declared = [need for row in registry["launchd_needs"] for need in row["needs"]
+                if need.get("kind") == "aws_profile"]
+    assert len(declared) == 1
+    need = declared[0]
+    # The profile and models have one owner; copying either into this registry leaks
+    # instance data and strands the check on a model the worker no longer routes.
+    assert need.get("route_job") == "worker"
+    assert "profile" not in need and "model" not in need and "region" not in need
+
+    inventory = runpy.run_path(str(SCRIPT))
+    resolved = inventory["_routed_aws_needs"](need)
+    routing = json.loads((SCRIPTS.parent / "model-routing.json").read_text())
+    worker = routing["routes"]["jobs"]["worker"]
+    links = [worker["build"], *(worker.get("fallback") or [])]
+    expected = {link.split(":", 1)[1] for link in links if link.startswith("bedrock:")}
+    assert expected
+    assert {row["model"] for row in resolved} == expected
+    assert {row["profile"] for row in resolved} == {routing["routes"]["bedrock"]["profile"]}
+    assert all("resolution_error" not in row for row in resolved)
+    state, detail = inventory["_aws_state"]({"profile": "test-profile"}, {"PATH": ""})
+    assert state == "missing" and "no model" in detail
+
+
+@pytest.mark.parametrize(("override", "detail"), [
+    ({"authorizationStatus": {"status": "NOT_AUTHORIZED"}}, "unauthorized"),
+    ({"entitlementAvailability": {"status": "NOT_AVAILABLE"}}, "unentitled"),
+    ({"regionAvailability": {"status": "NOT_AVAILABLE"}}, "region"),
+])
+def test_launchd_bedrock_requires_every_availability(tmp_path, override, detail):
+    home = tmp_path / "home"
+    home.mkdir()
+    fake_aws(home, "AVAILABLE", overrides=override)
+    proc, _ = launchd_run(tmp_path, [
+        {"kind": "aws_profile", "profile": "test-profile", "model": "test-model"}])
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert detail in proc.stdout
+    assert "Bedrock model available" not in proc.stdout
+
+
+def test_launchd_bedrock_throttle_is_not_a_use_case_form_refusal(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    fake_aws(home, "AVAILABLE", diagnostic="ThrottlingException: rate exceeded")
+    proc, _ = launchd_run(tmp_path, [
+        {"kind": "aws_profile", "profile": "test-profile", "model": "test-model"}])
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "[MISSING]" in proc.stdout and "throttled" in proc.stdout
+    assert "use-case form" not in proc.stdout
+
+
+def test_launchd_empty_coverage_is_red_and_missing_label_is_named(tmp_path):
+    registry = base_registry(launchd_needs=[
+        {"label": "com.kipi.dispatch", "needs": [{"kind": "env", "name": "NEEDED_ENV"}]}])
+    proc, _ = run(tmp_path, registry, launchd=True)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "[SKIP] com.kipi.dispatch:plist" in proc.stdout
+    assert "[MISSING] launchd:coverage" in proc.stdout
+    assert "GREEN" not in proc.stdout
+
+
+def test_launchd_installed_job_without_needs_is_named_without_alert(tmp_path):
+    proc, home = launchd_run(tmp_path, [{"kind": "env", "name": "NEEDED_ENV"}],
+                             plist_env={"NEEDED_ENV": "present"})
+    extra = home / "Library" / "LaunchAgents" / "com.kipi.extra.plist"
+    extra.write_bytes(plistlib.dumps({"Label": "com.kipi.extra"}))
+    proc, _ = launchd_run(tmp_path, [{"kind": "env", "name": "NEEDED_ENV"}],
+                          plist_env={"NEEDED_ENV": "present"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "[NO-NEEDS] com.kipi.extra" in proc.stdout
+    assert "GREEN: 0 launchd need(s) red" in proc.stdout
+
+
+def test_launchd_malformed_xml_reports_plist_and_preserves_other_rows(tmp_path):
+    home = tmp_path / "home"
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    (agents / "com.kipi.dispatch.plist").write_bytes(b"<plist><dict>")
+    (agents / "com.kipi.other.plist").write_bytes(plistlib.dumps({
+        "Label": "com.kipi.other", "EnvironmentVariables": {"PATH": "/usr/bin:/bin"}}))
+    other_key = home / ".config" / "kipi" / "other-key"
+    other_key.parent.mkdir(parents=True)
+    other_key.write_text("present")
+    registry = base_registry(launchd_needs=[
+        {"label": "com.kipi.dispatch", "needs": [{"kind": "env", "name": "NEEDED_ENV"}]},
+        {"label": "com.kipi.other", "needs": [
+            {"kind": "file", "path": "~/.config/kipi/other-key"}]},
+    ])
+    proc, _ = run(tmp_path, registry, launchd=True)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "[MISSING] com.kipi.dispatch:plist" in proc.stdout
+    assert "[OK] com.kipi.other:file:~/.config/kipi/other-key" in proc.stdout
+    assert "Traceback" not in proc.stdout + proc.stderr

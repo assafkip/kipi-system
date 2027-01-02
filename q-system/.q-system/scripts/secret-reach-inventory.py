@@ -68,6 +68,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from xml.parsers.expat import ExpatError
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 QROOT = SCRIPTS.parent.parent
@@ -466,9 +467,50 @@ def _linear_state(need, env, home):
     return "missing", "KIPI_LINEAR_API_KEY empty; no Sana or founder identity"
 
 
+def load_model_route():
+    """Use the routing table's sole reader; never copy its profile or model ids."""
+    path = SCRIPTS / "model_route.py"
+    spec = importlib.util.spec_from_file_location("secret_reach_model_route", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _routed_aws_needs(need):
+    """Expand one route declaration to concrete, current Bedrock model checks."""
+    if need.get("kind") != "aws_profile" or not need.get("route_job"):
+        return [need]
+    try:
+        model_route = load_model_route()
+        route = model_route.route(need["route_job"])
+        if not isinstance(route, dict):
+            raise ValueError("route unavailable")
+        bedrock = model_route.load()["routes"]["bedrock"]
+        profile, region = bedrock["profile"], bedrock["region"]
+        links = [route.get("build"), *(route.get("fallback") or [])]
+        models = []
+        for link in links:
+            if isinstance(link, str) and link.startswith("bedrock:"):
+                model = link.split(":", 1)[1]
+                if model and model not in models:
+                    models.append(model)
+        if not models:
+            raise ValueError("route has no Bedrock models")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        failed = dict(need)
+        failed["resolution_error"] = "cannot resolve routed Bedrock profile and models"
+        return [failed]
+    return [{"kind": "aws_profile", "profile": profile, "region": region,
+             "model": model} for model in models]
+
+
 def _aws_state(need, env):
     profile = need.get("profile", "?")
-    model = need.get("model", "anthropic.claude-opus-5")
+    model = need.get("model")
+    if need.get("resolution_error"):
+        return "missing", need["resolution_error"]
+    if not model:
+        return "missing", f"profile {profile} has no model routed"
     aws = shutil.which("aws", path=env["PATH"])
     if not aws:
         return "missing", f"aws CLI absent for profile {profile}"
@@ -484,16 +526,32 @@ def _aws_state(need, env):
         if any(word in diagnostic for word in
                ("credential", "profile", "token", "sso", "could not connect", "timed out")):
             return "missing", f"profile {profile} credentials unavailable"
-    else:
+        if any(word in diagnostic for word in
+               ("throttl", "rate exceeded", "too many requests")):
+            return "missing", f"profile {profile} Bedrock availability check throttled"
+        return "missing", f"profile {profile} Bedrock availability query failed"
+    try:
+        data = json.loads(proc.stdout)
+    except (ValueError, TypeError):
+        return "missing", f"profile {profile} returned no availability state"
+    checks = (
+        ("agreementAvailability", "AVAILABLE", "wrong-identity",
+         "Bedrock model refused (use-case form)"),
+        ("authorizationStatus", "AUTHORIZED", "wrong-identity",
+         "Bedrock model unauthorized"),
+        ("entitlementAvailability", "AVAILABLE", "wrong-identity",
+         "Bedrock model unentitled"),
+        ("regionAvailability", "AVAILABLE", "missing",
+         "Bedrock model unavailable in this region"),
+    )
+    for field, expected, failure_state, detail in checks:
         try:
-            data = json.loads(proc.stdout)
-            available = data["agreementAvailability"]["status"] == "AVAILABLE"
-        except (ValueError, KeyError, TypeError):
-            return "missing", f"profile {profile} returned no availability state"
-        if available:
-            return "ok", f"profile {profile} Bedrock model available"
-    # The refusal is an account entitlement problem, not a missing model.
-    return "wrong-identity", f"profile {profile} Bedrock model refused (use-case form)"
+            status = data[field]["status"]
+        except (KeyError, TypeError):
+            return "missing", f"profile {profile} returned no complete availability state"
+        if status != expected:
+            return failure_state, f"profile {profile} {detail}"
+    return "ok", f"profile {profile} Bedrock model available"
 
 
 def _codex_account(home, raw):
@@ -511,7 +569,8 @@ def launchd_report(registry, home):
     rows = registry.get("launchd_needs")
     if not isinstance(rows, list) or not rows:
         raise RegistryError("registry needs a non-empty launchd_needs list")
-    lines, red = [], 0
+    lines, red, checked = [], 0, 0
+    labels_with_needs = {row.get("label", "?") for row in rows if row.get("needs")}
 
     def add(status, key, detail):
         nonlocal red
@@ -522,17 +581,23 @@ def launchd_report(registry, home):
         label = row.get("label", "?")
         plist = pathlib.Path(home) / "Library" / "LaunchAgents" / f"{label}.plist"
         if not plist.is_file():
-            continue  # A credential need is moot on a machine without that job.
+            lines.append(f"[SKIP] {label}:plist  not installed; needs not checked")
+            continue
         try:
             declared = plistlib.loads(plist.read_bytes()).get("EnvironmentVariables") or {}
             env = _launchd_env(home, declared)
-        except (OSError, ValueError, TypeError, AttributeError):
+        except (OSError, ValueError, TypeError, AttributeError, ExpatError):
             add("missing", f"{label}:plist", "cannot parse launchd environment")
             continue
         codex, accounts = [], {}
-        for need in row.get("needs", []):
+        concrete_needs = [need for declared_need in row.get("needs", [])
+                          for need in _routed_aws_needs(declared_need)]
+        checked += len(concrete_needs)
+        for need in concrete_needs:
             kind = need.get("kind")
-            raw = need.get("path") or need.get("name") or need.get("profile") or "?"
+            raw = (need.get("model") or need.get("route_job") if kind == "aws_profile"
+                   else need.get("path") or need.get("name"))
+            raw = raw or need.get("profile") or "?"
             key = f"{label}:{kind}:{raw}"
             if kind in ("file", "login_dir"):
                 present = (expand(home, raw).is_dir() if kind == "login_dir"
@@ -566,7 +631,17 @@ def launchd_report(registry, home):
                     "duplicate codex account with "
                     + ", ".join(item[1] for item in entries) if duplicate
                     else "one codex account")
-    lines.append(f"{'RED' if red else 'GREEN'}: {red} launchd need(s) red")
+    agents = pathlib.Path(home) / "Library" / "LaunchAgents"
+    installed = sorted(path.stem for path in agents.glob("*.plist")) if agents.is_dir() else []
+    uncovered = [label for label in installed
+                 if label.startswith(("com.kipi.", "com.chief."))
+                 and label not in labels_with_needs]
+    for label in uncovered:
+        lines.append(f"[NO-NEEDS] {label}  installed job has no launchd_needs row")
+    if not checked and not red:
+        add("missing", "launchd:coverage", "no installed launchd needs were checked")
+    lines.append(f"{'RED' if red else 'GREEN'}: {red} launchd need(s) red; "
+                 f"{checked} checked, {len(uncovered)} installed job(s) without needs")
     return lines, red
 
 def main(argv=None):
