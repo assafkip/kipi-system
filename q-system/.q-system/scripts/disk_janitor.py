@@ -4980,8 +4980,9 @@ def compress_audit(ctx):
 # must not turn a scheduled run red. Only `event` rows are ever deleted.
 
 OPENCODE_EVENTS = "opencode-events"
+OPENCODE_RULES = (OPENCODE_EVENTS,)
 OPENCODE_IDLE_HOURS = 6.0
-OPENCODE_SECONDS = 60.0     # for the space steps of one run; disk-janitor.json opencode_seconds overrides
+OPENCODE_SECONDS = 60.0     # for every rule of one run together; disk-janitor.json opencode_seconds overrides
 # VACUUM rewrites the whole file (it writes the used size twice), and
 # SQLite reuses free pages for new events anyway. Under 1 GB of freelist the
 # rewrite costs more than it returns; the first trim freed ~2.9 GB, a day of
@@ -5069,7 +5070,15 @@ def _give_back_in_steps(con, page, until, pages=1000):
     return "gave back %.2f GB in steps%s" % ((start - left) * page / GB, why)
 
 
-def opencode_event_trim(ctx):
+def opencode_trim(ctx, names):
+    """The named rules on this one database, with one time limit and one least size worth giving back."""
+    until = time.monotonic() + _opencode_number(ctx, "opencode_seconds", OPENCODE_SECONDS)
+    vac_min = _opencode_number(ctx, "opencode_vacuum_min_gb", OPENCODE_VACUUM_FREELIST_BYTES / GB) * GB
+    rules = {OPENCODE_EVENTS: opencode_event_trim}
+    return "\n  ".join(rules[n](ctx, until, vac_min) for n in OPENCODE_RULES if n in names)
+
+
+def opencode_event_trim(ctx, until, vac_min):
     """Delete `event` rows of OpenCode sessions idle over opencode_idle_hours,
     then VACUUM when the freelist is worth it. Returns the one report line."""
     name = OPENCODE_EVENTS
@@ -5077,9 +5086,7 @@ def opencode_event_trim(ctx):
     if not os.path.isfile(db):
         ctx.log(name, db, "skip", reason="no opencode db")
         return "%s: skip, no db at %s" % (name, db)
-    until = time.monotonic() + _opencode_number(ctx, "opencode_seconds", OPENCODE_SECONDS)
     idle_h = _opencode_number(ctx, "opencode_idle_hours", OPENCODE_IDLE_HOURS)
-    vac_min = _opencode_number(ctx, "opencode_vacuum_min_gb", OPENCODE_VACUUM_FREELIST_BYTES / GB) * GB
     try:
         con = _opencode_connect(ctx, db)
     except sqlite3.Error as e:
@@ -5321,8 +5328,8 @@ def main(argv=None):
 
     wanted = [s.strip() for s in args.rules.split(",") if s.strip()]
     rules = [r for r in RULES if not wanted or r.name in wanted]
-    args.opencode = not wanted or OPENCODE_EVENTS in wanted
-    unknown = set(wanted) - set(r.name for r in RULES) - {OPENCODE_EVENTS}
+    args.opencode = [n for n in OPENCODE_RULES if not wanted or n in wanted]
+    unknown = set(wanted) - set(r.name for r in RULES) - set(OPENCODE_RULES)
     if unknown:
         print("unknown rules: %s" % ", ".join(sorted(unknown)), file=sys.stderr)
         return 2
@@ -5777,7 +5784,7 @@ def run_janitor(mode, rules, args, trigger="run"):
         saves_ran = True
     else:
         # First: it waited over an hour behind the folder walks while the db grew (2026-12-23).
-        oc_line = opencode_event_trim(ctx) if getattr(args, "opencode", True) else ""
+        oc_line = opencode_trim(ctx, getattr(args, "opencode", OPENCODE_RULES) or ())
         for rule in rules:
             run_rule(ctx, rule)
         if ctx.mode == "apply":

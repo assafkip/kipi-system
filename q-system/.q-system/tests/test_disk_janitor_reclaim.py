@@ -15,6 +15,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -802,13 +803,13 @@ class OpenCodeEventTrim(unittest.TestCase):
         con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         con.close()
 
-    def run_janitor(self, mode="--apply", live=(), free_gb="100"):
+    def run_janitor(self, mode="--apply", live=(), free_gb="100", rules="opencode-events"):
         env = dict(os.environ, JANITOR_HOME=self.e.home, JANITOR_TMPBASE=self.e.tmpbase,
                    JANITOR_CLAUDETMP=self.e.claude, JANITOR_NOW=str(self.NOW),
                    JANITOR_LIVE=json.dumps(None if live is None else list(live)),
                    JANITOR_NO_NOTIFY="1", JANITOR_FREE_GB=free_gb, JANITOR_NO_OPENFILES="1",
                    JANITOR_NO_UV="1")
-        r = subprocess.run([sys.executable, SCRIPT, mode, "--rules", "opencode-events"],
+        r = subprocess.run([sys.executable, SCRIPT, mode, "--rules", rules],
                            capture_output=True, text=True, env=env, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         return r.stdout
@@ -995,7 +996,6 @@ class OpenCodeEventTrim(unittest.TestCase):
 
     def test_the_steps_stop_when_the_time_of_the_run_is_over(self):
         """ASK-8351: one run gives back a part, and the next run goes on from there."""
-        import sqlite3
         self.build(events=4000)
         self.run_janitor()
         con = sqlite3.connect(self.db)
