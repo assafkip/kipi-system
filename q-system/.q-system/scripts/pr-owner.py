@@ -35,11 +35,11 @@ alone is finished, pause or not: founder, 2027-01-01, "Finish it by itself"), an
 hook ps-archive-deny.sh before anything reads the repo. A missing hook refuses the
 run. Client repos are in (RULE-2026-10-30-A).
 
-WHAT IT DOES TO ONE PR, decide() below. AGE AND QUIET CAN DEFER A WRITE, NEVER NAME
-AN OWNER. A lane marker, worker claim, running review or cap ladder is live
-ownership; with no live signal the line says NOBODY. Age and quiet still gate writes,
-but no owner is inferred from either one. Every PR line names that owner and its next
-step. Then:
+WHAT IT DOES TO ONE PR, decide() below. A PR younger than 48 hours belongs to
+whatever opened it, and a PR pushed in the last 12 hours belongs to whoever pushed.
+The design on ASK-3962 put the 12 hours in front of closes only; the second live
+dry run (2026-11-08 20:4xZ) would then have run a review on acme #8 minutes after
+an agent pushed it and held its review on purpose. So it gates every write. Then:
   * a lessons PR whose every ledger entry is already on its base: close as
     superseded. Decided by content, the way the 4 weekly batches (#515, #518, #536,
     #539) were measured and closed on 2026-11-08, not by age or branch name.
@@ -112,10 +112,11 @@ is how one job closes it while the other splits its ticket. So any PR
 its ladder_owns() claims gets `ladder`, nothing else. Before PR #662 is in this
 checkout, pr-owner yields every PR the ladder COULD own (see ladder_check).
 
-A LIVE LANE IS NEVER CLOSED. A lane marker, live worker claim or running review
-owns its PR before the age gates. A ticket started inside linear-sync.py's
-STARTED_STALE_HOURS window still holds writes as before, but that timestamp is not
-printed as live ownership.
+A LIVE LANE IS NEVER CLOSED. A ticket started inside linear-sync.py's
+STARTED_STALE_HOURS window, or with a live worker claim, holds its PR. Same rule
+as linear-worker.sh lane_hold, same race (ASK-3826 trap 1): the orchestrator moves
+a lane's ticket to In Progress by hand, and a lane reworking an old PR can go hours
+before its first push.
 
 ONE WRITER. The state file ~/.local/state/kipi/pr-owner/state.json (review attempts,
 closes, fork alerts, updates and held alerts, per PR and head) is written only here, under a lock, as a temp
@@ -161,8 +162,9 @@ SCRIPTS = Path(__file__).resolve().parent
 # Not parents[2]: a test copy in /tmp/<dir> is two folders deep, and the import died there.
 ROOT = Path(os.environ.get("KIPI_REPO") or SCRIPTS.parent.parent.parent)
 
-# 48 hours and 12 quiet hours defer pr-owner's writes. They are scheduling guards,
-# not evidence that whoever opened or pushed the PR is still its owner.
+# 48 hours: two daily cycles of the worker, converge and both redrives. A PR older
+# than that with no mover is what the audit counted. 12 hours of quiet before any
+# close: a PR somebody pushed to this morning is somebody's live work.
 AGE_S = 48 * 3600
 # THE DAY RULE IS GONE EXCEPT WHERE NOTHING ELSE BOUNDS A RERUN (ASK-7759 wave 4). #1373
 # allowed one restack per PR per day because a conflicted restack leaves the branch as
@@ -792,7 +794,7 @@ def pause_file(path: str, slug: str = "") -> str:
 
 PR_FIELDS = ("number,title,url,headRefName,headRefOid,baseRefName,baseRefOid,createdAt,isDraft,"
              "isCrossRepository,mergeable,mergeStateStatus,statusCheckRollup,autoMergeRequest")
-# Read per PR, never in the list. Measured 2026-11-08, first live dry run:
+# Read per aged PR, never in the list. Measured 2026-11-08, first live dry run:
 # `commits` in a 200-PR list traverses the authors connection and GitHub refuses the
 # whole query ("requesting up to 1,000,000 possible nodes"), so every repo read as
 # unreadable and the run owned nothing.
@@ -975,93 +977,6 @@ def in_live_lane(pr, ticket, now) -> bool:
     return bool(ticket) and session_branch(pr["branch"]) and bool(
         ticket.get("claim") or (ticket["state_type"] == "started"
                                 and now - (ticket.get("started") or 0) < ticket["lane_hours"] * 3600))
-
-
-def lanes_on_pr(pr: dict) -> list:
-    """Lane ids whose marker explicitly names this PR, including a lane with another ticket in its branch."""
-    base = Path(os.environ.get("KIPI_LANES_DIR") or Path.home() / ".config" / "kipi" / "lanes")
-    wanted = {f"{pr['slug']}#{pr['number']}", f"{pr['slug'].split('/')[-1]}#{pr['number']}"}
-    wanted |= set() if ticket_candidates(pr["branch"], pr["title"]) else {str(pr["number"])}
-    out = []
-    for f in sorted(base.glob("*.json")) if base.is_dir() else []:
-        try:
-            rec = json.loads(f.read_text())
-        except (OSError, ValueError):
-            rec = {}
-        if isinstance(rec, dict) and str(rec.get("pr") or "").lstrip("#") in wanted:
-            out.append(f.stem)
-    return out
-
-
-def checkout_root(path: str) -> str:
-    """Canonical fleet checkout for path, following a linked worktree's .git pointer."""
-    root = Path(os.path.expanduser(path))
-    marker = root / ".git"
-    try:
-        if not marker.is_dir():
-            head = marker.read_text(encoding="utf-8").strip()
-            if head.startswith("gitdir:"):
-                gitdir = Path(head.split(":", 1)[1].strip())
-                if not gitdir.is_absolute():
-                    gitdir = root / gitdir
-                if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
-                    root = gitdir.parent.parent.parent
-    except FileNotFoundError:
-        pass
-    except OSError as exc:
-        raise RuntimeError(f"could not resolve the checkout for {path}: {exc}") from exc
-    return os.path.realpath(root)
-
-
-def running_review(pr: dict) -> str:
-    """A RUNNING REVIEW IS LIVE OWNERSHIP only for this PR number and canonical checkout."""
-    table = ci_redrive().process_table()
-    if table is None:
-        raise RuntimeError("could not read the process table for running-review ownership")
-    number = str(pr["number"])
-    wanted = checkout_root(pr["path"])
-    for row in table.splitlines():
-        try:
-            argv = shlex.split(row)
-        except ValueError:
-            argv = row.split()   # an apostrophe in another process's prompt is not an unreadable table
-        for at, arg in enumerate(argv[:-1]):
-            if os.path.basename(arg) != "pr-review-agent.sh" or argv[at + 1] != number:
-                continue
-            rest = argv[at + 2:]
-            repos = [v[7:] for v in rest if v.startswith("--repo=")]
-            repos += [rest[i + 1] for i, v in enumerate(rest[:-1]) if v == "--repo"]
-            if repos:
-                repo = repos[-1]
-            else:
-                script = Path(os.path.expanduser(arg))
-                repo = str(script.parents[3]) if script.is_absolute() and len(script.parents) > 3 else str(ROOT)
-            if repo and checkout_root(repo) == wanted:
-                return "a running review of this PR"
-    return ""
-
-
-def live_owner(pr: dict) -> str:
-    """FOUR LIVE SIGNALS name an owner; created/pushed timestamps are deliberately not read."""
-    if pr.get("ladder"):
-        return "cap-ladder.py"
-    ls = linear_sync()
-    named = ticket_candidates(pr["branch"], pr["title"])
-    for ident in named + [i for i in lanes_on_pr(pr) if i not in named]:
-        who = ls.lane_marker(ident)
-        if who:
-            return who if ident in who else f"{ident}: {who}"
-        if ident in named:
-            who = ls.live_claim(str(worker_state_dir() / "worktrees"), ident)
-            if who:
-                return f"{ident}: {who}"
-    return running_review(pr)
-
-
-def ownership_evidence(pr: dict, use_ladder=True) -> None:
-    if use_ladder:
-        pr["ladder"] = ladder_check(pr)
-    pr["live_owner"] = live_owner(pr)
 
 
 def worker_branch_issue(branch: str) -> str:
@@ -1431,23 +1346,18 @@ def restack_done(pr: dict, state: dict) -> bool:
     return not now_tip or was == now_tip
 
 
-def skipped(pr: dict, skip) -> bool:
-    return (f"{pr['slug']}#{pr['number']}" in skip
-            or f"{pr['slug'].split('/')[-1]}#{pr['number']}" in skip)
-
-
 def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=()) -> dict:
     """Decide one open PR; only load_ticket and the read-only worker door are external.
 
     Returns {"action", "reason", "ticket"?, "held"?, "held_write"?}. "held" names a write
     of ours at this head that did not take; main() counts it failed and files its alert.
     "held_write" names that write by the name act() gives its failure, so a review that
-    crashed and then gave no verdict is one alert, not two. Actions: skip, reopened, lane, young, wait, outside,
+    crashed and then gave no verdict is one alert, not two. Actions: skip, reopened, young, wait, outside,
     outside-filed, ladder, hold, sync-red, restack, take-in, seal, merge, update, review, close-superseded,
     close-requeue, close-comment.
     """
     key = f"{pr['slug']}#{pr['number']}"
-    if skipped(pr, skip):
+    if key in skip or f"{pr['slug'].split('/')[-1]}#{pr['number']}" in skip:
         return {"action": "skip", "reason": "named by --skip"}
     # A REOPEN IS THE UNDO (PR #659 round 6, major). The close comment says
     # "Reopen this PR to undo", and state["closed"] was written and never read,
@@ -1459,10 +1369,6 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         return {"action": "reopened",
                 "reason": f"pr-owner closed it at {pr['head'][:8]} at {iso(shut['at'])} and it was reopened; "
                           f"a reopen is the undo, so pr-owner leaves it until a new push"}
-    if pr.get("ladder"):
-        return {"action": "ladder", "reason": pr["ladder"] + "; cap-ladder.py takes it, pr-owner writes nothing"}
-    if pr.get("live_owner"):
-        return {"action": "lane", "reason": pr["live_owner"] + "; pr-owner writes nothing"}
     # APPROVED, ARMED AND CONFLICTING GETS RESTACKED, YOUNG OR NOT (ASK-7759). Such a PR
     # needs one thing, origin/main merged in, and the age gate below made it wait 48h for
     # it: on 2026-12-21 #1306 and #1308 sat CONFLICTING with an APPROVE at the head and
@@ -1519,9 +1425,9 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     seal = (fit and own.get("order") and pr.get("reviewer", ("unreviewed", ""))[0] == "approved" and not own.get("sealed")
             and not (ended and own.get("error")) and pr.get("provenance") == ci_redrive().SAME_REPO)
     if age < AGE_S and not sync and not browser and not seal:
-        return {"action": "young", "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; pr-owner waits, no owner is inferred"}
+        return {"action": "young", "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; whatever opened it still owns it"}
     if quiet < QUIET_S and not sync and not browser and not seal:
-        return {"action": "wait", "reason": f"pushed {hours(quiet)} ago, under {hours(QUIET_S)} of quiet; pr-owner waits, no owner is inferred"}
+        return {"action": "wait", "reason": f"pushed {hours(quiet)} ago, under {hours(QUIET_S)} of quiet; whoever pushed still owns it"}
     if pr.get("provenance") != ci_redrive().SAME_REPO:
         filed = (state.get("outside") or {}).get(key)
         if filed:
@@ -1550,6 +1456,8 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                     "reason": f"outside the fleet; its alert {filed.get('ticket') or ''} was filed at {iso(filed['at'])}".replace("  ", " ")}
         return {"action": "outside",
                 "reason": f"head provenance is {pr.get('provenance') or 'unstated'}: its branch and title are its author's, so it binds no ticket and pr-owner does not act on it"}
+    if pr.get("ladder"):
+        return {"action": "ladder", "reason": pr["ladder"] + "; cap-ladder.py takes it, pr-owner writes nothing"}
     rv, rv_desc = pr.get("reviewer", ("unreviewed", ""))
     # APPROVED AT ITS HEAD WAITS ON GITHUB (ASK-3866). The verdict record, not the status:
     # #1304 carried a delta APPROVE for its head while kipi/reviewer-approved still said
@@ -2299,22 +2207,6 @@ STALL_HANDOFFS = ("outside-filed", "ladder")
 RUNS = WRITES + STALL_HANDOFFS
 
 
-def print_pr(prefix: str, tag: str, reason: str, pr: dict, d: dict) -> None:
-    """One PR line: the live owner (never an age guess), then the actor's next step."""
-    action = d["action"]
-    owner = d.get("owner") or pr.get("live_owner") or ("cap-ladder.py" if action == "ladder" else "")
-    owner = owner or ("UNKNOWN" if action == "hold" else "NOBODY")
-    if action == "lane":
-        next_step = "wait for the live owner"
-    elif action == "ladder":
-        next_step = "cap-ladder.py takes the PR"
-    elif action in WRITES:
-        next_step = f"pr-owner.py: {action}"
-    else:
-        next_step = action
-    print(f"{prefix} {tag}: {reason}; owner={owner}; next={next_step}")
-
-
 def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
     """Apply one decision, then report fresh work to stall-check.
 
@@ -2400,7 +2292,7 @@ def _run(argv=None) -> int:
     if not rows:
         print("REFUSED: fleet_candidates returned no repo at all, not even home", file=sys.stderr)
         return 3
-    counts = {k: 0 for k in ("skip", "reopened", "lane", "outside-filed", "ladder", "young", "wait", "hold", "unowned") + WRITES
+    counts = {k: 0 for k in ("skip", "reopened", "outside-filed", "ladder", "young", "wait", "hold", "unowned") + WRITES
               + ("merge-order-open",) + tuple(f"restack-{w}" for w in RESTACK_APART)}
     n_repos = n_excluded = n_unreadable = n_prs = 0
     n_failed = int(hatch_open)
@@ -2469,8 +2361,7 @@ def _run(argv=None) -> int:
             mine = [r for r in raw or [] if road_repo and not only_sync and owned_upkeep(r)]
             for item in sorted((r for r in raw or [] if r not in mine), key=lambda r: int(r["number"])):
                 if not only_sync or (item.get("headRefName") or "").startswith(REGISTRY_OWNED):
-                    print_pr("ready", f"{slug}#{item['number']} ({item.get('headRefName')})",
-                             f"waits for the project start: {paused}", {}, {"action": "wait", "owner": "NOT READ"})
+                    print(f"ready {slug}#{item['number']} ({item.get('headRefName')}): waits for the project start: {paused}")
             raw = mine
         if road_repo and not paused:
             try:
@@ -2487,16 +2378,14 @@ def _run(argv=None) -> int:
             pr = normalize(slug, name, path, item)
             tag = f"{slug}#{pr['number']} ({pr['branch']})"
             if only_sync and not pr["branch"].startswith(REGISTRY_OWNED):
-                action = "skip" if skipped(pr, set(args.skip)) else "unowned"
-                counts[action] += 1
-                reason = ("named by --skip" if action == "skip" else
-                          f"{name} is not a dispatch repo; pr-owner owns only the fleet's {SYNC_PREFIX}* and {OWN_PREFIX}* PRs there")
-                print_pr(action, tag, reason, pr, {"action": action, "owner": "NOT READ"})
+                counts["unowned"] += 1
+                print(f"unowned {tag}: {name} is not a dispatch repo; pr-owner owns only the "
+                      f"fleet's {SYNC_PREFIX}* and {OWN_PREFIX}* PRs there")
                 continue
             owned = session_branch(pr["branch"])
             rec = (state.get("orders") or {}).get(f"{slug}#{pr['number']}") or {}
-            try:
-                if now - (pr["created"] or now) >= AGE_S or is_sync_pr(pr) or (road_repo and not owned) or (road_repo and rec.get("order")):
+            if now - (pr["created"] or now) >= AGE_S or is_sync_pr(pr) or (road_repo and not owned) or (road_repo and rec.get("order")):
+                try:
                     if pr["provenance"] == ci_redrive().SAME_REPO:
                         detail = gh_json(["pr", "view", str(pr["number"]), "-R", slug, "--json", DETAIL_FIELDS])
                         pr = normalize(slug, name, path, {**item, **(detail or {})})
@@ -2508,19 +2397,17 @@ def _run(argv=None) -> int:
                             if (slug, pr["base"]) not in no_ci_at:
                                 no_ci_at[(slug, pr["base"])] = no_workflows(slug, pr["base"])
                             pr["no_ci"] = no_ci_at[(slug, pr["base"])]
+                        pr["ladder"] = "" if paused else ladder_check(pr)   # the ladder skips a paused project, so its PR would wait for nobody
                     else:
                         # A fork's commits and nothing else: the 12h quiet gate needs
                         # its last push (round 3, minor). No status, no Linear.
                         detail = gh_json(["pr", "view", str(pr["number"]), "-R", slug, "--json", "commits"])
                         pr = normalize(slug, name, path, {**item, **(detail or {})})
-                if pr["provenance"] == ci_redrive().SAME_REPO:
-                    pr["ladder"] = ""   # the ladder skips a paused project, so its PR would wait for nobody
-                    ownership_evidence(pr, use_ladder=not paused)
-            except (RuntimeError, ValueError, OSError) as exc:
-                counts["hold"] += 1
-                n_unreadable += 1
-                print_pr("hold", tag, f"could not read it ({exc})", pr, {"action": "hold"})
-                continue
+                except (RuntimeError, ValueError) as exc:
+                    counts["hold"] += 1
+                    n_unreadable += 1
+                    print(f"hold {tag}: could not read it ({exc})")
+                    continue
             # The judge is asked last, for it costs GitHub calls, and not again at a head this file ended with. After a close
             # that leaves the PR blocked it is: a branch can carry a second open order (PR 2005 round 2).
             more = rec.get("sealed") and rec.get("head") == pr["head"] and pr["merge_state"] == "BLOCKED"
@@ -2532,8 +2419,7 @@ def _run(argv=None) -> int:
                 rc, out, err = run([sys.executable, str(SPEC_GATE), "--road", str(pr["number"])], cwd=path)
                 if rc not in (0, 2):   # no answer is not "it has one" (PR 1891 round 1)
                     n_unreadable += 1
-                    print_pr("hold", tag, f"the road judge gave no answer ({' '.join((out or err).split())[-160:]})",
-                             pr, {"action": "hold"})
+                    print(f"hold {tag}: the road judge gave no answer ({' '.join((out or err).split())[-160:]})")
                     continue
                 pr["no_order"] = "no order of its own" in out
                 opened = OPEN_ORDER.search(out)
@@ -2558,10 +2444,10 @@ def _run(argv=None) -> int:
             if d["action"] == "review" or (d["action"] == "take-in" and not d.get("comment")):
                 review_left -= 1
             if d["action"] not in RUNS:
-                print_pr(d["action"], tag, d["reason"], pr, d)
+                print(f"{d['action']} {tag}: {d['reason']}")
                 continue
             if mode == "dry":
-                print_pr(f"[dry] would {d['action']}", tag, d["reason"], pr, d)
+                print(f"[dry] would {d['action']} {tag}: {d['reason']}")
                 continue
             ok, what, write = act(pr, d, state, now)
             if d.get("held"):
@@ -2580,7 +2466,7 @@ def _run(argv=None) -> int:
                         counts["merge"] -= 1
                         counts["merge-order-open"] += 1
                         n_failed -= 1
-            print_pr(d["action"].upper(), tag, f"{d['reason']} -> {what}", pr, d)
+            print(f"{d['action'].upper()} {tag}: {d['reason']} -> {what}")
 
     # A dry run prunes a copy, so it can say what --apply would drop and still write nothing.
     pruned = prune_state(state if args.apply else json.loads(json.dumps(state)), listed, now)

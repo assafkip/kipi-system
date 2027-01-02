@@ -133,7 +133,6 @@ def fake_pr(wc, monkeypatch, *, state="OPEN", cross=False, in_fleet=True, killed
     monkeypatch.setattr(po, "gh_json", lambda argv: raw if argv[:2] == ["pr", "view"] else {"statuses": []})
     monkeypatch.setattr(po, "ladder_check", lambda pr, state_dir=None: "")
     monkeypatch.setattr(po, "read_ticket", lambda ident: None)
-    monkeypatch.setattr(po.ci_redrive(), "process_table", lambda: "")
 
 
 # --- the four cases the ticket names, each seen red before the script existed ---
@@ -575,25 +574,6 @@ def test_a_young_pr_with_a_live_lane_marker_passes_and_names_the_lane(wc, monkey
     ok, text = wc.consumer_for("assafkip/kipi-system#9")
     assert ok
     assert "ASK-5002" in text and "lane marker" in text
-
-
-def test_an_unreadable_review_process_table_is_not_a_live_consumer(wc, monkeypatch):
-    fake_pr(wc, monkeypatch)
-    monkeypatch.setattr(wc.pr_owner().ci_redrive(), "process_table", lambda: None)
-    with pytest.raises(wc.CannotLook):
-        wc.consumer_for("assafkip/kipi-system#9")
-
-
-def test_a_running_review_owns_only_the_same_repo_and_pr(wc, monkeypatch):
-    fake_pr(wc, monkeypatch)
-    po = wc.pr_owner()
-    review = "bash /fleet/pr-review-agent.sh 9 --repo %s --post"
-    monkeypatch.setattr(po.ci_redrive(), "process_table", lambda: review % (wc.tmp / "kipi-system"))
-    ok, text = wc.consumer_for("assafkip/kipi-system#9")
-    assert ok and "running review" in text and "would not act" in text, text
-    monkeypatch.setattr(po.ci_redrive(), "process_table", lambda: review % (wc.tmp / "another-repo"))
-    ok, text = wc.consumer_for("assafkip/kipi-system#9")
-    assert ok and "decide():" in text and "running review drives" not in text, text
 
 
 def test_a_pr_pr_owner_decide_will_act_on_passes(wc, monkeypatch):

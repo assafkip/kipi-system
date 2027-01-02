@@ -97,7 +97,6 @@ def blocked_run(argv, timeout=120, env=None, cwd=None):
 
 
 po.run = blocked_run
-po.ci_redrive().process_table = lambda: ""  # a clean table, never this machine's processes
 
 check("the state path is the temp dir, never the live one", str(po.state_path()).startswith(str(TMP)), True)
 check("the worker state dir is the temp dir", str(po.worker_state_dir()).startswith(str(TMP)), True)
@@ -640,8 +639,8 @@ owned = pr(reviewer=("approved", "APPROVE"), merge_state="CLEAN", ladder="cap-la
 check("a ladder-owned PR -> ladder, even when it would merge", act_of(owned)["action"], "ladder")
 check("a ladder-owned PR -> ladder, and Linear is never read",
       (po.decide(owned, NOW, {}, watching, 1, set())["action"], LOOKED), ("ladder", []))
-check("a ladder-owned PR still young -> ladder (live ownership comes before the age gate)",
-      act_of({**owned, "created": NOW - H, "pushed": NOW - H})["action"], "ladder")
+check("a ladder-owned PR still young -> young (the gates come first)",
+      act_of({**owned, "created": NOW - H, "pushed": NOW - H})["action"], "young")
 
 print("-- merge needs our read of CI green; UNSTABLE alone is no veto (PR #659 rounds 1 and 2)")
 ok_rv = ("approved", "APPROVE")
