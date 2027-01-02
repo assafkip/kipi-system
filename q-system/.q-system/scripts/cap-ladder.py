@@ -5927,6 +5927,14 @@ def main(argv=None) -> int:
                           actor=str(d.get("target") or "the blocker"))
                     state[issue] = row
                     continue
+                # THE HOLD ENDS HERE AS IN release(), which a recorded cap never reaches. Its decide try at this head made
+                # the hold that just ended; kept used, the ticket stood "decide used its tries" on every run (PR 2006 round 1).
+                say(f"{issue}: re-entered on {ev}; its cap is still recorded, so the ladder decides again")
+                if args.apply:
+                    ledger(["clear-flag", issue, HOLD_FLAG])
+                    row["held"], row["reentered_on"] = False, ev
+                    (row.get("states") or {}).pop(cap_states._key(slug, pr, cap_states._head(pr), "decide_due"), None)
+                    state[issue] = row
             # A DISPUTE SETTLES BEFORE THE UNREAD-HEAD REVIEW, AND BEFORE ANY
             # RUNG, BOTH UNDER THE RUN'S LIMIT. A false claim gives its round
             # back, so the head is unread below. A true or unsettled claim is

@@ -82,7 +82,7 @@ def c_parse(ladder, out: str) -> str:
     return m.group(2) if m else ""
 
 
-def _held_on(c, answers: list, target: str = "") -> tuple:
+def _held_on(c, answers: list, target: str = "", capped: bool = False) -> tuple:
     """ASK-1 decides on `answers`. With `target`, its hold is then pointed there, as the four of ASK-8339 stood."""
     td, env = c.decision_world([c.RCA + f"DECISION: BLOCKED-ON {a}\n" for a in answers])
     w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
@@ -95,6 +95,11 @@ def _held_on(c, answers: list, target: str = "") -> tuple:
         st = json.loads(path.read_text())
         st["ASK-1"]["decision"].update(target=target, target_kind="pr" if "/pull/" in target else "ticket")
         path.write_text(json.dumps(st))
+        if capped:
+            led = Path(env["CAP_LADDER_ATTEMPTS"])   # as the worker leaves it, at the head the hold was made on
+            rows = json.loads(led.read_text())
+            rows["ASK-1"][f"review_escalated_rework_pr{own['number']}_{own['headRefOid'][:12]}"] = True
+            led.write_text(json.dumps(rows))
         out = c.ladder(env, "--apply")
     row = json.loads(path.read_text())["ASK-1"]
     held = c.ledger_row(env, "ASK-1").get("ladder_hold") is True
@@ -110,6 +115,10 @@ def case_own_pr_is_no_blocker(c) -> None:
         c.check(f"a ticket may not wait for {name}: refused, asked again, held on the real blocker", (held, on) == (True, "ASK-50"), (held, on, out[-500:]))
         held, _, out = _held_on(c, ["ASK-50"], first)
         c.check(f"... and a hold on {name} from before is let go", not held and "re-entered on (f)" in out, out[-500:])
+        # All four still had their cap on record, and the decide try at that head had gone into the hold (PR 2006 round 1).
+        held, on, out = _held_on(c, ["ASK-50", "ASK-50"], first, capped=True)
+        c.check(f"... with its cap still recorded it is let go and decided anew, held on {name} no more",
+                on == "ASK-50" and "decide used its tries" not in out, (held, on, out[-500:]))
     for n, whose in ((902, "another ticket's"), (903, "ASK-12's, whose name only starts like ASK-1's")):
         held, on, out = _held_on(c, [url % n])
         c.check(f"{whose} open PR is a blocker as before", (held, on) == (True, url % n), (held, on, out[-500:]))
