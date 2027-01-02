@@ -102,6 +102,11 @@ def _git(repo: Path, *args: str) -> str:
     return r.stdout.strip()
 
 
+def _main(tree: Path) -> str:
+    """The remote's default branch by the runner's own rule: 8 fleet repos have no `main` (ASK-8339)."""
+    return issue_runner._upstream_ref(Path(tree)) or "origin/main"
+
+
 def _run(argv: list[str], tree: Path, env: dict | None = None, seconds=None) -> subprocess.CompletedProcess:
     """subprocess.run, with the whole process group killed when this is stopped. A check runs under
     a shell under the runner; killing only the runner leaves the check writing in the copy."""
@@ -158,7 +163,7 @@ def _step(name: str, argv: list[str], tree: Path) -> str:
 def _next_order(tree: Path, order: str) -> str:
     """The order that follows a closed one, whose own receipt stays. `reopen` cannot serve here: it
     needs the repair as a commit, and the worker opens before the build. One that is open is used on."""
-    on_main = _git(tree, "ls-tree", "--name-only", "origin/main", ".prd-os/issues/").splitlines()
+    on_main = _git(tree, "ls-tree", "--name-only", _main(tree), ".prd-os/issues/").splitlines()
     stem, n = re.sub(r"-again-\d+$", "", order), 2
     while _closed(tree, name := f"{stem}-again-{n}") or (
             (rel := f".prd-os/issues/{name}.md") in on_main and not (tree / rel).exists()):
@@ -174,7 +179,7 @@ def open_order(tree, ticket, *, order=None, state_dir=None, from_diff=None, work
     tree, order = Path(tree), order or ticket
     spec = tree / ".prd-os/issues" / f"{order}.md"
     # Resolved first: the splitter reads a BASE git does not know as "no diff".
-    base = from_diff or _git(tree, "merge-base", "HEAD", "origin/main")
+    base = from_diff or _git(tree, "merge-base", "HEAD", _main(tree))
     base = _git(tree, "rev-parse", "--verify", base + "^{commit}")
     made = not spec.exists()
     if not made:
@@ -261,7 +266,7 @@ def _verify(tree, ticket, *, order=None, state_dir=None) -> dict:
     state = json.loads(_step("status", [*run, "status"], tree))
     if state.get("issue_id") != order:
         raise Usage(f"no open order {order}; run open first")
-    base, own = _git(tree, "merge-base", "HEAD", "origin/main"), ("--", ".", ":!.prd-os")
+    base, own = _git(tree, "merge-base", "HEAD", _main(tree)), ("--", ".", ":!.prd-os")
     # The checks run on the tree and the receipt names the commit, so the two have to be the same.
     _clean_code(tree)
     if not _git(tree, "diff", "--name-only", base, "HEAD", *own):
@@ -540,7 +545,7 @@ def tiny_order(tree, ticket, *, pr, repo, order=None, linear_json=None) -> dict:
     if _closed(tree, order):   # the last run closed it and its commit failed
         return seal_order(tree, ticket, pr=pr, repo=repo, order=order)
     _clean_code(tree)
-    base = _git(tree, "merge-base", "HEAD", "origin/main")
+    base = _git(tree, "merge-base", "HEAD", _main(tree))
     if not _git(tree, "diff", "--name-only", base, "HEAD", "--", ".", ":!.prd-os"):
         raise Stop("the branch holds no change")
     spec, rel = tree / ".prd-os/issues" / f"{order}.md", f".prd-os/issues/{order}.md"
