@@ -1,0 +1,31 @@
+{
+  "answers": [
+    {
+      "affected_path": "plugins/kipi-dsse/scripts/issue_findings.py",
+      "disposition": "accepted",
+      "finding": "2a513a3e018f2b3e2467547aba4a707f6765f13551bd1418ce109695ddedfb90",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The three places ask the main branch by its own name. same_fault.upstream is the one list; check_budget takes origin/master too; the owed sweep fetches the branch the pull request went to. Three tests, each red on the code before.",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:494",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: asks same_fault.upstream",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:494",
+            "sha": "07c42b8fb02a10ad4b2c4ae89c326245650294d1",
+            "text": "if same_fault._git(repo_root, \"ls-tree\", same_fault.upstream(repo_root) or \"origin/main\", \"--\", f\".prd-os/issues/{old}.md\"):"
+          }
+        ],
+        "search": "ls-tree\\\", same_fault.upstream"
+      },
+      "resolved_at": "2027-01-02T03:17:08Z",
+      "review": "28435e789647475616dbf9a6572a434777470767",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-8339-d"
+}
