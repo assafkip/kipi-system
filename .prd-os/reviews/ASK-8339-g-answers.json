@@ -1,6 +1,44 @@
 {
   "answers": [
     {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "a4dbfcce664b21165982d46b4ecd8e550e4b1247f2ca24a2ab09afb7df501075",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The close asks for the pull request's own 48 hours too, and closes a head once. Three cases and a run of the contract show it.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1604",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the smaller of age and quiet decides, and a head closed before is not closed again",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1609",
+            "sha": "1359c7c170623eff18b24cc273ecb180cc958fe9",
+            "text": "if min(age, quiet) >= AGE_S and not closed_here:"
+          },
+          {
+            "answer": "not the same: a sync pull request never gets here, and every other one passed the 48 hour age gate first",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1647",
+            "sha": "1359c7c170623eff18b24cc273ecb180cc958fe9",
+            "text": "return {\"action\": \"wait\" if quiet < 2 * AGE_S else \"close-requeue\", \"ticket\": ticket,"
+          },
+          {
+            "answer": "not the same: an old work order that quotes the line above for a held ticket",
+            "path": ".prd-os/issues/ASK-3829-owner-asks-2.md:49",
+            "sha": "3aae032ad5a3592ac0e83ac58d5a3b39256bd016",
+            "text": "Deliberate break: the item quiet < 2 * AGE_S, a branch of pr-owner.py decide proven by the script test-pr-owner.py, is made always false: a held ticket's PR is closed at 95 hours"
+          }
+        ],
+        "search": "quiet\\) >= AGE_S|quiet < 2 \\* AGE_S"
+      },
+      "resolved_at": "2027-01-02T05:09:39Z",
+      "review": "bde274521efb11149177aa2ca8f65bd9bc52f8d0",
+      "severity": "major"
+    },
+    {
       "affected_path": "q-system/.q-system/scripts/test/test-pr-owner-contract.py",
       "disposition": "accepted",
       "finding": "2211e9b5c6174a45102d8824c4980c1a469238cb13a6e6f5eac58ec45bc13f59",
