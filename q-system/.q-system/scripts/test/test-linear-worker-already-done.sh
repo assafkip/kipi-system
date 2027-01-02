@@ -301,6 +301,19 @@ else
   ok "negative self-test: the Done assertion rejects an empty ops log"
 fi
 
+# RUN 1b -- the same claim, but another branch of the ticket holds unmerged work (ASK-7747).
+: > "$OPS"
+SKEL1B="$(new_skel "$WORK/run1b")"
+git -C "$SKEL1B" checkout --quiet -b sana/ask-820-other-half; echo half > "$SKEL1B/half.txt"
+git -C "$SKEL1B" add half.txt; git -C "$SKEL1B" commit --quiet -m "the other half"; git -C "$SKEL1B" checkout --quiet -
+mkdir -p "$WORK/stub1b"; printf '#!/bin/sh\ncase "$*" in *"--head sana/ask-820-other-half --state all"*) echo "[]" ;; esac\n' > "$WORK/stub1b/gh"; chmod +x "$WORK/stub1b/gh"
+STUB="$WORK/stub1b:$STUB" run_worker "$SKEL1B" "$WORK/state1b" "$WORK/run1b.out"
+if grep -q 'unmerged work of this ticket: sana/ask-820-other-half' "$WORK/run1b.out" && ! grep -q 'sid-done' "$OPS"; then
+  ok "a ticket with an unmerged branch of its own does not go to Done"
+else
+  bad "a ticket with an unmerged branch of its own does not go to Done" "$(tr '\n' '|' < "$WORK/run1b.out" | tail -c 900)"
+fi
+
 # ============================================================================
 # RUN 2 -- .sana-already-done AND a diff: the diff wins
 # ============================================================================

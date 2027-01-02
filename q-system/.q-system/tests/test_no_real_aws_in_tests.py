@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -109,6 +110,18 @@ def test_a_suite_gets_the_dead_account_when_ps_never_answers(isolated, tmp_path)
     assert "cannot tell whether a test runs above" in result.stderr
 
 
+@pytest.mark.parametrize("call", [
+    "python3 {s}/bedrock_review.py probe --model us.moonshotai.kimi-k3.1",
+    "KIPI_BEDROCK_PROBE=true bash {s}/fleet-run.sh build --model bedrock:us.amazon.ergo-1.0 --dir . -- x"])
+def test_both_readers_say_why_the_account_is_dead(isolated, tmp_path, call):
+    """A real build on a machine without ps fails; its log has to name the cause."""
+    env, _ = isolated
+    break_ps(env, tmp_path, 10_000)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=env, capture_output=True)
+    result = run_suite(tmp_path, env, f"cd {shlex.quote(str(tmp_path))}; " + call.format(s=shlex.quote(str(SCRIPTS))))
+    assert "cannot tell whether a test runs above" in result.stderr
+
+
 def test_a_worker_keeps_the_real_account_when_ps_fails_once(isolated, tmp_path):
     """A real build has no test above it, and one failed ps does not take its account."""
     if subprocess.run(["sh", "-c", "/bin/ps -p 1"], capture_output=True).returncode:
@@ -170,10 +183,22 @@ def test_lone_model_route_copy_fails_to_the_test_account(tmp_path, monkeypatch):
     assert module._in_a_test_run() is True
 
 
-def test_only_the_two_known_aws_doors_exist():
-    """A third direct Bedrock launch site fails this inventory."""
-    sources = sorted(p for p in SCRIPTS.iterdir()
-                     if p.suffix in (".py", ".sh") and not p.name.startswith("test"))
-    owners = lambda token: [p.name for p in sources if token in p.read_text(errors="replace")]
-    assert owners('"bedrock-runtime", "converse"') == ["bedrock_review.py"]
-    assert owners("amazon-bedrock/$") == ["fleet-run.sh"]
+def bedrock_doors(root):
+    """Program files that name a Bedrock call or client, in every folder and in any spelling."""
+    names = subprocess.run(["git", "-C", str(root), "ls-files", "-co", "--exclude-standard", "--",
+                            "*.py", "*.sh", "*.js", "*.mjs", "*.ts", "*.yml", "*.yaml"],
+                           capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()
+    call = re.compile(r"bedrock-runtime|amazon-bedrock/|AnthropicBedrock|boto3")
+    return sorted(n for n in names if not re.search(r"(^|/)(tests?|fixtures)/|(^|/)_?test[-_]", n)
+                  and (root / n).is_file() and call.search((root / n).read_text(errors="replace")))
+
+
+def test_only_the_two_known_aws_doors_exist(tmp_path):
+    """A third direct Bedrock launch site fails this inventory, however it is written."""
+    doors = ["q-system/.q-system/scripts/bedrock_review.py", "q-system/.q-system/scripts/fleet-run.sh"]
+    reader = "plugins/kipi-core/voiceloop/call_sites.py"   # searches for launches, starts none
+    assert bedrock_doors(SCRIPTS.parents[2]) == sorted(doors + [reader])
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+    (tmp_path / "gates").mkdir()
+    (tmp_path / "gates" / "third.py").write_text('run(["aws", "bedrock-runtime", "invoke-model"])\n')
+    assert bedrock_doors(tmp_path) == ["gates/third.py"]

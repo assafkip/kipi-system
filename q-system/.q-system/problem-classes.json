@@ -233,7 +233,9 @@
      "q-system/.q-system/scripts/no-pr-reason-lib.sh"
     ],
     "tickets": [],
-    "not_tickets": {}
+    "not_tickets": {
+     "ASK-7747": "The worker closed this ticket although a branch of it held unmerged work. A false close, not a run paid to learn what a ticket needs; no run is saved or added by its repair."
+    }
    },
    "rca": null,
    "fixes": [

@@ -81,6 +81,7 @@ def _bedrock() -> tuple[str, str]:
                        capture_output=True, text=True)
     if r.returncode != 0 or len(r.stdout.split()) != 2:
         raise RuntimeError("model_route.py has no routes.bedrock row: " + r.stderr.strip()[:200])
+    sys.stderr.write(r.stderr)   # why the account is the dead one, when it is (PR 1787)
     profile, region = r.stdout.split()
     return profile, region
 

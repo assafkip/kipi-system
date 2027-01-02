@@ -3654,6 +3654,10 @@ already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
     say "${held:-$issue: .sana-already-done refused, lesson_held_check.py failed with no line (ASK-7734)}; counted as a normal no-PR run"
     rm -f "$ef"; return 1; }
   [ -n "$held" ] && printf '\n\n%s' "$held" >> "$ef"
+  # ASK-7747 was closed from its merged parts while another branch of it held the unmerged half.
+  held="$(python3 "$SCRIPT_DIR/own_work_check.py" --issue "$issue" --tree "$tree" --base "origin/$DEFAULT_BRANCH" 2>>"$LOG" </dev/null)" || {
+    say "${held:-$issue: .sana-already-done refused, own_work_check.py failed with no line}; counted as a normal no-PR run"
+    rm -f "$ef"; return 1; }
   out="$(python3 "$SYNC" done "$issue" --evidence-file "$ef" --agent "$AGENT" 2>&1 </dev/null)" || rc=$?
   rm -f "$ef"
   if [ "$rc" != "0" ]; then
