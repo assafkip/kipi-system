@@ -63,6 +63,112 @@
       "resolved_at": "2027-01-02T01:49:02Z",
       "review": "6274a9753a0603365a6e2a5d7593f7cb0a97896e",
       "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "a06a17518ca0b341186ea81da6cf2b7eed304c46b1eedd06e2fb28746b779723",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Whenever the head moved, the folder is emptied and open, verify and seal run on the order as the branch holds it now. Test red on the code before.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1864",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: a merge refusal that was filed counts for its own head only, no order is loaded here",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1289",
+            "sha": "e5ffb68dedc0072bb1d0bc12c38dce5abbf4749f",
+            "text": "filed = dict(rec.get(\"filed\") or {}) if rec.get(\"head\") == pr[\"head\"] else {}"
+          },
+          {
+            "answer": "fixed: a moved head loads the order again, whoever opened it",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1864",
+            "sha": "e5ffb68dedc0072bb1d0bc12c38dce5abbf4749f",
+            "text": "if rec.get(\"head\") != head:   # not loaded at this head: somebody else opened it, or a repair may have amended it (PR 2005 round 2)"
+          },
+          {
+            "answer": "fixed: the judge is asked at a moved head, and at our own closed head while it is blocked",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2350",
+            "sha": "e5ffb68dedc0072bb1d0bc12c38dce5abbf4749f",
+            "text": "and pr[\"ci\"] != \"red\" and pr[\"mergeable\"] == \"MERGEABLE\" and (more or rec.get(\"head\") != pr[\"head\"])"
+          },
+          {
+            "answer": "not the same: it reads the filed merge refusal of this head, no order is loaded here",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2399",
+            "sha": "e5ffb68dedc0072bb1d0bc12c38dce5abbf4749f",
+            "text": "if rec.get(\"head\") == pr[\"head\"] and \"merge/order-open\" in (rec.get(\"filed\") or {}):"
+          },
+          {
+            "answer": "not the same: the ladder's review record, it loads no order",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3541",
+            "sha": "effa4654ce9de89fd6cb54cc2332e57b12846e18",
+            "text": "if pr.get(\"headRefOid\") != rec.get(\"head\"):"
+          },
+          {
+            "answer": "not the same: a file baseline, no order",
+            "path": "q-system/.q-system/scripts/claude-integrity-tripwire.py:628",
+            "sha": "7db21a7174fb81ba499e0ef363b7741855a85df3",
+            "text": "then, blob = rec.get(\"head\") or \"\", rec.get(\"blob\") or \"\""
+          }
+        ],
+        "search": "rec\\.get\\(\"head\"\\)"
+      },
+      "resolved_at": "2027-01-02T01:59:05Z",
+      "review": "39006045a70003a004cfa01b5a9bdd5159ffc7ec",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "cd80ee6e0f427570daefcfb41149dc36857a691c0618701d07893555a4d25e08",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: After a close that leaves the pull request blocked the judge is asked again at our own head, with no quiet time, and a second open order gets a record of its own. Test with two orders; the mutant without the second question is killed.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1407",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: own is the record of the order the judge names, and a second order has no sealed mark",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1407",
+            "sha": "e5ffb68dedc0072bb1d0bc12c38dce5abbf4749f",
+            "text": "seal = (fit and own.get(\"order\") and pr.get(\"reviewer\", (\"unreviewed\", \"\"))[0] == \"approved\" and not own.get(\"sealed\")"
+          },
+          {
+            "answer": "fixed: an order closed by hand is recorded, and a blocked head is asked for the next one",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1876",
+            "sha": "e5ffb68dedc0072bb1d0bc12c38dce5abbf4749f",
+            "text": "keep(head=head, sealed=head, error=\"\")   # by hand, or by a pass that died after its push"
+          },
+          {
+            "answer": "fixed: the same, after our own close",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1896",
+            "sha": "e5ffb68dedc0072bb1d0bc12c38dce5abbf4749f",
+            "text": "keep(head=new_head, sealed=new_head, error=\"\")"
+          },
+          {
+            "answer": "fixed: this is the second question",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2348",
+            "sha": "e5ffb68dedc0072bb1d0bc12c38dce5abbf4749f",
+            "text": "more = rec.get(\"sealed\") == pr[\"head\"] and pr[\"merge_state\"] == \"BLOCKED\""
+          },
+          {
+            "answer": "not the same: the message of a test commit",
+            "path": "q-system/.q-system/scripts/test/test_dc_receipts.py:143",
+            "sha": "1a268b0d720ccaa30f0e5ee2357b9b797913f932",
+            "text": "self.commit(\"sealed\")"
+          }
+        ],
+        "search": "\"sealed\"\\)|sealed="
+      },
+      "resolved_at": "2027-01-02T01:59:05Z",
+      "review": "39006045a70003a004cfa01b5a9bdd5159ffc7ec",
+      "severity": "major"
     }
   ],
   "order": "ASK-8339-a"
