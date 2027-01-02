@@ -123,6 +123,9 @@ no ticket, and a test in them had left a folder shut. systmp-ticket-scratch now 
 the names our reviews, tests and simulations make (OLD_SCRATCH_RE), and opens a shut folder
 before the proof. The name only says which folders are asked about, never that one may go.
 
+ASK-8351 (2027-01-01): opencode-chats deletes the code builder's chats after 7 days without a
+change, a chat with the chats started from it, and gives their space back.
+
 ASK-7424 (2026-12-26): --floor-check stops, every 5 minutes, the programs that a run of ours left behind, and logs
 each. What it kept and why is in disk-janitor-last-leftovers.log; "leftovers_apply": false turns the stop off.
 No argument of a command line is logged, because one can hold a key.
@@ -4977,10 +4980,11 @@ def compress_audit(ctx):
 # event rows went, because the chat is read from `message` and `part`. That proof
 # only covers a store with no sync, so each guard below refuses the cases it does
 # not cover. A refusal is a logged skip, never a janitor error: a busy or odd db
-# must not turn a scheduled run red. Only `event` rows are ever deleted.
+# must not turn a scheduled run red. This rule only ever deletes `event` rows.
 
 OPENCODE_EVENTS = "opencode-events"
-OPENCODE_RULES = (OPENCODE_EVENTS,)
+OPENCODE_CHATS = "opencode-chats"
+OPENCODE_RULES = (OPENCODE_CHATS, OPENCODE_EVENTS)
 OPENCODE_IDLE_HOURS = 6.0
 # For the steps of every rule of one run together; disk-janitor.json opencode_seconds overrides. The
 # full VACUUM below has no limit: it cannot stop half way, and it runs once in the life of a database,
@@ -5073,11 +5077,161 @@ def _give_back_in_steps(con, page, until, pages=1000):
     return "gave back %.2f GB in steps%s" % ((start - left) * page / GB, why)
 
 
+# OpenCode chats (ASK-8351). Founder 2027-01-01, on chats older than 7 days: "Delete and
+# automate." 2,242 of 2,494 chats were that old, and the events rule never takes their text.
+#
+# It runs in every 2-hour and every low-disk run, with no once-a-day stamp: a builder often has the
+# database open, and then the next try is in 2 hours, not the next day. With nothing due it costs
+# one read of the session table.
+OPENCODE_CHAT_DAYS = 7.0
+OPENCODE_CHAT_BATCH = 25
+OPENCODE_MIN_FREE_GB = 1.0      # a delete goes through the WAL first, so it needs some room
+# Every table with rows of a chat, and its key. Any other set of tables is a refusal.
+OPENCODE_CHAT_TABLES = (
+    ("event", "aggregate_id"), ("event_sequence", "aggregate_id"), ("part", "session_id"),
+    ("message", "session_id"), ("todo", "session_id"), ("session_context_epoch", "session_id"),
+    ("session_input", "session_id"), ("session_message", "session_id"),
+    ("session_share", "session_id"), ("session", "id"))
+
+
+def _unknown_chat_tables(con):
+    """What differs from OPENCODE_CHAT_TABLES, or "" when the database is the known one. A table that
+    hangs on a message or a part counts too: its rows would be left behind."""
+    known = set(t for t, _ in OPENCODE_CHAT_TABLES)
+    have = set(r[1] for r in con.execute("PRAGMA table_info(session)"))
+    found = set("session." + c for c in {"id", "parent_id", "directory", "time_updated"} - have)
+    for (table,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+        cols = set(r[1].lower() for r in con.execute('PRAGMA table_info("%s")' % table))
+        keys = set(r[2].lower() for r in con.execute('PRAGMA foreign_key_list("%s")' % table))
+        if table == "session" or cols & {"session_id", "aggregate_id", "message_id", "part_id"} or keys & known:
+            found.add(table)
+    return ", ".join(sorted(found ^ known))
+
+
+def _old_chats(con, cutoff_ms):
+    """(families that go, old chats kept for a client folder, all chats). A family is every chat tied
+    together by parent_id, also through a parent that is gone. It goes only when its newest chat is
+    old, and stays when one of them ran in a client folder or does not say where it ran."""
+    rows = con.execute("SELECT id, parent_id, directory, time_updated FROM session").fetchall()
+    root = dict((r[0], r[0]) for r in rows)
+
+    def top(i):
+        while root[i] != i:
+            i = root[i]
+        return i
+
+    for i, parent, _, _ in rows:
+        if parent:
+            root.setdefault(parent, parent)
+            root[top(i)] = top(parent)
+    families = {}
+    for row in rows:
+        families.setdefault(top(row[0]), []).append(row)
+    go, client = [], 0
+    for family in families.values():
+        if not all(isinstance(r[3], (int, float)) and r[3] < cutoff_ms for r in family):
+            continue
+        if any(not r[2] or "/consulting/projects/" in (r[2] + "/").lower() for r in family):
+            client += len(family)
+        else:
+            go.append([r[0] for r in family])
+    return go, client, len(rows)
+
+
+def _opencode_held_now(ctx, db):
+    """_opencode_db_open, asked again: the census is from the start of the run. We have the db open
+    ourselves, so an answer without our own pid is no answer (None), and so is one with a warning."""
+    if "JANITOR_LIVE" in os.environ:
+        return _opencode_db_open(ctx, db)
+    files = [p for p in (db, db + "-wal", db + "-shm") if os.path.exists(p)]
+    try:
+        r = subprocess.run(["lsof", "-t"] + files, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    pids = set(r.stdout.split())
+    # Exit 1 is an answer too: one of the files is not open.
+    clear = r.returncode in (0, 1) and not r.stderr.strip() and str(os.getpid()) in pids
+    return len(pids) > 1 if clear else None
+
+
+def _no_chat_delete(ctx, db, held):
+    """Why no chat may be deleted now, or ""."""
+    if held is None:
+        return "lsof failed; cannot tell if opencode has the db open"
+    if held:
+        return "an opencode process has the db open"
+    free = free_gb(os.path.dirname(db))
+    return "%.2f GB free, a delete needs %g" % (free, OPENCODE_MIN_FREE_GB) if free < OPENCODE_MIN_FREE_GB else ""
+
+
+def _delete_old_chats(ctx, con, db, cutoff_ms, until):
+    """(number deleted, why it stopped early or ""), in batches of whole families."""
+    gone = 0
+    while True:
+        why = _no_chat_delete(ctx, db, _opencode_held_now(ctx, db))
+        if why or (gone and time.monotonic() >= until):
+            return gone, why or "the time for this run is over"
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            # Read again under the write lock: a chat that was continued since the last look stays.
+            batch = []
+            for family in _old_chats(con, cutoff_ms)[0]:
+                if len(batch) < OPENCODE_CHAT_BATCH:
+                    batch += family
+            for table, key in OPENCODE_CHAT_TABLES:
+                con.executemany("DELETE FROM %s WHERE %s = ?" % (table, key), [(i,) for i in batch])
+            con.execute("COMMIT")
+            gone += len(batch)
+            if not batch:
+                return gone, ""
+            if con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                return gone, "a reader holds the WAL"
+        except sqlite3.OperationalError as e:
+            con.rollback()
+            return gone, "sqlite: %s" % e
+
+
+def opencode_chat_trim(ctx, until, _vac_min):
+    """Delete the chats with no change in OPENCODE_CHAT_DAYS. opencode_event_trim runs next and gives
+    the space back. Returns one line: counts only, a log is no place for a chat's title or folder."""
+    name, db = OPENCODE_CHATS, _opencode_db(ctx)
+    if not os.path.isfile(db):
+        return _opencode_skip(ctx, name, "no opencode db")
+    try:
+        con = _opencode_connect(ctx, db)
+    except sqlite3.Error as e:
+        return _opencode_skip(ctx, name, "cannot open (%s)" % e)
+    try:
+        odd = _unknown_chat_tables(con)
+        why = "schema: not the known tables: " + odd if odd else (
+            _opencode_sync_refusal(con) or _no_chat_delete(ctx, db, _opencode_db_open(ctx, db)))
+        if why:
+            return _opencode_skip(ctx, name, why)
+        cutoff_ms = int((ctx.now - OPENCODE_CHAT_DAYS * 86400) * 1000)
+        go, client, total = _old_chats(con, cutoff_ms)
+        count, verb = sum(len(f) for f in go), "would delete"
+        if ctx.mode == "apply":
+            verb = "deleted"
+            if go:
+                count, why = _delete_old_chats(ctx, con, db, cutoff_ms, until)
+            if why and not count:
+                return _opencode_skip(ctx, name, why)
+        ctx.counts[name] = {"chats": count, "kept-client": client}
+        line = "%s %d of %d chats, no change in %g days; kept %d as old in client folders%s" % (
+            verb, count, total, OPENCODE_CHAT_DAYS, client, "; stopped, " + why if why else "")
+        ctx.log(name, db, "trim" if ctx.mode == "apply" else "plan", reason=line)
+        return "%s: %s" % (name, line)
+    except sqlite3.Error as e:
+        return _opencode_skip(ctx, name, "sqlite: %s" % e)
+    finally:
+        con.close()
+
+
 def opencode_trim(ctx, names):
     """The named rules on this one database, with one time limit and one least size worth giving back."""
     until = time.monotonic() + _opencode_number(ctx, "opencode_seconds", OPENCODE_SECONDS)
     vac_min = _opencode_number(ctx, "opencode_vacuum_min_gb", OPENCODE_VACUUM_FREELIST_BYTES / GB) * GB
-    rules = {OPENCODE_EVENTS: opencode_event_trim}
+    rules = {OPENCODE_CHATS: opencode_chat_trim, OPENCODE_EVENTS: opencode_event_trim}
     return "\n  ".join(rules[n](ctx, until, vac_min) for n in OPENCODE_RULES if n in names)
 
 
@@ -5102,12 +5256,13 @@ def opencode_event_trim(ctx, until, vac_min):
                 return _opencode_skip(ctx, name, "schema: %s lacks %s" % (table, ",".join(missing)))
         n = dict((t, con.execute("SELECT count(*) FROM (SELECT 1 FROM %s LIMIT 1)" % t).fetchone()[0])
                  for t in ("message", "part"))
-        if not n["message"] or not n["part"]:
-            return _opencode_skip(ctx, name, "refused: message or part is empty; events may be the only copy")
+        # No return here: the rule above may have deleted the last chat, and its space goes back below.
+        refused = "" if n["message"] and n["part"] else (
+            "refused: message or part is empty; events may be the only copy; ")
         why = _opencode_sync_refusal(con)
         if why:
             return _opencode_skip(ctx, name, why)
-        cutoff_ms = int((ctx.now - idle_h * 3600) * 1000)
+        cutoff_ms = -1 << 63 if refused else int((ctx.now - idle_h * 3600) * 1000)
         ids = [r[0] for r in con.execute(
             "SELECT id FROM session WHERE time_updated < ? ORDER BY time_updated", (cutoff_ms,))]
         rows = con.execute("SELECT count(*) FROM event WHERE aggregate_id IN "
@@ -5151,7 +5306,7 @@ def opencode_event_trim(ctx, until, vac_min):
             con.execute("VACUUM")
             con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             vac = "vacuumed"
-        size1 = os.path.getsize(db)
+        vac, size1 = refused + vac, os.path.getsize(db)
         ctx.counts[name] = {"sessions": len(ids), "rows": deleted if ctx.mode == "apply" else rows}
         if size0 > size1:
             ctx.bytes[name] = size0 - size1
@@ -5325,6 +5480,7 @@ def main(argv=None):
                 r.name, r.kind, "%gd" % r.min_age_days, r.git_gate, r.open_files_gate, ", ".join(r.parents)))
         print("%-26s rows idle>=%gh (opencode_idle_hours)  ~/.local/share/opencode/opencode.db" % (
             OPENCODE_EVENTS, OPENCODE_IDLE_HOURS))
+        print("%-26s chats age>=%gd  ~/.local/share/opencode/opencode.db" % (OPENCODE_CHATS, OPENCODE_CHAT_DAYS))
         print("low-disk run starts under %g GB free (the fleet stops at %g GB)" % (
             low_disk_gb(args.floor_gb), args.floor_gb))
         return 0

@@ -1,0 +1,55 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/disk_janitor.py",
+      "disposition": "accepted",
+      "finding": "f36ec1c7a81847a0fde54030845ce9fe3d56c228f01cdd4e461073a8b397bbe1",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The events rule is the one owner of the space now. An empty message or part table only keeps its event rows; it goes on to the steps or to the one full vacuum. The chat rule gives nothing back itself. A test with auto_vacuum=NONE and the last chat deleted ends with 0 free pages, and is red on the reviewed head.",
+            "path": "q-system/.q-system/scripts/disk_janitor.py:5223",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: the chat rule deleted nothing here, and the events rule runs next",
+            "path": "q-system/.q-system/scripts/disk_janitor.py:5209",
+            "sha": "28826f236a8a7407be68d2dd9506fde57a6aa239",
+            "text": "return _opencode_skip(ctx, name, why)"
+          },
+          {
+            "answer": "not the same: no chat was deleted, and the events rule runs next",
+            "path": "q-system/.q-system/scripts/disk_janitor.py:5218",
+            "sha": "28826f236a8a7407be68d2dd9506fde57a6aa239",
+            "text": "return _opencode_skip(ctx, name, why)"
+          },
+          {
+            "answer": "not the same: a database without these tables or session columns is refused by the chat rule too, so it left no empty pages",
+            "path": "q-system/.q-system/scripts/disk_janitor.py:5256",
+            "sha": "28826f236a8a7407be68d2dd9506fde57a6aa239",
+            "text": "return _opencode_skip(ctx, name, \"schema: %s lacks %s\" % (table, \",\".join(missing)))"
+          },
+          {
+            "answer": "not the same: a synced database; the chat rule refuses it for the same reason, so it left no empty pages",
+            "path": "q-system/.q-system/scripts/disk_janitor.py:5264",
+            "sha": "28826f236a8a7407be68d2dd9506fde57a6aa239",
+            "text": "return _opencode_skip(ctx, name, why)"
+          },
+          {
+            "answer": "fixed: reached also when message or part is empty, with steps or with the full vacuum",
+            "path": "q-system/.q-system/scripts/disk_janitor.py:5286",
+            "sha": "28826f236a8a7407be68d2dd9506fde57a6aa239",
+            "text": "steps = con.execute(\"PRAGMA auto_vacuum\").fetchone()[0] == 2"
+          }
+        ],
+        "search": "return _opencode_skip\\(ctx, name, (why|\"(schema|refused))|steps == 2|PRAGMA auto_vacuum\""
+      },
+      "resolved_at": "2027-01-02T08:29:13Z",
+      "review": "75ce61b896b5b198b9a414940c360969ca9ae3a2",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-8351"
+}
