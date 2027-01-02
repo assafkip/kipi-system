@@ -5101,17 +5101,17 @@ def _unknown_chat_tables(con):
     have = set(r[1] for r in con.execute("PRAGMA table_info(session)"))
     found = set("session." + c for c in {"id", "parent_id", "directory", "time_updated"} - have)
     for (table,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
-        cols = set(r[1] for r in con.execute('PRAGMA table_info("%s")' % table))
-        keys = set(r[2] for r in con.execute('PRAGMA foreign_key_list("%s")' % table))
+        cols = set(r[1].lower() for r in con.execute('PRAGMA table_info("%s")' % table))
+        keys = set(r[2].lower() for r in con.execute('PRAGMA foreign_key_list("%s")' % table))
         if table == "session" or cols & {"session_id", "aggregate_id", "message_id", "part_id"} or keys & known:
             found.add(table)
     return ", ".join(sorted(found ^ known))
 
 
 def _old_chats(con, cutoff_ms):
-    """(families that go, old chats kept for a client folder, all chats). A family is a chat and
-    every chat tied to it by parent_id; it goes only when the newest of them is old, and it stays
-    when one of them ran in a client folder or does not say where it ran."""
+    """(families that go, old chats kept for a client folder, all chats). A family is every chat tied
+    together by parent_id, also through a parent that is gone. It goes only when its newest chat is
+    old, and stays when one of them ran in a client folder or does not say where it ran."""
     rows = con.execute("SELECT id, parent_id, directory, time_updated FROM session").fetchall()
     root = dict((r[0], r[0]) for r in rows)
 
@@ -5121,7 +5121,8 @@ def _old_chats(con, cutoff_ms):
         return i
 
     for i, parent, _, _ in rows:
-        if parent in root:
+        if parent:
+            root.setdefault(parent, parent)
             root[top(i)] = top(parent)
     families = {}
     for row in rows:

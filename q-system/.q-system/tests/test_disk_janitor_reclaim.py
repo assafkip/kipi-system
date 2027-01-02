@@ -1091,12 +1091,13 @@ class OpenCodeChatTrim(unittest.TestCase):
                 ("p3", None, "/w", young), ("c3", "p3", "/w", old), ("client", None, client + "/acme/x", old),
                 ("top", None, client, old), ("p4", None, client.upper() + "/acme", old), ("c4", "p4", "/w", old),
                 ("nowhere", None, "", old), ("undated", None, "/w", None),
-                ("loop1", "loop2", "/w", old), ("loop2", "loop1", "/w", young)]
+                ("loop1", "loop2", "/w", old), ("loop2", "loop1", "/w", young),
+                ("s1", "away", "/w", old), ("s2", "away", "/w", young)]
         self.build(*go, *stay)
         before = self.rows()
-        self.assertIn("would delete 4 of 18 chats", self.run_janitor("--dry"))
+        self.assertIn("would delete 4 of 20 chats", self.run_janitor("--dry"))
         self.assertEqual(self.rows(), before)
-        self.assertIn("deleted 4 of 18 chats, no change in 7 days; kept 5 as old in client", self.run_janitor())
+        self.assertIn("deleted 4 of 20 chats, no change in 7 days; kept 5 as old in client", self.run_janitor())
         self.assertEqual(self.rows(), dict((c[0], before[c[0]]) for c in stay))
 
     def test_what_cannot_be_judged_is_a_skip_and_nothing_goes(self):
@@ -1104,7 +1105,7 @@ class OpenCodeChatTrim(unittest.TestCase):
         self.stays("an opencode process has the db open", live=[self.db + "-wal"])
         self.stays("lsof failed", live=None)
         self.stays("0.50 GB free", free_gb="0.5")
-        for table in ("new (session_id TEXT)", "new (chat TEXT REFERENCES session(id))",
+        for table in ("new (session_id TEXT)", "new (chat TEXT REFERENCES SESSION(id))",
                       "new (part_id TEXT)", "new (m TEXT REFERENCES message(id))"):
             self.sql("CREATE TABLE " + table)
             self.stays("schema: not the known tables: new")
