@@ -1,0 +1,69 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "3cf4abdc0d0826b8e835a18833beaa48f10e1899c1ab4004a1590622472c548d",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The lane is asked before either close: a live lane waits. An open ticket goes back to the queue with the close. Tests for both exits, red on the code before.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1411",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: told is wait while the ticket is in a live lane",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1491",
+            "sha": "e6b16d13c552767562422e2ae6f04f8dccaf0f89",
+            "text": "told = (\"wait\" if now - own.get(\"at\", now) < AGE_S or in_live_lane(pr, ticket, now)"
+          },
+          {
+            "answer": "fixed: told is wait while the ticket is in a live lane",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1494",
+            "sha": "e6b16d13c552767562422e2ae6f04f8dccaf0f89",
+            "text": "return {\"action\": told, \"ticket\": ticket,"
+          },
+          {
+            "answer": "fixed: told is wait while the ticket is in a live lane",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1500",
+            "sha": "e6b16d13c552767562422e2ae6f04f8dccaf0f89",
+            "text": "return {\"action\": told, \"ticket\": ticket, \"reason\": body + \" The PR was told already.\"}"
+          }
+        ],
+        "search": "told = [(]?\"(close|wait)|\"action\": told"
+      },
+      "resolved_at": "2027-01-02T01:49:16Z",
+      "review": "6274a9753a0603365a6e2a5d7593f7cb0a97896e",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "f95b9278afb71719e9ac2fb418a3d4cc238062cca8658117ca588ec55a1d5cf7",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The light approval of a repaired head clears the older refusal, so the full read is asked next. Test red on the code before.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1879",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: error is cleared with the new head",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1883",
+            "sha": "e6b16d13c552767562422e2ae6f04f8dccaf0f89",
+            "text": "keep(head=head, light=head, error=\"\")"
+          }
+        ],
+        "search": "keep\\(.*light"
+      },
+      "resolved_at": "2027-01-02T01:49:02Z",
+      "review": "6274a9753a0603365a6e2a5d7593f7cb0a97896e",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-8339-a"
+}
