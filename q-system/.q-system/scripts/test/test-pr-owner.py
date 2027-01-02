@@ -1637,7 +1637,22 @@ _r = json.loads(po.state_path().read_text())
 _r.setdefault("orders", {}).setdefault("o/fx#5", {})["at"] = NOW - 49 * H
 po.state_path().write_text(json.dumps(_r))
 run_main("--apply")
-check("nobody pushed for 48 hours after that: closed, branch kept, not held for ever", [a[2] for a in writes()], ["close"])
+check("nobody pushed for 48 hours after that: closed, branch kept, and its ticket told", [a[2] for a in writes()], ["close", "progress"])
+REVIEWER[5] = ("success", "APPROVE")
+# Told 49 hours ago: a close takes the PR from nobody who still works on it, and leaves no open ticket without a PR (PR 2005 round 1).
+told = lambda state, h=49, **k: act_of(pr(number=9, branch="sana/ask-2540-own", title="x (ASK-2540)", reviewer=("unreviewed", FLOOR), no_order=True),
+                                       {"ASK-2540": ticket("ASK-2540", state, **k)}, {"orders": {f"{pr()['slug']}#9": {**rec, "at": NOW - h * H}}})["action"]
+for name, rec in (("its order was refused at this head", {"order": "", "error": "red", "head": pr(number=9)["head"]}), ("it names a closed ticket", {"commented": True})):
+    done = "completed" if "closed" in name else "backlog"
+    check(f"{name}: a live lane keeps it, 47 hours keep it, then it closes and an open ticket goes back to the queue",
+          (told("started", started_h=1) in ("wait", "take-in"), told(done, 47), told(done)),
+          (True, "wait", "close-comment" if "closed" in name else "close-requeue"))
+taken_in("light")
+_r = json.loads(po.state_path().read_text())
+_r["orders"]["o/fx#5"].update(head="0" * 40, error="refused at an older head")
+po.state_path().write_text(json.dumps(_r))
+run_main("--apply"), run_main("--apply")
+check("a repaired head approved without a model: the old refusal is gone, and its full read is asked", full(), 1)
 REVIEWER[5] = ("success", "APPROVE")
 theirs = dict(number=9, branch="sana/ask-2540-own", reviewer=("approved", "APPROVE"), merge_state="BLOCKED", open_order="ASK-2540-own")
 check("... its ticket is in a live lane: that lane closes it", act_of(pr(**theirs), {"ASK-2540": ticket("ASK-2540", "started", started_h=1)})["action"], "wait")

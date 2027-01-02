@@ -1406,9 +1406,6 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     # Whoever opened an order closes it. What comes on top of the close, like a merge of main, is the merge gate's to judge.
     seal = (fit and own.get("order") and pr.get("reviewer", ("unreviewed", ""))[0] == "approved" and not own.get("sealed")
             and not (ended and own.get("error")) and pr.get("provenance") == ci_redrive().SAME_REPO)
-    # A PR that was told what its order lacks closes 48 hours later, branch kept. Waiting for a push had no end: nobody
-    # pushes to a weekly run's PR again (PR 2003 round 3), and sessions are gone as well (ASK-8339).
-    told = "close-comment" if now - own.get("at", now) >= AGE_S else "wait"
     if age < AGE_S and not sync and not browser and not seal:
         return {"action": "young", "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; whatever opened it still owns it"}
     if quiet < QUIET_S and not sync and not browser and not seal:
@@ -1484,12 +1481,19 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
             return {"action": "review", "full": True, "reason": "its approval came without a model, so one full read before the close"}
         return {"action": "seal", "reason": f"approved with its open order {own['order']}; seal it, push and review the new head"}
     if take_in:
-        if ended:
-            return {"action": told, "reason": f"order take-in already ended at this head: {own.get('error') or own.get('order')}"}
         ticket, err = resolve_ticket(pr, load_ticket)
         if err:
             return {"action": "hold", "reason": err}
-        if not ticket or (not upkeep and ticket["state_type"] in ("completed", "canceled", "duplicate")):
+        no_open = not ticket or (not upkeep and ticket["state_type"] in ("completed", "canceled", "duplicate"))
+        # A PR that was told what its order lacks closes 48 hours later, branch kept, and its open ticket goes back to the
+        # queue. Waiting for a push had no end: nobody pushes to a weekly run's PR again (PR 2003 round 3), and a session
+        # is gone as well (ASK-8339). A live lane is somebody who still may (PR 2005 round 1).
+        told = ("wait" if now - own.get("at", now) < AGE_S or in_live_lane(pr, ticket, now)
+                else "close-comment" if upkeep or no_open else "close-requeue")
+        if ended:
+            return {"action": told, "ticket": ticket,
+                    "reason": f"order take-in already ended at this head: {own.get('error') or own.get('order')}"}
+        if no_open:
             found = f" Found {ticket['id']}, but it is closed ({ticket['state_name'] or ticket['state_type']})." if ticket else ""
             body = ("pr-owner (ASK-3829): this PR needs an open Linear ticket named in its title, like (ASK-123), before pr-owner can open its PRD OS order." + found)
             if own.get("commented"):
@@ -1876,7 +1880,7 @@ def seal_an_order(pr, state, now):
                 if rc == 2:
                     if rec.get("full") == head:
                         return False, "seal found no model review after the full read at this head", "seal", False
-                    keep(head=head, light=head)
+                    keep(head=head, light=head, error="")
                     return True, "its approval came without a model; the next run asks one full read", "", True
                 if rc == 3:
                     body = f"pr-owner (ASK-3829): the order check stopped this change: {why}\n\nPush a repair and it is asked again."
