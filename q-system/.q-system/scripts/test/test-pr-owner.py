@@ -1256,6 +1256,8 @@ _pick = lambda title, **t: (po.resolve_ticket(pr(branch="sana/ask-2540-own", tit
 check("an open ticket in the title wins over the branch's closed one; else the branch's stands",
       (_pick("x (ASK-9)", ASK_2540="canceled", ASK_9="backlog"), _pick("x (ASK-9)", ASK_2540="backlog", ASK_9="backlog"),
        _pick("x (ASK-9)", ASK_2540="canceled", ASK_9="completed"), _pick("x (ASK-9)")), ("ASK-9", "ASK-2540", "ASK-2540", None))
+check("... but a closed one that a lane still holds stands, so its claim is seen (PR 2007 round 1)",
+      po.resolve_ticket(pr(branch="sana/ask-2540-own", title="x (ASK-9)"), lambda i: ticket(i, "completed", claim="lane marker") if i == "ASK-2540" else ticket(i))[0]["id"], "ASK-2540")
 # ASK-7790: 6 kipi-sync PRs sat in registry repos outside the dispatch set,
 # and no script read those repos. Now they are read; only kipi-sync PRs are owned.
 keep = PRS[:]

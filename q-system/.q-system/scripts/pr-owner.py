@@ -1057,15 +1057,15 @@ def read_ticket(ident: str):
 
 
 def resolve_ticket(pr: dict, load):
-    """(ticket or None, error). The first open candidate wins, else the first one Linear knows: a PR that is told to name
-    an open ticket in its title has a branch that names the closed one (ASK-8339)."""
+    """(ticket or None, error). The first candidate that is open or held by a lane wins, else the first one Linear knows:
+    a PR that is told to name an open ticket in its title has a branch that names the closed one (ASK-8339)."""
     first = None
     for ident in ticket_candidates(pr["branch"], pr["title"]):
         try:
             t = load(ident)
         except Exception as exc:  # could not look is not "there is none"
             return None, f"Linear could not answer for {ident} ({str(exc)[:100]})"
-        if t and t["state_type"] not in ("completed", "canceled", "duplicate"):
+        if t and (t.get("claim") or t["state_type"] not in ("completed", "canceled", "duplicate")):
             return t, ""
         first = first or t
     return first, ""
