@@ -99,8 +99,8 @@ promise("P05", "a missing archive hook refuses the run", "A missing hook refuses
 promise("P06", "a guard that cannot answer is never read as an allow",
         "A GUARD THAT CANNOT ANSWER IS NOT AN ALLOW", "so any other exit is no answer",
         "read and closed PRs in what may be the archive", "Now every non-answer raises")
-promise("P07", "a PR younger than 48h belongs to whatever opened it",
-        "A PR younger than 48 hours belongs to")
+promise("P07", "PR age and push quiet only defer writes; neither supplies an owner",
+        "The 48h age and 12h quiet windows only defer", "its owner comes only from live signals")
 promise("P08", "12h of quiet gates every write", "So it gates every write")
 promise("P09", "a lessons PR is superseded by its content, not its branch name", "Decided by content")
 promise("P10", "a merge is the fleet's one shape, gh pr merge --auto --squash <n>, from the repo's own checkout",
@@ -255,6 +255,14 @@ promise("P66", "an approved PR whose order somebody else opened is closed here a
         "this file closed only what it had opened", "WHOEVER OPENED IT")
 promise("P67", "a closed order the judge still says no to is told once per head, and the PR closes 48 hours later; the judge's yes merges it",
         "is refused before the close", "the PR is told once, in the judge's words")
+promise("P68", "a running review owns its PR and no second review or other write starts",
+        "A RUNNING REVIEW OWNS", "pr-owner starts no second review")
+promise("P69", "a live lane marker owns its PR and its lane takes the next step",
+        "A LIVE LANE MARKER OWNS", "while that marker is live")
+promise("P70", "a live worker claim owns its PR and its worker takes the next step",
+        "A LIVE WORKER CLAIM OWNS", "while the claim is live")
+promise("P71", "every decided PR line prints its owner and next step",
+        "def owner_next_text", "next step=")
 
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
@@ -521,6 +529,10 @@ def body_of(a):
     return ""
 
 
+def output_pr(tag, slug, n):
+    return next((ln for ln in OUT[tag].splitlines() if f"{slug}#{n} (" in ln), "")
+
+
 OUT: dict = {}
 
 
@@ -584,7 +596,8 @@ DEAD_PID = _gone.pid
 (TMP / "worker").mkdir(exist_ok=True)
 (TMP / "worker" / "linear-worker-attempts.json").write_text(json.dumps({
     "ASK-777": {"capout": True, "capout_at": "2026-11-01T00:00:00Z", "count": 1},
-    "ASK-5009": {"capout": True, "capout_at": "2026-11-01T00:00:00Z", "count": 1}}))
+    "ASK-5009": {"capout": True, "capout_at": "2026-11-01T00:00:00Z", "count": 1},
+    "ASK-4105": {"capout": True, "capout_at": "2026-11-01T00:00:00Z", "count": 1}}))
 LADDER = SCRIPTS / "cap-ladder.py"
 LADDER_KIND = "this tree's"
 if not LADDER.is_file():
@@ -609,6 +622,11 @@ def recording_ladder_check(pr, state_dir=None):
 
 
 po.ladder_check = recording_ladder_check
+
+# The process-table answer is a test knob; the production adapter is review-redrive.py's reviewer_live.
+LIVE_REVIEWS: set = set()
+REAL_REVIEW_RUNNING = po.review_running
+po.review_running = lambda pr: (pr["slug"], pr["number"]) in LIVE_REVIEWS
 
 # ---------------------------------------------------------------- the archive hook under the temp HOME
 # The allow path is the real hook when this machine has it. The deny path is a
@@ -727,6 +745,10 @@ add(FX, 42, "feat/red-young", statusCheckRollup=RED, createdAt=FRESH, pushed=FRE
 add(FX, 43, "feat/ledger-young", files=(LEDGER,), createdAt=FRESH, pushed=FRESH)
 add(FX, 44, "feat/red-30h", statusCheckRollup=RED, createdAt=po.iso(NOW - 30 * H))
 add(FX, 45, "feat/red-skip", statusCheckRollup=RED)
+# Both are young and otherwise merge-ready: only the named live signal may hold them.
+add(FX, 46, "sana/ask-4104", verdict=APPROVE, mergeStateStatus="CLEAN", createdAt=FRESH, pushed=FRESH)
+add(FX, 47, "sana/ask-4105", verdict=APPROVE, mergeStateStatus="CLEAN", createdAt=FRESH, pushed=FRESH)
+LIVE_REVIEWS.add((FX, 46))
 TICKETS.update({
     "ASK-2540": tk("ASK-2540", "backlog"), "ASK-3036": tk("ASK-3036", "started", "In Progress", 400),
     "ASK-901": tk("ASK-901", "backlog"), "ASK-4100": tk("ASK-4100", "started", "In Progress", 2),
@@ -736,6 +758,10 @@ TICKETS.update({
     "ASK-5009": tk("ASK-5009", "started", "In Progress", 400), "ASK-5010": tk("ASK-5010", "started", "In Progress", 400)})
 claim("ASK-4101", os.getpid())
 claim("ASK-4102", DEAD_PID)
+LANES = TMP / "lanes"
+LANES.mkdir()
+os.environ["KIPI_LANES_DIR"] = str(LANES)
+(LANES / "ASK-4100.json").write_text(json.dumps({"agent": "lane1", "until": po.iso(int(time.time()) + 24 * H)}))
 REVIEWS_DIR = TMP / "worker" / "pr-reviews"
 REVIEWS_DIR.mkdir(parents=True)
 (REVIEWS_DIR / "o_fx__pr-16-20261101T000000Z.md").write_text("verdict\nFINDINGS:\nmajor|red for a reason|x.py:1\nEND FINDINGS\n")
@@ -757,6 +783,48 @@ holds("P01", "a dry run leaves no state file, no lock and no review log",
 rc, A = run_main("A", ["--apply", "--skip", "fx#45"], NOW)
 holds("P01", "the same fleet under --apply does write (so the dry check can fail)", len(all_writes(A)) > 10, True)
 holds("P32", "a clean --apply exits 0", rc, 0)
+
+pr_lines = [ln for ln in OUT["A"].splitlines() if re.match(r"(?:\[dry\] would )?[A-Za-z-]+ o/fx#\d+ \(", ln)]
+holds("P71", "every PR line in the apply run carries owner plus next step",
+      (bool(pr_lines), [ln for ln in pr_lines if " owner=" not in ln or "; next step=" not in ln]), (True, []))
+holds("P71", "an actionable PR with no live signal still says NOBODY; its next step names pr-owner's action",
+      ("owner=NOBODY" in output_pr("A", FX, 3), "next step=pr-owner merge:" in output_pr("A", FX, 3),
+       "owner=NOBODY" in output_pr("A", FX, 2), "next step=worker:" in output_pr("A", FX, 2)),
+      (True, True, True, True))
+holds("P68", "a young merge-ready PR with its review running belongs to the reviewer, with no write",
+      ("owner=reviewer" in output_pr("A", FX, 46),
+       "next step=pr-review-agent.sh finishes the running review" in output_pr("A", FX, 46), writes_for(A, FX, 46)),
+      (True, True, []))
+rr = po.review_redrive()
+real_process_table = rr.CI.process_table
+rr.CI.process_table = lambda: "bash pr-review-agent.sh 46 --repo /fx\nbash pr-review-agent.sh 460 --repo /fx\n"
+review_adapter = (REAL_REVIEW_RUNNING({"number": 46}), REAL_REVIEW_RUNNING({"number": 45}))
+rr.CI.process_table = real_process_table
+holds("P68", "the production adapter asks review-redrive.py for this PR number, not a prefix",
+      review_adapter, (True, False))
+unread_pr = po.normalize(FX, "fx", REPOS[FX]["path"],
+                         dict(REPOS[FX]["prs"][46], number=48, headRefName="sana/ask-4106"))
+def linear_down(_ident):
+    raise RuntimeError("Linear down")
+unread = po.decide(unread_pr, NOW, {}, linear_down, 1)
+holds("P71", "an unreadable live signal says UNKNOWN, not NOBODY, and defers the write",
+      (unread["action"], unread["owner"], "pr-owner retries next run" in unread["next"]),
+      ("hold", "UNKNOWN", True))
+holds("P69", "the lane marker, not the ticket's age, owns #22 and names its next step",
+      ("owner=lane" in output_pr("A", FX, 22),
+       "next step=lane ASK-4100 continues" in output_pr("A", FX, 22)), (True, True))
+holds("P70", "the live worker claim owns #23 and names its next step",
+      ("owner=worker" in output_pr("A", FX, 23),
+       "next step=worker ASK-4101 continues" in output_pr("A", FX, 23)), (True, True))
+holds("P26", "the cap ladder owns even a young PR, before the age gate",
+      ("owner=cap-ladder" in output_pr("A", FX, 47),
+       "next step=cap-ladder.py takes it" in output_pr("A", FX, 47), writes_for(A, FX, 47),
+       [v.get("id") for _q, v in GRAPHQL if v.get("id") == "ASK-4105"]),
+      (True, True, [], []))
+holds("P07", "young and recently pushed lines say NOBODY, never invent an author or pusher owner",
+      (["owner=NOBODY" in output_pr("A", FX, n) for n in (44, 31)],
+       [phrase for phrase in ("whatever opened it still owns it", "whoever pushed still owns it") if phrase in OUT["A"]]),
+      ([True, True], []))
 
 holds("P10", "#3 is `gh pr merge --auto --squash 3` from fx's own checkout, and nothing more",
       gh_writes(A, FX, 3), [["gh", "pr", "merge", "--auto", "--squash", "3", f"{CWD_MARK}{REPOS[FX]['path']})"]])
@@ -832,6 +900,7 @@ holds("P31", "its Linear writes in this fleet are linear-sync.py progress only",
 lst = [a for a in A if a[:3] == ["gh", "pr", "list"]]
 holds("P34", "the list asks for no commits and no files",
       [f for a in lst for f in a[a.index("--json") + 1].split(",") if f in ("commits", "files")], [])
+LIVE_REVIEWS.clear()
 
 # The sink's alert tickets exist and are open in Linear (ASK-7790 reads them back).
 TICKETS.update({ident: tk(ident, "backlog") for ident in by_pr.values()})
