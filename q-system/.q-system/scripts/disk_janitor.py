@@ -4980,7 +4980,12 @@ def compress_audit(ctx):
 # must not turn a scheduled run red. Only `event` rows are ever deleted.
 
 OPENCODE_EVENTS = "opencode-events"
+OPENCODE_RULES = (OPENCODE_EVENTS,)
 OPENCODE_IDLE_HOURS = 6.0
+# For the steps of every rule of one run together; disk-janitor.json opencode_seconds overrides. The
+# full VACUUM below has no limit: it cannot stop half way, and it runs once in the life of a database,
+# because it sets auto_vacuum=INCREMENTAL. The one on this Mac has had it since December.
+OPENCODE_SECONDS = 60.0
 # VACUUM rewrites the whole file (it writes the used size twice), and
 # SQLite reuses free pages for new events anyway. Under 1 GB of freelist the
 # rewrite costs more than it returns; the first trim freed ~2.9 GB, a day of
@@ -4995,6 +5000,34 @@ def _opencode_db(ctx):
     return os.path.join(ctx.home, ".local", "share", "opencode", "opencode.db")
 
 
+def _opencode_number(ctx, key, default):
+    try:
+        return float(ctx.config.get(key, default))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _opencode_skip(ctx, name, why):
+    ctx.counts.setdefault(name, {})["skip"] = 1
+    ctx.log(name, _opencode_db(ctx), "skip", reason=why)
+    return "%s: skip, %s" % (name, why)
+
+
+def _opencode_connect(ctx, db):
+    # --dry opens read-only, so the live proof cannot write the store.
+    uri = "file:%s%s" % (db, "?mode=ro" if ctx.mode != "apply" else "")
+    con = sqlite3.connect(uri, uri=True, timeout=2, isolation_level=None)
+    con.execute("PRAGMA busy_timeout=2000")
+    return con
+
+
+def _opencode_sync_refusal(con):
+    for table in ("workspace", "session_share"):
+        if con.execute("SELECT 1 FROM %s LIMIT 1" % table).fetchone():
+            return "refused: workspace or session_share rows exist; the export proof does not cover sync"
+    return ""
+
+
 def _opencode_db_open(ctx, db):
     """True when a live process holds the db, its WAL or its shm; None when the
     census failed (unknown is never "closed")."""
@@ -5004,13 +5037,15 @@ def _opencode_db_open(ctx, db):
     return any(_path_key(p) in ctx.live_set for p in (real, real + "-wal", real + "-shm"))
 
 
-def _give_back_in_steps(con, page, pages=1000):
+def _give_back_in_steps(con, page, until, pages=1000):
     """Return the db's empty pages to the disk, 1000 at a time, with a checkpoint after each.
 
     Works while a builder has the db open. It stops when a checkpoint is refused (a reader holds
     the WAL, which would then grow by each step) or when another writer is busy. The checkpoint is
     asked BEFORE the first step too: without that each run, one every 5 minutes on a full disk,
-    added a step to a held WAL and gave nothing back (PR 1728, first read)."""
+    added a step to a held WAL and gave nothing back (PR 1728, first read).
+    After `until` (time.monotonic) no further step starts; the rest waits for the next run. 2 GB
+    held up the run of 10:30 PM on 2027-01-01 for almost two minutes, before any other rule (ASK-8351)."""
     start = left = con.execute("PRAGMA freelist_count").fetchone()[0]
     why = ""
 
@@ -5032,10 +5067,21 @@ def _give_back_in_steps(con, page, pages=1000):
             left, why = now, "; stopped, %s" % ("a reader holds the WAL" if busy else "no page came back")
             break
         left = now
+        if left and time.monotonic() >= until:
+            why = "; stopped, the time for this run is over"
+            break
     return "gave back %.2f GB in steps%s" % ((start - left) * page / GB, why)
 
 
-def opencode_event_trim(ctx):
+def opencode_trim(ctx, names):
+    """The named rules on this one database, with one time limit and one least size worth giving back."""
+    until = time.monotonic() + _opencode_number(ctx, "opencode_seconds", OPENCODE_SECONDS)
+    vac_min = _opencode_number(ctx, "opencode_vacuum_min_gb", OPENCODE_VACUUM_FREELIST_BYTES / GB) * GB
+    rules = {OPENCODE_EVENTS: opencode_event_trim}
+    return "\n  ".join(rules[n](ctx, until, vac_min) for n in OPENCODE_RULES if n in names)
+
+
+def opencode_event_trim(ctx, until, vac_min):
     """Delete `event` rows of OpenCode sessions idle over opencode_idle_hours,
     then VACUUM when the freelist is worth it. Returns the one report line."""
     name = OPENCODE_EVENTS
@@ -5043,39 +5089,24 @@ def opencode_event_trim(ctx):
     if not os.path.isfile(db):
         ctx.log(name, db, "skip", reason="no opencode db")
         return "%s: skip, no db at %s" % (name, db)
+    idle_h = _opencode_number(ctx, "opencode_idle_hours", OPENCODE_IDLE_HOURS)
     try:
-        idle_h = float(ctx.config.get("opencode_idle_hours", OPENCODE_IDLE_HOURS))
-    except (TypeError, ValueError):
-        idle_h = OPENCODE_IDLE_HOURS
-    try:
-        vac_min = float(ctx.config.get("opencode_vacuum_min_gb", OPENCODE_VACUUM_FREELIST_BYTES / GB)) * GB
-    except (TypeError, ValueError):
-        vac_min = float(OPENCODE_VACUUM_FREELIST_BYTES)
-
-    def skip(why):
-        ctx.counts.setdefault(name, {})["skip"] = 1
-        ctx.log(name, db, "skip", reason=why)
-        return "%s: skip, %s" % (name, why)
-
-    try:
-        # --dry opens read-only, so the live proof cannot write the store.
-        uri = "file:%s%s" % (db, "?mode=ro" if ctx.mode != "apply" else "")
-        con = sqlite3.connect(uri, uri=True, timeout=2, isolation_level=None)
+        con = _opencode_connect(ctx, db)
     except sqlite3.Error as e:
-        return skip("cannot open (%s)" % e)
+        return _opencode_skip(ctx, name, "cannot open (%s)" % e)
     try:
-        con.execute("PRAGMA busy_timeout=2000")
         for table, cols in sorted(OPENCODE_SCHEMA.items()):
             have = set(r[1] for r in con.execute("PRAGMA table_info(%s)" % table))
             missing = [c for c in cols if c not in have]
             if missing:
-                return skip("schema: %s lacks %s" % (table, ",".join(missing)))
+                return _opencode_skip(ctx, name, "schema: %s lacks %s" % (table, ",".join(missing)))
         n = dict((t, con.execute("SELECT count(*) FROM (SELECT 1 FROM %s LIMIT 1)" % t).fetchone()[0])
-                 for t in ("message", "part", "workspace", "session_share"))
+                 for t in ("message", "part"))
         if not n["message"] or not n["part"]:
-            return skip("refused: message or part is empty; events may be the only copy")
-        if n["workspace"] or n["session_share"]:
-            return skip("refused: workspace or session_share rows exist; the export proof does not cover sync")
+            return _opencode_skip(ctx, name, "refused: message or part is empty; events may be the only copy")
+        why = _opencode_sync_refusal(con)
+        if why:
+            return _opencode_skip(ctx, name, why)
         cutoff_ms = int((ctx.now - idle_h * 3600) * 1000)
         ids = [r[0] for r in con.execute(
             "SELECT id FROM session WHERE time_updated < ? ORDER BY time_updated", (cutoff_ms,))]
@@ -5099,7 +5130,7 @@ def opencode_event_trim(ctx):
         stop = floor_gb()
         steps = con.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
         if steps and freelist >= vac_min / 10:
-            vac = _give_back_in_steps(con, page) if ctx.mode == "apply" else (
+            vac = _give_back_in_steps(con, page, until) if ctx.mode == "apply" else (
                 "would give back %.2f GB in steps" % (freelist / GB))
         elif freelist < vac_min:
             vac = "no vacuum (freelist %.2f GB < %.2f GB)" % (freelist / GB, vac_min / GB)
@@ -5132,7 +5163,7 @@ def opencode_event_trim(ctx):
             name, verb, ctx.counts[name]["rows"], len(ids), idle_h, size1 / GB, vac)
     except sqlite3.Error as e:
         # "database is locked" after the 2s busy timeout lands here: skip this run.
-        return skip("sqlite: %s" % e)
+        return _opencode_skip(ctx, name, "sqlite: %s" % e)
     finally:
         con.close()
 
@@ -5300,8 +5331,8 @@ def main(argv=None):
 
     wanted = [s.strip() for s in args.rules.split(",") if s.strip()]
     rules = [r for r in RULES if not wanted or r.name in wanted]
-    args.opencode = not wanted or OPENCODE_EVENTS in wanted
-    unknown = set(wanted) - set(r.name for r in RULES) - {OPENCODE_EVENTS}
+    args.opencode = [n for n in OPENCODE_RULES if not wanted or n in wanted]
+    unknown = set(wanted) - set(r.name for r in RULES) - set(OPENCODE_RULES)
     if unknown:
         print("unknown rules: %s" % ", ".join(sorted(unknown)), file=sys.stderr)
         return 2
@@ -5756,7 +5787,7 @@ def run_janitor(mode, rules, args, trigger="run"):
         saves_ran = True
     else:
         # First: it waited over an hour behind the folder walks while the db grew (2026-12-23).
-        oc_line = opencode_event_trim(ctx) if getattr(args, "opencode", True) else ""
+        oc_line = opencode_trim(ctx, getattr(args, "opencode", OPENCODE_RULES) or ())
         for rule in rules:
             run_rule(ctx, rule)
         if ctx.mode == "apply":

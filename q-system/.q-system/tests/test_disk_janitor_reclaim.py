@@ -15,6 +15,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -802,13 +803,13 @@ class OpenCodeEventTrim(unittest.TestCase):
         con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         con.close()
 
-    def run_janitor(self, mode="--apply", live=(), free_gb="100"):
+    def run_janitor(self, mode="--apply", live=(), free_gb="100", rules="opencode-events"):
         env = dict(os.environ, JANITOR_HOME=self.e.home, JANITOR_TMPBASE=self.e.tmpbase,
                    JANITOR_CLAUDETMP=self.e.claude, JANITOR_NOW=str(self.NOW),
                    JANITOR_LIVE=json.dumps(None if live is None else list(live)),
                    JANITOR_NO_NOTIFY="1", JANITOR_FREE_GB=free_gb, JANITOR_NO_OPENFILES="1",
                    JANITOR_NO_UV="1")
-        r = subprocess.run([sys.executable, SCRIPT, mode, "--rules", "opencode-events"],
+        r = subprocess.run([sys.executable, SCRIPT, mode, "--rules", rules],
                            capture_output=True, text=True, env=env, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         return r.stdout
@@ -992,6 +993,27 @@ class OpenCodeEventTrim(unittest.TestCase):
         size = os.path.getsize(self.db)
         self.assertNotIn("stopped", self.run_janitor(live=[self.db + "-wal"]))
         self.assertLess(os.path.getsize(self.db), size)
+
+    def test_the_steps_stop_when_the_time_of_the_run_is_over(self):
+        """ASK-8351: one run gives back a part, and the next run goes on from there."""
+        self.build(events=4000)
+        self.run_janitor()
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE session SET time_updated = 0")
+        con.commit()
+        con.close()
+        self.config({"opencode_vacuum_min_gb": 0.001, "opencode_seconds": 0})
+        sizes = [os.path.getsize(self.db)]
+        for _ in range(2):
+            out = self.run_janitor()
+            self.assertIn("stopped, the time for this run is over", out)
+            sizes.append(os.path.getsize(self.db))
+        self.assertGreater(sizes[0], sizes[1])
+        self.assertGreater(sizes[1], sizes[2])
+        self.config({"opencode_vacuum_min_gb": 0.001, "opencode_seconds": "soon"})
+        out = self.run_janitor()
+        self.assertIn("in steps", out)
+        self.assertNotIn("stopped", out)
 
     def test_rows_a_killed_builder_left_in_the_wal_count_as_used(self):
         """The file's length misses them, so a rewrite was allowed without room (PR 1728, first read)."""
