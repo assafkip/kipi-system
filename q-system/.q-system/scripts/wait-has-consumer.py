@@ -484,20 +484,23 @@ def _consumer_for_pr(m, waiter: str = "") -> tuple:
         pr = po.normalize(slug, name, path, raw)
         now = po.now_s()
         state = po.load_state(Path(os.environ.get("KIPI_PR_OWNER_STATE") or po.live_state()))
-        if now - (pr["created"] or now) >= po.AGE_S or ((state.get("orders") or {}).get(f"{slug}#{number}") or {}).get("order"):
-            # Past the age gate decide() reads the reviewer status, the ladder and whether the
-            # base has a workflow; pr-owner main() fills them the same way before it asks.
-            try:
+        # The ladder is live ownership even inside the age gate; the other detail reads keep their old gate.
+        try:
+            pr["ladder"] = po.ladder_check(pr)
+            if now - (pr["created"] or now) >= po.AGE_S or ((state.get("orders") or {}).get(f"{slug}#{number}") or {}).get("order"):
                 st = po.gh_json(["api", f"repos/{slug}/commits/{pr['head']}/status"])
                 pr["reviewer"] = po.reviewer_state((st or {}).get("statuses"), po.floor_desc())
                 if pr["touches_ledger"]:
                     pr["lessons"] = po.lessons_verdict(slug, pr)
                 if pr["ci"] == "none":
                     pr["no_ci"] = po.no_workflows(slug, pr["base"])
-                pr["ladder"] = po.ladder_check(pr)
-            except (RuntimeError, ValueError) as exc:
-                raise CannotLook(f"could not read {slug}#{number} for pr-owner.py's decide() ({str(exc)[:100]})")
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise CannotLook(f"could not read {slug}#{number} for pr-owner.py's decide() ({str(exc)[:100]})")
         d = po.decide(pr, now, state, po.read_ticket, 1)
+        if d["action"] == "hold":
+            raise CannotLook(f"pr-owner.py could not read live ownership for {slug}#{number}: {d['reason']}")
+        if d.get("owner") in ("reviewer", "lane", "worker", "cap-ladder"):
+            return True, f"{d['owner']} owns open PR {slug}#{number} (pr-owner.py decide(): {d['action']}; {d['reason']})"
         if d["action"] in PR_OWNER_ACTS:
             return True, f"pr-owner.py (hourly, com.kipi.pr-owner) owns open PR {slug}#{number} (its decide(): {d['action']})"
         if d.get("mover"):

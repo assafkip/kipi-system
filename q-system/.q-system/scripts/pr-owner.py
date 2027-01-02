@@ -1082,8 +1082,7 @@ def read_ticket(ident: str):
     claim = worker_claim or lane_marker
     return {"id": node.get("identifier") or ident, "state_type": st.get("type") or "",
             "state_name": st.get("name") or "", "started": iso_s((node.get("startedAt") or "")[:19] + "Z"),
-            "claim": claim, "worker_claim": worker_claim, "lane_marker": lane_marker,
-            "live_kind": "worker" if worker_claim else "lane" if lane_marker else "",
+            "claim": claim, "live_kind": "worker" if worker_claim else "lane" if lane_marker else "",
             "lane_hours": ls.STARTED_STALE_HOURS}
 
 
@@ -1351,87 +1350,96 @@ def restack_done(pr: dict, state: dict) -> bool:
     return not now_tip or was == now_tip
 
 
-_RR = None
+_GIT_COMMON = {}
 
 
-def review_redrive():
-    """The running-review reader, imported rather than copied from review-redrive.py."""
-    global _RR
-    if _RR is None:
-        spec = importlib.util.spec_from_file_location("review_redrive_for_pr_owner", SCRIPTS / "review-redrive.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        _RR = mod
-    return _RR
+def _git_common(path):
+    path = os.path.realpath(path)
+    if path not in _GIT_COMMON:
+        try:
+            p = subprocess.run(["git", "-C", path, "rev-parse", "--git-common-dir"], capture_output=True, text=True, timeout=5)
+            out = p.stdout.strip() if p.returncode == 0 else ""
+            _GIT_COMMON[path] = os.path.realpath(os.path.join(path, out)) if out else ""
+        except (OSError, subprocess.TimeoutExpired):
+            _GIT_COMMON[path] = ""
+    return _GIT_COMMON[path]
 
+def _same_review_repo(pr, repo):
+    if not repo: return False   # no --repo means an unknowable cwd, not this PR in every repository
+    mine = _git_common(pr.get("path") or "")
+    return os.path.realpath(repo) == os.path.realpath(pr.get("path") or "") or bool(mine and mine == _git_common(repo))
 
 def review_running(pr: dict) -> bool:
-    return bool(review_redrive().reviewer_live(pr["number"]))
-
+    """This PR's reviewer in this repo; an unreadable ps raises instead of answering live."""
+    table = ci_redrive().process_table()
+    if table is None: raise RuntimeError("could not read the process table")
+    for row in table.splitlines():
+        try:
+            argv = shlex.split(row)
+        except ValueError:
+            argv = row.split()   # ps prints raw prompts: another process's apostrophe is not a parse failure
+        for at, word in enumerate(argv[:-1]):
+            if os.path.basename(word) != "pr-review-agent.sh" or argv[at + 1] != str(pr["number"]):
+                continue
+            args = argv[at + 2:]
+            repo = next((args[j + 1] if a == "--repo" and j + 1 < len(args) else a[7:] for j, a in enumerate(args)
+                         if a == "--repo" or a.startswith("--repo=")), "")
+            if not repo:
+                marker = "/q-system/.q-system/scripts/"
+                repo = word.split(marker, 1)[0] if marker in word else "" if os.path.isabs(word) else str(ROOT)
+            if _same_review_repo(pr, repo): return True
+    return False
 
 def owner_next_text(d: dict | None = None) -> str:
-    """The two ownership fields every PR line carries."""
     d = d or {}
     return f"owner={d.get('owner') or 'UNKNOWN'}; next step={d.get('next') or d.get('reason') or 'read it again next run'}"
 
 
-def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=()) -> dict:
-    """Choose the live owner before any age gate, then ask the action table.
+def live_ticket(pr):
+    ls = linear_sync()
+    for ident in ticket_candidates(pr.get("branch") or "", pr.get("title") or ""):
+        worker = ls.live_claim(str(worker_state_dir() / "worktrees"), ident)
+        lane = "" if worker else ls.lane_marker(ident)
+        if worker or lane: return {"id": ident, "claim": worker or lane, "live_kind": "worker" if worker else "lane"}
 
-    A RUNNING REVIEW OWNS its PR: pr-owner starts no second review and makes no other write.
-    A LIVE LANE MARKER OWNS its PR while that marker is live. A LIVE WORKER CLAIM OWNS
-    its PR while the claim is live. The cap ladder's existing ladder_owns() answer
-    remains authoritative. Age and quiet below are write gates, not ownership evidence.
+
+def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=()) -> dict:
+    """Keep the action gates in their old order, then overlay live ownership.
+    A RUNNING REVIEW OWNS its PR. A LIVE LANE MARKER OWNS its PR while that marker is live.
+    A LIVE WORKER CLAIM OWNS its PR while the claim is live.
     """
     key = f"{pr['slug']}#{pr['number']}"
     skipped = key in skip or f"{pr['slug'].split('/')[-1]}#{pr['number']}" in skip
     cache = {}
 
     def cached_ticket(ident):
-        if ident not in cache:
-            cache[ident] = load_ticket(ident)
+        if ident not in cache: cache[ident] = load_ticket(ident)
         return cache[ident]
 
-    same_repo = pr.get("provenance") == ci_redrive().SAME_REPO
-    if same_repo and not skipped:
-        if pr.get("ladder"):
-            return {"action": "ladder", "owner": "cap-ladder", "next": "cap-ladder.py takes it, pr-owner writes nothing",
-                    "reason": pr["ladder"] + "; cap-ladder.py takes it, pr-owner writes nothing"}
-        if review_running(pr):
-            return {"action": "wait", "owner": "reviewer",
-                    "next": f"pr-review-agent.sh finishes the running review of PR #{pr['number']}; pr-owner starts no second review",
-                    "reason": "a review of this PR is running now"}
-        if ticket_candidates(pr.get("branch") or "", pr.get("title") or ""):
-            ticket, err = resolve_ticket(pr, cached_ticket)
-            if err:
-                return {"action": "hold", "owner": "UNKNOWN",
-                        "next": "repair the unreadable ownership signal; pr-owner retries next run", "reason": err}
-            claim = (ticket or {}).get("claim") or ""
-            kind = (ticket or {}).get("live_kind") or ("lane" if "lane marker" in claim else "worker" if claim else "")
-            if kind == "lane":
-                return {"action": "wait", "ticket": ticket, "owner": "lane",
-                        "next": f"lane {ticket['id']} continues; pr-owner writes nothing while that marker is live",
-                        "reason": f"{ticket['id']} has {claim}"}
-            if kind == "worker":
-                return {"action": "wait", "ticket": ticket, "owner": "worker",
-                        "next": f"worker {ticket['id']} continues; pr-owner writes nothing while the claim is live",
-                        "reason": f"{ticket['id']} has {claim}"}
-
     d = _decide_action(pr, now, state, cached_ticket, review_left, skip)
-    if d.get("mover"):
-        d["owner"], d["next"] = "NOBODY", f"{d['mover']}: {d['reason']}"
-    elif d["action"] == "ladder":
+    if pr.get("provenance") == ci_redrive().SAME_REPO and not skipped and not pr.get("ladder") and d["action"] not in ("hold", "reopened"):
+        try:
+            ticket, base_reason, running = d.get("ticket") or {}, d["reason"], review_running(pr)
+            if not running and not ticket.get("claim"): ticket = live_ticket(pr) or ticket
+            claim = ticket.get("claim") or ""
+            kind = "reviewer" if running else ticket.get("live_kind") or ("lane" if "lane marker" in claim else "worker" if claim else "")
+            if kind:
+                why = "a review of this PR is running now" if running else f"{ticket['id']} has {claim}"
+                nxt = (f"pr-review-agent.sh finishes the running review of PR #{pr['number']}; pr-owner starts no second review" if running
+                       else f"{kind} {ticket['id']} continues; pr-owner writes nothing "  # while that marker is live / while the claim is live
+                            + ("while that marker is live" if kind == "lane" else "while the claim is live"))
+                d = {"action": "wait", "ticket": ticket, "owner": kind, "reason": base_reason + "; " + why, "next": nxt}
+        except (OSError, RuntimeError, ValueError) as exc:
+            d = {"action": "hold", "reason": f"live ownership could not be read ({exc})"}
+    if pr.get("ladder"):
         d["owner"], d["next"] = "cap-ladder", "cap-ladder.py takes it, pr-owner writes nothing"
-    elif d["action"] in WRITES:
-        d["owner"], d["next"] = "NOBODY", f"pr-owner {d['action']}: {d['reason']}"
-    elif d["action"] in ("hold", "skip"):
-        d["owner"] = "UNKNOWN"
-        d["next"] = f"repair the unreadable signal or let --skip end; pr-owner retries next run; {d['reason']}"
-    else:
-        d["owner"] = "NOBODY"
-        d["next"] = f"com.kipi.pr-owner re-reads live ownership signals next run; {d['reason']}"
+    elif not d.get("owner"):
+        d["owner"] = "UNKNOWN" if d["action"] in ("hold", "skip") else "NOBODY"
+        if d.get("mover"): d["next"] = f"{d['mover']}: {d['reason']}"
+        elif d["action"] in WRITES: d["next"] = f"pr-owner {d['action']}: {d['reason']}"
+        elif d["action"] in ("hold", "skip"): d["next"] = f"repair the unreadable signal or let --skip end; pr-owner retries next run; {d['reason']}"
+        else: d["next"] = f"com.kipi.pr-owner re-reads live ownership signals next run; {d['reason']}"
     return d
-
 
 def _decide_action(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=()) -> dict:
     """Decide one open PR's action; only load_ticket and the read-only worker door are external.
@@ -1512,11 +1520,9 @@ def _decide_action(pr: dict, now: int, state: dict, load_ticket, review_left: in
     seal = (fit and own.get("order") and pr.get("reviewer", ("unreviewed", ""))[0] == "approved" and not own.get("sealed")
             and not (ended and own.get("error")) and pr.get("provenance") == ci_redrive().SAME_REPO)
     if age < AGE_S and not sync and not browser and not seal:
-        return {"action": "young", "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; "
-                                            "this write is deferred, and its owner comes only from live signals"}
+        return {"action": "young", "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; this write is deferred, and its owner comes only from live signals"}
     if quiet < QUIET_S and not sync and not browser and not seal:
-        return {"action": "wait", "reason": f"pushed {hours(quiet)} ago, under {hours(QUIET_S)} of quiet; "
-                                            "the quiet window defers writes and names no owner"}
+        return {"action": "wait", "reason": f"pushed {hours(quiet)} ago, under {hours(QUIET_S)} of quiet; the quiet window defers writes and names no owner"}
     if pr.get("provenance") != ci_redrive().SAME_REPO:
         filed = (state.get("outside") or {}).get(key)
         if filed:
@@ -2471,7 +2477,7 @@ def _run(argv=None) -> int:
                 counts["unowned"] += 1
                 print(f"unowned {tag}: {name} is not a dispatch repo; pr-owner owns only the "
                       f"fleet's {SYNC_PREFIX}* and {OWN_PREFIX}* PRs there | "
-                      + owner_next_text({"owner": "NOBODY", "next": "the repo joins the dispatch set or a fleet-owned actor claims the PR"}))
+                      + owner_next_text({"owner": "UNKNOWN", "next": "the repo joins the dispatch set or a fleet-owned actor claims the PR"}))
                 continue
             owned = session_branch(pr["branch"])
             rec = (state.get("orders") or {}).get(f"{slug}#{pr['number']}") or {}
@@ -2480,11 +2486,9 @@ def _run(argv=None) -> int:
             if not needs_detail and pr["provenance"] == ci_redrive().SAME_REPO and not paused:
                 try:
                     pr["ladder"] = ladder_check(pr)
-                except (RuntimeError, ValueError) as exc:
-                    counts["hold"] += 1
-                    n_unreadable += 1
-                    print(f"hold {tag}: could not read it ({exc}) | "
-                          + owner_next_text({"next": "repair the cap-ladder read; pr-owner retries next run"}))
+                except (OSError, RuntimeError, ValueError) as exc:
+                    counts["hold"] += 1; n_unreadable += 1
+                    print(f"hold {tag}: could not read it ({exc}) | " + owner_next_text({"next": "repair the cap-ladder read; pr-owner retries next run"}))
                     continue
             if needs_detail:
                 try:

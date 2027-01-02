@@ -785,46 +785,42 @@ holds("P01", "the same fleet under --apply does write (so the dry check can fail
 holds("P32", "a clean --apply exits 0", rc, 0)
 
 pr_lines = [ln for ln in OUT["A"].splitlines() if re.match(r"(?:\[dry\] would )?[A-Za-z-]+ o/fx#\d+ \(", ln)]
-holds("P71", "every PR line in the apply run carries owner plus next step",
-      (bool(pr_lines), [ln for ln in pr_lines if " owner=" not in ln or "; next step=" not in ln]), (True, []))
-holds("P71", "an actionable PR with no live signal still says NOBODY; its next step names pr-owner's action",
-      ("owner=NOBODY" in output_pr("A", FX, 3), "next step=pr-owner merge:" in output_pr("A", FX, 3),
-       "owner=NOBODY" in output_pr("A", FX, 2), "next step=worker:" in output_pr("A", FX, 2)),
-      (True, True, True, True))
-holds("P68", "a young merge-ready PR with its review running belongs to the reviewer, with no write",
-      ("owner=reviewer" in output_pr("A", FX, 46),
-       "next step=pr-review-agent.sh finishes the running review" in output_pr("A", FX, 46), writes_for(A, FX, 46)),
-      (True, True, []))
-rr = po.review_redrive()
-real_process_table = rr.CI.process_table
-rr.CI.process_table = lambda: "bash pr-review-agent.sh 46 --repo /fx\nbash pr-review-agent.sh 460 --repo /fx\n"
-review_adapter = (REAL_REVIEW_RUNNING({"number": 46}), REAL_REVIEW_RUNNING({"number": 45}))
-rr.CI.process_table = real_process_table
-holds("P68", "the production adapter asks review-redrive.py for this PR number, not a prefix",
-      review_adapter, (True, False))
-unread_pr = po.normalize(FX, "fx", REPOS[FX]["path"],
-                         dict(REPOS[FX]["prs"][46], number=48, headRefName="sana/ask-4106"))
-def linear_down(_ident):
-    raise RuntimeError("Linear down")
+holds("P71", "every PR line in the apply run carries owner plus next step", (bool(pr_lines), [ln for ln in pr_lines if " owner=" not in ln or "; next step=" not in ln]), (True, []))
+holds("P71", "an actionable PR with no live signal still says NOBODY; its next step names pr-owner's action", ("owner=NOBODY" in output_pr("A", FX, 3), "next step=pr-owner merge:" in output_pr("A", FX, 3), "owner=NOBODY" in output_pr("A", FX, 2), "next step=worker:" in output_pr("A", FX, 2)), (True,) * 4)
+holds("P68", "a young merge-ready PR with its review running belongs to the reviewer, with no write", ("owner=reviewer" in output_pr("A", FX, 46), "next step=pr-review-agent.sh finishes" in output_pr("A", FX, 46), writes_for(A, FX, 46)), (True, True, []))
+rr, real_process_table = po.ci_redrive(), po.ci_redrive().process_table
+review_pr = {"number": 46, "path": "/fx", "slug": FX}
+def review_with(table, pr=review_pr):
+    rr.process_table = lambda: table
+    return REAL_REVIEW_RUNNING(pr)
+rows = "bash pr-review-agent.sh 46 --repo /fx\nbash pr-review-agent.sh 460 --repo /fx\n"
+review_adapter = [review_with(rows), review_with(rows, {**review_pr, "number": 45}), review_with("bash pr-review-agent.sh 46 --repo /another/repo\n"), review_with("bash /fx/q-system/.q-system/scripts/pr-review-agent.sh 46 --post\n"), review_with("agent --prompt don't-stop\nbash pr-review-agent.sh 46 --repo /fx\n"), review_with("bash pr-review-agent.sh 46 --post\n"), review_with("bash /bin/pr-review-agent.sh 46 --post\n")]
+holds("P68", "the adapter matches only this repo, roots no-repo scripts and survives an apostrophe", review_adapter, [True, False, False, True, True, False, False])
+common_repo, common_worktree = TMP / "review-repo", TMP / "review-worktree"
+subprocess.run(["bash", "-c", f"git init -q {common_repo} && git -C {common_repo} -c user.email=t@t -c user.name=t commit -q --allow-empty -m x && git -C {common_repo} worktree add -q --detach {common_worktree}"], check=True)
+holds("P68", "a review --repo naming this repo's issue worktree is live ownership", review_with(f"bash pr-review-agent.sh 46 --repo {common_worktree}\n", {**review_pr, "path": str(common_repo)}), True)
+decision_pr = po.normalize(FX, "fx", "/fx", REPOS[FX]["prs"][46])
+unreadable = []
+for answer in (None, OSError("ps denied")):
+    rr.process_table = lambda a=answer: (_ for _ in ()).throw(a) if a else None
+    po.review_running = REAL_REVIEW_RUNNING
+    try:
+        d = po.decide(decision_pr, NOW, {}, lambda _id: None, 1)
+    except OSError:
+        d = {"action": "escaped", "owner": "escaped"}
+    unreadable.append((d["action"], d["owner"]))
+po.review_running, rr.process_table = lambda pr: (pr["slug"], pr["number"]) in LIVE_REVIEWS, real_process_table
+holds("P68", "an unreadable process table is UNKNOWN and a hold, never live ownership", unreadable[0], ("hold", "UNKNOWN"))
+holds("P68", "an OSError from the process reader is the same contained UNKNOWN hold", unreadable[1], ("hold", "UNKNOWN"))
+unread_pr = po.normalize(FX, "fx", REPOS[FX]["path"], dict(REPOS[FX]["prs"][46], number=48, headRefName="sana/ask-4106", createdAt=OLD,
+    commits=[{"committedDate": OLD}], mergeStateStatus="BLOCKED", statusCheckRollup=[{"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "FAILURE"}]))
+linear_down = lambda _id: (_ for _ in ()).throw(RuntimeError("Linear down"))
 unread = po.decide(unread_pr, NOW, {}, linear_down, 1)
-holds("P71", "an unreadable live signal says UNKNOWN, not NOBODY, and defers the write",
-      (unread["action"], unread["owner"], "pr-owner retries next run" in unread["next"]),
-      ("hold", "UNKNOWN", True))
-holds("P69", "the lane marker, not the ticket's age, owns #22 and names its next step",
-      ("owner=lane" in output_pr("A", FX, 22),
-       "next step=lane ASK-4100 continues" in output_pr("A", FX, 22)), (True, True))
-holds("P70", "the live worker claim owns #23 and names its next step",
-      ("owner=worker" in output_pr("A", FX, 23),
-       "next step=worker ASK-4101 continues" in output_pr("A", FX, 23)), (True, True))
-holds("P26", "the cap ladder owns even a young PR, before the age gate",
-      ("owner=cap-ladder" in output_pr("A", FX, 47),
-       "next step=cap-ladder.py takes it" in output_pr("A", FX, 47), writes_for(A, FX, 47),
-       [v.get("id") for _q, v in GRAPHQL if v.get("id") == "ASK-4105"]),
-      (True, True, [], []))
-holds("P07", "young and recently pushed lines say NOBODY, never invent an author or pusher owner",
-      (["owner=NOBODY" in output_pr("A", FX, n) for n in (44, 31)],
-       [phrase for phrase in ("whatever opened it still owns it", "whoever pushed still owns it") if phrase in OUT["A"]]),
-      ([True, True], []))
+holds("P71", "an unreadable live signal says UNKNOWN, not NOBODY, and defers the write", (unread["action"], unread["owner"], "pr-owner retries next run" in unread["next"]), ("hold", "UNKNOWN", True))
+holds("P69", "the lane marker, not the ticket's age, owns #22 and names its next step", ("owner=lane" in output_pr("A", FX, 22), "next step=lane ASK-4100 continues" in output_pr("A", FX, 22)), (True, True))
+holds("P70", "the live worker claim owns #23 and names its next step", ("owner=worker" in output_pr("A", FX, 23), "next step=worker ASK-4101 continues" in output_pr("A", FX, 23)), (True, True))
+holds("P26", "the cap ladder owns even a young PR, before the age gate", ("owner=cap-ladder" in output_pr("A", FX, 47), "next step=cap-ladder.py takes it" in output_pr("A", FX, 47), writes_for(A, FX, 47), [v.get("id") for _q, v in GRAPHQL if v.get("id") == "ASK-4105"]), (True, True, [], []))
+holds("P07", "young and recently pushed lines say NOBODY, never invent an author or pusher owner", (["owner=NOBODY" in output_pr("A", FX, n) for n in (44, 31)], [p for p in ("whatever opened it still owns it", "whoever pushed still owns it") if p in OUT["A"]]), ([True, True], []))
 
 holds("P10", "#3 is `gh pr merge --auto --squash 3` from fx's own checkout, and nothing more",
       gh_writes(A, FX, 3), [["gh", "pr", "merge", "--auto", "--squash", "3", f"{CWD_MARK}{REPOS[FX]['path']})"]])
@@ -1086,7 +1082,7 @@ rc, C56 = run_main("C56", ["--apply"], NOW)
 po.fleet_repos = _fr
 SYNC_ONLY[:] = []
 holds("P56", "a non-dispatch repo's feature PR is printed unowned and gets no write; its kipi-sync PR is decided",
-      ("unowned o/s#2" in OUT["C56"], gh_writes(C56, OS, 2), "unowned o/s#3" in OUT["C56"],
+      ("unowned o/s#2" in OUT["C56"] and "owner=UNKNOWN" in output_pr("C56", OS, 2), gh_writes(C56, OS, 2), "unowned o/s#3" in OUT["C56"],
        "o/s#3 (kipi-sync/main)" in OUT["C56"]), (True, [], False, True))
 
 REPOS.clear()
@@ -1162,8 +1158,11 @@ holds("P66", "the judge's open order is taken over without our head, our own rec
 # ================================================================ scenario E: one function at a time
 print("-- scenario E: the readers, the sink line, the ref, the render")
 out = TMP / "render" / "com.kipi.pr-owner.plist"
-rend = subprocess.run(["bash", str(SCRIPTS / "install-plist.sh"), "com.kipi.pr-owner", "--render-only", str(out)],
-                      capture_output=True, text=True, timeout=60, env=dict(os.environ))
+(render_bin := TMP / "render-bin").mkdir()   # a copy's origin may point at itself; supply the table's origin basename
+(render_bin / "git").write_text(f'#!/bin/bash\nif [ "$3" = remote ]; then echo https://github.com/assafkip/kipi-system.git; else exec {shutil.which("git")} "$@"; fi\n')
+(render_bin / "git").chmod(0o755)
+rend = subprocess.run(["bash", str(SCRIPTS / "install-plist.sh"), "com.kipi.pr-owner", "--render-only", str(out)], capture_output=True,
+                      text=True, timeout=60, env={**os.environ, "PATH": f"{render_bin}:{os.environ['PATH']}"})
 pl = plistlib.loads(out.read_bytes()) if out.is_file() else {}
 args = pl.get("ProgramArguments") or []
 pinned = FAKE_HOME / ".local/state/kipi/jobs/com.kipi.pr-owner/kipi-system"

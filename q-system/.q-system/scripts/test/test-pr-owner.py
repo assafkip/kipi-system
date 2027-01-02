@@ -83,6 +83,7 @@ BLOCKED: list[list[str]] = []
 # copy of slack-notify.sh. fake_run refuses any other path to it.
 REAL_RUN = po.run
 REAL_READ_TICKET = po.read_ticket
+po.review_running = lambda pr: False   # hermetic; the contract test drives the real adapter
 NEXT_ACTOR = [(0, "worker|a rework\n", "")]  # what linear-worker.sh --next-actor prints
 
 
@@ -641,6 +642,7 @@ check("a ladder-owned PR -> ladder, and Linear is never read",
       (po.decide(owned, NOW, {}, watching, 1, set())["action"], LOOKED), ("ladder", []))
 check("a ladder-owned PR still young -> young (the gates come first)",
       act_of({**owned, "created": NOW - H, "pushed": NOW - H})["action"], "young")
+check("a Linear outage holds neither an approved green merge nor a young PR", (act_of(pr(reviewer=("approved", "APPROVE"), merge_state="CLEAN"), {"ASK-2540": RuntimeError("Linear down")})["action"], act_of(pr(created=NOW - H, pushed=NOW - H), {"ASK-2540": RuntimeError("Linear down")})["action"]), ("merge", "young"))
 
 print("-- merge needs our read of CI green; UNSTABLE alone is no veto (PR #659 rounds 1 and 2)")
 ok_rv = ("approved", "APPROVE")
