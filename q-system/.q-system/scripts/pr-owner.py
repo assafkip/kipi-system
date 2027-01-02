@@ -931,8 +931,8 @@ def ticket_candidates(branch: str, title: str) -> list:
 
 
 def owned_upkeep(item: dict) -> bool:
-    """The weekly cloud run's own PR: its branch name, in this repo and not in a fork."""
-    return ((item.get("headRefName") or "").startswith(UPKEEP_PREFIX)
+    """The weekly cloud run's own PR: its branch name, in this repo and not in a fork. A draft is still its author's."""
+    return (not item.get("isDraft") and (item.get("headRefName") or "").startswith(UPKEEP_PREFIX)
             and ci_redrive().head_provenance(item) == ci_redrive().SAME_REPO)
 
 
@@ -1389,6 +1389,8 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     # Whoever opened an order closes it. What comes on top of the close, like a merge of main, is the merge gate's to judge.
     seal = (fit and own.get("order") and pr.get("reviewer", ("unreviewed", ""))[0] == "approved" and not own.get("sealed")
             and not (ended and own.get("error")) and pr.get("provenance") == ci_redrive().SAME_REPO)
+    # Nobody pushes to a weekly run's PR again: 48 hours after it was told why it got no order, it closes (PR 2003 round 3).
+    told = "close-comment" if upkeep and now - own.get("at", now) >= AGE_S else "wait"
     if age < AGE_S and not sync and not browser and not seal:
         return {"action": "young", "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; whatever opened it still owns it"}
     if quiet < QUIET_S and not sync and not browser and not seal:
@@ -1465,7 +1467,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         return {"action": "seal", "reason": f"approved with our open order {own['order']}; seal it, push and review the new head"}
     if take_in:
         if ended:
-            return {"action": "wait", "reason": f"order take-in already ended at this head: {own.get('error') or own.get('order')}"}
+            return {"action": told, "reason": f"order take-in already ended at this head: {own.get('error') or own.get('order')}"}
         ticket, err = resolve_ticket(pr, load_ticket)
         if err:
             return {"action": "hold", "reason": err}
@@ -1473,7 +1475,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
             found = f" Found {ticket['id']}, but it is closed ({ticket['state_name'] or ticket['state_type']})." if ticket else ""
             body = ("pr-owner (ASK-3829): this PR needs an open Linear ticket named in its title, like (ASK-123), before pr-owner can open its PRD OS order." + found)
             if own.get("commented"):
-                return {"action": "wait", "ticket": ticket, "reason": body + " The PR was told already."}
+                return {"action": told, "ticket": ticket, "reason": body + " The PR was told already."}
             return {"action": "take-in", "ticket": ticket, "comment": body, "reason": body}
         if in_live_lane(pr, ticket, now):
             return {"action": "wait", "ticket": ticket, "reason": f"no order of its own, but {ticket['id']} is in a live lane"}
@@ -2303,7 +2305,7 @@ def _run(argv=None) -> int:
                             if (slug, pr["base"]) not in no_ci_at:
                                 no_ci_at[(slug, pr["base"])] = no_workflows(slug, pr["base"])
                             pr["no_ci"] = no_ci_at[(slug, pr["base"])]
-                        pr["ladder"] = ladder_check(pr)
+                        pr["ladder"] = "" if paused else ladder_check(pr)   # the ladder skips a paused project, so its PR would wait for nobody
                     else:
                         # A fork's commits and nothing else: the 12h quiet gate needs
                         # its last push (round 3, minor). No status, no Linear.

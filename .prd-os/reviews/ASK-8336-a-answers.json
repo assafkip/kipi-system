@@ -123,6 +123,70 @@
       "resolved_at": "2027-01-01T23:47:21Z",
       "review": "69307b47fb87d996fd51b0e7b7f477ea4e87da52",
       "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "047514ce981a39669d84ccca7883c6bf90904bd8e3106afd28bd7fe09d364ca4",
+      "id": "finding-6",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A draft is not taken past the pause: it keeps its ready line, as on main. A test holds a draft older than 48 hours: no close, one ready line; red on the code before.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2267",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: owned_upkeep() says no for a draft",
+            "path": "q-system/.q-system/scripts/pr-owner.py:933",
+            "sha": "b0fe79ccfe5d39d4d227d113a081fd196c1be45a",
+            "text": "def owned_upkeep(item: dict) -> bool:"
+          },
+          {
+            "answer": "fixed: the one reader of owned_upkeep() leaves a draft with the others",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2269",
+            "sha": "b0fe79ccfe5d39d4d227d113a081fd196c1be45a",
+            "text": "mine = [r for r in raw or [] if road_repo and not only_sync and owned_upkeep(r)]"
+          }
+        ],
+        "search": "owned_upkeep"
+      },
+      "resolved_at": "2027-01-02T00:21:27Z",
+      "review": "4f1f3545fbd415a2b807badb0cbdd765482174d8",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "b169fc1fff157345f1a10b65b607075de84d088026baf08d6cae9eb971afe1a2",
+      "id": "finding-7",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A draft is not taken past the pause: it keeps its ready line, as on main. A test holds a draft older than 48 hours: no close, one ready line; red on the code before.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2267",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: owned_upkeep() says no for a draft",
+            "path": "q-system/.q-system/scripts/pr-owner.py:933",
+            "sha": "b0fe79ccfe5d39d4d227d113a081fd196c1be45a",
+            "text": "def owned_upkeep(item: dict) -> bool:"
+          },
+          {
+            "answer": "fixed: the one reader of owned_upkeep() leaves a draft with the others",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2269",
+            "sha": "b0fe79ccfe5d39d4d227d113a081fd196c1be45a",
+            "text": "mine = [r for r in raw or [] if road_repo and not only_sync and owned_upkeep(r)]"
+          }
+        ],
+        "search": "owned_upkeep"
+      },
+      "resolved_at": "2027-01-02T00:21:27Z",
+      "review": "4f1f3545fbd415a2b807badb0cbdd765482174d8",
+      "severity": "major"
     }
   ],
   "order": "ASK-8336-a"

@@ -1512,6 +1512,19 @@ for name, kw in (("a fork's branch of that name", dict(isCrossRepository=True)),
     PRS[:], FILES[5] = upkeep(**{k: v for k, v in kw.items() if k != "files"}), kw.get("files", [{"path": "README.md"}])
     run_main("--apply")
     check(f"... but not {name}", (road_calls(), reviews(), comments()), ([], 0, []))
+# Past 48 hours: a draft is its author's, and nothing waits for someone who never comes (PR 2003 round 3).
+FILES[5], _said, _no = [{"path": "README.md"}], REVIEWER[5], {"ticket": "ASK-8317", "order": "", "error": "tests red", "head": AUTHORS}
+for name, kw, own, told_h, want in (("a draft", dict(isDraft=True), {}, 49, 0), ("its order refused 49 hours ago", {}, _no, 49, 1),
+                                    ("its order refused 47 hours ago", {}, _no, 47, 0), ("no ticket, told 49 hours ago", dict(title="x"), {"commented": True}, 49, 1),
+                                    ("its last review round refused, which is the ladder's elsewhere", {}, {**_no, "order": "O", "error": ""}, 49, 1)):
+    fresh()
+    PUSHED[5], PRS[:] = OLD, upkeep(createdAt=OLD, **kw)
+    if "round" in name:
+        REVIEWER[5], _ = ("failure", "REQUEST CHANGES"), verdict_file({"slug": SLUG, "number": 5, "head": AUTHORS}, "REQUEST CHANGES")
+    po.state_path().write_text(json.dumps({"orders": {"o/fx#5": {**own, "at": NOW - told_h * H}}}))
+    out_u = run_main("--apply")[1]
+    check(f"an old upkeep PR in a paused project, {name}: closed {want} time(s)", ([a[2] for a in writes()], "ready o/fx#5 " in out_u), (["close"] * want, "draft" in name))
+REVIEWER[5] = _said
 FILES.pop(5)
 (rd / ".kipi-no-dispatch").unlink()
 
