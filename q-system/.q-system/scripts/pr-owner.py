@@ -681,6 +681,7 @@ UPKEEP_MAY = re.compile(r"(README|SETUP)\.md|(docs|q-system/methodology)/(?!(.*/
 # review. It is the fleet's own branch too, so an approved conflicting one is
 # restacked like the worker's and the updater's, not closed at the age gate.
 LESSONS_PREFIX = "auto/lessons-"
+REGISTRY_OWNED = (SYNC_PREFIX, OWN_PREFIX)   # what is ours in a registry repo that is no dispatch repo
 
 
 def is_sync_pr(pr: dict) -> bool:
@@ -706,8 +707,9 @@ def sync_repos(root: Path, rows: list, targets: str) -> list:
     The other 6 PRs were all kipi-update.sh's own kipi-sync/<base> PRs (5 to 6
     days old, CLEAN), opened in registry instances that are not dispatch repos,
     so no script ever reviewed or merged them. pr-owner now reads those repos
-    too and owns ONLY their kipi-sync PRs, which the fleet itself opened; every
-    other PR there is printed as unowned, never acted on. Public registry plus
+    too and owns ONLY their kipi-sync and sana/ PRs, which the fleet and its sessions
+    opened (4 sana/ PRs sat there for 8 days, ASK-8339); every other PR there is
+    printed as unowned, never acted on. Public registry plus
     the private overlay, the same two files fleet_candidates reads."""
     seen = {os.path.realpath(p) for _, p, _ in rows}
     out = []
@@ -2268,7 +2270,7 @@ def _run(argv=None) -> int:
         if paused:
             mine = [r for r in raw or [] if road_repo and not only_sync and owned_upkeep(r)]
             for item in sorted((r for r in raw or [] if r not in mine), key=lambda r: int(r["number"])):
-                if not only_sync or (item.get("headRefName") or "").startswith(SYNC_PREFIX):
+                if not only_sync or (item.get("headRefName") or "").startswith(REGISTRY_OWNED):
                     print(f"ready {slug}#{item['number']} ({item.get('headRefName')}): waits for the project start: {paused}")
             raw = mine
         if road_repo and not paused:
@@ -2285,10 +2287,10 @@ def _run(argv=None) -> int:
             n_prs += 1
             pr = normalize(slug, name, path, item)
             tag = f"{slug}#{pr['number']} ({pr['branch']})"
-            if only_sync and not pr["branch"].startswith(SYNC_PREFIX):
+            if only_sync and not pr["branch"].startswith(REGISTRY_OWNED):
                 counts["unowned"] += 1
                 print(f"unowned {tag}: {name} is not a dispatch repo; pr-owner owns only the "
-                      f"fleet's {SYNC_PREFIX}* PRs there")
+                      f"fleet's {SYNC_PREFIX}* and {OWN_PREFIX}* PRs there")
                 continue
             owned = session_branch(pr["branch"])
             rec = (state.get("orders") or {}).get(f"{slug}#{pr['number']}") or {}

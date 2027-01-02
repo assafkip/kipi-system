@@ -1255,7 +1255,7 @@ shutil.rmtree(_lane_scratch)
 # and no script read those repos. Now they are read; only kipi-sync PRs are owned.
 keep = PRS[:]
 (TMP / "sx").mkdir(exist_ok=True)
-PRS[:] = [raw(1, "fix/thing-ask-2540"), raw(2, "kipi-sync/main", title="chore: carry skeleton sync")]
+PRS[:] = [raw(1, "fix/thing-ask-2540"), raw(2, "kipi-sync/main", title="chore: carry skeleton sync"), raw(3, "sana/ask-2540-own")]
 SYNC_ROWS[:] = [("sx", str(TMP / "sx"), ""), ("gone", str(TMP / "no-such-checkout"), "")]
 with contextlib.redirect_stdout(io.StringIO()) as buf:
     po.main([])
@@ -1266,6 +1266,9 @@ check("a registry repo outside the dispatch set is read, and its feature PR is p
       out_sx.count("unowned o/fx#1 (fix/thing-ask-2540): sx is not a dispatch repo"), 1)
 check("... its kipi-sync PR is owned: decided, never unowned",
       ("unowned o/fx#2" in out_sx, out_sx.count("o/fx#2 (kipi-sync/main)") >= 2), (False, True))
+# 4 PRs of sessions sat there for 8 days, printed unowned each hour (ASK-8339).
+check("... and so is a session's own sana/ PR there",
+      ("unowned o/fx#3" in out_sx, "o/fx#3 (sana/ask-2540-own)" in out_sx), (False, True))
 check("... and a registry path missing on this machine is excluded with its reason",
       "EXCLUDED gone: the registry path" in out_sx, True)
 
