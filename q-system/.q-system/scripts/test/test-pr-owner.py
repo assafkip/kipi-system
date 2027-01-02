@@ -1807,15 +1807,24 @@ check("control: the same facts on a sana/ branch are still young",
 check("control: a fork that names its branch kipi-sync/ is still young",
       act_of(pr(reviewer=("unreviewed", FLOOR), provenance="fork", **SY))["action"], "young")
 old_sy = dict(SY, created=NOW - 144 * H, pushed=NOW - 144 * H)
-check("#956's shape, REQUEST CHANGES and no ticket -> one alert, never a close", act_of(pr(**old_sy))["action"], "sync-red")
+day_sy = dict(old_sy, pushed=NOW - 30 * H)
+check("#956's shape, REQUEST CHANGES and no ticket -> one alert, no close while the nightly sync still moves it",
+      act_of(pr(**day_sy))["action"], "sync-red")
 check("the same carry when GitHub also says BEHIND -> still the alert, never the ticket table (PR #1486 round 1)",
-      act_of(pr(merge_state="BEHIND", **old_sy))["action"], "sync-red")
+      act_of(pr(merge_state="BEHIND", **day_sy))["action"], "sync-red")
+# ASK-8339: three carries told "the next run rebuilds it" for 65 hourly runs. The sync had gone on to another base, or had nothing left.
+check("a red or conflicted carry that two nightly syncs passed by -> closed, branch kept",
+      [act_of(pr(**dict(old_sy, **more)))["action"] for more in
+       ({}, dict(reviewer=("unreviewed", FLOOR), mergeable="CONFLICTING"), dict(reviewer=("unreviewed", FLOOR), ci="none", no_ci=False))],
+      ["close-superseded"] * 3)
+check("control: an approved, green carry as old as that still merges",
+      act_of(pr(reviewer=("approved", "APPROVE"), merge_state="CLEAN", **old_sy))["action"], "merge")
 check("an approved, green carry that is only BEHIND -> update-branch",
       act_of(pr(reviewer=("approved", "APPROVE"), merge_state="BEHIND", **SY))["action"], "update")
 check("a conflict alone -> wait, and it names the next actor",
       [(d["action"], "kipi-update.sh" in d["reason"]) for d in
-       [act_of(pr(reviewer=("unreviewed", FLOOR), mergeable="CONFLICTING", **old_sy))]], [("wait", True)])
-_sy = pr(**old_sy)
+       [act_of(pr(reviewer=("unreviewed", FLOOR), mergeable="CONFLICTING", **day_sy))]], [("wait", True)])
+_sy = pr(**day_sy)
 _sy_state, _sy_sent, _sy_run = {}, [], po.run
 
 
@@ -1841,9 +1850,10 @@ keep = PRS[:]
 _now_env = os.environ.get("KIPI_PR_OWNER_NOW")
 os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
 PRS[:] = [raw(2, "kipi-sync/main", title="chore: carry skeleton sync", createdAt=po.iso(NOW - H))]
+PUSHED[2] = po.iso(NOW - H)   # a fresh carry was pushed when it was opened
 with contextlib.redirect_stdout(io.StringIO()) as buf:
     po.main([])
-PRS[:] = keep
+PRS[:], PUSHED[2] = keep, OLD
 os.environ.pop("KIPI_PR_OWNER_NOW", None) if _now_env is None else os.environ.__setitem__("KIPI_PR_OWNER_NOW", _now_env)
 check("the run reads a fresh carry in full (its reviewer status says no verdict parsed) before deciding it",
       "would sync-red o/fx#2" in buf.getvalue(), True)

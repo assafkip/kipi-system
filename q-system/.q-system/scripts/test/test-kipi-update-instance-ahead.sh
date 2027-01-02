@@ -433,6 +433,10 @@ GH
   G -C "$inst" remote set-head origin main   # from here the recorded default branch answers
   # Round 1: the skeleton moves between two daily runs. The same branch must
   # fast-forward and the open PR be reused, not a second branch and PR.
+  # ASK-8339: the hourly job had GitHub merge main into the carry ("update branch"). That is no human commit;
+  # two projects got no sync after one, "next run retries" on every run.
+  G -C "$origin" update-ref "refs/heads/$branch" "$(printf "Merge branch 'main' into $branch\n" |
+    G -C "$origin" commit-tree "$branch^{tree}" -p "$branch" -p main)"
   printf 'skeleton v3++\n' > "$sk/q-system/.q-system/scripts/steady.txt"
   ( cd "$sk" && G commit -qam skel-v3 )
   PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out3" 2>&1 || true
