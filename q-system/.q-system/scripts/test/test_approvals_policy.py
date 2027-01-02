@@ -6,6 +6,7 @@ The policy keeps an approval only over a push that keeps the same intent, and th
 Claude Approvals app or the fleet's own approval-carry gate.
 """
 import json
+import sys
 from pathlib import Path
 
 import yaml
@@ -18,7 +19,6 @@ FRAGMENT_PATH = (
     "q-system__.q-system__scripts__test__test_approvals_policy.py.json"
 )
 FRAGMENT = ROOT / FRAGMENT_PATH
-ISSUE = ROOT / ".prd-os" / "issues" / "ASK-7788.md"
 ALL = "**"
 CLAUDE = "**/.claude/**"
 
@@ -86,7 +86,13 @@ def test_capability_gate_declares_this_test_with_pytest():
     }
 
 
-def test_ticket_permits_the_capability_declaration():
-    issue = ISSUE.read_text()
-    allowed_files = issue.split("allowed_files:\n", 1)[1].split("disallowed_files:", 1)[0]
-    assert f"  - {FRAGMENT_PATH}\n" in allowed_files
+def test_capability_gate_skips_this_test_on_instances():
+    sys.path.insert(0, str(ROOT / "q-system" / ".q-system" / "scripts"))
+    import capability_manifest
+
+    errors = []
+    manifest = capability_manifest.load(ROOT, errors)
+    assert errors == []
+    assert TEST_PATH in (manifest or {}).get("skeleton_only", [])
+
+
