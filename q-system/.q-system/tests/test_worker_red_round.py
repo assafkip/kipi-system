@@ -1,6 +1,7 @@
 """An approved PR whose required check is red: which ends of its round are charged, and which one holds the next build (ASK-3829)."""
 import io
 import json
+import subprocess
 from pathlib import Path
 
 from test_worker_closes_order import branch_orders, road_world, world  # noqa: F401
@@ -47,6 +48,29 @@ def test_a_silent_builder_is_asked_until_the_cap(world):
     set_checks(world, {"verify": "fail"}, world.head)
     assert [(world.work(no_edit=""), marks(world)) for _ in range(3)] == [(1, []), (2, []), (3, [])], world.said
     assert (world.work(), world.count("builds")) == (3, 4), world.said
+
+
+def test_a_red_round_with_no_runner_is_free_but_a_scope_refusal_is_charged(tmp_path):
+    worker = (road_world.SCRIPTS / "linear-worker.sh").read_text()
+    start = worker.index('    if [ -n "$RED_ROUND" ] && [ "$PRIMARY_RC" = 0 ]')
+    end = worker.index('    if [ -z "$CONFLICT_HELD"', start)
+    charges = tmp_path / "charges"
+    # Run the worker's own arm, not a copy of its accounting rule.
+    harness = r"""
+set -u
+: > "$0"
+bump_attempt() { printf '%s|%s\n' "$1" "$2" >> "$0"; }
+account_red_round() {
+""" + worker[start:end] + r"""
+}
+RED_ROUND=1; PRIMARY_RC=0; ISSUE=ASK-811; RED_LOOKED=; RUN_HEAD_BEFORE=0123456789abcdef
+LEDGER=unused; ATTEMPTS=unused
+SEAT_DOWN='every second runner is down'; REFUSED=capability; ROAD_HELD='nobody answered'; account_red_round
+SEAT_DOWN=; REFUSED=scope; ROAD_HELD='scope refusal'; account_red_round
+"""
+    done = subprocess.run(["bash", "-c", harness, str(charges)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert charges.read_text().splitlines() == ["ASK-811|scope refusal"]
 
 
 def test_a_red_check_after_the_close_is_repaired_and_armed(world):

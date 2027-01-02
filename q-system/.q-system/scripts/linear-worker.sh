@@ -6676,9 +6676,10 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # read, which is every healthy round.
     FINAL_GATE_NOTE="$(rework_gate "$FINAL_VERDICT" "" "$FINAL_REVIEWED_SHA" "$FINAL_CURRENT_SHA")"; FINAL_GATE=$?
     [ -n "$FINAL_GATE_NOTE" ] && say "$FINAL_GATE_NOTE"
-    # EVERY red round is charged, a pushed repair too, or a check that stays red starts builds for ever: an
-    # approval clears no attempt. A builder that failed was charged where it failed (ASK-3829).
-    if [ -n "$RED_ROUND" ] && [ "$PRIMARY_RC" = 0 ]; then
+    # A red round answered by a runner is charged, a pushed repair too, or a check that stays red starts builds
+    # for ever: an approval clears no attempt. Every second runner down is the machine's condition and is free;
+    # a scope refusal is an answer and is still charged. A builder that failed was charged where it failed.
+    if [ -n "$RED_ROUND" ] && [ "$PRIMARY_RC" = 0 ] && [ -z "$SEAT_DOWN" ]; then
       bump_attempt "$ISSUE" "${ROAD_HELD:-a required check was red and this round pushed a repair}"
       # No statement, no mark: the next run builds again, and the attempts cap ends it.
       [ -z "$RED_LOOKED" ] \
