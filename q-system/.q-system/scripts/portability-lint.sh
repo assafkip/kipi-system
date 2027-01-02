@@ -60,7 +60,7 @@ scan() {  # scan <regex> <class> <fix> [inverse-regex-that-makes-it-ok]
     # hardcoded allowlist here that drifts out of sight.
     _hf="${hit%%:*}"
     if head -20 "$_hf" 2>/dev/null | grep -q 'portability-lint-skip-file'; then continue; fi
-    if [ -n "$ok" ] && printf '%s' "$hit" | grep -qE "$ok"; then continue; fi
+    if [ -n "$ok" ] && grep -qE "$ok" <<<"$hit"; then continue; fi
     local loc="${hit%%:*}" rest="${hit#*:}"
     local body="${rest#*:}"
     # COMMENTS ARE NOT CODE. The first run of this lint flagged its own

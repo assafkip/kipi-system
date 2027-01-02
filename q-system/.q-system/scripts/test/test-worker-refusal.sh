@@ -30,6 +30,11 @@
 # Sana DECIDES to refuse is a model judgment this suite cannot and should not
 # assert. What it asserts is that the worker does the right thing once she has.
 set -uo pipefail
+# `writer | grep -q x` is not used below. grep -q exits at the first match, the writer dies on
+# the closed pipe, and pipefail turns a match into "no match" on a busy runner. CI was red at
+# random on that (validate run 51197735614). GNU grep does the same with >/dev/null, so has()
+# takes the whole input first.
+has() { local all; all="$(cat)"; grep -q "$@" <<<"$all"; }
 # This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
 # without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
 # the run to fleet-run.sh and Bedrock. model_route.py reads this.
@@ -50,6 +55,9 @@ ok()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; }
 
 WORK="$(mktemp -d)"
+# The free disk of this Mac decides nothing here (ASK-7562): the worker reads a floor of 0.
+printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"
+export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
 trap 'kill "${SRV_PID:-}" 2>/dev/null; rm -rf "$WORK"' EXIT
 
 # --- fixture Linear: two ready in-repo issues -------------------------------
@@ -71,7 +79,7 @@ def issue(ident):
 # out so the ONLY way to reach ASK-807 is for the two continuations before it to
 # have spent no budget. 805 sits between them and must NOT spend one: it is the
 # empty-commit case, which parks.
-BOARD = [issue("ASK-801"), issue("ASK-802"), issue("ASK-803"), issue("ASK-804"),
+BOARD = [issue("ASK-799"), issue("ASK-800"), issue("ASK-801"), issue("ASK-802"), issue("ASK-803"), issue("ASK-804"),
          issue("ASK-805"), issue("ASK-806"), issue("ASK-807")]
 
 class H(BaseHTTPRequestHandler):
@@ -104,10 +112,10 @@ cat > "$STUB/claude" <<'SH'
 #!/usr/bin/env bash
 # ASK-801 refuses on SCOPE, ASK-802 refuses on CAPABILITY. Two classes, so the
 # suite can prove they are routed differently rather than merely both excluded.
-if printf '%s' "$*" | grep -q 'ASK-801'; then
+if grep -q 'ASK-801' <<<"$*"; then
   printf '%s' "the DoR asks for 304 spillover triages, which is not one bounded change" > .sana-needs-scope
 fi
-if printf '%s' "$*" | grep -q 'ASK-802'; then
+if grep -q 'ASK-802' <<<"$*"; then
   printf '%s' "Edit(.claude/rules/**) refused by the harness sensitive-path guard" > .sana-blocked-capability
 fi
 # ASK-803 is the PARTIAL capability block, the shape all three live PRs had:
@@ -115,7 +123,7 @@ fi
 # run ends refusing WITH a PR open. Nothing here is a second refusal class --
 # it is the same blocked:capability sentinel, plus the state the live runs
 # actually left behind.
-if printf '%s' "$*" | grep -q 'ASK-803'; then
+if grep -q 'ASK-803' <<<"$*"; then
   printf '%s' "PARTIAL: 3 of 4 files shipped; Edit(.claude/rules/**) refused for the 4th" > .sana-blocked-capability
   : > shipped-half.txt
   git add shipped-half.txt >/dev/null 2>&1
@@ -129,7 +137,7 @@ fi
 # Same sentinel as 802/803 -- the difference is entirely in what the OTHER
 # runner does with it, which is the point: a capability Sana lacks is not
 # automatically a capability the fleet lacks.
-if printf '%s' "$*" | grep -q 'ASK-804'; then
+if grep -q 'ASK-804' <<<"$*"; then
   printf '%s' "Edit(.claude/rules/**) refused by the Claude Code sensitive-path guard" > .sana-blocked-capability
   # SHE SHIPS A HALF AND OPENS THE PR BEFORE SHE BLOCKS. That ordering is the
   # whole of case 12: a capability block is usually partial, so by the time the
@@ -145,13 +153,18 @@ fi
 # ASK-805 blocks identically to 804. The difference is entirely in what Codex
 # leaves behind (an EMPTY commit), which is the point of the case: the worker
 # must judge the WORK, not the fact that HEAD moved.
-if printf '%s' "$*" | grep -q 'ASK-805'; then
+if grep -q 'ASK-805' <<<"$*"; then
   printf '%s' "Edit(.claude/rules/**) refused by the Claude Code sensitive-path guard" > .sana-blocked-capability
 fi
 # ASK-806 is the SECOND continuation. Two are needed, not one: --limit is 2, so a
 # single continuation can never take DONE to the cap and the budget assertion
 # would pass on a worker that spends nothing.
-if printf '%s' "$*" | grep -q 'ASK-806'; then
+if grep -q 'ASK-806' <<<"$*"; then
+  printf '%s' "Edit(.claude/rules/**) refused by the Claude Code sensitive-path guard" > .sana-blocked-capability
+fi
+# ASK-799 and ASK-800 block on capability too. Their second runners then write the other two
+# files: the work already holds, and the SPEC is wrong.
+if grep -q 'ASK-799\|ASK-800' <<<"$*"; then
   printf '%s' "Edit(.claude/rules/**) refused by the Claude Code sensitive-path guard" > .sana-blocked-capability
 fi
 # ASK-807 has no stub behaviour at all. It is the MARKER: it exists only so that
@@ -213,7 +226,7 @@ printf '%s\n' "\$*" >> "$WORK/codex-prompts.log"
 # A commit is the bar on purpose -- "exited 0 having done nothing" is the exact
 # shape that made ASK-221 invisible to the attempt counter, and treating it as a
 # success here would silently un-park an issue nobody worked.
-if printf '%s' "\$*" | grep -q 'ASK-804'; then
+if grep -q 'ASK-804' <<<"\$*"; then
   : > codex-continued.txt
   git add codex-continued.txt >/dev/null 2>&1
   git commit --quiet -m "ASK-804 Codex continued what Sana could not" >/dev/null 2>&1
@@ -221,7 +234,7 @@ if printf '%s' "\$*" | grep -q 'ASK-804'; then
 fi
 # ASK-806: the same real continuation as 804. Present so the two of them together
 # reach --limit 2 and the budget spend has an observable edge (ASK-807 unreached).
-if printf '%s' "\$*" | grep -q 'ASK-806'; then
+if grep -q 'ASK-806' <<<"\$*"; then
   : > codex-continued-806.txt
   git add codex-continued-806.txt >/dev/null 2>&1
   git commit --quiet -m "ASK-806 Codex continued what Sana could not" >/dev/null 2>&1
@@ -233,8 +246,24 @@ fi
 # that drops the only hunk, and a commit of an already-committed tree all land
 # here. If a moved HEAD alone counts as proof, this un-parks an issue nobody
 # worked, which is precisely what the commit bar exists to prevent.
-if printf '%s' "\$*" | grep -q 'ASK-805'; then
+if grep -q 'ASK-805' <<<"\$*"; then
   git commit --quiet --allow-empty -m "ASK-805 Codex committed nothing at all" >/dev/null 2>&1
+  exit 0
+fi
+# ASK-800: the spec is wrong, said in the scope file and with an error exit, the hardest shape:
+# the exit code alone reads as "this runner is down" (PR #1926 round 1).
+if grep -q 'ASK-800' <<<"\$*"; then
+  printf '%s' "the step is owned by other.sh, outside the Files" > .sana-needs-scope
+  exit 1
+fi
+# ASK-799: PART_NOTE orders this file when a part already holds on main.
+if grep -q 'ASK-799' <<<"\$*"; then
+  printf '%s' "part 1 is on main as abc1234" > .sana-already-done
+  exit 0
+fi
+# ASK-803: token-guard.py tells every blocked run to write THIS file, the second runner too.
+if grep -q 'ASK-803' <<<"\$*"; then
+  printf '%s' "the token guard stopped the second runner" > .sana-blocked-capability
   exit 0
 fi
 # Every other blocked issue: Codex is refused too, so the park still happens.
@@ -286,13 +315,13 @@ OUT="$(cat "$RUN_OUT")"
 echo "== worker refusal path (worker under test: $WORKER)"
 
 # --- 1. the refusal is recognised -------------------------------------------
-if printf '%s\n' "$OUT" | grep -q "ASK-801 REFUSED as unexecutable"; then
+if printf '%s\n' "$OUT" | has "ASK-801 REFUSED as unexecutable"; then
   ok "recognises the refusal sentinel and says so"
 else
   bad "recognises the refusal sentinel" "no REFUSED line in output"
 fi
 
-if printf '%s\n' "$OUT" | grep -q "not one bounded change"; then
+if printf '%s\n' "$OUT" | has "not one bounded change"; then
   ok "carries the reason Sana wrote, not a generic message"
 else
   bad "carries the reason Sana wrote" "the reason text did not reach the log"
@@ -300,7 +329,7 @@ fi
 
 # --- 2. it tried to apply needs-scope, and never owner:assaf ----------------
 # The log records the attempt even though the fixture Linear cannot apply it.
-if printf '%s\n' "$OUT" | grep -q "needs-scope"; then
+if printf '%s\n' "$OUT" | has "needs-scope"; then
   ok "routes the refusal to the needs-scope label"
 else
   bad "routes the refusal to the needs-scope label" "no needs-scope in output"
@@ -316,7 +345,7 @@ $(cat "$STATE/linear-worker.log" 2>/dev/null)"
 # the assertion was scoring a TRUNCATED input. Two bugs cancelling: a check that
 # could not fail, reading text it could not see. Assert the thing itself: no
 # label operation may name the founder queue.
-if grep -n "owner:assaf" <<<"$ALL_WRITTEN" | grep -qi "label"; then
+if grep -n "owner:assaf" <<<"$ALL_WRITTEN" | has -i "label"; then
   bad "never routes a refusal to the founder queue" \
       "a label operation named owner:assaf: $(grep "owner:assaf" <<<"$ALL_WRITTEN" | grep -i label | head -1)"
 else
@@ -335,7 +364,7 @@ fi
 # --limit 2 with one refusal must still reach ASK-802. If the refusal consumed a
 # budget slot this assertion fails, which is the whole of "a rejection costs a
 # turn, not a dispatch".
-if printf '%s\n' "$OUT" | grep -q "ASK-802"; then
+if printf '%s\n' "$OUT" | has "ASK-802"; then
   ok "continues to the next ready issue in the SAME run (refusal cost a turn, not the run)"
 else
   bad "continues to the next ready issue in the same run" \
@@ -363,7 +392,7 @@ fi
 # The two must not be swapped: ASK-801 is the scope case and must NOT be labelled
 # blocked:capability. Without this, a worker that labelled everything
 # blocked:capability would satisfy both assertions above.
-if grep "ASK-801" <<<"$ALL_WRITTEN" | grep -q "blocked:capability"; then
+if grep "ASK-801" <<<"$ALL_WRITTEN" | has "blocked:capability"; then
   bad "the classes are not swapped" "ASK-801 (a scope refusal) was labelled blocked:capability"
 else
   ok "the classes are not swapped (ASK-801 stays needs-scope)"
@@ -469,7 +498,7 @@ fi
 
 # The assertion the whole issue exists for: Codex succeeded, so the label that
 # removes the issue from the picker must NOT be applied.
-if grep "ASK-804" <<<"$ALL_WRITTEN" | grep -q "blocked:capability"; then
+if grep "ASK-804" <<<"$ALL_WRITTEN" | has "blocked:capability"; then
   bad "a Codex continuation does not park the issue" \
       "ASK-804 was labelled blocked:capability even though Codex continued it: $(grep "ASK-804" <<<"$ALL_WRITTEN" | grep "blocked:capability" | head -1)"
 else
@@ -508,6 +537,28 @@ else
       "the Codex refusal text never reached the log or the Linear note"
 fi
 
+# --- 8a. THE SECOND RUNNER FINDS THE SPEC WRONG (ASK-3829) -------------------
+# The file was read before the hand-over and never after it, so the ticket was parked with "The
+# Definition of Ready is sound" and the drafter never got it.
+S800="$(grep 'ASK-800' <<<"$ALL_WRITTEN")"
+if grep -q "INVOKE ASK-800" <<<"$CODEX_CALLS" && grep -q "ASK-800 \(labelled needs-scope\|REFUSED but the needs-scope label\)" <<<"$S800" \
+   && ! grep -q "blocked:capability" <<<"$S800"; then
+  ok "a scope refusal of the second runner is labelled needs-scope"
+else
+  bad "a scope refusal of the second runner is labelled needs-scope" "$(tail -4 <<<"$S800")"
+fi
+if grep -q "Codex REFUSED it as unexecutable: the step is owned by other.sh, outside the Files" <<<"$S800"; then ok "...with its reason, and no other runner is asked"
+else bad "...with its reason, and no other runner is asked" "no refusal by Codex with that reason"; fi
+if grep -q '> .*/\.sana-needs-scope' "$WORK/codex-prompts.log"; then ok "...and its prompt names the file"
+else bad "...and its prompt names the file" "no .sana-needs-scope in the second runner's prompt"; fi
+
+if grep -q "ASK-799 Codex REFUSED it as unexecutable: it says the work already holds: part 1 is on main as abc1234" <<<"$ALL_WRITTEN"; then
+  ok "an already-done answer of the second runner keeps its evidence"
+else bad "an already-done answer of the second runner keeps its evidence" "$(grep 'ASK-799 Codex' <<<"$ALL_WRITTEN")"; fi
+if grep -q "ASK-803 Codex is ALSO not equipped: the token guard stopped the second runner" <<<"$ALL_WRITTEN"; then
+  ok "a capability refusal in the first runner's file keeps its reason"
+else bad "a capability refusal in the first runner's file keeps its reason" "$(grep 'ASK-803 Codex' <<<"$ALL_WRITTEN")"; fi
+
 # --- 8b. NEGATIVE SELF-TEST for case 8 --------------------------------------
 # Case 8's central assertion is an ABSENCE (no blocked:capability for ASK-804),
 # and an absence passes for free when the issue was never processed at all.
@@ -524,7 +575,7 @@ fi
 # $REFUSED, so every downstream consumer of $REFUSED read a completed issue as a
 # park. The most visible consequence is the closing line an operator scans, which
 # reported the issue "held at" a label that had just been deliberately emptied.
-if grep "ASK-804" <<<"$ALL_WRITTEN" | grep -q "is NOT done: held at"; then
+if grep "ASK-804" <<<"$ALL_WRITTEN" | has "is NOT done: held at"; then
   bad "a continued issue is not reported as held" \
       "ASK-804 was continued but the closing line still reports it held: $(grep "ASK-804" <<<"$ALL_WRITTEN" | grep "is NOT done: held at" | head -1)"
 else
@@ -535,7 +586,7 @@ fi
 # ASK-805's Codex exits 0 with a moved HEAD and an unchanged tree. Moving HEAD is
 # not the same as doing the work, and the whole point of the commit bar is that
 # "exited 0 having done nothing" must not un-park an issue.
-if grep "ASK-805" <<<"$ALL_WRITTEN" | grep -q "blocked:capability"; then
+if grep "ASK-805" <<<"$ALL_WRITTEN" | has "blocked:capability"; then
   ok "an empty Codex commit does NOT count as a continuation (ASK-805 still parks)"
 else
   bad "an empty Codex commit does not count as a continuation" \
@@ -744,7 +795,7 @@ PATH="$STUB2:$PATH" \
    KIPI_CODEX_RUNNER="bash $WORK/fake-codex.sh" \
    KIPI_NOTIFY="/usr/bin/true" \
    TEST_PR_MARKER="$WORK/pr-stale-none" \
-   bash "$WORKER" --apply --limit 1 > "$WORK/run-stale.out" 2>&1
+   bash "$WORKER" --apply --limit 1 --issue "ASK-801" > "$WORK/run-stale.out" 2>&1
 STALE_OUT="$(cat "$WORK/run-stale.out")
 $(cat "$STATE2/linear-worker.log" 2>/dev/null)"
 
@@ -827,7 +878,7 @@ $(extract_fn reap_group "$WORKER")"
 # 15a. SELF-TEST FOR THE EXTRACTION. An awk that matched nothing evals to an
 # empty string, every call below becomes "command not found", and the absence
 # assertions all pass on a test that ran no worker code at all.
-if printf '%s' "$PG_SRC" | grep -q 'run_bounded() {' && [ "$(printf '%s\n' "$PG_SRC" | wc -l)" -gt 5 ]; then
+if printf '%s' "$PG_SRC" | has 'run_bounded() {' && [ "$(printf '%s\n' "$PG_SRC" | wc -l)" -gt 5 ]; then
   ok "self-test: run_bounded was extracted from the worker (not an empty eval)"
 else
   bad "self-test: run_bounded was extracted from the worker" \
@@ -906,7 +957,7 @@ fi
 # a worker that refuses NOTHING must fail assertion 1. Without this, an empty
 # $OUT would satisfy assertions 4, 5 and 6 and read as three passes.
 NEG_OUT="$(printf 'worker: 2 ready issue(s)\nok ASK-801\nok ASK-802\n')"
-if printf '%s\n' "$NEG_OUT" | grep -q "REFUSED as unexecutable"; then
+if printf '%s\n' "$NEG_OUT" | has "REFUSED as unexecutable"; then
   bad "negative self-test" "a run with no refusal satisfied the REFUSED assertion -- the check is inert"
 else
   ok "negative self-test: the REFUSED assertion rejects a run that refused nothing"

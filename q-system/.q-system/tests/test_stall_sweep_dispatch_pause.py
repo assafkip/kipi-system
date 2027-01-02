@@ -58,3 +58,14 @@ def test_an_unpaused_pinned_dispatch_checkout_stays_in_the_population(tmp_path, 
     extra, excluded = sweep.outside_repos([SLUG], {SLUG: str(shared)}, [])
     assert extra == {}
     assert excluded == {}
+
+
+def test_pr_owner_is_not_named_as_the_mover_of_a_paused_home_project(tmp_path, monkeypatch):
+    shared = _checkout(tmp_path, monkeypatch, paused=True)
+    owner = sweep._load_pr_owner()
+    monkeypatch.setattr(owner, "fleet_repos", lambda root=None: ([("kipi-system", str(shared), "")], ""))
+    monkeypatch.setattr(owner, "slug_for", lambda root, path, targets: SLUG)
+    monkeypatch.setattr(sweep, "_load_pr_owner", lambda: owner)
+    assert sweep.pr_owner_set() == set()
+    (tmp_path / "home/.local/state/kipi/dispatch/kipi-system/.kipi-no-dispatch").unlink()
+    assert sweep.pr_owner_set() == {SLUG}

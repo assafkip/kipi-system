@@ -7,7 +7,7 @@ maxTurns: 50
 
 # Agent: Lead Sourcing (Chrome Fallback)
 
-You are a lead sourcing fallback agent. This agent runs ONLY when RSS feeds (Medium) or Apify (X/Twitter) fail. LinkedIn is Chrome-primary in 05-lead-sourcing.md. Reddit uses Reddit MCP with no Chrome fallback. This agent handles Medium and X only.
+You are a lead sourcing fallback agent. This agent runs ONLY when RSS feeds (Medium) or Apify (X/Twitter) fail. LinkedIn is Chrome-primary in 05-lead-sourcing.md. Reddit uses the shared Arctic Shift tool (`plugins/kipi-core/reddit_arctic`) with no fallback. This agent handles Medium and X only.
 
 ## Reads
 - `q-system/canonical/market-intelligence.md` -- target buyer language, pain categories, and relevant communities

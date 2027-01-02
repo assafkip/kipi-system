@@ -141,6 +141,6 @@ Acceptance is a negative invariant, machine-enforced:
 - **Plan findings** — `findings_writer.py add --source plan` records the
   author's decomposition for manifest traceability WITHOUT stamping
   the review proof (which still requires a real independent reviewer pass:
-  `codex-review`, `codex-adversarial`, `claude-review`, or
-  `claude-adversarial`). The stamp records `reviewed_by: <source>` so the
+  `codex-review`, `codex-adversarial`, `claude-review`,
+  `claude-adversarial`, `kimi-review`, or `kimi-adversarial`). The stamp records `reviewed_by: <source>` so the
   ledger names the reviewer that actually ran.

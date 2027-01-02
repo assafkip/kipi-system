@@ -155,7 +155,7 @@ SH
   [ ! -e "$rsync_log" ] || fail "$helper_mode helper failure invoked rsync"
   grep -q "old instance content" "$instance/q-system/tracked.md" ||
     fail "$helper_mode helper failure changed the instance"
-  echo "$output" | grep -q "preservation" ||
+  grep -q "preservation" <<<"$output" ||
     fail "$helper_mode helper failure emitted no preservation error"
 }
 

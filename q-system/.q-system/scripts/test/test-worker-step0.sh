@@ -59,6 +59,9 @@ BOARD = [
 # Linear shows it after that --apply run.
 if os.environ.get("FIXTURE_BOARD") in ("built-only", "labelled"):
     BOARD = BOARD[:1]
+if os.environ.get("FIXTURE_BOARD") == "no-list":
+    BOARD = BOARD[1:]
+    BOARD[0]["description"] = "## Definition of Ready\n\n* **Files:** a.py\n"
 if os.environ.get("FIXTURE_BOARD") == "labelled":
     BOARD[0]["labels"]["nodes"].append({"name": "step0:already-built"})
 
@@ -103,10 +106,16 @@ printf 'import sys\nsys.exit(1)\n' > "$WORK/broken.py"
 printf 'import time\ntime.sleep(30)\n' > "$WORK/hang.py"
 
 # KIPI_NOTIFY=/usr/bin/true: a suite that can reach slack-notify.sh pages the founder.
+# The stand-ins for the CLIs stand first on PATH: the worker builds through fleet-run.sh, which reads no
+# seam of its own, so an --apply run here started a real bot turn, and two of them wrote on the live ASK-961.
+mkdir -p "$WORK/bin"
+for cli in claude codex opencode; do printf '#!/bin/sh\necho %s >> "%s/cli-called"\nexit 1\n' "$cli" "$WORK" > "$WORK/bin/$cli"; done
+chmod +x "$WORK/bin/"*
+printf '#!/bin/sh\necho asked >> "%s/asked"\necho "{\\"new\\": false, \\"candidates\\": []}"\n' "$WORK" > "$WORK/ask-door"
 run_worker() {  # run_worker <limit> [args]
-  env KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" \
+  env PATH="$WORK/bin:$PATH" KIPI_CODE_ASK_DOOR="$WORK/ask-door" KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" \
       KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" \
-      KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" KIPI_NOTIFY="/usr/bin/true" \
+      KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" KIPI_FLEET_API_KEYS=0 KIPI_AWS_BIN=/usr/bin/false KIPI_NOTIFY="/usr/bin/true" \
       KIPI_LESSONS_CORPORA="$WORK/lessons" \
       bash "$WORKER" --limit "$@" 2>&1
 }
@@ -120,10 +129,10 @@ GOT="$(picks "$OUT")"
   && ok "the built ticket never reaches the pick (so never the build prompt); the new one does" \
   || bad "only the new ticket reaches the pick" "got [$GOT], want [ASK-962 ]
      $(printf '%s\n' "$OUT" | grep -E 'step 0|Traceback|Error' | head -3)"
-printf '%s\n' "$OUT" | grep -q 'step 0 ASK-961: STOP, already built: q-system/.q-system/scripts/review-tier.py' \
+grep -q 'step 0 ASK-961: STOP, already built: q-system/.q-system/scripts/review-tier.py' <<<"$OUT" \
   && ok "the stop line names the file that already does it" \
   || bad "the stop line names review-tier.py" "$(printf '%s\n' "$OUT" | grep -E 'ASK-961' | head -3)"
-printf '%s\n' "$OUT" | grep -q 'step 0 ASK-962: pass' \
+grep -q 'step 0 ASK-962: pass' <<<"$OUT" \
   && ok "the new ticket's line says it was checked and passed" \
   || bad "the new ticket's line says pass" "$(printf '%s\n' "$OUT" | grep -E 'ASK-962' | head -3)"
 
@@ -135,7 +144,7 @@ GOT1="$(picks "$(run_worker 1)")"
 [ ! -e "$WORK/state/linear-worker-attempts.json" ] || ! grep -q 'capout\|step0_' "$WORK/state/linear-worker-attempts.json" \
   && ok "a dry run records no capout and no step-0 flag (dry changes nothing)" \
   || bad "a dry run records nothing" "$(cat "$WORK/state/linear-worker-attempts.json")"
-printf '%s\n' "$OUT" | grep -q 'skip ASK-961: stopped at step 0, already built; labelled step0:already-built' \
+grep -q 'skip ASK-961: stopped at step 0, already built; labelled step0:already-built' <<<"$OUT" \
   && ok "the skip names the label as the stop" \
   || bad "the skip names the label" "$(printf '%s\n' "$OUT" | grep -E 'skip ASK-961' | head -2)"
 
@@ -162,6 +171,9 @@ apply_worker() { KIPI_FLEET_CLAUDE="$WORK/claude-stub" KIPI_CODEX_RUNNER="$WORK/
 # rc mutant, round 2). A plain redirect returns when the worker does.
 apply_worker > "$WORK/apply.out" 2>&1
 OUTA="$(cat "$WORK/apply.out")"
+grep -q 'ASK-961.*code search: none' <<<"$OUTA" && [ "$(cat "$WORK/asked" 2>/dev/null)" = asked ] \
+  && ok "--apply asks once which code already does it, and the dry runs before asked nothing" \
+  || bad "only --apply asks" "asked [$(cat "$WORK/asked" 2>/dev/null)] $(grep 'step 0' <<<"$OUTA" | head -2)"
 # Each call as "verb issue [label]": the comment's text is checked below.
 CALLS="$(python3 -c 'import json,sys
 print("|".join(" ".join(c[:2] + (c[2:3] if c[0] == "label" else [])) for c in map(json.loads, open(sys.argv[1]))))' "$WORK/sync.log" 2>/dev/null)"
@@ -184,12 +196,25 @@ SRV_PID=$!
 for _ in $(seq 1 100); do PORT="$(cat "$WORK/port4" 2>/dev/null)"; [ -n "${PORT:-}" ] && break; sleep 0.1; done
 : > "$WORK/sync.log"
 OUTL="$(run_worker 5)"
-[ -z "$(picks "$OUTL")" ] && ! printf '%s\n' "$OUTL" | grep -q 'step 0 ASK-961' && [ ! -s "$WORK/sync.log" ] \
+[ -z "$(picks "$OUTL")" ] && ! grep -q 'step 0 ASK-961' <<<"$OUTL" && [ ! -s "$WORK/sync.log" ] \
   && ok "a labelled ticket is not offered: no pick, no step 0, no second comment" \
   || bad "the label holds the ticket" "picks [$(picks "$OUTL")] sync [$(cat "$WORK/sync.log")]"
-printf '%s\n' "$OUTL" | grep -q 'worker: 1 issue(s) held at step0:already-built .*ASK-961' \
+grep -q 'worker: 1 issue(s) held at step0:already-built .*ASK-961' <<<"$OUTL" \
   && ok "the run line counts the step-0 hold, like every other hold bucket" \
   || bad "the run line counts the step-0 hold" "$(printf '%s\n' "$OUTL" | grep -E 'held at' | head -3)"
+
+# ASK-8277: no builder starts on a ticket that does not say when its work is finished.
+kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
+FIXTURE_BOARD=no-list python3 "$WORK/fixture-server.py" > "$WORK/port5" 2> "$WORK/server5.err" &
+SRV_PID=$!
+for _ in $(seq 1 100); do PORT="$(cat "$WORK/port5" 2>/dev/null)"; [ -n "${PORT:-}" ] && break; sleep 0.1; done
+OUTN="$(run_worker 5)"
+# The dispatcher starts only what the dry run offers, so the dry run offers it and the real run hands it over.
+printf '#!/bin/sh\necho "$@" >> "%s/drafted"\n' "$WORK" > "$WORK/drafter"; chmod +x "$WORK/drafter"
+KIPI_DOR_DRAFTER="$WORK/drafter" apply_worker > "$WORK/no-list.out" 2>&1
+[ "$(picks "$OUTN")" = "ASK-962 " ] && grep -q -- '--issue ASK-962' "$WORK/drafted" && [ ! -e "$WORK/claude-called" ] \
+  && ok "a ticket without a finish list is offered, goes to the drafter and is not built" \
+  || bad "a ticket without a finish list goes to the drafter" "picks [$(picks "$OUTN")] $(grep ASK-962 "$WORK/no-list.out" | head -3)"
 
 # The label removed: step 0 stands down (step0_labelled) and the ticket is picked.
 kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
@@ -197,7 +222,7 @@ python3 "$WORK/fixture-server.py" > "$WORK/port3" 2> "$WORK/server3.err" &
 SRV_PID=$!
 for _ in $(seq 1 100); do PORT="$(cat "$WORK/port3" 2>/dev/null)"; [ -n "${PORT:-}" ] && break; sleep 0.1; done
 OUTR="$(run_worker 5)"
-printf '%s\n' "$OUTR" | grep -q 'step 0 ASK-961: stands down, its step0:already-built label was removed' \
+grep -q 'step 0 ASK-961: stands down, its step0:already-built label was removed' <<<"$OUTR" \
   && [ "$(picks "$OUTR")" = "ASK-961 ASK-962 " ] && [ ! -s "$WORK/sync.log" ] \
   && ok "a removed label lets the ticket through: step 0 stands down and it is picked" \
   || bad "a removed label lets the ticket through" "got [$(picks "$OUTR")] $(printf '%s\n' "$OUTR" | grep ASK-961 | head -2)"
@@ -209,7 +234,7 @@ for kind in broken hang; do
   [ "$GOTB" = "ASK-961 ASK-962 " ] \
     && ok "a $kind check holds nothing: both tickets proceed" \
     || bad "a $kind check holds nothing" "got [$GOTB], want [ASK-961 ASK-962 ]"
-  printf '%s\n' "$OUTB" | grep -q 'step 0 ASK-961: NOT CHECKED' \
+  grep -q 'step 0 ASK-961: NOT CHECKED' <<<"$OUTB" \
     && ok "a $kind check says NOT CHECKED, never a silent pass" \
     || bad "a $kind check says NOT CHECKED" "$(printf '%s\n' "$OUTB" | grep -E 'ASK-961' | head -3)"
 done

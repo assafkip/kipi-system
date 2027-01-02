@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/scripts/test/test-review-status-log.sh",
+ "runner": "bash",
+ "timeout_s": 30
+}

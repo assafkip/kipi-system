@@ -44,7 +44,8 @@ ALERT = os.path.join(HERE, "..", "scripts", "alert-to-linear.py")
 # is what a wall-clock barrier alone cannot guarantee.
 SLOW = 1.5
 
-MSG_A = "[fake-instance] heartbeat: sweep HALTED, the runner itself is unavailable"
+# Names its script: RULE-2026-12-21-NOUNBUILDABLE refuses a line that names nothing to change.
+MSG_A = "[fake-instance] heartbeat: sweep HALTED in heartbeat-sweep.sh, the runner itself is unavailable"
 MSG_B = "[fake-instance] SECURITY: unsanctioned change detected in a watched tree"
 
 

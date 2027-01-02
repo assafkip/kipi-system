@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cap-ladder.py: a rung 1-3 retry return stamps the 20 h handled memory (ASK-5849).
+"""cap-ladder.py: a rung 1-3 retry return records its handled state (ASK-5849).
 
 The cases live in test_cap_ladder.py (case_retry_stamp, with its fixture world).
 They run from this file, under their own capability-manifest entry, because
@@ -25,6 +25,7 @@ def main() -> int:
         print(f"FAIL: no {cases.LADDER}")
         return 1
     cases.case_retry_stamp()
+    cases.case_no_pr_goes_on()
     print(f"\n{'FAIL' if cases.FAILS else 'PASS'}: {len(cases.FAILS)} failed")
     return 1 if cases.FAILS else 0
 

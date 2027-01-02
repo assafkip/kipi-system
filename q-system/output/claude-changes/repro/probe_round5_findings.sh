@@ -203,10 +203,10 @@ print(mod.__doc__ or "")
 PY
 )"
 check_line="$(printf '%s\n' "$doc" | grep -- '--check' | head -1)"
-printf '%s' "$check_line" | grep -qi 'read-only' \
+grep -qi 'read-only' <<<"$check_line" \
   && fail "--check is still documented read-only: $check_line" \
   || pass "--check no longer claims read-only"
-printf '%s' "$doc" | grep -qi 'last_alarm' \
+grep -qi 'last_alarm' <<<"$doc" \
   && pass "the docstring names last_alarm as a --check write" \
   || fail "the docstring does not say what --check writes"
 

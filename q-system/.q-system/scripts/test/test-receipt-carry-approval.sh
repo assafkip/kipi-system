@@ -71,9 +71,9 @@ HDR="$(sed -n '1,60p' "$SCRIPT")"
 check_eq "the header does not claim the copy can never bury a verdict" "0" \
   "$(printf '%s' "$HDR" | grep -c 'cannot bury a verdict' || true)"
 check_eq "it names what the order guarantees: no verdict on the NEW sha predates the copy" "yes" \
-  "$(printf '%s' "$HDR" | grep -q 'predate the copy' && echo yes || echo no)"
+  "$(grep -q 'predate the copy' <<<"$HDR" && echo yes || echo no)"
 check_eq "and it names the window that stays open: a refusal on the reviewed sha" "yes" \
-  "$(printf '%s' "$HDR" | grep -q 'refusal landing on the reviewed sha' && echo yes || echo no)"
+  "$(grep -q 'refusal landing on the reviewed sha' <<<"$HDR" && echo yes || echo no)"
 
 # ------------------------------------------------------------------ git half
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/receipt-carry.XXXXXX")"
@@ -161,7 +161,7 @@ WRITER_DIR="$HERE/../../../../plugins/prd-os/scripts"
 if [ -f "$WRITER_DIR/ledger_fragments.py" ]; then
   WROTE="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import ledger_fragments as lf; print(lf.append_line(sys.argv[2] + "/receipts.jsonl", "{\"r\": 1}", kind="receipt").name)' "$WRITER_DIR" "$TMP/writer" 2>/dev/null)"
   check_eq "the name the real writer gives a receipt matches this rule" "yes" \
-    "$(printf '.prd-os/receipts.d/%s\n' "$WROTE" | grep -Eq "$RECEIPT_FRAGMENT_RE" && echo yes || echo no)"
+    "$(grep -Eq "$RECEIPT_FRAGMENT_RE" <<<".prd-os/receipts.d/$WROTE" && echo yes || echo no)"
 else
   echo "  skip: plugins/prd-os is not beside this checkout"
 fi

@@ -1,0 +1,129 @@
+"""A seal that does not come through holds the arm, and the runs after it bring the PR home (ASK-3829)."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
+import road_world  # noqa: E402
+
+ANSWER = r"""tool="$(grep -o "python3 '[^']*issue_findings.py'" "$PROMPT" | head -1 | cut -d"'" -f2)"
+order="$(sed -n 's/.*set-disposition \([^ ]*\) <finding id>.*/\1/p' "$PROMPT" | head -1)"
+[ -n "$tool" ] && [ -n "$order" ] || exit 0
+grep -q '^- finding-1 ' "$PROMPT" || exit 0
+CLAUDE_PROJECT_DIR="$TREE" python3 "$tool" set-disposition "$order" finding-1 rejected --rationale "answered in build $BUILD"
+"""
+
+
+@pytest.fixture
+def world(tmp_path):
+    with road_world.world(tmp_path) as one:
+        yield one
+
+
+def refuse_live_head(world):
+    """The second reader's refusal arrives after the worker closed and armed the head."""
+    (world.top / "comment-90").write_text("## Verdict: REQUEST CHANGES\nFINDINGS:\nmajor|the second reader sees a fault|tool.txt:1\nEND FINDINGS\n")
+    record = world.state / "pr-reviews/o_kipi-system__pr-7.verdict.json"
+    record.write_text(json.dumps({**json.loads(record.read_text()), "verdict": "REQUEST CHANGES", "head_sha": world.head}))
+    pr = json.loads((world.top / "gh.json").read_text())
+    (world.top / "gh.json").write_text(json.dumps({**pr, "armed": False}))   # so `armed` below is the arm of the repair
+    subprocess.run([str(world.top / "bin/gh"), "api", "-X", "POST", f"repos/o/kipi-system/statuses/{world.head}",
+                    "-f", "state=failure", "-f", "context=kipi/reviewer-approved",
+                    "-f", "description=risk hold: second seat said REQUEST CHANGES at this head; rework from its findings",
+                    "-f", "target_url=https://github.com/o/kipi-system/pull/7#issuecomment-90"], env=world.env, check=True)
+
+
+def branch_orders(world):
+    world.git("fetch", "-q", "origin")
+    return sorted(world.git("diff", "--name-only", "--diff-filter=A", f"origin/main...origin/{road_world.BRANCH}",
+                            "--", ".prd-os/issues/*.md").splitlines())
+
+
+def test_an_open_order_says_who_closes_it_and_stops_at_the_cap(world):
+    assert [world.work(seal_says="75") for _ in range(3)] == [0, 0, 0], world.said
+    assert "its order ASK-811 is still open: the worker closes it, offered once an hour" in world.said
+    assert "waits on GitHub" not in world.said
+    mark = world.state / "road/o-kipi-system/offered-7"
+    mark.unlink()
+    path = world.state / "linear-worker-attempts.json"
+    ledger = json.loads(path.read_text())
+    ledger["ASK-811"]["count"] = 3
+    path.write_text(json.dumps(ledger))
+    assert world.work() == 3, world.said
+    assert not mark.exists() and world.count("builds") == 1
+    assert "its order ASK-811 is still open and 3/3 attempts are spent: cap-ladder.py takes it" in world.said
+
+
+def test_a_machine_fault_holds_the_arm_and_costs_nothing(world):
+    assert [world.work(seal_says="75"), world.work(seal_says="75"), world.work(seal_says="2 2"), world.work(seal_says="75")] == [0] * 4, world.said
+    assert (world.armed, world.closed, world.count("builds")) == (False, False, 1), world.said
+    assert (world.work(), world.armed, world.closed, world.count("builds"), world.count("reads")) == (0, True, True, 1, 1), world.said
+
+
+def test_a_push_that_fails_twice_is_tried_again(world):
+    world.work(seal_says="75")
+    assert [world.work(no_push=""), world.work()] == [0, 0], world.said
+    assert (world.armed, world.closed, world.count("builds")) == (False, False, 1), world.said
+    assert (world.work(no_push=None), world.armed, world.closed, world.count("builds")) == (0, True, True, 1), world.said
+
+
+def test_an_approval_that_does_not_carry_is_carried_by_a_later_run(world):
+    """The head moved and the approval did not follow, as after a run that died between the two."""
+    world.work(seal_says="75")
+    assert [world.work(no_status=""), world.work(), world.work()] == [0] * 3, world.said
+    assert (world.armed, world.closed, world.count("builds")) == (False, True, 1), world.said
+    assert (world.work(no_status=None), world.armed, world.count("builds"), world.count("reads")) == (0, True, 1, 1), world.said
+
+
+def test_a_refused_seal_goes_to_a_build_and_is_charged_once(world):
+    assert (world.work(seal_says="3"), world.armed) == (1, False), world.said
+    # A second read refused this head as too big: the refused order must not take the approved PR to the cut.
+    (world.state / "pr-reviews/o_kipi-system__pr-7.refused.json").write_text(json.dumps(
+        {"slug": "o/kipi-system", "pr": 7, "head_sha": world.head, "reason": "refused: too big: 400 lines", "at": "2026-12-29T01:00:00Z"}))
+    assert (world.work(seal_says="3 75", edit="two"), world.armed, world.count("builds")) == (1, False, 2), world.said
+    assert "cutting too-big" not in world.said
+    assert (world.work(), world.armed, world.closed, world.count("builds")) == (1, True, True, 2), world.said
+
+
+def test_every_run_after_a_refusal_costs_one_attempt(world):
+    assert [world.work(seal_says="3"), world.work(seal_says="3 3", no_edit=""), world.work(seal_says="3 3", crash="")] == [1, 2, 3], world.said
+    assert not world.armed and not world.closed
+
+
+def test_a_closed_order_longer_than_a_pipe_reads_as_closed(world, monkeypatch):
+    monkeypatch.setattr(road_world, "TICKET", road_world.TICKET.replace("is built", "is built " + "and tested " * 12000))
+    world.work()
+    pr = json.loads((world.top / "gh.json").read_text())
+    (world.top / "gh.json").write_text(json.dumps({**pr, "armed": False}))
+    assert (world.closed, world.work(), world.armed, world.count("builds")) == (True, 0, True, 1), world.said
+
+
+def test_a_repair_after_the_close_gets_its_next_order(world):
+    world.work()   # the first order closes and the PR arms
+    for n in (2, 3):
+        refuse_live_head(world)
+        assert world.work(edit=f"repair {n}", answers=ANSWER) == 0, world.said
+        names = branch_orders(world)
+        expected = sorted([road_world.ORDER, *[f".prd-os/issues/ASK-811-again-{i}.md" for i in range(2, n + 1)]])
+        assert (world.armed, names) == (True, expected), world.said
+        assert all("\nstatus: closed" in world.git("show", f"{world.head}:{name}") for name in names)
+
+
+def test_an_order_somebody_else_opened_is_continued(world):
+    world.work(seal_says="75")   # approved, and its order is still open
+    assert (world.armed, branch_orders(world)) == (False, [road_world.ORDER]), world.said
+    clone = world.top / "renamed"
+    world.git("clone", "-q", "-b", road_world.BRANCH, world.top / "origin.git", clone)
+    old, renamed = ["-C", clone], ".prd-os/issues/ASK-811-pr7.md"
+    world.git(*old, "mv", road_world.ORDER, renamed)
+    spec = clone / renamed
+    spec.write_text(spec.read_text().replace("id: ASK-811\n", "id: ASK-811-pr7\n"))
+    world.git(*old, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "rename the order")
+    world.git(*old, "push", "-q", "origin", road_world.BRANCH)
+    refuse_live_head(world)
+    assert world.work(edit="repaired", answers=ANSWER) == 0, world.said
+    assert (world.armed, branch_orders(world)) == (True, [renamed]), world.said
+    assert "\nstatus: closed" in world.git("show", f"{world.head}:{renamed}")

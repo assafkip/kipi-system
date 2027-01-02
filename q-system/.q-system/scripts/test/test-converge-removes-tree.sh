@@ -114,13 +114,15 @@ cleanup_tree
 cat > "$WORK/bin/worker-stay" <<'EOF'
 #!/usr/bin/env bash
 "$REAL_WORKER"
-( cd "$KIPI_STATE_DIR/worktrees/ask-t7790" && exec sleep 20 ) &
+( cd "$KIPI_STATE_DIR/worktrees/ask-t7790" && exec sleep 900 ) &
 echo $! > "$STAYER_PID"
 exit 0
 EOF
 chmod +x "$WORK/bin/worker-stay"
 REAL_WORKER="$WORK/bin/worker" STAYER_PID="$WORK/stayer" KIPI_CONVERGE_WORKER="$WORK/bin/worker-stay" run
-kill "$(cat "$WORK/stayer")" 2>/dev/null
+# It was `sleep 20` and a bare kill. On a loaded machine (2026-12-23, load 280) the sleep
+# ended first, kill returned 1 and `set -e` ended this file with no line at all.
+kill "$(cat "$WORK/stayer")" 2>/dev/null || fail "the process left the tree before the census: nothing was proved"
 [ -d "$TREE" ] || fail "a tree a process was working in was removed"
 grep -q "tree kept: a process is working in $TREE" "$WORK/out" || fail "no 'process is working' line: $(tail -3 "$WORK/out")"
 ok "a process in the tree -> kept"
@@ -140,5 +142,83 @@ PATH="$WORK/badlsof:$PATH" run
 grep -q "tree kept: the lsof cwd census failed" "$WORK/out" || fail "no 'census failed' line: $(tail -3 "$WORK/out")"
 ok "a failed lsof census, even with partial output -> kept"
 cleanup_tree
+
+# ASK-7814: a kept tree with no commit of its own starts from today's main; a tree with
+# work in it, or with a file in the way, stays exactly where it was.
+cat > "$WORK/bin/lookworker" <<'EOF'
+#!/usr/bin/env bash
+git -C "$KIPI_STATE_DIR/worktrees/ask-t7814" rev-parse HEAD > "$SEEN"
+EOF
+chmod +x "$WORK/bin/lookworker"
+export SEEN="$WORK/seen"
+old="$(git -C "$WORK/primary" rev-parse origin/main)"
+git clone -q "$WORK/origin.git" "$WORK/mover"
+echo fixed > "$WORK/mover/moved.txt"
+git -C "$WORK/mover" add moved.txt
+git -C "$WORK/mover" -c user.name=t -c user.email=t@t commit -qm "main moves"
+git -C "$WORK/mover" push -q origin HEAD:main
+new="$(git -C "$WORK/mover" rev-parse HEAD)"
+T2="$WORK/state/worktrees/ask-t7814"
+look() {  # look <case> <want sha>
+  : > "$WORK/pr"
+  set +e
+  KIPI_CONVERGE_WORKER="$WORK/bin/lookworker" bash "$CONV" --issue ASK-T7814 --max-rounds 1 >"$WORK/out" 2>&1
+  set -e
+  [ "$(cat "$SEEN")" = "$2" ] || fail "$1: the worker saw $(cat "$SEEN"), want $2: $(cat "$WORK/out")"
+  ok "$1"
+  git -C "$WORK/primary" worktree remove --force "$T2"
+}
+cut_tree() { git -C "$WORK/primary" worktree add -q -B sana/ask-t7814 "$T2" "$old"; }
+cut_tree
+look "a kept tree behind main with no commit of its own is moved to main before the worker runs" "$new"
+cut_tree
+echo mine > "$T2/moved.txt"
+look "an uncommitted file in the way keeps the tree where it was" "$old"
+cut_tree
+git -C "$T2" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "real work"
+look "a tree with a commit of its own is not touched" "$(git -C "$T2" rev-parse HEAD)"
+
+# ASK-7973: the end of a run wakes the cap ladder once, with its own exit code, and only when the
+# run's process is gone. A ladder that has no --wake yet is asked for its help and no more.
+mkdir -p "$WORK/scripts"
+ln -s "$(dirname "$CONV")"/* "$WORK/scripts/"
+unlink "$WORK/scripts/cap-ladder.py"
+cat > "$WORK/scripts/cap-ladder.py" <<'EOF'
+import os, sys
+if "--help" in sys.argv:
+    print(os.environ["LADDER_HELP"])
+else:
+    with open(os.environ["LADDER_CALLS"], "a") as fh:
+        fh.write(" ".join(sys.argv[1:]) + "\n")
+EOF
+# The starter leaves the ended run uncollected for 3 seconds, so its process still exists: a call
+# that does not wait for the end lands before the "run gone" line.
+cat > "$WORK/scripts/start.py" <<'EOF'
+import os, subprocess, sys, time
+run = subprocess.Popen(["bash", *sys.argv[1:]])
+while not subprocess.run(["ps", "-o", "stat=", "-p", str(run.pid)], capture_output=True, text=True).stdout.startswith("Z"):
+    time.sleep(0.1)
+time.sleep(3)
+with open(os.environ["LADDER_CALLS"], "a") as fh:
+    fh.write("run gone\n")
+sys.exit(run.wait())
+EOF
+export LADDER_CALLS="$WORK/ladder.calls"
+wake_run() {  # wake_run <what --help prints>
+  : > "$LADDER_CALLS"
+  set +e
+  LADDER_HELP="$1" python3 "$WORK/scripts/start.py" "$WORK/scripts/converge.sh" --issue ASK-T7814 --max-rounds 1 >"$WORK/out" 2>&1
+  RC=$?
+  set -e
+  for _ in $(seq 1 50); do [ "$(grep -c . "$LADDER_CALLS")" = 2 ] && break; sleep 0.1; done
+}
+wake_run "usage: [--wake ISSUE] [--if-waiting]"
+[ "$(cat "$LADDER_CALLS")" = "run gone
+--wake ASK-T7814 --if-waiting --why converge ended rc $RC" ] \
+  || fail "the end of a run did not wake the ladder once: '$(cat "$LADDER_CALLS")' rc $RC: $(tail -3 "$WORK/out")"
+ok "the end of a run wakes the cap ladder once, with its exit code, after the run is gone"
+wake_run "usage: [--dry]"
+[ "$(cat "$LADDER_CALLS")" = "run gone" ] || fail "a ladder without --wake was called: $(cat "$LADDER_CALLS")"
+ok "a ladder without --wake is left alone"
 
 echo "PASS: $PASS/$PASS converge tree-removal checks"

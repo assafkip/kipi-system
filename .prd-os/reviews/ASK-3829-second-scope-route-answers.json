@@ -1,0 +1,173 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "b67e1fe40f867ea8c161bc829b9a20613c2dfcfa59621b3779956ee01573d8d1",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: All three files the second runner is told to write are read after it and removed; a reason is kept and an already-done answer goes to the drafter. Held by test-worker-refusal.sh case 8a.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5910",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: this reads the first runner's file, before the hand-over",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5723",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "if sentinel_is_plain \"$TREE/.sana-already-done\"; then"
+          },
+          {
+            "answer": "not the same: this reads the first runner's file, before the hand-over",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5733",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "if sentinel_is_plain \"$TREE/.sana-blocked-capability\" || sentinel_is_plain \"$TREE/.sana-needs-scope\"; then"
+          },
+          {
+            "answer": "not the same: this reads the first runner's file, before the hand-over",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5747",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "if sentinel_is_plain \"$TREE/.sana-blocked-capability\"; then"
+          },
+          {
+            "answer": "not the same: this reads the first runner's file, before the hand-over",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5749",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "elif sentinel_is_plain \"$TREE/.sana-needs-scope\"; then"
+          },
+          {
+            "answer": "not the same: the second runner's own file was read here already",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5902",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "if sentinel_is_plain \"$TREE/.codex-blocked-capability\"; then"
+          },
+          {
+            "answer": "fixed: the second runner's file is read here",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5915",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "if sentinel_is_plain \"$TREE/.sana-blocked-capability\" && [ -z \"$CODEX_WHY\" ]; then"
+          },
+          {
+            "answer": "fixed: the second runner's file is read here",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5918",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "if sentinel_is_plain \"$TREE/.sana-needs-scope\"; then"
+          },
+          {
+            "answer": "fixed: the second runner's file is read here",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5922",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "if sentinel_is_plain \"$TREE/.sana-already-done\"; then"
+          }
+        ],
+        "search": "sentinel_is_plain \"\\$TREE/"
+      },
+      "resolved_at": "2026-12-29T19:35:23Z",
+      "review": "58f0c2e9f203a2b3db8ab1530f94fa7ff701480a",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "87e186a6a93478815c93dc57c738380455777ab23268dab358bc2738f3e7ffb6",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: second_seat_run answers 0 when the scope file is there, so rung 2 charges nothing. Held by the ladder-codex-scope row, 1 attempt before and 0 now.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:904",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the answer this line lets through is 0 now",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:904",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "&& [ ! -f \"$TREE/.sana-needs-scope\" ]; then"
+          },
+          {
+            "answer": "fixed: a scope refusal is answered with 0 here",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:910",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "[ ! -f \"$TREE/.sana-needs-scope\" ] || rc=0"
+          },
+          {
+            "answer": "fixed: the caller gets 0 for a scope refusal",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5477",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "second_seat_run \"$PROMPT$(codex_runner_note \"$ISSUE\")\" \"(cap-ladder rung 2)\" wip; return $?"
+          },
+          {
+            "answer": "not the same: the hand-over reads the file itself and charges nothing",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5873",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "second_seat_run \"$CODEX_PROMPT\" \"(second runner)\"; crc=$?"
+          },
+          {
+            "answer": "not the same: a test that counts the callers",
+            "path": "q-system/.q-system/scripts/test/test-worker-codex-commit-timeout.sh:169",
+            "sha": "97287c85257d4511ebf699d10c2c75cccd75869d",
+            "text": "[ \"$(grep -c '^ *second_seat_run \"' \"$WORKER\")\" = \"2\" ] \\"
+          },
+          {
+            "answer": "not the same: a test that counts the callers",
+            "path": "q-system/.q-system/scripts/test/test-worker-codex-commit-timeout.sh:170",
+            "sha": "97287c85257d4511ebf699d10c2c75cccd75869d",
+            "text": "&& grep -q '^ *second_seat_run \".*(cap-ladder rung 2)\" wip; return' \"$WORKER\" \\"
+          },
+          {
+            "answer": "not the same: a test that counts the callers",
+            "path": "q-system/.q-system/scripts/test/test-worker-codex-commit-timeout.sh:172",
+            "sha": "97287c85257d4511ebf699d10c2c75cccd75869d",
+            "text": "|| bad \"expected 2 second_seat_run call sites, rung 2 with wip: $(grep -n '^ *second_seat_run \"' \"$WORKER\" | tr '\\n' ' ')\""
+          }
+        ],
+        "search": "second_seat_run \"|\\[ ! -f \"\\$TREE/\\.sana-needs-scope\""
+      },
+      "resolved_at": "2026-12-29T19:35:32Z",
+      "review": "58f0c2e9f203a2b3db8ab1530f94fa7ff701480a",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "accepted",
+      "finding": "803a710ee05083fe761e5e211a8f653c9dbe4f7ac93a6eea57445ad2abd44498",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: terminal-states.json counts 5 sites and names the second runner; test-terminal-states.sh passes 39 of 39 and is a check of this order now.",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5946",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: counted already, the first runner's exit",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5750",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "SENTINEL=\"$TREE/.sana-needs-scope\"; REFUSE_LABEL=\"needs-scope\"; REFUSE_KIND=\"scope\""
+          },
+          {
+            "answer": "fixed: this is the new exit, counted in the registry now",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:5960",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "REFUSE_KIND=\"scope\"; REFUSE_LABEL=\"needs-scope\""
+          },
+          {
+            "answer": "not the same: counted already, the too-big cut",
+            "path": "q-system/.q-system/scripts/linear-worker.sh:6220",
+            "sha": "97994c10cf0d99539279963b6775d972c61a6175",
+            "text": "REFUSED=\"scope\"; [ -n \"$LABEL_LOST\" ] || REFUSE_LABEL=\"needs-scope\""
+          }
+        ],
+        "search": "REFUSE_LABEL=\"needs-scope\""
+      },
+      "resolved_at": "2026-12-29T19:35:24Z",
+      "review": "58f0c2e9f203a2b3db8ab1530f94fa7ff701480a",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-second-scope-route"
+}

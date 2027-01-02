@@ -1,0 +1,19 @@
+{
+  "pr": 1428,
+  "issue": "ASK-7564",
+  "verdict": "REQUEST CHANGES",
+  "stated": "REQUEST CHANGES",
+  "derived": "REQUEST CHANGES",
+  "source": "findings",
+  "engine": "codex",
+  "reviewed_by": "claude-opus-5",
+  "degraded": true,
+  "invoker": "dispatcher",
+  "usable": true,
+  "round": 2,
+  "review": "~/.config/kipi/pr-reviews/codex/assafkip_kipi-system__pr-1428-20261221-231007.md",
+  "head_sha": "2616012f500cf608fa2944779337f737e3cad846",
+  "ts": "2026-12-22T07:13:16Z",
+  "review_base": "31c314a83c761289084bba0814da6742c2175310",
+  "usable_round": 2
+}

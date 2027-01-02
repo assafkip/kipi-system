@@ -31,6 +31,19 @@ root="$(git rev-parse --show-toplevel)"
 # has no instance-registry.json and its own capability posture.
 [ -f "$root/instance-registry.json" ] || exit 0
 
+# Checked once, on GitHub (ASK-7719). `validate` runs this same gate on the PR, and at
+# load 78 this copy took 203 s, not the 17 s it was added at. One thing GitHub cannot see:
+# the spillover ledger behind a declared_inert pointer. So a branch that changes one of
+# those files is still graded here, and so is a branch GitHub does not guard.
+on_github() {
+  local rows base
+  rows="$(python3 "$root/q-system/.q-system/scripts/tests_on_github.py" \
+            --repo "$root" --branch "$1" --rev "$2")" || return 1
+  grep -q '^capability-gate	' <<<"$rows" || return 1
+  base="$(git -C "$root" merge-base "$2" origin/main 2>/dev/null)" || return 1
+  git -C "$root" diff --quiet "$base" "$2" -- q-system/.q-system/capability/declared_inert
+}
+
 zero="0000000000000000000000000000000000000000"
 shas=()
 if [ ! -t 0 ]; then
@@ -44,7 +57,12 @@ if [ ! -t 0 ]; then
     # Branches only. validate.yml runs on branch pushes and PRs, never on a
     # tag, and `git push --tags` would otherwise cost one 17 s gate run per tag.
     case "${rref:-}" in
-      refs/heads/*) shas+=("$lsha") ;;
+      refs/heads/*)
+        if on_github "${rref#refs/heads/}" "$lsha"; then
+          echo "capability pre-push: ${lsha:0:12} is graded on GitHub (required check: validate)" >&2
+          continue
+        fi
+        shas+=("$lsha") ;;
       *) echo "capability pre-push: skipped ${rref:-?} (not a branch)" >&2 ;;
     esac
   done

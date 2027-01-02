@@ -29,12 +29,15 @@ import sys
 open("$ARGS", "a").write(" ".join(sys.argv[1:]) + "\n")
 EOF
 LOG="$WORK/worker.log"; : > "$LOG"
+RUN_RESULTS="$WORK/results.log"; : > "$RUN_RESULTS"
 KIPI_RUN_TOKENS_FILE="$WORK/run-tokens.jsonl"
 TS() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 say() { echo "$(TS) $*" >> "$LOG"; }
 SID="0f0e0d0c-0b0a-4909-8807-060504030201"
 
 eval "$(lift record_run_tokens)"
+RESULT_FN="$(lift emit_run_result)"
+[ -z "$RESULT_FN" ] || eval "$RESULT_FN"
 FLUSH="$(lift flush_run_tokens)"
 if [ -n "$FLUSH" ]; then eval "$FLUSH"; else bad "flush_run_tokens() is missing from the worker"; fi
 
@@ -71,7 +74,7 @@ grep -q "run-result ASK-2 session=$SID pr=none" "$LOG" \
 # 4. Wiring: primary_run must not write the row itself (that is the bug), and the
 #    flush after step 5 must pass $PR_NUM.
 PRIMARY="$(awk '/^  primary_run\(\) \{/{on=1} on{print} on && /^  \}/{exit}' "$WORKER")"
-if printf '%s' "$PRIMARY" | grep -q 'record_run_tokens'; then
+if grep -q 'record_run_tokens' <<<"$PRIMARY"; then
   bad "primary_run still writes the token row before the PR is known"
 elif [ -z "$PRIMARY" ]; then
   bad "could not lift primary_run from the worker"
@@ -97,7 +100,7 @@ else
 fi
 # The loop is the right side of a pipe: a flush after `done` runs in the parent
 # shell and never sees the pending row, so the last one must be inside the body.
-if [ "$(sed -n "$((LOOP_END - 1))p" "$WORKER")" = '  flush_run_tokens ""' ] \
+if [ "$(sed -n "$((LOOP_END - 1))p" "$WORKER")" = '  flush_run_tokens "$PR_NUM"' ] \
    && ! sed -n "$((LOOP_END + 1)),\$p" "$WORKER" | grep -q '^flush_run_tokens'; then
   ok "the last flush is inside the loop body, not after done"
 else

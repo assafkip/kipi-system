@@ -14,6 +14,10 @@ WORK="$(mktemp -d)"
 cleanup() { kill "${SRV_PID:-}" 2>/dev/null; /bin/rm -rf "$WORK"; }
 trap cleanup EXIT
 
+# This Mac's own free disk is no part of the case: under the floor the worker starts nothing.
+printf '{"refuse_worktree_below_gb": 0}\n' > "$WORK/no-disk-floor.json"
+export KIPI_WORKTREE_REAPER_CONFIG="$WORK/no-disk-floor.json"
+
 cat > "$WORK/srv.py" <<PY
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer

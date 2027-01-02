@@ -8,6 +8,7 @@ flagged, then the shape that must not be.
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -68,7 +69,6 @@ def test_the_whole_walk_catches_it_too(audit, tmp_path):
 
 def test_the_sanctioned_transport_is_clean(audit, tmp_path):
     body = ('ARCTIC = "https://arctic-shift.photon-reddit.com"\n'
-            'PULLPUSH = "https://api.pullpush.io"\n'
             'def posts(sub):\n'
             '    return ARCTIC + "/api/posts/search?subreddit=" + sub\n')
     assert audit.violations_in(_write(tmp_path, body)) == []
@@ -122,7 +122,7 @@ def test_every_exception_carries_a_reason(audit):
     """A per-file allowlist rots the moment nobody can say why a row is on it."""
     assert audit.EXCEPTIONS
     for suffix, reason in audit.EXCEPTIONS.items():
-        assert suffix.endswith(".py"), suffix
+        assert suffix.endswith((".py", ".md")), suffix
         assert len(reason) > 40, "exception %s needs a real reason, got %r" % (suffix, reason)
 
 
@@ -412,3 +412,149 @@ def test_the_fleet_sweep_is_available_but_not_wired_into_this_suite(audit):
     assert "roots" in inspect.signature(audit.main).parameters or True
     # the CLI takes roots, so a fleet sweep is an argument away
     assert audit.walk([HERE]) == []
+
+
+# --- 2026-12-24: every source but Arctic, in every kind of file an agent reads --
+
+def _put(root, name, body):
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body)
+    return path
+
+
+CAUGHT = [
+    ("x.py", 'BASE = "https://api.pullpush.io"\n'),
+    ("x.py", 'TOOLS = ["mcp__reddit__reddit_search"]\n'),
+    ("run.sh", 'curl -s "https://www.reddit.com/r/x/new.json?limit=5"\n'),
+    ("run.sh", 'curl -s "https://api.pullpush.io/reddit/search/submission"\n'),
+    ("run.sh", 'curl -s "https://www.reddit.com/r/x"\n'),
+    ("a.ts", 'const u = "https://www.reddit.com/r/x/.rss"\n'),
+    ("a.js", 'await fetch(`https://old.reddit.com/r/x`)\n'),
+    (".mcp.json", '{"mcpServers": {"r": {"args": ["reddit-no-auth-mcp-server"]}}}\n'),
+    (".mcp.json", '{"mcpServers": {"reddit": {"command": "something-new"}}}\n'),
+    (".codex/config.toml", '[mcp_servers.reddit]\ncommand = "uvx"\n'),
+    ("SETUP.md", "Reddit uses Reddit MCP, Medium uses RSS.\n"),
+    ("agents/lead.md", "Read Arctic Shift first, then PullPush.\n"),
+    ("agents/lead.md", "tools: Read, Bash, mcp__reddit\n"),
+    ("skills/osint/SKILL.md", "Order: Arctic Shift, then Reddit RSS.\n"),
+    ("nightly-prompt.txt", "Fallback: https://www.reddit.com/r/x/new.json\n"),
+]
+
+
+@pytest.mark.parametrize("name,body", CAUGHT)
+def test_each_kind_of_file_is_read(audit, tmp_path, name, body):
+    _put(tmp_path, name, body)
+    assert audit.walk([tmp_path]), "%s was not caught: %s" % (name, body)
+
+
+CLEAN = [
+    ("run.sh", '# was: curl https://api.pullpush.io/reddit\necho ok\n'),
+    ("a.ts", '// the old feed was https://www.reddit.com/r/x/.rss\n'),
+    ("run.sh", 'curl "https://arctic-shift.photon-reddit.com/api/posts/search"\n'),
+    (".mcp.json", '{"mcpServers": {"linear": {"url": "https://mcp.linear.app"}}}\n'),
+    ("agents/lead.md", "Never use PullPush. Read Reddit with the shared tool.\n"),
+    ("agents/lead.md", "Post URL: https://www.reddit.com/r/x/comments/1/t/\n"),
+    ("agents/lead.md", "The Reddit MCP was removed on 2026-07-10.\n"),
+    ("canonical/decisions.md", "We chose PullPush as the fallback.\n"),
+    ("canonical/agents/old-run.md", "Read PullPush next.\n"),
+    ("investigations/case-012-acme/collect.py", 'B = "https://api.pullpush.io"\n'),
+]
+
+
+@pytest.mark.parametrize("name,body", CLEAN)
+def test_a_refusal_a_comment_a_link_or_a_record_is_not_a_route(audit, tmp_path, name, body):
+    _put(tmp_path, name, body)
+    assert audit.walk([tmp_path]) == []
+
+
+def test_a_refusal_covers_its_own_clause_only(audit, tmp_path):
+    """The real line, from the lead-sourcing agent: it refuses the MCP server and
+    prescribes PullPush in the same breath."""
+    _put(tmp_path, "agents/lead.md",
+         "Reddit is NOT an MCP server here (arctic-shift mirror, pullpush fallback).\n")
+    assert audit.walk([tmp_path])
+
+
+def test_a_table_row_that_calls_the_route_dead_is_clean(audit, tmp_path):
+    _put(tmp_path, "agents/lead.md",
+         "| Actor | Why |\n|---|---|\n| `trudax~reddit-scraper` | Retired. |\n")
+    assert audit.walk([tmp_path]) == []
+
+
+def test_a_feed_built_from_a_passed_in_url_is_caught(audit, tmp_path):
+    """The chief bot's shape: no literal in it names the host."""
+    _put(tmp_path, "x.py",
+         'def fetch_post(url, opener=None):\n'
+         '    """One Reddit post and its first comments."""\n'
+         '    feed = url.rstrip("/") + "/.rss"\n'
+         '    return urlopen(feed).read()\n')
+    assert audit.walk([tmp_path])
+
+
+def test_an_mcp_finding_never_carries_an_env_value(audit, tmp_path):
+    _put(tmp_path, ".mcp.json",
+         '{"mcpServers": {"reddit": {"env": {"TOKEN": "s3cret-value"}}}}\n')
+    found = audit.walk([tmp_path])
+    assert found and "s3cret-value" not in repr(found)
+
+
+# --- the fleet read --------------------------------------------------------------
+
+def _git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c",
+                    "user.email=t@example.com", *args], check=True, capture_output=True)
+
+
+def _repo(projects, name, body):
+    repo = projects / name
+    _put(repo, "agents/lead.md", body)
+    _git(projects, "init", "-q", "-b", "main", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "x")
+    return repo
+
+
+def test_the_fleet_read_judges_the_commit_and_not_the_working_copy(audit, tmp_path):
+    dirty = _repo(tmp_path, "a", "Read PullPush.\n")
+    (dirty / "agents/lead.md").write_text("Read the shared tool.\n")
+    clean = _repo(tmp_path, "b", "Read the shared tool.\n")
+    (clean / "agents/lead.md").write_text("Read PullPush.\n")
+    found, unreadable, repos = audit.fleet(tmp_path)
+    assert [v["file"] for v in found] == ["%s!agents/lead.md" % dirty]
+    assert unreadable == [] and repos == 2
+
+
+def test_a_repo_git_cannot_read_is_named_and_never_counted_clean(audit, tmp_path, monkeypatch):
+    repo = _repo(tmp_path, "a", "Read PullPush.\n")
+    monkeypatch.setattr(audit, "default_ref", lambda _repo: "refs/heads/gone")
+    found, unreadable, _repos = audit.fleet(tmp_path)
+    assert found == [] and len(unreadable) == 1 and str(repo) in unreadable[0]
+
+
+def _fleet_health():
+    path = Path(__file__).resolve().parents[1] / "scripts" / "fleet-health-daily.py"
+    spec = importlib.util.spec_from_file_location("fleet_health_reddit", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_daily_fleet_job_files_one_finding_per_repo(tmp_path):
+    fh = _fleet_health()
+    _repo(tmp_path, "a", "Read PullPush.\n")
+    _repo(tmp_path, "b", "Read the shared tool.\n")
+    home = tmp_path / "home"
+    _put(home, "agents/cole.md", "tools: Read, mcp__reddit\n")
+    found = fh.reddit_source_findings(tmp_path, home)
+    assert [f["subject"] for f in found] == [
+        "reddit-source-%s" % (tmp_path / "a"), "reddit-source-%s" % home]
+    assert "agents/cole.md" in found[1]["body"]
+    row = [d for d in fh.DETECTORS if d["id"] == "reddit-source"]
+    assert row and row[0]["detect"] is fh.detect_reddit_source
+    assert fh.validate_detectors(row) == []
+
+
+def test_an_empty_projects_root_is_an_error_and_not_a_clean_fleet(tmp_path):
+    with pytest.raises(RuntimeError):
+        _fleet_health().reddit_source_findings(tmp_path)

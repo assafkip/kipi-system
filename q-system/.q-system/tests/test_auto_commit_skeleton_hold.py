@@ -6,6 +6,9 @@ on the shared checkout's local main and were never pushed. Local main went ahead
 origin/main, so kipi-update.sh's provenance check refused every propagation and the
 RCAs existed on one machine only. Holding only memory/ledgers (ASK-4647) moved the
 drift to the next prefix, so the property is now on the branch, not on a path list.
+
+ASK-7918: the hold now drains the content it owns through a worktree branch and a
+PR instead of paging a hold with no consumer. Memory/ledgers stay held.
 """
 import importlib.util
 import os
@@ -25,6 +28,16 @@ def _copy():
     return {k: list(v) for k, v in GROUPS.items()}
 
 
+class _Drain:
+    def __init__(self, unlanded=None):
+        self.calls = []
+        self.unlanded = unlanded or []
+
+    def __call__(self, paths):
+        self.calls.append(list(paths))
+        return list(paths), list(self.unlanded)
+
+
 class _Pager:
     def __init__(self):
         self.calls = []
@@ -34,32 +47,44 @@ class _Pager:
         return True
 
 
-def test_skeleton_main_commits_nothing(monkeypatch, tmp_path):
+def _wire(monkeypatch, tmp_path, drain):
     monkeypatch.setenv("KIPI_CACHE_HOME", str(tmp_path))
     monkeypatch.setattr(ac, "on_skeleton_default_branch", lambda: True)
-    pager = _Pager()
-    monkeypatch.setattr(ac, "page_held_content", pager)
+    monkeypatch.setattr(ac, "drain_skeleton_content", drain)
+    reported = []
+    monkeypatch.setattr(ac, "report_unlandable",
+                        lambda paths, reason: reported.append(list(paths)))
+    return reported
+
+
+def test_skeleton_main_commits_nothing(monkeypatch, tmp_path):
+    drain = _Drain()
+    _wire(monkeypatch, tmp_path, drain)
     assert ac.hold_skeleton_default_branch(_copy()) == {}
 
 
-def test_held_content_pages_sana_with_the_content_paths_only(monkeypatch, tmp_path):
+def test_only_content_is_offered_to_the_drain(monkeypatch, tmp_path):
     """Memory and ledgers are machine state; RCAs and canonical are work that has to
-    reach origin, so those (and only those) go to Sana's queue to land by PR."""
-    monkeypatch.setenv("KIPI_CACHE_HOME", str(tmp_path))
-    monkeypatch.setattr(ac, "on_skeleton_default_branch", lambda: True)
-    pager = _Pager()
-    monkeypatch.setattr(ac, "page_held_content", pager)
+    reach origin, so those (and only those) go to the worktree PR drain."""
+    drain = _Drain()
+    _wire(monkeypatch, tmp_path, drain)
     ac.hold_skeleton_default_branch(_copy())
-    assert pager.calls == [["q-system/canonical/a.md", "q-system/output/rca/rca-x-2026-11-25.md"]]
+    assert drain.calls == [["q-system/canonical/a.md", "q-system/output/rca/rca-x-2026-11-25.md"]]
 
 
 def test_only_memory_held_pages_nobody(monkeypatch, tmp_path):
-    monkeypatch.setenv("KIPI_CACHE_HOME", str(tmp_path))
-    monkeypatch.setattr(ac, "on_skeleton_default_branch", lambda: True)
-    pager = _Pager()
-    monkeypatch.setattr(ac, "page_held_content", pager)
+    drain = _Drain()
+    reported = _wire(monkeypatch, tmp_path, drain)
     ac.hold_skeleton_default_branch({("chore", "update session memory"): ["q-system/memory/x.json"]})
-    assert pager.calls == []
+    assert drain.calls == []
+    assert reported == []
+
+
+def test_unlanded_content_is_reported_on_ask_5583(monkeypatch, tmp_path):
+    drain = _Drain(unlanded=["q-system/canonical/a.md"])
+    reported = _wire(monkeypatch, tmp_path, drain)
+    ac.hold_skeleton_default_branch(_copy())
+    assert reported == [["q-system/canonical/a.md"]]
 
 
 def test_the_page_goes_out_once_per_held_set(monkeypatch, tmp_path):
@@ -76,6 +101,8 @@ def test_the_page_goes_out_once_per_held_set(monkeypatch, tmp_path):
     assert ac.page_held_content(paths) is False
     assert out.read_text().count("\n") == 1
     assert "rca-x-2026-11-25.md" in out.read_text()
+    assert "ASK-5583" in out.read_text()
+    assert "auto-commit held" not in out.read_text()
     # a new held set is a new event
     assert ac.page_held_content(paths + ["q-system/canonical/a.md"]) is True
 

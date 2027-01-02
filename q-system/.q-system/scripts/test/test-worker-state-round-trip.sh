@@ -43,6 +43,9 @@ ok()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; }
 
 WORK="$(mktemp -d)"
+# The free disk of this Mac decides nothing here (ASK-7562): the worker reads a floor of 0.
+printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"
+export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
 trap 'kill "${SRV_PID:-}" 2>/dev/null; rm -rf "$WORK"' EXIT
 
 # --- fixture Linear, with state ----------------------------------------------
@@ -442,6 +445,9 @@ run_worker "$WORKER" "$WORK/dry2.out" --issue ASK-951 --limit 1
 # ============================================================================
 MUT="$WORK/mut/scripts"; mkdir -p "$WORK/mut"
 cp -R "$REPO_SCRIPTS" "$MUT"
+# The copy sits outside the repo, so claude_failover.py cannot find plugins/kipi-core beside it
+# (ASK-7551: fleet_door.py died on that import and every mutant read as survived).
+export PYTHONPATH="$REPO_SCRIPTS/../../../plugins/kipi-core${PYTHONPATH:+:$PYTHONPATH}"
 dry_with() {  # dry_with <scripts-dir> -> dry output
   run_worker "$1/linear-worker.sh" "$WORK/mut.out" --limit 99; cat "$WORK/mut.out"
 }

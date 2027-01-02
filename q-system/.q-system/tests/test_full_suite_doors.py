@@ -43,6 +43,9 @@ def wf(steps: str, on: str = ON_PR) -> str:
     ("      - run: pip install pytest", False),
     ("      - run: kipi check", True),
     ("      - name: v\n        run: python3 validate-separation.py 1", True),
+    ("      - name: v\n        run: python3 validate-separation.py --changed \"$base\"", False),
+    ("      - name: v\n        run: |\n          python3 validate-separation.py --changed \"$base\"\n"
+     "          python3 validate-separation.py 1", True),
     ("      - name: v\n        run: python3 validate-separation.py 1\n"
      "        env:\n          CAPABILITY_GATE_SKIP: \"1\"", False),
     ("      - run: |\n          FILES=(\n            \"validate-separation.py\"\n          )", False),

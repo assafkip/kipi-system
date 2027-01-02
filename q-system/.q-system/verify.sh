@@ -7,7 +7,8 @@
 # CI at all. Every one of those checks was real; nothing guaranteed the same set
 # ran at each door. "It passed" did not say which door it passed.
 #
-#   verify.sh --staged    what a commit would contain, checked against a COPY
+#   verify.sh --staged    what a commit would contain, checked against a COPY. On a PR
+#                         branch the suites GitHub runs again are left to GitHub.
 #   verify.sh --full      the working tree, everything
 #   verify.sh --changed [--base REF] [--rev SHA]
 #                         a COPY of one commit (default HEAD), pytest scoped to
@@ -30,13 +31,25 @@ set -euo pipefail
 # One run per machine, niced (2026-12-16: four parallel runs held load at 470).
 # A fixture that copies verify.sh alone has no throttle beside it; it runs unthrottled.
 _throttle="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/verify-throttle.sh"
-if [ "${KIPI_VERIFY_THROTTLED:-}" != 1 ] && [ -f "$_throttle" ]; then
+# TESTED ONCE, ON GITHUB (ASK-7719, founder 2026-12-23: "they shouldn't have as many
+# tests"). ON_GITHUB holds the suites a REQUIRED GitHub check runs again before this
+# branch can reach main; empty means none, and then nothing below changes. Such a commit
+# skips those suites, reads the syntax of its own files only, and never stands in line
+# for the machine lock: eight commits waited on that lock at 3 PM that day, the oldest
+# for 23 minutes. suite_sh takes the lock for a whole suite that does run here.
+ON_GITHUB=""
+_on_github_py="$(dirname "$_throttle")/tests_on_github.py"
+if [ "${1:-}" = "--staged" ] && [ -f "$_on_github_py" ]; then
+  ON_GITHUB="$(python3 "$_on_github_py")" || ON_GITHUB=""
+fi
+if [ -z "$ON_GITHUB" ] && [ "${KIPI_VERIFY_THROTTLED:-}" != 1 ] && [ -f "$_throttle" ]; then
   exec bash "$_throttle" "${BASH_SOURCE[0]}" "$@"
 fi
 
 MODE="${1:---full}"
 CHANGED_BASE=""
 CHANGED_REV="HEAD"
+RUFF_BASE=""
 if [ "$MODE" = "--changed" ]; then
   shift
   while [ $# -gt 0 ]; do
@@ -84,7 +97,19 @@ TMP=""
 LUAR_STATE="$(mktemp -d "${TMPDIR:-/tmp}/kipi-luar-env.XXXXXX" 2>/dev/null || true)"
 [ -n "$LUAR_STATE" ] && export KIPI_LUAR_ENV_STATE_DIR="$LUAR_STATE"
 
+# ENDED BY THE CLOCK IS NOT A FAILED CHECK (ASK-7444). verify-throttle.sh ends a run that has held
+# the machine lock for 45 minutes and first writes "<epoch> <pid> <parent pid>" of it. This script
+# is that run, or its parent when only one suite took the lock (suite_sh). The run then stops at the
+# check that died: what it starts after that is killed two minutes later, before it can say why. With
+# no red before it, nothing was checked. The time keeps an old line of a reused pid out.
+_began="$(date +%s)"
+ended_by_clock() {
+  awk -v t="$_began" -v p="$$" '$1 >= t && ($2 == p || $3 == p) { hit = 1 } END { exit !hit }' \
+    "${KIPI_VERIFY_LOCK_DIR:-$HOME/.local/state/kipi}/verify-ended.log" 2>/dev/null
+}
+
 cleanup() {
+  local rc=$?
   if [ -n "$LUAR_STATE" ] && [ -d "$LUAR_STATE" ]; then rm -rf "$LUAR_STATE"; fi
   if [ -n "$TMP" ] && [ -d "$TMP" ]; then rm -rf "$TMP"; fi
   # The staged worktree lived under $TMP, so removing $TMP orphans its
@@ -94,6 +119,11 @@ cleanup() {
   # fills with dead paths until an add starts failing.
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
       -u GIT_COMMON_DIR git worktree prune >/dev/null 2>&1 || true
+  if [ "$rc" -ne 0 ] && [ ${#FAILED[@]} -eq 0 ] && ended_by_clock; then
+    echo "verify.sh: COLLISION, not a failed check. The run was ended after 45 minutes with the machine lock." >&2
+    echo "  Nothing was checked. Commit again." >&2
+    exit 75
+  fi
   return 0
 }
 trap cleanup EXIT
@@ -121,9 +151,13 @@ snapshot_collision() {
 
 # Does this git error name a lock or a name clash on shared state? Used to
 # classify, never to decide whether to refuse -- a refusal happens either way.
+# The two worktrees/ texts name no lock: `worktree add` reads the other runs' half-made
+# folders, and a prune can take ours before it is locked. Each run having its own name does
+# not help (ASK-7854: 6 of 800 adds made at the same moment, git 2.54). Only these two: a
+# "Permission denied" there is a real fault and stays exit 1.
 is_collision_error() {
-  printf '%s' "$1" | grep -qiE \
-    'index\.lock|\.lock.: File exists|already (exists|registered|checked out)|Another git process|unable to create.*lock'
+  grep -qiE \
+    'failed to read .*worktrees/[^/]+/commondir|could not open .*worktrees/[^/]+/locked.* for writing: No such file|index\.lock|\.lock.: File exists|already (exists|registered|checked out)|Another git process|unable to create.*lock' <<<"$1"
 }
 
 case "$MODE" in
@@ -167,6 +201,9 @@ materialise_snapshot() {
     exit 1
   fi
   TARGET="$WT"
+  if [ -f "$SCRIPT_DIR/scripts/lean-tree.sh" ]; then
+    bash "$SCRIPT_DIR/scripts/lean-tree.sh" "$WT" || true
+  fi
 }
 
 SCOPED=""
@@ -192,6 +229,8 @@ if [ "$MODE" = "--staged" ]; then
   # with `-c diff.renames=false`, both names appear and test_helper.py is picked.
   ANY_STAGED="$(git -C "$REPO" diff -z --cached --no-renames --name-only | tr '\0' '\n')"
   STAGED="$(git -C "$REPO" diff -z --cached --name-only --diff-filter=ACMR | tr '\0' '\n')"
+  # What the ruff step compares with. A repo's first commit compares with the empty tree.
+  RUFF_BASE="$(git -C "$REPO" rev-parse --verify -q HEAD || git -C "$REPO" hash-object -t tree /dev/null)"
   # A MERGE OF THE DEFAULT BRANCH COUNTS ONLY THE BRANCH'S OWN DIFF (ASK-6892).
   # Against HEAD, the merge commit's index holds every file main changed since
   # the branch last synced: consulting PR #845's main merge selected 343 test
@@ -209,6 +248,7 @@ if [ "$MODE" = "--staged" ]; then
          && git -C "$REPO" merge-base --is-ancestor "$_mh" "$_cand" 2>/dev/null; then
         ANY_STAGED="$(git -C "$REPO" diff -z --cached --no-renames --name-only "$_mh" | tr '\0' '\n')"
         STAGED="$(git -C "$REPO" diff -z --cached --name-only --diff-filter=ACMR "$_mh" | tr '\0' '\n')"
+        RUFF_BASE="$_mh"
         echo "verify.sh --staged: merge of $_cand, checking only the branch's own diff ($(printf '%s' "$ANY_STAGED" | grep -c .) paths)"
         break
       fi
@@ -396,6 +436,7 @@ elif [ "$MODE" = "--changed" ]; then
       exit 0
     fi
     SCOPED=1
+    RUFF_BASE="$_mb"
     _nchg=$(printf '%s\n' "$ANY_STAGED" | sed -n '$=')
     echo "verify.sh --changed: $_nchg path(s) changed since merge-base with $_base_ref (${_mb:0:12})"
   else
@@ -425,7 +466,10 @@ _VERIFY_RUN='
   cache="$3"; plug="$4"; list="$5"; serial="$6"; shift 6
   export PYTHONPATH="$plug${PYTHONPATH:+:$PYTHONPATH}"
   one() {
-    local base=("$VERIFY_PY" -m pytest -q --no-header --ff -x -o cache_dir="$cache" -p _kipi_verify_select)
+    # not outside_state (ASK-7814): a test that grades another repo checkout went red and
+    # refused every commit that selected it, three paid builds in one afternoon. No commit
+    # here can fix it, so fleet-health-daily.py runs those tests, and this door does not.
+    local base=("$VERIFY_PY" -m pytest -q --no-header --ff -x -o cache_dir="$cache" -p _kipi_verify_select -m "not outside_state")
     if [ -z "$serial" ]; then "${base[@]}" "$@"; return $?; fi
     export KIPI_VERIFY_SERIAL="$serial"
     KIPI_VERIFY_PHASE=parallel "${base[@]}" "$@"; local r1=$?
@@ -447,12 +491,43 @@ _VERIFY_RUN='
 
 say() { printf '  %-28s %s\n' "$1" "$2"; }
 
+# Is this suite run by a required GitHub check? Sets GH_CHECK and GH_MARK ("-": GitHub
+# can run every test in it).
+github_runs() {
+  local entry check mark
+  while IFS=$'\t' read -r entry check mark; do
+    if [ "$entry" = "*" ] || [ "$entry" = "$1" ]; then
+      GH_CHECK="$check"; GH_MARK="$mark"
+      return 0
+    fi
+  done <<<"$ON_GITHUB"
+  return 1
+}
+
+# THE ONE WAY A SUITE STARTS. args: script text, then its arguments. Without the machine
+# lock (the ON_GITHUB path above) the suite goes through the throttle and waits for it.
+suite_sh() {
+  local text="$1"; shift
+  if [ "${KIPI_VERIFY_THROTTLED:-}" = 1 ] || [ ! -f "$_throttle" ]; then
+    bash -c "$text" _ "$@"
+    return $?
+  fi
+  printf '%s\n' "$text" > "$TMP/suite.sh"
+  bash "$_throttle" "$TMP/suite.sh" "$@"
+}
+
 run_check() {
   local name="$1"; shift
   RAN+=("$name")
   if "$@" >/tmp/verify-$$-out 2>&1; then
     say "$name" "ok"
   else
+    if ended_by_clock; then
+      say "$name" "ended by the clock"
+      [ ${#FAILED[@]} -eq 0 ] && exit 75
+      echo "verify.sh FAILED (${#FAILED[@]}/${#RAN[@]}): ${FAILED[*]}; then the clock ended the run" >&2
+      exit 1
+    fi
     FAILED+=("$name")
     say "$name" "FAILED"
     # EVERY failure line, THEN the tail for context.
@@ -472,7 +547,7 @@ run_check() {
     _sum="$(grep -E '^(FAILED|ERROR) ' /tmp/verify-$$-out || true)"
     if [ -n "$_sum" ]; then
       _n=$(printf '%s\n' "$_sum" | wc -l | tr -d ' ')
-      printf '%s\n' "$_sum" | head -200 | sed 's/^/      /'
+      head -200 <<<"$_sum" | sed 's/^/      /'
       # `if`, NOT `[ ... ] && echo`. Under `set -e` a bare test that evaluates
       # FALSE returns 1 and kills the script mid-check -- which is exactly what
       # the first version of this block did, silently, before `say` could even
@@ -499,6 +574,16 @@ echo "verify.sh ${MODE} in ${TARGET}"
 # pushed commit was never compiled (PR #489 review, reproduced: exit 0 on a
 # commit with a SyntaxError). In --full TARGET is REPO, so nothing changes there.
 PYFILES="$(git -C "$TARGET" ls-files -z '*.py' | tr '\0' '\n' | head -4000)"
+if [ -n "$ON_GITHUB" ]; then
+  # A commit can only break the syntax of a file it changes, and the whole tree cost 25 s
+  # of each commit at load 45. sed, not grep: no match is not an error (ASK-1900).
+  # ANY_STAGED: a symlink turned into a file is a type change, which STAGED leaves out.
+  PYFILES="$(sed -n '/\.py$/p' <<<"$ANY_STAGED")"
+  # The snapshot is one commit on top of HEAD, so `show` is what this commit adds.
+  run_check "conflict markers" bash -c '
+    git -C "$1" show --no-color --no-ext-diff --text --format= -U0 HEAD | sed -nE "/^\+(<<<<<<<|>>>>>>>) /p" > "$2"
+    cat "$2"; [ ! -s "$2" ]' _ "$TARGET" "$TMP/markers"
+fi
 if [ -n "$PYFILES" ]; then
   # compile(), NOT py_compile, and NOT ast.parse either. Two fixes, one line.
   #
@@ -565,13 +650,16 @@ fi
 
 # --- shell: syntax, every tracked .sh ------------------------------------
 SHFILES="$(git -C "$TARGET" ls-files -z '*.sh' | tr '\0' '\n' | head -2000)"
+if [ -n "$ON_GITHUB" ]; then SHFILES="$(sed -n '/\.sh$/p' <<<"$ANY_STAGED")"; fi
 if [ -n "$SHFILES" ]; then
   run_check "shell syntax" bash -c '
     cd "$1" || exit 1
     fail=0
     while IFS= read -r f; do
       [ -f "$f" ] || continue
-      bash -n "$f" 2>&1 || fail=1
+      # The bash every hook and job here runs under. A newer one first on PATH accepts
+      # syntax that /bin/bash 3.2 on a Mac refuses (ASK-7804).
+      /bin/bash -n "$f" 2>&1 || fail=1
     done <<< "$2"
     exit $fail
   ' _ "$TARGET" "$SHFILES"
@@ -594,6 +682,9 @@ fi
 # Verified identical on this repo: both forms select the same 563 files.
 JSONFILES="$(git -C "$TARGET" ls-files -z '*.json' \
   ':!:dist/**' ':!:**/dist/**' ':!:node_modules/**' ':!:**/node_modules/**' | tr '\0' '\n' | head -3000)"
+if [ -n "$ON_GITHUB" ]; then
+  JSONFILES="$(sed -nE '/(^|\/)(dist|node_modules)\//d; /\.json$/p' <<<"$ANY_STAGED")"
+fi
 if [ -n "$JSONFILES" ]; then
   # One interpreter for all of them, same reason as python syntax (ASK-1795).
   run_check "json parse" bash -c '
@@ -618,8 +709,23 @@ fi
 # --- ruff, only if the machine has it ------------------------------------
 # Optional TOOL, never an optional CHECK: if ruff is installed it must pass.
 # The discovery is about what exists, not about what is allowed to fail.
+# A change fails for the findings it ADDS (ASK-8083, scripts/ruff_added.py says why).
+# --full has no change to judge: it prints the total and fails on any finding, as before.
+# --changed with no merge-base cannot say what was added, and neither can a copy of this file
+# without the helper, so there every finding still fails.
 if command -v ruff >/dev/null 2>&1; then
-  run_check "ruff" bash -c 'cd "$1" && ruff check .' _ "$TARGET"
+  if [ ! -f "$SCRIPT_DIR/scripts/ruff_added.py" ]; then
+    run_check "ruff" bash -c 'cd "$1" && ruff check .' _ "$TARGET"
+  elif [ -n "$RUFF_BASE" ]; then
+    run_check "ruff" bash -c 'printf "%s\n" "$1" | python3 "$2" "$3" "$4" "$5"' _ \
+      "$ANY_STAGED" "$SCRIPT_DIR/scripts/ruff_added.py" "$TARGET" "$REPO" "$RUFF_BASE"
+  elif [ "$MODE" = "--changed" ]; then
+    run_check "ruff" bash -c 'cd "$1" && ruff check .' _ "$TARGET"
+  else
+    _ruff_total="$(python3 "$SCRIPT_DIR/scripts/ruff_added.py" --total "$TARGET" 2>&1)" && _ruff_rc=0 || _ruff_rc=$?
+    run_check "ruff" bash -c 'echo "$1"; exit "$2"' _ "$_ruff_total" "$_ruff_rc"
+    if [ "$_ruff_rc" = 0 ]; then echo "      $_ruff_total"; fi
+  fi
 fi
 
 # --- tests ---------------------------------------------------------------
@@ -762,6 +868,10 @@ _verify_pick_python() {
 }
 VERIFY_PY="$(_verify_pick_python)"
 export VERIFY_PY
+# A passed test's temp folder goes at once. pytest keeps the last three runs, and leaves the
+# folder of a killed run for 3 days whatever the count: 911 MB in 45 folders on 2026-12-23
+# (ASK-7562). A failed test keeps its folder. Here once, for every pytest call below.
+export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }-o tmp_path_retention_policy=failed"
 
 MANIFEST="$TARGET/.verify-suites"
 if [ -f "$MANIFEST" ]; then
@@ -784,13 +894,17 @@ if [ -f "$MANIFEST" ]; then
       # resolves it exactly as a human would typing the path.
       if [ -f "$TARGET/$suite" ]; then
         if [ -n "$SCOPED" ]; then
-          if ! printf '%s\n' "$STAGED" | grep -q "^$suite$"; then
+          if ! grep -q "^$suite$" <<<"$STAGED"; then
             say "pytest:$suite" "skipped (not staged)"
             continue
           fi
         fi
-        run_check "pytest:$suite" bash -c 'cd "$1" && "$VERIFY_PY" -m pytest "$2" -q --no-header' \
-                  _ "$TARGET" "$suite"
+        if github_runs "$suite" && ! grep -qF "pytest.mark.$GH_MARK" "$TARGET/$suite"; then
+          say "pytest:$suite" "on GitHub (required check: $GH_CHECK)"
+          continue
+        fi
+        run_check "pytest:$suite" suite_sh 'cd "$1" && "$VERIFY_PY" -m pytest "$2" -q --no-header' \
+                  "$TARGET" "$suite"
         continue
       fi
       if [ ! -d "$TARGET/$suite" ]; then
@@ -813,8 +927,20 @@ if [ -f "$MANIFEST" ]; then
       # and a deleted-out-from-under import passed. Caught by
       # test_verify_changed.sh "deleting a module runs the tests naming it".
       if [ -n "$SCOPED" ]; then
-        if ! printf '%s\n' "$ANY_STAGED" | grep -q "^$suite/"; then
+        if ! grep -q "^$suite/" <<<"$ANY_STAGED"; then
           say "pytest:$suite" "skipped (no staged files)"
+          continue
+        fi
+      fi
+      # The suite's files with a test GitHub cannot run (a Mac-only API, a model on this
+      # disk). No required check covers those tests, so they stay: this commit runs the
+      # ones it selects, and only them. A change that selects the whole suite (a conftest)
+      # runs none here: all of them run once a day, in fleet-health-daily.py's outside-state.
+      _here=""
+      if github_runs "$suite"; then
+        _here="$(git -C "$TARGET" grep -lF "pytest.mark.$GH_MARK" -- "$suite/*test_*.py" "$suite/*_test.py" || true)"
+        if [ -z "$_here" ]; then
+          say "pytest:$suite" "on GitHub (required check: $GH_CHECK)"
           continue
         fi
       fi
@@ -889,6 +1015,29 @@ if [ -f "$MANIFEST" ]; then
         else
           echo "      selector unavailable or failed -> full suite"
         fi
+        if [ -n "$_here" ]; then
+          _pick=()
+          while IFS= read -r _f; do
+            if [ "$_sel_mode" = "select" ] && grep -qxF "${_f#"$suite"/}" <<<"$_sel_out"; then
+              _pick+=("${_f#"$suite"/}")
+            fi
+          done <<<"$_here"
+          if [ "${#_pick[@]}" -eq 0 ]; then
+            say "pytest:$suite" "on GitHub (required check: $GH_CHECK)"
+            continue
+          fi
+          echo "      GitHub cannot run the $GH_MARK tests in: ${_pick[*]}"
+          # NOT through suite_sh: the lock is for ten-worker suites, and this is one niced
+          # process with a few tests. The first commit of this change waited 4 minutes in
+          # the line for 13 of them.
+          # Exit 5: the mark sits only in a test's fixture text, so there is no such test.
+          run_check "pytest:$suite ($GH_MARK only)" nice -n 10 bash -c '
+            cd "$1/$2" || exit 1; mark="$3"; shift 3
+            "$VERIFY_PY" -m pytest -q --no-header -x -p no:cacheprovider -m "$mark and not outside_state" "$@"
+            rc=$?; if [ "$rc" -eq 5 ]; then rc=0; fi; exit "$rc"' \
+            _ "$TARGET" "$suite" "$GH_MARK" "${_pick[@]}"
+          continue
+        fi
         # PARALLEL AT THE COMMIT DOOR (2026-10-05). The staged run used one core of
         # ten: a one-file change to a hot module selected ~100 test files and the
         # commit took 6 to 23 minutes. pytest-xdist spreads the selection across
@@ -942,7 +1091,7 @@ if [ -f "$MANIFEST" ]; then
           # Exit 5 is "collected nothing": every selected file was collect_ignored
           # or held no test. That is an empty selection, so it takes the full
           # suite rather than passing on zero tests run.
-          run_check "pytest:$suite ($_n selected)" bash -c "$_VERIFY_RUN" _ \
+          run_check "pytest:$suite ($_n selected)" suite_sh "$_VERIFY_RUN" \
             "$TARGET" "$suite" "$_cache" "$_plug" "$_list" "$_serial" "${_xd[@]+"${_xd[@]}"}"
         elif [ -n "$_serial" ] && [ -n "$_sel_ok" ]; then
           # The full suite with phases needs the plugin, and the selector just ran
@@ -950,7 +1099,7 @@ if [ -f "$MANIFEST" ]; then
           _plug="$TMP/verify-select-plugin"
           mkdir -p "$_plug"
           cp "$_sel_src" "$_plug/_kipi_verify_select.py"
-          run_check "pytest:$suite" bash -c "$_VERIFY_RUN" _ \
+          run_check "pytest:$suite" suite_sh "$_VERIFY_RUN" \
             "$TARGET" "$suite" "$_cache" "$_plug" "" "$_serial" "${_xd[@]+"${_xd[@]}"}"
         else
           # NEVER load a selector that failed or is missing as a plugin: a broken
@@ -958,9 +1107,9 @@ if [ -f "$MANIFEST" ]; then
           # "crashing selector"). With a .verify-serial but no plugin there are
           # no phases, so the whole suite runs single-process.
           if [ -n "$_serial" ]; then _xd=(); fi
-          run_check "pytest:$suite" bash -c \
-            'cache="$3"; cd "$1/$2" && shift 3 && "$VERIFY_PY" -m pytest -q --no-header --ff -x -o cache_dir="$cache" "$@"' \
-            _ "$TARGET" "$suite" "$_cache" "${_xd[@]+"${_xd[@]}"}"
+          run_check "pytest:$suite" suite_sh \
+            'cache="$3"; cd "$1/$2" && shift 3 && "$VERIFY_PY" -m pytest -q --no-header --ff -x -o cache_dir="$cache" -m "not outside_state" "$@"' \
+            "$TARGET" "$suite" "$_cache" "${_xd[@]+"${_xd[@]}"}"
         fi
       else
         run_check "pytest:$suite" bash -c 'cd "$1/$2" && "$VERIFY_PY" -m pytest -q --no-header' \
@@ -975,7 +1124,7 @@ if [ -f "$MANIFEST" ]; then
 elif [ -f "$TARGET/pytest.ini" ] || [ -f "$TARGET/pyproject.toml" ] || \
      [ -d "$TARGET/tests" ] || [ -n "$TESTFILES" ]; then
   if command -v pytest >/dev/null 2>&1 || "$VERIFY_PY" -c "import pytest" 2>/dev/null; then
-    run_check "pytest" bash -c 'cd "$1" && "$VERIFY_PY" -m pytest -q --no-header' _ "$TARGET"
+    run_check "pytest" suite_sh 'cd "$1" && "$VERIFY_PY" -m pytest -q --no-header' "$TARGET"
   else
     # Tests exist and the runner does not. That is a broken floor, not a pass.
     RAN+=("pytest")

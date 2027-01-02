@@ -37,6 +37,9 @@ ok()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; }
 
 WORK="$(mktemp -d)"
+# The free disk of this Mac decides nothing here (ASK-7562): the worker reads a floor of 0.
+printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"
+export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
 trap 'kill "${SRV_PID:-}" 2>/dev/null; rm -rf "$WORK"' EXIT
 
 OPS="$WORK/ops.jsonl"
@@ -124,18 +127,27 @@ for _ in $(seq 1 100); do PORT="$(cat "$WORK/port" 2>/dev/null)"; [ -n "${PORT:-
 # --- stubs ------------------------------------------------------------------
 STUB="$WORK/stub"; mkdir -p "$STUB"
 EVIDENCE="ran: the updates job status probe -> last exit code = 0"
-# Real texts (ASK-7734): the ASK-7663 closeout from PR #1406, and a prose-only claim.
-LESSON_HELD="linear-sync.py started_hold_reason handles the 24h started window, then requeues. test-worker-state-round-trip.sh (with a STARTED_STALE_HOURS mutant) ran PASS."
+# Real texts (ASK-7734): the ASK-7663 closeout from PR #1406 in the held-block format,
+# a prose-only claim, and the won't-fix prose exit. A learned-lesson ticket's one
+# ending is a reviewed PR, so NONE of them may close it here, not even a held block
+# whose test really goes red on its break (rca-lesson-held-check-two-rounds-2026-12-22).
+LESSON_HELD="linear-sync.py started_hold_reason handles the 24h started window, then requeues.
+held-by: test-worker-state-round-trip.sh
+break-file: started.sh
+break-line: STARTED_STALE_HOURS=24
+break-with: STARTED_STALE_HOURS=1000000"
+# The verifier's won't-fix attack: it closed a lesson ticket with no reason at all.
+LESSON_WONTFIX="won't-fix: x"
 LESSON_PROSE="The lesson file q-system/lessons/auto-release-stuck-started.md already covers this; nothing to build."
 cat > "$STUB/claude" <<SH
 #!/usr/bin/env bash
 # ASK-820: recon proves the outcome holds; evidence in the file, no diff.
 # ASK-821: the same file, AND a committed change. The diff must win.
-if printf '%s' "\$*" | grep -q 'ASK-820'; then
+if grep -q 'ASK-820' <<<"\$*"; then
   printf '%s' "\$*" > "$WORK/prompt-820.txt"
   printf '%s' "$EVIDENCE" > .sana-already-done
 fi
-if printf '%s' "\$*" | grep -q 'ASK-821'; then
+if grep -q 'ASK-821' <<<"\$*"; then
   printf '%s' "$EVIDENCE" > .sana-already-done
   echo change > real-change.txt
   git add real-change.txt >/dev/null 2>&1
@@ -143,26 +155,52 @@ if printf '%s' "\$*" | grep -q 'ASK-821'; then
 fi
 # ASK-823: the chief shape (ASK-7806). Recon proves it, evidence in the file, no
 # diff. The repo tracks .sana-blocked-capability, which the dispatch clear deletes.
-if printf '%s' "\$*" | grep -q 'ASK-823'; then
+if grep -q 'ASK-823' <<<"\$*"; then
   printf '%s' "$EVIDENCE" > .sana-already-done
 fi
-# ASK-824 / ASK-825: learned-lesson tickets (ASK-7734). 824 claims "held" in prose
-# only; 825 names a tracked test and its mutant (the real ASK-7663 evidence text).
-if printf '%s' "\$*" | grep -q 'ASK-824'; then
+# ASK-824 / 825 / 826: learned-lesson tickets (ASK-7734). 824 claims "held" in prose,
+# 825 writes a real held block, 826 writes the won't-fix prose exit.
+if grep -q 'ASK-824' <<<"\$*"; then
   printf '%s' "$LESSON_PROSE" > .sana-already-done
 fi
-if printf '%s' "\$*" | grep -q 'ASK-825'; then
+if grep -q 'ASK-825' <<<"\$*"; then
   printf '%s' "$LESSON_HELD" > .sana-already-done
 fi
+if grep -q 'ASK-826' <<<"\$*"; then
+  printf '%s' "$LESSON_WONTFIX" > .sana-already-done
+fi
+# ASK-827 / 828 / 829: resumed on a closed PR's head (ASK-7814). 829 also commits.
+if grep -qE 'ASK-82[789]|ASK-83[01]' <<<"\$*"; then
+  printf '%s' "$EVIDENCE" > .sana-already-done
+fi
+if grep -q 'ASK-829' <<<"\$*"; then
+  echo more > more.txt; git add more.txt; git commit --quiet -m "ASK-829 more work" >/dev/null 2>&1
+fi
 # ASK-822: the claim with NO evidence. Not a verified no-op.
-if printf '%s' "\$*" | grep -q 'ASK-822'; then
+if grep -q 'ASK-822' <<<"\$*"; then
   : > .sana-already-done
+fi
+# ASK-832: the second part of three; the prompt must name it as this run's work.
+if grep -q 'ASK-832' <<<"\$*"; then
+  printf '%s' "\$*" > "$WORK/prompt-832.txt"
+  printf '%s' "$EVIDENCE" > .sana-already-done
 fi
 exit 0
 SH
 cat > "$STUB/gh" <<'SH'
 #!/usr/bin/env bash
 # No PRs exist in this world: `pr create` is a no-op, `pr list` answers nothing.
+# Run 14 sets LANDED_OID: "<merge commit> <PR head>" of the part that landed, as the real query answers.
+case "$*" in *"--state merged"*mergeCommit*) [ -z "${LANDED_OID:-}" ] || echo "$LANDED_OID" ;; esac
+# Runs 9 to 13 set CLOSED_HEAD: one closed PR sits at that head of the ticket's branch.
+if [ -n "${CLOSED_HEAD:-}" ]; then
+  case "$*" in
+    *"/commits/"*) echo "$CLOSED_HEAD" ;;
+    *"/branches/"*) echo "$CLOSED_BRANCH" ;;
+    *"matching-refs"*) echo "refs/heads/$CLOSED_BRANCH" ;;
+    *"--state closed"*) printf '[{"number":1223,"headRefOid":"%s","headRefName":"%s","state":"CLOSED","mergedAt":null}]\n' "$CLOSED_HEAD" "$CLOSED_BRANCH" ;;
+  esac
+fi
 exit 0
 SH
 chmod +x "$STUB/claude" "$STUB/gh"
@@ -261,6 +299,19 @@ if grep '"op": "issueUpdate"' <<<"" | grep -q 'sid-done'; then
   bad "negative self-test" "an empty ops log satisfied the Done assertion"
 else
   ok "negative self-test: the Done assertion rejects an empty ops log"
+fi
+
+# RUN 1b -- the same claim, but another branch of the ticket holds unmerged work (ASK-7747).
+: > "$OPS"
+SKEL1B="$(new_skel "$WORK/run1b")"
+git -C "$SKEL1B" checkout --quiet -b sana/ask-820-other-half; echo half > "$SKEL1B/half.txt"
+git -C "$SKEL1B" add half.txt; git -C "$SKEL1B" commit --quiet -m "the other half"; git -C "$SKEL1B" checkout --quiet -
+mkdir -p "$WORK/stub1b"; printf '#!/bin/sh\ncase "$*" in *"--head sana/ask-820-other-half --state all"*) echo "[]" ;; esac\n' > "$WORK/stub1b/gh"; chmod +x "$WORK/stub1b/gh"
+STUB="$WORK/stub1b:$STUB" run_worker "$SKEL1B" "$WORK/state1b" "$WORK/run1b.out"
+if grep -q 'unmerged work of this ticket: sana/ask-820-other-half' "$WORK/run1b.out" && ! grep -q 'sid-done' "$OPS"; then
+  ok "a ticket with an unmerged branch of its own does not go to Done"
+else
+  bad "a ticket with an unmerged branch of its own does not go to Done" "$(tr '\n' '|' < "$WORK/run1b.out" | tail -c 900)"
 fi
 
 # ============================================================================
@@ -398,7 +449,7 @@ else
 fi
 
 # ============================================================================
-# RUN 6 -- learned-lesson tickets close on a test the worker re-runs (ASK-7734)
+# RUN 6 -- a learned-lesson ticket never closes through the already-done exit (ASK-7734)
 # ============================================================================
 lesson_json() {  # lesson_json <ident>  (the real ASK-7663 title shape)
   printf '{"id":"%s","identifier":"%s","title":"Lesson: Auto release queue tickets that sat stuck in started status with no real activity [learned-lesson:cd2587ff]",' "$1" "$1"
@@ -423,32 +474,208 @@ if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-824' | grep -q 'sid-done'; then
 else
   ok "a prose-only held claim never closes a lesson ticket"
 fi
-if grep -q 'ASK-824: .sana-already-done refused, a learned-lesson ticket closes as held only on a test' <<<"$OUT6"; then
+if grep -q "ASK-824: .sana-already-done refused, a learned-lesson ticket never closes on a run's own evidence" <<<"$OUT6" && grep -q 'Open one small PR' <<<"$OUT6"; then
   ok "the refusal says why, in the worker log"
 else
   bad "the refusal says why" "no ASK-7734 refusal line in the log"
 fi
+# A refusal is a normal no-PR run: it charges the attempt (already_done_exit
+# returned 1). A refusal read as 0 would skip the charge and dispatch forever.
+N6="$(att_count "$STATE6" ASK-824)"
+if [ "$N6" = "1" ]; then
+  ok "a refused held claim charges its attempt, like any no-PR run"
+else
+  bad "a refused held claim charges its attempt" "count=$N6"
+fi
+if ls "$STATE6"/already-done.* >/dev/null 2>&1; then
+  bad "a refusal leaves no evidence temp file" "left: $(ls "$STATE6"/already-done.* | tr '\n' ' ')"
+else
+  ok "a refusal leaves no evidence temp file"
+fi
+
+lesson_skel() {  # lesson_skel <parent-dir>: a code line and the test that holds it
+  local skel; skel="$(new_skel "$1")"
+  printf '%s\n' 'STARTED_STALE_HOURS=24' > "$skel/started.sh"
+  printf '%s\n' '. ./started.sh; [ "$STARTED_STALE_HOURS" -le 48 ] || { echo "FAIL stale window never ends"; exit 1; }; echo "ok - stale started ticket requeued"' > "$skel/test-worker-state-round-trip.sh"
+  printf '%s\n' 'echo "ok - 82 passed"; exit 0' > "$skel/test-unrelated.sh"
+  git -C "$skel" add started.sh test-worker-state-round-trip.sh test-unrelated.sh
+  git -C "$skel" commit --quiet -m "held test"
+  git -C "$skel" push --quiet origin HEAD:main 2>/dev/null
+  printf '%s' "$skel"
+}
 
 : > "$OPS"
 printf '[%s]' "$(lesson_json ASK-825)" > "$BOARD_FILE"
-SKEL7="$(new_skel "$WORK/run7")"; STATE7="$WORK/state7"
-printf '%s\n' 'echo "ok - stale started ticket requeued"; exit 0' > "$SKEL7/test-worker-state-round-trip.sh"
-git -C "$SKEL7" add test-worker-state-round-trip.sh; git -C "$SKEL7" commit --quiet -m "held test"
-git -C "$SKEL7" push --quiet origin HEAD:main 2>/dev/null
+SKEL7="$(lesson_skel "$WORK/run7")"; STATE7="$WORK/state7"
 run_worker "$SKEL7" "$STATE7" "$WORK/run7.out"
 OUT7="$(cat "$WORK/run7.out")
 $(cat "$STATE7/linear-worker.log" 2>/dev/null)"
-if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-825' | grep -q 'sid-done'; then
-  ok "a lesson ticket with a named, passing test and a mutant closes Done"
+if grep -q "start ASK-825" <<<"$OUT7"; then
+  ok "self-test: the run dispatched lesson ticket ASK-825"
 else
-  bad "a held lesson closes Done" "Output: $(tr '\n' '|' <<<"$OUT7" | grep -o 'ASK-825[^|]*' | head -5 | tr '\n' '|')"
+  bad "self-test: the run dispatched ASK-825" "Output: $(tr '\n' '|' <<<"$OUT7" | cut -c1-800)"
 fi
-if grep '"op": "commentCreate"' "$OPS" | grep 'ASK-825' | grep -q 'test-worker-state-round-trip.sh` exit 0'; then
-  ok "the closing comment carries the command the worker ran and its exit"
+# The block is TRUE in this tree (the test goes red on the break), and it still
+# does not close: whether that test is this lesson's is the reviewer's call.
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-825' | grep -q 'sid-done'; then
+  bad "a real held block never closes a lesson ticket" "THE DEFECT: ASK-825 moved to Done on its own block"
+elif grep -q "ASK-825: .sana-already-done refused, a learned-lesson ticket never closes on a run's own evidence" <<<"$OUT7"; then
+  ok "a real held block never closes a lesson ticket, and the log names the PR to open"
 else
-  bad "the closing comment carries the worker's own run" "Ops: $(tr '\n' '|' < "$OPS" | cut -c1-900)"
+  bad "the held-block refusal says why" "Output: $(tr '\n' '|' <<<"$OUT7" | grep -o 'ASK-825[^|]*' | head -5 | tr '\n' '|')"
 fi
 
+: > "$OPS"
+printf '[%s]' "$(lesson_json ASK-826)" > "$BOARD_FILE"
+SKEL8="$(lesson_skel "$WORK/run8")"; STATE8="$WORK/state8"
+run_worker "$SKEL8" "$STATE8" "$WORK/run8.out"
+OUT8="$(cat "$WORK/run8.out")
+$(cat "$STATE8/linear-worker.log" 2>/dev/null)"
+if grep -q "start ASK-826" <<<"$OUT8"; then
+  ok "self-test: the run dispatched lesson ticket ASK-826"
+else
+  bad "self-test: the run dispatched ASK-826" "Output: $(tr '\n' '|' <<<"$OUT8" | cut -c1-800)"
+fi
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-826' | grep -q 'sid-done'; then
+  bad "a won't-fix prose claim never closes a lesson ticket" "THE DEFECT: ASK-826 moved to Done on won't-fix: x"
+elif grep -q "ASK-826: .sana-already-done refused, a learned-lesson ticket never closes on a run's own evidence" <<<"$OUT8"; then
+  ok "a won't-fix prose claim never closes a lesson ticket, and the log names the PR to open"
+else
+  bad "the won't-fix refusal says why" "Output: $(tr '\n' '|' <<<"$OUT8" | grep -o 'ASK-826[^|]*' | head -5 | tr '\n' '|')"
+fi
+
+# ============================================================================
+# RUNS 9 to 13 -- a tree resumed on a closed PR's head starts ahead of main (ASK-7814)
+# ============================================================================
+# ASK-2551, 2026-12-22 19:15Z: resumed at closed PR #1223's head 1e7434ec, the run
+# proved the work had merged as #1231, and "1 commit(s) ahead ... the diff wins".
+resumed_run() {  # resumed_run <n> <issue> <merged on main: yes (later) | earlier | reverted | no (only cited)>
+  local n="$1" id="$2" low skel head
+  low="$(echo "$id" | tr 'A-Z' 'a-z')"
+  : > "$OPS"
+  printf '[%s]' "$(issue_json "$id")" > "$BOARD_FILE"
+  skel="$(new_skel "$WORK/run$n")"
+  git -C "$skel" checkout --quiet -b "sana/$low"
+  echo old > "$skel/old.txt"; git -C "$skel" add old.txt
+  GIT_COMMITTER_DATE="2026-12-15T21:28:40-08:00" git -C "$skel" commit --quiet -m "old work ($id)"
+  head="$(git -C "$skel" rev-parse HEAD)"
+  git -C "$skel" push --quiet origin "sana/$low" 2>/dev/null
+  git -C "$skel" checkout --quiet main 2>/dev/null || git -C "$skel" checkout --quiet master
+  if [ "$3" != "no" ]; then
+    echo merged > "$skel/merged.txt"; git -C "$skel" add merged.txt
+    GIT_COMMITTER_DATE="$([ "$3" = "earlier" ] && echo 2026-12-14T02:36:12-08:00 || echo 2026-12-16T02:36:12-08:00)" git -C "$skel" commit --quiet -m "the recovered lane ($id) (#1231)"
+    git -C "$skel" push --quiet origin HEAD:main 2>/dev/null
+  else   # main moves on with another ticket's work, as it always does
+    echo other > "$skel/other.txt"; git -C "$skel" add other.txt
+    git -C "$skel" commit --quiet -m "another ticket (ASK-8280) (#1240)" -m "The same shape as ($id) (#1223)."
+    git -C "$skel" push --quiet origin HEAD:main 2>/dev/null
+  fi
+  if [ "$3" = "reverted" ]; then
+    git -C "$skel" rm --quiet merged.txt
+    GIT_COMMITTER_DATE="2026-12-17T02:36:12-08:00" git -C "$skel" commit --quiet -m "Revert \"the recovered lane ($id) (#1231)\" (#1239)"
+    git -C "$skel" push --quiet origin HEAD:main 2>/dev/null
+  fi
+  git -C "$skel" fetch --quiet origin
+  export CLOSED_HEAD="$head" CLOSED_BRANCH="sana/$low"
+  run_worker "$skel" "$WORK/state$n" "$WORK/run$n.out"
+  unset CLOSED_HEAD CLOSED_BRANCH
+  OUTR="$(cat "$WORK/run$n.out") $(cat "$WORK/state$n/linear-worker.log" 2>/dev/null)"
+  if grep -q "$id: no open PR; resuming on origin/sana/$low" <<<"$OUTR"; then
+    ok "self-test: $id resumed on the closed PR's head"
+  else
+    bad "self-test: $id resumed on the closed PR's head" "$(grep -a "$id" <<<"$OUTR" | tail -6 | cut -c1-260 | tr '\n' '|')"
+  fi
+}
+moved_done() { grep '"op": "issueUpdate"' "$OPS" | grep "$1" | grep -q 'sid-done'; }
+
+resumed_run 9 ASK-827 yes
+if moved_done ASK-827 && [ "$(att_count "$WORK/state9" ASK-827)" = "0" ]; then
+  ok "merged later under another branch, no new commit: the claim closes the ticket, no attempt charged"
+else
+  bad "a resumed no-op closes" "count=$(att_count "$WORK/state9" ASK-827); $(grep -o 'ASK-827: .sana-already-done[^|]*' <<<"$OUTR" | head -1)"
+fi
+resumed_run 10 ASK-828 no
+if moved_done ASK-828; then
+  bad "work that never merged is not already done" "THE DEFECT: the run read its own unmerged branch and closed the ticket"
+else
+  ok "main only cites the ticket in another commit's body: the claim is still ignored"
+fi
+resumed_run 13 ASK-831 reverted
+if moved_done ASK-831; then
+  bad "a reverted merge is not already done" "THE DEFECT: the merge is off main again and the ticket closed"
+else
+  ok "the ticket's merge was reverted later: the claim is still ignored"
+fi
+resumed_run 12 ASK-830 earlier
+if moved_done ASK-830; then
+  bad "a merge older than the closed head is not its merge" "THE DEFECT: an earlier part of the ticket closed it"
+else
+  ok "only an older commit on main for the ticket: the claim is still ignored"
+fi
+resumed_run 11 ASK-829 yes
+if moved_done ASK-829; then
+  bad "a resumed run that committed keeps its diff" "THE DEFECT: the claim beat a new commit"
+else
+  ok "a resumed run that added a commit: the diff still wins"
+fi
+
+: > "$OPS"
+cat > "$BOARD_FILE" <<'JSON'
+[{"id":"ASK-832","identifier":"ASK-832","title":"fixture ASK-832",
+"description":"## Definition of Ready\n- **Parts:**\n  - [x] Part 1: one\n  - [ ] Part 2: two\n  - [ ] Part 3: three",
+"state":{"name":"Backlog","type":"backlog"},"project":{"name":"kipi-system"},
+"labels":{"nodes":[{"name":"owner:sana"}]}}]
+JSON
+# The kept tree and the old remote branch still stand on part one, as in a repo that keeps merged branches.
+SKEL14="$(new_skel "$WORK/run14")"
+echo one > "$SKEL14/part1.txt"; git -C "$SKEL14" add part1.txt; git -C "$SKEL14" commit --quiet -m "Part 1"
+git -C "$SKEL14" push --quiet origin HEAD:refs/heads/sana/ask-832
+git -C "$SKEL14" worktree add --quiet -b sana/ask-832 "$WORK/state14/worktrees/ask-832" 2>/dev/null
+git -C "$SKEL14" commit --quiet --amend -m "Part 1, squashed"; git -C "$SKEL14" push --quiet origin HEAD:main
+mkdir "$WORK/salvage"
+printf '{"salvage_dir":"%s/none","salvage_fallback_dir":"%s/salvage","refuse_worktree_below_gb":0}' "$WORK" "$WORK" > "$WORK/reaper.json"
+KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json" LANDED_OID="$(git -C "$SKEL14" rev-parse HEAD) $(git -C "$SKEL14" rev-parse sana/ask-832)" \
+  run_worker "$SKEL14" "$WORK/state14" "$WORK/run14.out"
+if grep -q "This run's only work: Part 2: two" "$WORK/prompt-832.txt" \
+  && ! grep -q "ASK-832: .* pushed but no PR; opening it" "$WORK/run14.out" \
+  && ! grep -q "moved after its PR merged" "$WORK/run14.out" \
+  && grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-832' | grep 'sid-backlog' \
+    | grep -q '\[x\] Part 2' \
+  && ! grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-832' | grep -q 'sid-done' \
+  && [ "$(att_count "$WORK/state14" ASK-832)" = "0" ]; then
+  ok "ASK-4617 run 14 lands Part 2, returns it to Backlog, and charges no attempt"
+else
+  bad "ASK-4617 run 14 lands one part and returns the rest" \
+    "ops: $(tr '\n' '|' < "$OPS" | cut -c1-700); count=$(att_count "$WORK/state14" ASK-832)"
+fi
+# RUN 15 -- a failed merged-PR read is an uncharged environmental halt (ASK-832)
+mkdir "$WORK/stub15"
+cat > "$WORK/stub15/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *"--state merged"*mergeCommit*) exit 1 ;;
+  *"--state merged"*) echo '[{"number":1,"createdAt":"2026-01-01T00:00:00Z","mergedAt":"2026-01-01T01:00:00Z"}]' ;;
+esac
+SH
+chmod +x "$WORK/stub15/gh"
+SKEL15="$(new_skel "$WORK/run15")"
+echo one > "$SKEL15/part1.txt"; git -C "$SKEL15" add part1.txt; git -C "$SKEL15" commit --quiet -m "Part 1"
+git -C "$SKEL15" push --quiet origin HEAD:refs/heads/sana/ask-832
+git -C "$SKEL15" worktree add --quiet -b sana/ask-832 "$WORK/state15/worktrees/ask-832" 2>/dev/null
+git -C "$SKEL15" commit --quiet --amend -m "Part 1, squashed"; git -C "$SKEL15" push --quiet origin HEAD:main
+rm -f "$WORK/prompt-832.txt"
+PATH="$WORK/stub15:$STUB:$PATH" KIPI_SKEL="$SKEL15" KIPI_TARGET_REPO="$SKEL15" KIPI_STATE_DIR="$WORK/state15" \
+  KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" \
+  KIPI_PR_REVIEWER="/usr/bin/true" KIPI_CODEX_RUNNER="/usr/bin/true" KIPI_NOTIFY="/usr/bin/true" \
+  bash "$REPO_SCRIPTS/converge.sh" --issue ASK-832 --max-rounds 1 > "$WORK/run15.out" 2>&1
+RC15=$?
+if [ "$RC15" = 9 ] && [ "$(att_count "$WORK/state15" ASK-832)" = 0 ] \
+  && grep -q 'the next part cannot start: gh could not read' "$WORK/run15.out" \
+  && ! grep -q 'STOP exit-7' "$WORK/run15.out" && [ ! -e "$WORK/prompt-832.txt" ]; then
+  ok "run 15 returns 9 with no attempt, no builder, and the next-part reason"
+else
+  bad "run 15 reports the worker's environmental halt" "rc=$RC15 count=$(att_count "$WORK/state15" ASK-832); $(tr '\n' '|' < "$WORK/run15.out" | cut -c1-800)"
+fi
 echo
 echo "  $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

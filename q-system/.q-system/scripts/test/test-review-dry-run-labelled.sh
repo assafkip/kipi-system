@@ -103,6 +103,9 @@ exit 0
 EOF
 chmod +x "$STUB/codex"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/claude"; chmod +x "$STUB/claude"
+# pr-review-agent.sh waits 3 s between its two reads of the PR head. The stubbed head cannot
+# move, so only that wait returns at once here; both reads still run (ASK-7719).
+printf '#!/bin/sh\n[ "$*" = 3 ] || exec /bin/sleep "$@"\n' > "$STUB/sleep"; chmod +x "$STUB/sleep"
 export PATH="$STUB:$PATH"
 [ "$(command -v git)" = "$REAL_GIT" ] || fail "git was shadowed by a stub"
 

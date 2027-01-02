@@ -27,20 +27,20 @@ echo "test-say-args: unknown args never synthesize"
 # 1. --help prints usage, exit 0, no synthesis.
 out="$(run --help)"; code=$?
 [ "$code" -eq 0 ]                  && ok "--help exits 0"            || bad "--help exit ($code)"
-echo "$out" | grep -q "usage:"     && ok "--help prints usage"      || bad "--help no usage"
-echo "$out" | grep -q "synthesizing chunk"  && bad "--help synthesized (!!)" || ok "--help did not synthesize"
+grep -q "usage:" <<<"$out"     && ok "--help prints usage"      || bad "--help no usage"
+grep -q "synthesizing chunk" <<<"$out"  && bad "--help synthesized (!!)" || ok "--help did not synthesize"
 
 # 2. A bogus flag is rejected, exit non-zero, no synthesis.
 if out="$(run --bogus)"; then code=0; else code=$?; fi
 [ "$code" -ne 0 ]                       && ok "--bogus exits non-zero"   || bad "--bogus exit 0"
-echo "$out" | grep -q "unrecognized"    && ok "--bogus reports unknown"  || bad "--bogus no message"
-echo "$out" | grep -q "synthesizing chunk"       && bad "--bogus synthesized (!!)"|| ok "--bogus did not synthesize"
+grep -q "unrecognized" <<<"$out"    && ok "--bogus reports unknown"  || bad "--bogus no message"
+grep -q "synthesizing chunk" <<<"$out"       && bad "--bogus synthesized (!!)"|| ok "--bogus did not synthesize"
 
 # 3. A known no-API flag still works (proves the guard didn't break valid args).
 #    --dump-chunks needs a transcript; with none it should fail cleanly on the
 #    transcript, NOT on the arg guard. Either way: no "unrecognized" message.
 if out="$(run --dump-chunks)"; then :; fi
-echo "$out" | grep -q "unrecognized" && bad "--dump-chunks wrongly rejected" || ok "--dump-chunks passes arg guard"
+grep -q "unrecognized" <<<"$out" && bad "--dump-chunks wrongly rejected" || ok "--dump-chunks passes arg guard"
 
 echo "test-say-args: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

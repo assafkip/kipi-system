@@ -15,6 +15,8 @@
 # Fingerprint = head SHA, review states, comment count, check names + conclusions,
 # mergeable. Any change resets the stall clock. A failed `gh` call changes nothing,
 # so a dead API accrues stall time and ends in STALLED (never an endless silent wait).
+# The one exception is GitHub's hourly limit (ASK-7444): that pause is not the PR standing
+# still, so it moves the stall clock along. The deadline still ends the wait.
 #
 # Test seams (env): PR_WATCH_POLL_SEC (default 60) and PR_WATCH_MIN_SEC (seconds per
 # "minute" for --stall-min/--deadline-min, default 60). `timeout` does not exist on
@@ -81,8 +83,10 @@ checks = d.get("statusCheckRollup") or []
 def cname(c): return c.get("name") or c.get("context") or "?"
 def cres(c): return c.get("conclusion") or c.get("state") or c.get("status") or ""
 RED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
-red = sorted(cname(c) + "=" + cres(c) for c in checks if cres(c) in RED)
-pend = sorted(cname(c) for c in checks if cres(c) in ("", "PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING"))
+road = {"kipi/road", "kipi/road-report", "kipi/road-repair"}
+ci = [c for c in checks if c.get("workflowName") != "road"]
+red = sorted(cname(c) + "=" + cres(c) for c in ci if cres(c) in RED)
+pend = sorted(cname(c) for c in ci if cres(c) in ("", "PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING") and cname(c) not in road)
 rstates = sorted((r.get("author") or {}).get("login", "?") + ":" + r.get("state", "") + ":" + ((r.get("commit") or {}).get("oid") or "")[:7] for r in reviews)
 fp = "|".join([head, ";".join(rstates), str(len(d.get("comments") or [])),
                ";".join(sorted(cname(c) + "=" + cres(c) for c in checks)), d.get("mergeable") or ""])
@@ -97,6 +101,8 @@ elif pend: why = "checks still running: " + ", ".join(pend)
 elif approved: why = "approved, auto-merge not armed?"
 elif not mine: why = "no review or verdict at head " + head[:7] + " (nothing started a reviewer)"
 else: why = "reviewed at head " + head[:7] + " but no verdict (comment only)"
+if why.startswith("approved,") and any(cname(c) == "kipi/road" and cres(c) != "SUCCESS" for c in checks):
+    why = "approved, kipi/road waits for the work order to be closed"
 print(d.get("state", "")); print((d.get("mergeCommit") or {}).get("oid") or ""); print(fp); print(why)
 '
 }
@@ -106,6 +112,9 @@ print(d.get("state", "")); print((d.get("mergeCommit") or {}).get("oid") or "");
 ERRF="$(mktemp "${TMPDIR:-/tmp}/pr-watch-err.XXXXXX")"
 OUTF="$(mktemp "${TMPDIR:-/tmp}/pr-watch-out.XXXXXX")"
 trap 'rm -f "$ERRF" "$OUTF"' EXIT
+# The next gh on PATH, asked through gh_read.py, which exits 75 when GitHub refuses the read.
+GH=(gh); GH_READ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh_read.py"
+[ -f "$GH_READ" ] && GH=(python3 "$GH_READ")
 start=$(date +%s)
 last_change=$start
 last_fp=""
@@ -114,7 +123,7 @@ while :; do
   now=$(date +%s)
   # why remaining-time cap: a call allowed its full CALL_SEC could outlive the deadline by that much.
   budget=$((DEADLINE_SEC - (now - start))); [ "$budget" -gt "$CALL_SEC" ] && budget=$CALL_SEC; [ "$budget" -lt 1 ] && budget=1
-  if [ -n "$REPO" ]; then bounded "$budget" gh pr view "$PR" -R "$REPO" --json "$FIELDS" >"$OUTF" 2>"$ERRF"; else bounded "$budget" gh pr view "$PR" --json "$FIELDS" >"$OUTF" 2>"$ERRF"; fi
+  if [ -n "$REPO" ]; then bounded "$budget" "${GH[@]}" pr view "$PR" -R "$REPO" --json "$FIELDS" >"$OUTF" 2>"$ERRF"; else bounded "$budget" "${GH[@]}" pr view "$PR" --json "$FIELDS" >"$OUTF" 2>"$ERRF"; fi
   rc=$?
   raw="$(cat "$OUTF")"
   if [ "$rc" -eq 0 ] && out="$(printf '%s' "$raw" | summarize 2>/dev/null)" && [ -n "$out" ]; then
@@ -127,6 +136,11 @@ while :; do
       CLOSED) echo "PR$PR CLOSED"; exit 0 ;;
     esac
     if [ "$fp" != "$last_fp" ]; then last_fp="$fp"; last_change=$now; fi
+    refused_at=""
+  elif [ "$rc" -eq 75 ] && grep -q "resets at" "$ERRF"; then
+    last_why="$(head -c 160 "$ERRF" | tr '\n' ' ')"
+    # One reading of the clock for both: two lost up to a second a pass, which added up to a stall.
+    t=$(date +%s); last_change=$((last_change + t - ${refused_at:-$now})); refused_at=$t
   elif [ "$rc" -eq 124 ]; then
     # timed out = no change, so the stall clock and the deadline keep running (ASK-5842 round 2)
     last_why="gh read timed out after ${budget}s"

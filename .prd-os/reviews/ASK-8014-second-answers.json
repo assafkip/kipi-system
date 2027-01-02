@@ -1,0 +1,43 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/tests/test_worker_push_told.py",
+      "disposition": "accepted",
+      "finding": "93a8ae58906a524fb6cd28cdb6ec5d60c7a898457fa4ae8dbc8049422a7b6617",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Each half carries the names of the whole file again. test_change_size.py::test_a_change_that_picks_one_half_of_a_cut_test_file_picks_the_other compares the picks of both halves over all tracked files for the three pairs: red for all three without the repair, green with it. A wider search than the five scripts of the reproducer also found test_worker_last_verdict.py, which had lost pr-review-agent.sh and cap-ladder.py: repaired too.",
+            "path": "q-system/.q-system/tests/test_worker_push_told.py:4",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the import stays, and the text makes it run on every change again, like its other half",
+            "path": "q-system/.q-system/tests/test_worker_conflict_unsolved.py:2",
+            "sha": "148d7606d567129a9abea38f13200350ab3a5835",
+            "text": "import test_worker_conflict_round as first"
+          },
+          {
+            "answer": "fixed: the import stays, and the names of its other half stand in the text; the old half got the two names it had lost",
+            "path": "q-system/.q-system/tests/test_worker_last_verdict_repairs.py:7",
+            "sha": "10be6fe2532dadeb27d0140f3b0082ba10cccb47",
+            "text": "import test_worker_last_verdict as first"
+          },
+          {
+            "answer": "fixed: the import stays, and the names of its other half stand in the text",
+            "path": "q-system/.q-system/tests/test_worker_push_told.py:4",
+            "sha": "b848b80ec2cd9e97c7aa0411affccafbc014957c",
+            "text": "import test_worker_push_refused as first"
+          }
+        ],
+        "search": "^import test_[a-z_]+ as first"
+      },
+      "resolved_at": "2027-01-01T02:58:59Z",
+      "review": "4762ffa68c3d27c6750bdd5052268e5e9fa6f28e",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-8014-second"
+}

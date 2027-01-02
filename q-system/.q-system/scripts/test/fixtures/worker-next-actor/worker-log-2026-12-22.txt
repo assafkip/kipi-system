@@ -1,0 +1,9 @@
+  REFUSING: PR #1452 already has 4 claude review round(s). review cap reached (3); cap-ladder.py takes this PR (woken when the cap is first hit, else its 2h run). No model call made.
+2026-12-22T08:28:18Z skip ASK-7589: PR #1067 is 'APPROVE' but DIRTY after 2/2 conflict round(s) -- cap-ladder.py takes this cap at its next run (every 2h) (ASK-3824).
+2026-12-22T10:18:13Z ASK-7590: PR #1068 has no recorded review verdict; a review was already started for head cd49b7fc, so none is started again (a push earns the next one)
+2026-12-22T10:18:14Z converge[ASK-7590] STOP exit-7: PR #1068 has no verdict after round 1 -- the review died or timed out. Re-run: kipi review 1068 --issue ASK-7590 --post
+2026-12-22T10:40:57Z ASK-7564: the reviewer wrote no verdict for PR #1452 (rc=0); review round not counted
+2026-12-22T11:01:50Z WARN: ASK-7587 could not push sana/ask-7587; any review below reads the remote's older head
+2026-12-22T11:01:52Z ASK-7587: no PR opened: closed PR #1048 already had head ac3959bc. The work stays on sana/ask-7587; the next worker run pushes again and opens a PR only at a head no closed PR had
+2026-12-22T11:01:54Z converge[ASK-7587] STOP exit-7: no PR on sana/ask-7587 after round 1 (worker rc=0). Reason [closed-head]: no PR opened: closed PR #1048 already had head ac3959bc. Next: the branch head on origin is one a closed PR already had (a failed push, or no commit past it); no PR opens there, the next attempt pushes again, and cap-ladder.py owns the closed head after 3 attempts; see /Us
+2026-12-22T11:00:53Z [dry] would work ASK-7589 (attempt 1/3)

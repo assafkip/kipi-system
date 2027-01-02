@@ -33,7 +33,7 @@ SRC_DIR="$SCRIPTS" bash "$SCRIPTS/install-capability-token.sh" >/dev/null 2>&1 |
 # A marker INSIDE emit_deny: with the idempotency guard deleted the installer
 # rewrites emit_deny from its template and the marker is lost. Comparing the hook
 # only to itself stayed green with the guard gone.
-sed -i.orig 's/^  local reason="\$1"$/  local reason="$1"  # NOOP-MARKER/' "$HOOK"
+sed -i.orig 's/^  local reason="\${1:0:4000}"$/  local reason="${1:0:4000}"  # NOOP-MARKER/' "$HOOK"
 grep -q 'NOOP-MARKER' "$HOOK" || bad "control: marker not planted"
 SRC_DIR="$SCRIPTS" bash "$SCRIPTS/install-capability-token.sh" >/dev/null 2>&1
 grep -q 'NOOP-MARKER' "$HOOK" && ok "second install is a no-op" || bad "second install rewrote the hook"
@@ -64,6 +64,13 @@ c="$(grant_hash delete_branch)"; d="$(grant_hash delete_project)"
 if [ -n "$c" ] && [ "$c" != "$d" ]; then ok "comment-only signature does not skip the patch"; else bad "comment spoof skipped the patch"; fi
 printf '{"tool_name":"mcp__supabase__delete_branch","tool_input":{"id":"x"},"cwd":"/tmp/x"}' | bash "$HOOK" 2>/dev/null | grep -q 'Write/Edit' \
   && ok "upgraded deny message keeps the Write/Edit guidance" || bad "upgrade dropped the Write/Edit guidance"
+
+# A long tool name is refused like a short one after an upgrade too, and the text stays
+# under the size limit of one argument (ASK-7854).
+long="$(head -c 80000 /dev/zero | tr '\0' 'x')"
+said="$(printf '{"tool_name":"mcp__example__delete_item%s","tool_input":{},"cwd":"/tmp/x"}' "$long" | bash "$HOOK" 2>/dev/null)"
+[[ "$said" == *'"permissionDecision":"deny"'* ]] && [ "${#said}" -lt 8000 ] \
+  && ok "upgraded hook refuses a long tool name with a short text" || bad "upgraded hook answered a long tool name with ${#said} characters"
 
 # Consumability: a grant minted for one MCP op allows that op once and not another.
 OSSL=/usr/bin/openssl

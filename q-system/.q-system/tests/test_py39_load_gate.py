@@ -58,12 +58,17 @@ PY39 = find_py39()
 # What keeps the skip honest is test_the_py39_ci_job_still_exists below, which
 # runs UNCONDITIONALLY. Delete the CI job and this suite goes red, so the skip
 # can never be the whole story.
-requires_py39 = pytest.mark.skipif(
+_needs_py39 = pytest.mark.skipif(
     PY39 is None,
     reason="no Python 3.9 on this runner; the py39-load job in validate.yml "
            "runs the gate under 3.9 and test_the_py39_ci_job_still_exists "
            "proves that job is still wired",
 )
+
+
+def requires_py39(test):
+    # py39-load is not a REQUIRED check, so the commit keeps running these (ASK-7719).
+    return pytest.mark.mac_only(_needs_py39(test))
 
 
 @pytest.fixture(scope="module")

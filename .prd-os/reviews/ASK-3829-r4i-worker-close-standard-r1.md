@@ -1,0 +1,5 @@
+## Verdict: APPROVE WITH NITS
+
+Findings: 3 (blocker 0, major 0, minor 3, nit 0). Reviewer engine: `claude`.
+
+This repository is public, so the review text, the finding details and the diff are not posted here. Full review on the reviewer machine: `~/.config/kipi/pr-reviews/assafkip_kipi-system__pr-1909-20261229-054938.md`.

@@ -24,7 +24,7 @@ echo c > "$inst/f"; G -C "$inst" commit -qam "chore: sync q-system from skeleton
 echo d > "$inst/f"; G -C "$inst" commit -qam "chore: commit system-written state [no-issue: fleet updater system-state commit]"
 # Not $(...): a subshell would drop the count the function sets.
 unlanded_sync_scan "$inst" > "$w/scan.out"; out="$(cat "$w/scan.out")"; [ "$UNLANDED_SYNC_COUNT" = 2 ] || fail "expected 2, got $UNLANDED_SYNC_COUNT"
-echo "$out" | grep -q 'unlanded sync: 2 updater commit' || fail "not reported: $out"
+grep -q 'unlanded sync: 2 updater commit' <<<"$out" || fail "not reported: $out"
 G -C "$inst" push -q origin main
 unlanded_sync_scan "$inst" >/dev/null; [ "$UNLANDED_SYNC_COUNT" = 0 ] || fail "still unlanded after push"
 G init -q -b main "$w/noup"; unlanded_sync_scan "$w/noup" >/dev/null; [ "$UNLANDED_SYNC_COUNT" = 0 ] || fail "no upstream must be 0"

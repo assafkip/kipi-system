@@ -34,6 +34,18 @@ baseline, scaled to a week):
                 baseline comparison: one red night is noise, two is a broken main
                 nobody pushed. Alerted per workflow, once per ISO week (ASK-7794).
 
+  readers       (ASK-7844) heads that two reviewers with tools read: how many had a
+                blocker or major, and who named one: the first reader, the second or both.
+                Per pair of makers, the last 7 days, from the two .work-rounds.jsonl
+                ledgers and the review files. The order of the readers rests on seven
+                heads of evidence so far; this adds to it every day.
+                Also seats_down: the days each seat gave no review, from
+                review-seats-health.log. Reported, never alerted: a login without
+                credit is an outage, not work.
+
+  trial         (ASK-3829) among trial-model reads, misses are reverts or non-excluded first red commits on main.
+                It cannot see a fault nobody reverted and no main check caught, or a PR last read by another model.
+
 WORSE = the window value is above the baseline AND the window has at least
 MIN_SAMPLE events. The minimum sample is what ASK-7038's cancel asked for: 3 vs 2
 is not a signal.
@@ -46,8 +58,8 @@ open a weekly repeat lands on it as a comment; once it is closed or canceled the
 next week's miss opens a NEW ticket. A sustained miss never goes silent after one
 cancel, which is exactly what happened to ASK-7038.
 
-STATE: <state>/review-outcome-watch.json (latest) and .jsonl (one line per run).
-This script is the only writer of both.
+STATE: <state>/review-outcome-watch.json (latest), .jsonl (one line per run), and
+review-trial.json (the trial count). This script is the only writer of all three.
 
 Exit: 0 healthy or filed; 1 a source could not be read or an alert did not file,
 so com.kipi.launchd-health sees a broken loop instead of a quiet one.
@@ -106,6 +118,75 @@ def state_dir() -> Path:
     return Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".local/state/kipi")
 
 
+# ---- the readers (ASK-7844) ------------------------------------------------
+
+REVIEW_AT_RE = re.compile(r"-(\d{8}-\d{6})\.md$")
+SEVERITY_RE = re.compile(r"(blocker|major|minor|nit)\|")
+
+
+def maker_of(text: str) -> str:
+    return ("kimi" if text.startswith("bedrock_review:") else
+            "codex" if "OpenAI Codex v" in text[:4000] else "claude")
+
+
+def read_review(path: Path) -> tuple[str, bool]:
+    """-> (who wrote this review, did it name a blocker or major). The answer is found the way
+    findings_block() in pr-verdict-lib.sh finds it: the last block, not one left open, not the
+    prompt's example, whose row has no real severity. Notes after it are the parser's own."""
+    text = path.read_text(errors="replace")
+    answer = rows = None
+    for line in text.splitlines():
+        if line.startswith("FINDINGS:"):
+            rows = []
+        elif rows is not None and line.startswith("END FINDINGS"):
+            if not rows or any(SEVERITY_RE.match(r) for r in rows):
+                answer = rows
+            rows = None
+        elif rows is not None and line.strip():
+            rows.append(line)
+    if answer is None or rows is not None:
+        raise ValueError(f"no FINDINGS block in {path.name}")
+    return maker_of(text), any(r.startswith(("blocker|", "major|")) for r in answer)
+
+
+def readers(reviews: Path, start: datetime, end: datetime) -> dict:
+    last: tuple[dict, dict] = ({}, {})
+    for seen, folder in zip(last, (reviews, reviews / "codex")):
+        for line in (folder / ".work-rounds.jsonl").read_text().splitlines():
+            row = json.loads(line)
+            at = REVIEW_AT_RE.search(row.get("review") or "")
+            # `tools` is written since 2026-12-24; a row without it cannot say who could run code.
+            if row.get("tools") is not True or not row.get("head") or not at:
+                continue
+            if start <= datetime.strptime(at.group(1), "%Y%m%d-%H%M%S").astimezone(timezone.utc) < end:
+                seen[(row["slug"], row["pr"], row["head"])] = folder / row["review"]
+    pairs: dict[str, dict[str, int]] = {}
+    unread = 0
+    for key in sorted(last[0].keys() & last[1].keys(), key=str):
+        try:
+            (first, one), (second, two) = read_review(last[0][key]), read_review(last[1][key])
+        except (OSError, ValueError):
+            unread += 1
+            continue
+        row = pairs.setdefault(f"{first} then {second}", {"heads": 0, "only_first": 0, "only_second": 0, "both": 0})
+        row["heads"] += 1
+        if one or two:
+            row["both" if one and two else "only_first" if one else "only_second"] += 1
+    down: dict[str, set] = {}
+    # Codex is the first link for each first read, so a Claude read next to no failed seat was asked
+    # for by name: KIPI_ROUTE_SEAT=claude stood in 10 briefs after its reason was gone (2026-12-24).
+    forced = sorted({f"{key[0]}#{key[1]}" for key, path in last[0].items()
+                     if path.exists() and not any(path.parent.glob(path.name + ".*-failed"))
+                     and maker_of(path.read_text(errors="replace")) == "claude"})
+    log = reviews.parent / "review-seats-health.log"
+    for line in log.read_text(errors="replace").splitlines() if log.exists() else []:
+        day, _, rest = line.partition(" ")
+        if start.date().isoformat() < day <= end.date().isoformat():
+            down.setdefault(rest.split(" ")[0], set()).add(day)
+    return {"pairs": pairs, "unreadable": unread, "forced_to_claude": forced,
+            "seats_down": {k: len(v) for k, v in sorted(down.items())}}
+
+
 # ---- sources -------------------------------------------------------------
 
 def load_runs(repo: str, since: datetime, runs_json: str | None, limit: int = 1000,
@@ -118,16 +199,37 @@ def load_runs(repo: str, since: datetime, runs_json: str | None, limit: int = 10
     else:
         if os.environ.get("PYTEST_CURRENT_TEST"):
             raise MS.SourceError("refused: live gh read under pytest (pass --runs-json)")
-        out = subprocess.run(["gh", "run", "list", "--repo", repo, "--branch", "main", "--event", event,
-                              "--created", f">={since.date().isoformat()}", "--limit", str(limit),
-                              "--json", RUN_FIELDS], capture_output=True, text=True, timeout=120)
-        if out.returncode != 0:
-            raise MS.SourceError(f"gh run list rc={out.returncode}: {out.stderr.strip()[:300]}")
-        rows = json.loads(out.stdout or "[]")
-        # A full page means older runs were cut off and the baseline is short.
-        if len(rows) >= limit:
-            raise MS.SourceError(f"gh run list returned {len(rows)} rows = --limit {limit}; window truncated")
+        rows = week_pages(since.date(), datetime.now(timezone.utc).date(),
+                          lambda created: _run_page(repo, event, created, limit))
     return [r for r in rows if r.get("event") == event and r.get("createdAt")]
+
+
+def week_pages(first, last, page) -> list[dict]:
+    """Every run from day `first` to day `last`, asked for one week at a time.
+
+    WHY (ASK-7886). GitHub returns at most 1000 runs for one filtered search. Main
+    passed 1000 push runs in this loop's 42-day window on 2026-12-22, so the loop
+    exited "nothing judged" each day and stopped counting red nightly runs."""
+    seen, day = {}, first
+    while day <= last:
+        end = min(day + timedelta(days=6), last)
+        for r in page(f"{day.isoformat()}..{end.isoformat()}"):
+            seen[r["databaseId"]] = r
+        day = end + timedelta(days=1)
+    return list(seen.values())
+
+
+def _run_page(repo: str, event: str, created: str, limit: int) -> list[dict]:
+    out = subprocess.run(["gh", "run", "list", "--repo", repo, "--branch", "main", "--event", event,
+                          "--created", created, "--limit", str(limit), "--json", RUN_FIELDS],
+                         capture_output=True, text=True, timeout=120)
+    if out.returncode != 0:
+        raise MS.SourceError(f"gh run list rc={out.returncode}: {out.stderr.strip()[:300]}")
+    rows = json.loads(out.stdout or "[]")
+    # A full page means older runs were cut off and the baseline is short.
+    if len(rows) >= limit:
+        raise MS.SourceError(f"gh run list returned {len(rows)} rows = --limit {limit} for {created}; window truncated")
+    return rows
 
 
 def load_commits_json(path: str) -> list[dict]:
@@ -284,6 +386,34 @@ def count(prs, commits, red, labels, rca_dir, start, end, fix_days) -> dict:
     }
 
 
+def trial_count(prs, commits, red, labels, reviews: Path, repo: str, trial: dict, old: dict, now) -> dict:
+    start = parse_ts(trial["start"] + "T00:00:00Z")
+    merged = sorted((p for p in prs if start <= p["merged_at"] <= now), key=lambda p: p["merged_at"])
+    read, unreadable = [], []
+    for p in merged:
+        path = reviews / f"{repo.replace('/', '_')}__pr-{p['number']}.verdict.json"
+        try:
+            record = json.loads(path.read_text())
+            by_trial = record.get("reviewed_by") == trial["model"]
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, AttributeError):
+            unreadable.append(p["number"])
+            continue
+        if by_trial:
+            read.append(p)
+    read = read[-trial["window_merges"]:]
+    reverted = MS.find_reverts(prs, commits)[0]
+    red_oids = {r["first_red"] for r in red if (label_for(r["first_red"], labels) or {}).get("class") not in EXCLUDED_CLASSES}
+    misses = [{"pr": p["number"], "why": f"reverted by {reverted[p['number']][:10]}" if p["number"] in reverted
+               else "first red commit on main"} for p in read if p["number"] in reverted or p["oid"] in red_oids]
+    # Off stays off: old misses leave the window, the fault does not (ASK-3829).
+    stayed_off = old.get("start") == trial["start"] and old.get("off") is True
+    misses = (old.get("misses") or []) if stayed_off else misses
+    return {"start": trial["start"], "model": trial["model"], "read": len(read), "misses": misses,
+            "unreadable": unreadable, "off": stayed_off or len(misses) >= trial["max_misses"], "counted_at": now.timestamp()}
+
+
 def compare(window: dict, base: dict) -> tuple[dict, list[str]]:
     """Baseline per week, and the worse metrics. Reverts compare as a rate."""
     weeks = BASELINE / WINDOW
@@ -354,6 +484,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--rca-dir", default=None, help="RCA directory (default: <rca-root>/q-system/output/rca)")
     ap.add_argument("--rca-root", default=None, help="checkout whose q-system/output/rca holds the RCAs (default: --checkout)")
     ap.add_argument("--labels", default=str(LABELS_DEFAULT))
+    ap.add_argument("--routing", default=str(HERE.parent / "model-routing.json"))
     ap.add_argument("--fix-days", type=int, default=7)
     ap.add_argument("--now", help="ISO time to evaluate at (tests); default: now")
     ap.add_argument("--prs-json", help="fixture: gh pr list JSON (tests)")
@@ -361,6 +492,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--schedule-runs-json",
                     help="fixture: scheduled runs on main (tests); default: the schedule rows of --runs-json")
     ap.add_argument("--commits-json", help="fixture: commits on main (tests)")
+    ap.add_argument("--reviews-dir", default=str(Path.home() / ".config/kipi/pr-reviews"),
+                    help="the reviewer's records and round ledgers")
     # The one-off watch's selectors. A plist installed before ASK-7785 still passes
     # them; they are accepted and ignored so a stale install runs the loop, not exit 2.
     ap.add_argument("--head", help=argparse.SUPPRESS)
@@ -383,6 +516,18 @@ def main(argv: list[str]) -> int:
         labels = load_labels(Path(a.labels))
         window = count(prs, commits, red, labels, rca_dir, win_start, now, a.fix_days)
         base = count(prs, commits, red, labels, rca_dir, base_start, win_start, a.fix_days)
+        read_by = readers(Path(a.reviews_dir), win_start, now)
+        table = json.loads(Path(a.routing).read_text())
+        trial = ((table.get("jobs") or {}).get("review") or {}).get("trial") or None
+        try:
+            old = json.loads((state_dir() / "review-trial.json").read_text()) if trial else {}
+        except FileNotFoundError:
+            old = {}
+        except (OSError, ValueError) as exc:
+            raise MS.SourceError(f"cannot read trial count: {exc}") from exc
+        if not isinstance(old, dict):
+            raise MS.SourceError("trial count is not a dict")
+        measured = trial_count(prs, commits, red, labels, Path(a.reviews_dir), a.repo, trial, old, now) if trial else None
     except (MS.SourceError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"review-outcome-loop: COULD NOT READ, nothing judged: {exc}", file=sys.stderr)
         return 1
@@ -392,13 +537,25 @@ def main(argv: list[str]) -> int:
     result = {"run_at": now.isoformat(), "mode": "rolling", "window": [win_start.isoformat(), now.isoformat()],
               "baseline": [base_start.isoformat(), win_start.isoformat()], "min_sample": MIN_SAMPLE,
               "status": "worse" if worse or nightly else "healthy", "worse": worse,
-              "nightly_red": nightly, "last_7_days": window, "baseline_per_week": per_week}
+              "nightly_red": nightly, "last_7_days": window, "baseline_per_week": per_week, "readers": read_by}
     failed = []
     pending = [(m, alert_line(m, window, per_week)) for m in worse]
     pending += [(f"nightly_red:{row['workflow']}", nightly_alert_line(row)) for row in nightly]
+    if measured:
+        result["trial"] = measured
+        d = state_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        tmp = d / "review-trial.json.tmp"
+        tmp.write_text(json.dumps(measured, indent=2) + "\n")
+        tmp.replace(d / "review-trial.json")
+        if measured["off"]:
+            pending.append((f"trial:{measured['start']}",
+                            f"review-outcome-loop: trial is off after misses on PRs {', '.join('#' + str(m['pr']) for m in measured['misses'])}. "
+                            "Reviews of normal changes are back on Opus by themselves. Read the misses, then delete the trial row "
+                            "or give it a new start date. (ASK-3829)"))
     for key, line in pending:
-        if alerted.get(key) == week:
-            continue  # this metric or workflow already filed this ISO week
+        if key in alerted and (key.startswith("trial:") or alerted[key] == week):
+            continue  # already filed this ISO week; the end of a trial is said once
         if file_alert(line):
             alerted[key] = week
         else:
@@ -411,7 +568,7 @@ def main(argv: list[str]) -> int:
         "status": result["status"], "worse": worse,
         "nightly_red": [f"{r['workflow']}:{r['nights']}" for r in nightly],
         "last_7_days": {k: window[k] for k in ("merges", *METRICS, "reverts_per_1000")},
-        "baseline_per_week": per_week,
+        "baseline_per_week": per_week, "readers": read_by,
         "ci_red_labelled": len(window["detail"]["ci_red_labelled"]),
         "alerted_this_week": sorted(m for m, w in alerted.items() if w == week)}))
     if failed:

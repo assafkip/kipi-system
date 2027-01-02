@@ -32,7 +32,7 @@ overflow could be the founder's own money. The daily report names the key and
 the file to fix, every day, until it is set.
 
 WHY A BY-DAY SPREAD AND NOT A CYCLE POOL. A pool is spendable in a day: the
-dispatcher tops up to its concurrency cap every 15 minutes, so an unattended
+dispatcher tops up to the room there is every 15 minutes, so an unattended
 night can drain it and leave weeks dark. Today's allowance is therefore, for
 each key, the credit it had LEFT when today began divided by the days LEFT in
 that key's own cycle, summed over the keys. A quiet day raises tomorrow's

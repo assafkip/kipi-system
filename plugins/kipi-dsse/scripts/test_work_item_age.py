@@ -174,6 +174,8 @@ def test_a_prd_item_older_than_the_cycle_time_tail_refuses_start_naming_it(tmp_p
     r = _issue(repo, "load", "new-1")
     assert r.returncode == 2, r.stdout + r.stderr
     assert "old-1" in r.stderr and "85th percentile" in r.stderr, r.stderr
+    r = _issue(repo, "--state-dir", str(tmp_path / "box"), "load", "new-1")
+    assert r.returncode == 2 and "old-1" in r.stderr, "state kept outside hides the repo's history"
 
 
 def test_work_started_on_an_unmerged_branch_ages_and_refuses_start(tmp_path):

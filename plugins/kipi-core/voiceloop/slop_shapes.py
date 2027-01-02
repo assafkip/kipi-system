@@ -77,13 +77,6 @@ SHAPES = (
         "matched pair around it.",
     ),
     (
-        "slop-aphorism-close",
-        re.compile(r"(?i)\byou\s+(?:can'?t|cannot)\b[^.!?\n]{0,40}\bwhat\s+you\s+"
-                   r"(?:haven'?t|didn'?t|don'?t)\b"),
-        "the mechanism. Name what was actually done and what it found, instead of "
-        "closing on a maxim the reader has heard before.",
-    ),
-    (
         "slop-generic-advice",
         re.compile(r"(?i)\bstop \w+ing\b[^.!?\n]{0,60}[.!?]\s*start \w+ing\b"),
         "a direct operational directive. Name the action and the object, once.",

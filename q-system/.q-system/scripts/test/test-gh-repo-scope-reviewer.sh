@@ -150,7 +150,7 @@ VIEW_SLUGS="$(awk -F'\t' '$2 ~ /pr view/ {print $1}' "$GH_LOG" | sort -u)"
   || fail "the reviewer made NO 'gh pr view' call (rc=$RC). It never reached the metadata read. Output:
 $(tail -20 "$WORK/run.out")"
 
-if printf '%s\n' "$VIEW_SLUGS" | grep -qx "$HOME_SLUG"; then
+if grep -qx "$HOME_SLUG" <<<"$VIEW_SLUGS"; then
   fail "WRONG-REPO REVIEW at pr-review-agent.sh -- the PR metadata read resolved to the HOME repo ($HOME_SLUG) while the work is in $TARGET_SLUG.
       PR #42 exists in BOTH. The reviewer is about to read home's code and stamp a verdict on it as if it were the target's PR.
       gh calls:
@@ -221,7 +221,7 @@ FLAG_SLUGS="$(awk -F'\t' '$2 ~ /pr view/ {print $1}' "$GH_LOG" | sort -u)"
 [ -n "$FLAG_SLUGS" ] \
   || fail "the --repo run made no 'gh pr view' call (rc=$RC2):
 $(tail -20 "$WORK/run-flag.out")"
-if printf '%s\n' "$FLAG_SLUGS" | grep -qx "$HOME_SLUG"; then
+if grep -qx "$HOME_SLUG" <<<"$FLAG_SLUGS"; then
   fail "DEAD FLAG: --repo $WORK/target was accepted and IGNORED -- the run resolved to the HOME repo ($HOME_SLUG).
       The resolution reads TARGET_REPO_ARG before the argument loop assigns it.
       gh calls:

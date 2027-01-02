@@ -76,14 +76,6 @@
       "has_git": true
     },
     {
-      "name": "all_points_setup",
-      "path": "/Users/assafkipnis/projects/consulting/projects/all_points_setup",
-      "subtree_prefix": "q-system",
-      "instance_q_dir": null,
-      "type": "subtree",
-      "has_git": true
-    },
-    {
       "name": "Prodigy_Gold",
       "path": "/Users/assafkipnis/projects/consulting/projects/Prodigy_Gold",
       "subtree_prefix": "q-system",
@@ -224,6 +216,11 @@
       "type": "subtree",
       "has_git": true,
       "note": "directory gone from disk (ASK-4650, 2026-11-12; path no longer exists under consulting/projects); moved to eliminated so kipi-update stops counting it as Skipped"
+    },
+    {
+      "name": "retired-consulting-repo",
+      "status": "directory gone from disk (ASK-7490, 2026-12-22); original client name and path omitted from this public registry row",
+      "note": "moved to eliminated so new-setup-check stops reporting it as old setup"
     },
     {
       "name": "retired-client-advisory-hub",

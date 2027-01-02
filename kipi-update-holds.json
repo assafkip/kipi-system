@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "_doc": "Reviewed per-project files to keep as the project has them while every other shared file syncs. Remove a row after its edit lands in kipi-system; since is the review date (YYYY-MM-DD).",
+  "holds": [
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/scripts/test/test-worker-stop-report.sh","reason":"written in the project by ASK-7495; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/model-routing.json","reason":"edited in the project; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/terminal-states.json","reason":"edited in the project by ASK-7962; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/verify_select.py","reason":"edited in the project; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/scripts/agent-brief-one-job-guard.py","reason":"edited in the project by ASK-7604; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/scripts/attempts-ledger.py","reason":"edited in the project by ASK-7486; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/scripts/cap-ladder.py","reason":"edited in the project by ASK-7486 and ASK-7980; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/scripts/converge.sh","reason":"edited in the project by ASK-7962; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/scripts/fable-escalate.py","reason":"edited in the project by ASK-7486 and ASK-7980; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/scripts/fleet-run.sh","reason":"edited in the project; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/scripts/linear-worker.sh","reason":"edited in the project by ASK-7486, ASK-7495 and ASK-7962; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/scripts/model_route.py","reason":"edited in the project; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/scripts/weekly-improve.sh","reason":"edited in the project by ASK-7927; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/tests/test_founder_message_census.py","reason":"edited in the project by ASK-7882; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/.q-system/tests/test_verify_select_readers.py","reason":"edited in the project; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/lessons/offload-mechanical-tail-work-to-a-fresh-cheap-agent.md","reason":"edited in the project by ASK-7648; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"q-system/lessons/run-mechanical-landing-steps-directly-instead-of-spawning-an.md","reason":"edited in the project by ASK-7648; not in kipi-system yet","since":"2026-12-30"},
+    {"project":"ASK_AI_consultant","path":"plugins/prd-os/scripts/one_job.py","reason":"edited in the project by ASK-7604; not in kipi-system yet","since":"2026-12-30"}
+  ]
+}

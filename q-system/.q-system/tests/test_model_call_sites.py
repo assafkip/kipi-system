@@ -6,8 +6,8 @@ on its own is invisible to it, so the Step 4 breaker (ASK-2010) cannot see what
 it spends. This test is the measured blind spot: the inventory in
 `q-system/.q-system/model-call-sites.json`, held against this tree AND every
 registered instance checked out on this machine (the registry is the fleet's
-own list of where its code runs; CI sees only this tree, the pre-push run here
-sees the fleet).
+own list of where its code runs; CI and the commit see only this tree,
+fleet-health-daily.py's `outside-state` detector sees the fleet once a day).
 
 THE LIST ONLY SHRINKS. A new direct call site fails until it goes through the
 wrapper or gets a row (a review question, made in this file's diff). A row
@@ -104,6 +104,9 @@ def test_this_tree_has_no_unlisted_model_call():
     assert not stale, f"row whose file no longer calls the model (remove it): {sorted(stale)}"
 
 
+@pytest.mark.outside_state(
+    "reads other repos' main checkouts, which no commit here can change; one of them red "
+    "refused three finished builds on 2026-12-22 (ASK-7814). fleet-health-daily.py runs it daily")
 @pytest.mark.parametrize("name,path", registered() or [("(no instances checked out here)", None)])
 def test_each_registered_instance_has_no_unlisted_model_call(name, path):
     if path is None:

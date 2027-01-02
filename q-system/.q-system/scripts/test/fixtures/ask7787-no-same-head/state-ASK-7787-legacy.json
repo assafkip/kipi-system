@@ -1,0 +1,42 @@
+{
+ "handled": [
+  "reviewcap:assafkip/kipi-system#1399"
+ ],
+ "history": [
+  {
+   "at": "2026-12-22T00:34:43.826924+00:00",
+   "head": "798a657623dcf897ca06203449d3e76bd33f7a4a",
+   "new_pr": "https://github.com/assafkip/kipi-system/pull/1394",
+   "rca": "~/.local/state/kipi/jobs/com.kipi.cap-ladder/kipi-system/q-system/output/lesson-candidates/rca-cap-ask-7787-reviewcap-2026-12-21.md",
+   "rung": 1,
+   "sigs": [
+    "reviewcap:assafkip/kipi-system#1379"
+   ]
+  },
+  {
+   "at": "2026-12-22T01:07:22.154238+00:00",
+   "head": "6cd7ade70d1ce13ca2905c7647130a83cc7b20fa",
+   "new_pr": "https://github.com/assafkip/kipi-system/pull/1398",
+   "rca": "~/.local/state/kipi/jobs/com.kipi.cap-ladder/kipi-system/q-system/output/lesson-candidates/rca-cap-ask-7787-reviewcap-2026-12-21.md",
+   "rung": 2,
+   "sigs": [
+    "reviewcap:assafkip/kipi-system#1394"
+   ]
+  },
+  {
+   "at": "2026-12-22T01:18:46.864374+00:00",
+   "head": "b03d9d5b6b3c4edaf81f2c46fa5e975b6d2ff1ce",
+   "new_pr": "https://github.com/assafkip/kipi-system/pull/1399",
+   "rca": "~/.local/state/kipi/jobs/com.kipi.cap-ladder/kipi-system/q-system/output/lesson-candidates/rca-cap-ask-7787-reviewcap-2026-12-21.md",
+   "rung": 3,
+   "sigs": [
+    "reviewcap:assafkip/kipi-system#1398"
+   ]
+  }
+ ],
+ "last_at": "2026-12-22T04:55:18.681596+00:00",
+ "new_head_rounds": [
+  "assafkip/kipi-system#1399@rung3"
+ ],
+ "rung": 3
+}

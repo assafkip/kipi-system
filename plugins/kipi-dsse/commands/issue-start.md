@@ -10,6 +10,9 @@ Execute the following, in order:
 1. Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/issue_runner.py" load $ARGUMENTS`. The output is JSON describing the loaded spec. If the command exits non-zero, stop and report the error. Do not invent an issue spec.
    An exit 2 with an aging list (ASK-3826) means the PRD's oldest work comes first: report the list, then rework the started issue it names instead, or promote each named spillover row to a Linear issue (`spillover-promote.py <id>`). Pass `--age-override REASON` only for an item that is obsolete; every use is logged to `.prd-os/gate-bypasses.jsonl`.
 
+   A closed issue whose code changed after its receipt does not load. Run `issue_runner.py reopen $ARGUMENTS --reason "<why>"` on the new commit instead: every receipt starts empty and the sealed commit is on the record.
+   A refusal that names `new_files` means an allowed file is not on disk and is not marked new: fix the path, or list it under `new_files`.
+
 2. Read the full spec file at the `spec_path` returned by step 1.
 
 3. Present a plan to the advisor (main session, in the v2 rewrite topology) via the channel:
@@ -17,6 +20,7 @@ Execute the following, in order:
    - The full `allowed_files` list exactly as loaded. State explicitly: "all edits must target one of these paths."
    - The full `required_checks` list. State: "these must all exit 0 before `/issue-verify` will record the verified receipt."
    - The full `required_reviews` list.
+   - The size: the PR stays under 300 changed lines, tests counted. If the plan needs more, write the parts into the ticket's Definition of Ready, each working alone, in build order, under a `**Parts:**` bullet and never under "Not doing", one line per part: `- [ ] Part 1: <outcome; its files; its check>`. Build only the first under this issue.
    - The first concrete change you plan to make, in one sentence.
 
 4. Decide whether to wait for advisor approval or self-progress, per the issue-approve autonomy contract:
@@ -47,6 +51,7 @@ Execute the following, in order:
 - Codex finding triage and disposition during /issue-closeout
 
 Rules while the issue is loaded:
+- When a review names a fault, look for the same fault everywhere and answer each place: fixed, or not the same and why.
 - Every edit you make must target a path that matches `allowed_files`.
 - The PreToolUse scope hook will block out-of-scope edits automatically.
 - Do not mark the issue verified, reviewed, or closed yourself. Use `/issue-verify`, `/issue-review`, `/issue-closeout`.

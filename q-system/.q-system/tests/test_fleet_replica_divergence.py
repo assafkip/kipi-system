@@ -495,6 +495,7 @@ def test_verdict_line_is_printed_on_empty_population(tmp_path):
     assert f"{VERDICT}REFUSED" in res.stdout
 
 
+@pytest.mark.mac_only  # skips on a GitHub runner, so the commit runs it (ASK-7719)
 def test_default_replicated_paths_all_resolve_in_the_real_fleet():
     """Every DECLARED path must resolve somewhere, or its green is decoration.
 

@@ -290,7 +290,8 @@ def registry_create_paths():
 
 def test_every_registered_create_path_runs_the_check():
     paths = registry_create_paths()
-    assert len(paths) >= 8, paths
+    # 7, not 8: cap-ladder.py stopped creating tickets when SPLIT was removed (road-08b).
+    assert len(paths) >= 7, paths
     assert unguarded(paths) == []
 
 
@@ -341,3 +342,35 @@ def test_capture_refuses_a_word_no_tracked_file_carries():
     sweep = _load("exec_ticket_sweep_x", SCRIPTS / "exec-ticket-sweep.py")
     assert sweep.unknown_names("Zorvath approved the plan in Linear", {"Linear"}) == ["Zorvath"]
     assert sweep.unknown_names("Linear ticket", {"Linear"}) == []
+
+
+def test_an_already_done_run_proves_the_lines_it_names():
+    text = "## The work is finished when\n1. The gate refuses it.\n- [ ] The report prints it.\n"
+    assert "[x] A. Seen d: ok" in gate.land_seen("## The work is finished when\n\n- [ ] A.", "Line 1: ok", "d")
+    one = gate.land_seen(text, "Line 1: hook exit 2\nLine 9: none", "2026-12-31")
+    assert "1. The gate refuses it. Seen 2026-12-31: hook exit 2\n- [ ] The report" in one
+    assert "1 line(s)" in gate.close_refusal(one, [], {}, ran="Line 1: hook exit 2")
+    both = gate.land_seen(one, "Line 2: 24 of 24", "2026-12-31")
+    assert "- [x] The report prints it. Seen 2026-12-31: 24 of 24" in both
+    assert gate.close_refusal(both, [], {}) == "" == gate.close_refusal("Why.", [], {}, ran="$ x\nok")
+    assert "proof" in gate.close_refusal("Why.", [], {})
+
+
+def test_done_by_hand_reads_the_newest_merge(monkeypatch):
+    prs = [{"url": f"https://github.com/o/r/pull/{n}", "metadata": {"status": "merged", "mergedAt": f"2026-12-{n}"}}
+           for n in range(10, 18)]
+    monkeypatch.setattr(gate, "pr_files", lambda url: [".prd-os/issues/x.md"] if url.endswith("17") else ["a.py"])
+    issue = {"description": "Why.", "attachments": {"nodes": prs}, "team": {"states": {"nodes": []}}}
+    assert "/17 merged with an order" in gate.done_guard({"id": "ASK-1", "state": "completed"}, issue)[0]
+    monkeypatch.setattr(gate, "pr_files", lambda url: None)   # GitHub is away: the hourly job reads it again
+    assert gate.done_guard({"id": "ASK-1", "state": "completed"}, issue)[0] == ""
+
+
+def test_done_state_needs_a_proof_and_every_writer_of_done_asks_it():
+    """Five scripts each picked the Done state by themselves, so no rule reached them all (ASK-8277)."""
+    states = [{"id": "d2", "type": "completed", "position": 9}, {"id": "d1", "type": "completed", "position": 3}]
+    assert gate.done_state(states, "the job ran clean") == "d1"
+    assert gate.done_state(states, " ") == "" == gate.done_state([], "ran")
+    own = re.compile(r"""get\("type"\) == (?:"completed"|target)""")
+    assert own.search('n.get("type") == "completed"')
+    assert [p.name for p in SCRIPTS.glob("*.py") if "issueUpdate" in p.read_text() and own.search(p.read_text())] == []

@@ -70,8 +70,8 @@ The public skeleton must not hardcode where chief lives.
   KIPI_FOUNDER_NOTIFY_CMD  test seam: an argv whose last argument is the phone
                            message (a `detail` is chief's to save, so the seam never
                            sees one); its stdout JSON is the verdict.
-  KIPI_CHIEF_ROOT          chief's checkout; default is home-relative, the same
-                           default fleet-api-report.py uses.
+  KIPI_CHIEF_ROOT          chief's checkout; default is its deployed runtime,
+                           DEFAULT_CHIEF_ROOT, which fleet-api-report.py uses too.
   KIPI_FOUNDER_CHAT        which chief chat (default "chief").
 """
 from __future__ import annotations
@@ -82,7 +82,9 @@ import shlex
 import subprocess
 import sys
 
-DEFAULT_CHIEF_ROOT = os.path.join(os.path.expanduser("~"), "projects", "chief")
+#: The deployed runtime, which com.chief.deploy keeps at chief's main. Not ~/projects/chief: that
+#: is a human's checkout, and on 2026-12-22 it was 81 commits behind (ASK-7575).
+DEFAULT_CHIEF_ROOT = os.path.join(os.path.expanduser("~"), ".local", "state", "chief", "runtime", "chief")
 DEFAULT_CHAT = "chief"
 LABEL = "kipi"
 DEFAULT_KIND = "A kipi message"

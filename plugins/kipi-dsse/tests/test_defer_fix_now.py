@@ -51,8 +51,8 @@ def branch(tmp_path: Path) -> Path:
              "created_at": "2026-12-11T00:00:00Z"}
             for i, path in ((1, "automation/writer_lane.py:88"), (2, "automation/other.py:3"),
                             (3, "writer_lane.py:12"))]
-    (r / "issues" / "findings").mkdir(parents=True)
-    (r / "issues" / "findings" / f"{ISSUE_ID}-findings.jsonl").write_text(
+    (r / ".prd-os" / "issues" / "findings").mkdir(parents=True)
+    (r / ".prd-os" / "issues" / "findings" / f"{ISSUE_ID}-findings.jsonl").write_text(
         "".join(json.dumps(x) + "\n" for x in rows))
     return r
 
@@ -65,7 +65,7 @@ def _defer(r: Path, fid: str) -> subprocess.CompletedProcess:
 
 
 def _disposition(r: Path, fid: str) -> str:
-    p = r / "issues" / "findings" / f"{ISSUE_ID}-findings.jsonl"
+    p = r / ".prd-os" / "issues" / "findings" / f"{ISSUE_ID}-findings.jsonl"
     rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
     return {x["id"]: x["disposition"] for x in rows}[fid]
 

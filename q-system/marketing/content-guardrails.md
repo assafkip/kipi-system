@@ -6,9 +6,7 @@
 
 ### 1. Voice Check
 - [ ] Sounds like the founder (not generic marketing copy)
-- [ ] Zero banned AI words (see founder-voice skill)
-- [ ] No hedging language
-- [ ] Sentence length varies
+- [ ] Passes the founder-voice skill (no em dash, none of the phrases he named)
 
 ### 2. Positioning Check
 - [ ] Does NOT misclassify the product
@@ -17,9 +15,6 @@
 - [ ] Factual claims backed by canonical files or sources (use `/q-research` for verification)
 
 ### 3. Anti-AI Check
-- [ ] No "Furthermore/Moreover/Additionally" paragraph openers
-- [ ] No uniform sentence length
-- [ ] No formulaic closing that restates content
 - [ ] Passes the "who wrote this" test
 
 ### 4. Platform Check

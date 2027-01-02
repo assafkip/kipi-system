@@ -90,7 +90,7 @@ class LeanSettings(Base):
                             "permissions": {"deny": ["Bash(rm -rf *)"]}})
         doc = json.loads(fleet_load.lean_settings("worker", self.tree, guard, self.cfg, self.allow))
         self.assertEqual(doc["hooks"], json.loads(guard)["hooks"])
-        self.assertEqual(doc["permissions"], {"deny": ["Bash(rm -rf *)"]})
+        self.assertEqual(doc["permissions"]["deny"], ["Bash(rm -rf *)"])
         self.assertEqual(doc["enabledPlugins"], {
             "posthog@claude-plugins-official": False, "vercel@claude-plugins-official": False,
             "frontend-design@claude-code-plugins": False, "last30days@skills-dir": False,
@@ -106,6 +106,7 @@ class LeanSettings(Base):
         d = json.loads(self.allow.read_text())
         d["jobs"]["worker"].pop("instruction_excludes")
         d["jobs"]["worker"].pop("auto_memory")   # ASK-6069: also a setting the worker row emits
+        d["jobs"]["worker"].pop("permission_mode", None)   # ASK-7964: and so is this one
         self.allow.write_text(json.dumps(d))
         self.assertEqual(fleet_load.lean_settings("worker", self.tree, "", self.cfg, self.allow), "")
 
@@ -154,6 +155,14 @@ class LeanSettings(Base):
         self.assertIs(w["autoMemoryEnabled"], False)
         r = json.loads(fleet_load.lean_settings("review", self.tree, "", self.cfg, self.allow) or "{}")
         self.assertNotIn("autoMemoryEnabled", r)
+
+    def test_the_worker_states_its_permission_mode_beside_the_guards_deny_list(self):
+        # ASK-7964: the worker had this mode only because each project's settings.json said so.
+        guard = json.dumps({"permissions": {"deny": ["Read(.env)"]}})
+        w = json.loads(fleet_load.lean_settings("worker", self.tree, guard, self.cfg, self.allow))
+        self.assertEqual(w["permissions"], {"deny": ["Read(.env)"], "defaultMode": "acceptEdits"})
+        r = json.loads(fleet_load.lean_settings("review", self.tree, guard, self.cfg, self.allow))
+        self.assertEqual(r["permissions"], {"deny": ["Read(.env)"]})
 
     def test_a_worker_row_without_the_flag_keeps_the_cli_default(self):
         d = json.loads(self.allow.read_text())

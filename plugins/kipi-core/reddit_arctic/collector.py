@@ -11,16 +11,16 @@ rooms, and gets normalized posts plus a per-room status:
     report["breaks"]   # plain-word records for a failed or empty room
 
 WHY BREAKS ARE IN THE RETURN VALUE. r/Scams, r/phishing and r/antivirus
-returned zero through the PullPush fallback on 2026-12-09 and the threat feed
-read that as a quiet day. A mirror that answers with zero rows is not proof the
+returned zero rows on 2026-12-09, through a second mirror since removed, and the
+threat feed read that as a quiet day. A mirror that answers with zero rows is not proof the
 room is quiet, and a mirror that refuses is not an empty room either. Both now
 carry a `break` sentence a caller can print or file, instead of silently
 becoming `n: 0` with no explanation.
 
-THE DAY WINDOW IS RE-APPLIED HERE. PullPush ignores `after` and `before`, so a
-window enforced only in the URL is a window one mirror ignores. When `day` is
-given, the collector pages Arctic with the window in the URL and then filters
-the rows locally, so the fallback cannot turn an archive read into a day.
+THE DAY WINDOW IS RE-APPLIED HERE. A window enforced only in the URL is one the
+server may ignore, and a retired mirror did exactly that. When `day` is given,
+the collector pages Arctic with the window in the URL and then filters the rows
+locally, so a row outside the day never counts as that day.
 """
 from __future__ import annotations
 

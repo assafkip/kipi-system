@@ -1,0 +1,14 @@
+{
+ "schema_version": 1,
+ "slug": "sana-size-line",
+ "reason": "ASK-4617: generated from q-system/.q-system/sana-startup.json fleet_rules_block. Applied after sana-fleet-rules-block.json so an older agent file gains only the missing bullet. Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/sana-size-line.json --root $HOME",
+ "edits": [
+  {
+   "file": ".claude/agents/sana.md",
+   "op": "insert_before",
+   "anchor": "Rule-ID: RULE-2026-11-13-LEAN\n",
+   "insert": "- Keep every PR under 300 changed lines, tests counted; a bigger one gets no review. A bigger ticket lands in parts that each work alone, written as `- [ ] Part 1: <outcome; its files; its check>` lines under `**Parts:**` in the ticket's Definition of Ready, never under \"Not doing\". When a review names a fault, look for the same fault everywhere and answer each place.\n\n",
+   "reason": "Add the ASK-4617 size and same-fault bullet without duplicating the older fleet rules."
+  }
+ ]
+}

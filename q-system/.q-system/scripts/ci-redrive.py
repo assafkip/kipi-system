@@ -31,7 +31,7 @@ THE FOUR DECISIONS, MADE (ASK-295's Definition of Ready)
 2. WHERE THE CONSUMER RUNS: inside the existing registry-driven dispatcher
    (kipi-dispatch.sh), as a preferred pick ahead of a fresh issue -- NOT a new
    launchd job. Per-repo jobs die silently (the income-scanner scar: 6 days dark)
-   and the dispatcher already owns every cap this needs: MAX_CONCURRENT, the
+   and the dispatcher already owns every bound this needs: the lane count, the
    daily budget, the liveness assert, the notify sink. A second job would be a
    second copy of all four, drifting.
 
@@ -209,6 +209,7 @@ TITLE_ISSUE_RE = re.compile(r"\b([A-Za-z]{2,6}-\d+)\b")
 # `kipi/<engine>-approved` (advisory). Posted by pr-review-agent.sh, NOT by CI,
 # and already consumed by the reviewer's own comment on the Linear issue.
 REVIEWER_CONTEXT_RE = re.compile(r"^kipi/[a-z0-9-]+-approved$")
+ROAD_CHECK_RE = re.compile(r"^kipi/road(?:-(?:report|repair))?$")
 
 # A CheckRun that COMPLETED with one of these is red. Everything else -- queued,
 # in progress, skipped, neutral -- is not a failure, and treating "still running"
@@ -320,6 +321,16 @@ def is_reviewer_slot(name):
     return bool(REVIEWER_CONTEXT_RE.match((name or "").strip()))
 
 
+# WHY (ASK-3829, step C4). kipi/road stays in progress while the PR's order is open, for days if need be, and
+# GitHub calls it STALE after 14. That is no test: read as one, every arm waits for good or a rework starts.
+def is_road_check(name, workflow=""):
+    return workflow == "road" or bool(ROAD_CHECK_RE.match((name or "").strip()))
+
+
+def is_not_ci(name, workflow=""):
+    return is_reviewer_slot(name) or is_road_check(name, workflow)
+
+
 def failing_checks(pr):
     """Names of the CI checks that are red RIGHT NOW, sorted and de-duplicated.
 
@@ -334,7 +345,7 @@ def failing_checks(pr):
             continue
         if check.get("__typename") == "StatusContext":
             context = check.get("context") or "(unnamed status)"
-            if is_reviewer_slot(context):
+            if is_not_ci(context):
                 continue
             if (check.get("state") or "").upper() in FAILED_STATES:
                 names.add(context)
@@ -342,7 +353,7 @@ def failing_checks(pr):
         # CheckRun, and anything else the rollup grows later that speaks
         # status/conclusion. A check that has not COMPLETED has not failed.
         name = check.get("name") or "(unnamed check)"
-        if is_reviewer_slot(name):
+        if is_not_ci(name, check.get("workflowName")):
             continue
         if (check.get("status") or "").upper() != "COMPLETED":
             continue
@@ -501,7 +512,9 @@ def lane_live(issue, path=None, now=None):
     dispatched = last_dispatch(issue)
     if dispatched is not None and (began - dispatched).total_seconds() <= DISPATCH_START_SLACK_S:
         return ""
-    if hours < ls.STARTED_STALE_HOURS:
+    # An ended marker ends the guess (ASK-7444): the lane that started it said it is
+    # done. ASK-7444's own PR #1409 was refused here 8h in, its marker ended 05:13Z.
+    if hours < ls.STARTED_STALE_HOURS and not ls.lane_ended(issue, began, now):
         return (f"no fleet run on record, started {hours:.1f}h ago, inside the "
                 f"{ls.STARTED_STALE_HOURS}h lane window")
     return ""
@@ -827,7 +840,7 @@ def claim_unless_capped(path, issue, flag, who, pr=""):
         sys.stderr.write(
             "%s: %s%s -- converge already gave up on this issue (%s). NOT "
             "dispatching, and the attempt is NOT spent. cap-ladder.py clears it at "
-            "a later run (every 2h; one it already tried waits 20h) (the same clear by hand: %s)\n"
+            "a later run (every 2h, when its evidence changes) (the same clear by hand: %s)\n"
             % (who, issue, (" PR #%s" % pr) if pr else "",
                capout(path, issue) or "no reason recorded",
                CAPOUT_CLEAR % (path, issue)))

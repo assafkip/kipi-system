@@ -152,7 +152,7 @@ JSON
 # dispatcher runs, because preflight judges hooks against the skeleton it ships in.
 PF_OUT="$(bash "$HOMEREPO/q-system/.q-system/scripts/repo-preflight.sh" "$CLIENT" "https://github.com/assafkip/client_d.git" 2>&1)"
 PF_RC=$?
-[ "$PF_RC" -eq 0 ] && ! printf '%s' "$PF_OUT" | grep -q 'client-repo' \
+[ "$PF_RC" -eq 0 ] && ! grep -q 'client-repo' <<<"$PF_OUT" \
   || fail "the client-shaped fixture $CLIENT does not clear preflight (rc=$PF_RC), against RULE-2026-10-30-A. It said:
 $(printf '%s' "$PF_OUT" | sed 's/^/        /')"
 ok "the client-shaped fixture clears preflight, with no client-repo refusal (rc=$PF_RC)"
@@ -163,6 +163,7 @@ ok "the client-shaped fixture clears preflight, with no client-repo refusal (rc=
 run_dispatch() {
   ( cd "$HOMEREPO" \
     && HOME="$WORK/home" KIPI_REPO="$HOMEREPO" \
+       KIPI_DISPATCH_LIVE_PATTERN="$WORK/no-such-converge" \
        KIPI_DISPATCH_REGISTRY="$REG" \
        KIPI_DISPATCH_CURSOR="$WORK/cursor" \
        KIPI_DISPATCH_TURNLOCK="$WORK/turn.lock" \

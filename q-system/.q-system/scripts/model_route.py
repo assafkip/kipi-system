@@ -10,8 +10,12 @@ DoR-named files, ticket text) and returns the model the table gives that class.
     model_route.py pick --job second-runner
     model_route.py classify --files a.py b.sh [--repo SLUG] [--text "..."]
     model_route.py pick --job worker --seat claude ...   (the Claude class row, never a route)
+    model_route.py review-door --model bedrock:<id> [--files-from F] [--diff-from D]... [--root T]
+                                                         (exit 0 allowed, 2 refused with the reason)
     model_route.py bedrock                               (prints "<profile> <region>")
     model_route.py codex-home primary|secondary          (prints the expanded login dir)
+    model_route.py seat ask|look|result --link L [--model M] [--rc N] [--why TEXT]
+                                                         (ASK-3829, exit 77 when ask|look skips)
 
 ROUTES (RULE-2026-12-19-ROUTE, ASK-7393). A job with a row under `routes.jobs`
 prints that route from the CLI `pick`, not its Claude class row: a build seat
@@ -19,6 +23,9 @@ prints one provider-qualified id (`bedrock:us.amazon.ergo-1.0`), the review job
 prints its chain, one link per line. `--seat claude` asks for the class row and
 is what the degraded reviewer uses. The Python `pick()` stays the Claude seat:
 its callers are the writer jobs (triage, DoR), which the ruling keeps on Claude.
+A marked review trial routes normal changes only while its independent miss count is live (ASK-3829).
+The review job forks on its files (needs_tools): any code gives `chain`, a
+text-only list gives `text_chain`, no list gives `chain`.
 Why the CLI and not a new verb: every build and review call site already calls
 `pick`, so a caller nobody remembered to migrate lands on the route, and a
 `bedrock:` id handed to `claude --model` fails loudly instead of billing Claude.
@@ -36,11 +43,15 @@ test_model_routing.py fails when a governed site names a model again.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -48,6 +59,11 @@ TABLE = HERE.parent / "model-routing.json"
 # Last-resort id when the table itself cannot be read. It is the table's own
 # default today; test_model_routing.py pins that the two agree.
 FLOOR = "claude-opus-5"
+# ASK-4617: a worker suite with no aws stand-in ran the real Kimi 7 times a run. This is
+# both profile and region: `aws` stops at the unknown profile, `opencode` goes on without
+# one and stops at the region, whose host does not exist. Stand-ins ignore the name.
+TEST_ACCOUNT = "kipi-test-run"
+SEAT_SKIP_SECONDS = 1800  # One failed call per seat per 30 minutes (ASK-3829).
 
 CODE_EXT = re.compile(r"\.(py|sh|bash|js|mjs|ts|tsx|go|rb)$")
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test[_-][^/]*$|_test\.py$")
@@ -67,6 +83,107 @@ def _load_script(name: str, filename: str):
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
+
+
+def _in_a_test_run() -> bool:
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    try:
+        mod = _load_script("alert_to_linear_test_detector", "alert-to-linear.py")
+    except Exception:
+        # A copy without its neighbours is a fixture, so choose the dead account.
+        return True
+    answer = mod._test_above()[0]
+    if answer == "test":
+        return True
+    if answer == "no":
+        return False
+    # An unknown is not a no (PR 1787 review). ps was read three times by now, so one
+    # failure does not cost a real build its account.
+    _say("cannot tell whether a test runs above; no real AWS account is handed out")
+    return True
+
+
+def seat_outcome(rc: int, why: str) -> str:
+    """"down" for an outage of the seat, "up" when it answered, "" when this call cannot tell.
+
+    Only an outage closes a seat: Kimi refusing its own build, or a prompt too long for one
+    model, says nothing about the next review (ASK-3829)."""
+    if rc == 0:
+        return "up"
+    if rc not in (2, 75, 76, 77, 124, 137, 143) and re.match(r"^([0-9TZ:.-]+ )?ERROR\b", why, re.I):
+        one_prompt = r"context window|too long|too large|flagged|invalid_prompt|request is not valid|rejected this prompt"
+        return "up" if re.search(one_prompt, why, re.I) else "down"
+    if rc == 75:
+        if "cut short after" in why:
+            return "up"
+        if "did not answer a probe" in why:
+            return "down"
+        if ("did not answer: converse exited" in why and "ValidationException" not in why
+                and "request is not valid" not in why):
+            return "down"
+    return ""
+
+
+def seat_memory(verb: str, link: str, model: str = "", rc: int = 0, why: str = "") -> str:
+    """The reason to skip `link`, or "". The one writer of seats-down.json (ASK-3829).
+
+    From 12-19 to 12-27 dead seats were called again 1,908 times, once a round. Now the first
+    failure writes the reason, everyone skips for 30 minutes, and then one `ask` probes. `look`
+    is for a caller that never reports a result, so it may not take the probe. A test that names
+    no state folder touches nothing: a stub's failure would close the real seat."""
+    if os.environ.get("KIPI_SEAT_MEMORY") == "0" or (not os.environ.get("KIPI_STATE_DIR") and _in_a_test_run()):
+        return ""
+    folder = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".config/kipi")
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "seats-down.json"
+    with (folder / "seats-down.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            rows = json.loads(path.read_text())
+            if not isinstance(rows, dict):
+                rows = {}
+        except (OSError, ValueError):
+            rows = {}
+        # A refused model name has a row of its own: in one slot per login the worker's refused
+        # default and the reviewer's refused model erased each other (review of PR 1830).
+        by_model, now = f"{link} {model}", time.time()
+        if verb in ("ask", "look"):
+            stale = []
+            for key in (link, by_model):
+                old = rows.get(key)
+                if not isinstance(old, dict) or not old or (old.get("model") and old["model"] != model):
+                    continue
+                last = max(old.get("at") or 0, old.get("probe_at") or 0)
+                if 0 <= now - last < SEAT_SKIP_SECONDS:
+                    since = time.strftime("%H:%M", time.localtime(old.get("since") or now))
+                    return f"down since {since}: {old.get('reason', '')}"
+                stale.append(old)
+            if verb == "look" or not stale:
+                return ""
+            for old in stale:
+                old["probe_at"] = now  # The lock lets one stale caller probe (ASK-3829).
+        else:
+            outcome = seat_outcome(rc, why)
+            if outcome == "up":
+                mine = [k for k in (link, by_model) if isinstance(rows.get(k), dict) and rows[k].get("model") in ("", None, model)]
+                if not mine:
+                    return ""
+                for key in mine:
+                    rows.pop(key)
+            elif outcome == "down":
+                # A model name this login does not serve says nothing about its other models.
+                named = model and link.startswith("codex:") and re.search(r"model is not supported|model_not_found|model.{0,60}does not exist", why, re.I)
+                old = rows.get(by_model if named else link)
+                since = old.get("since") if isinstance(old, dict) else None
+                rows[by_model if named else link] = {"reason": why[:240], "since": since or now, "at": now,
+                                                     "probe_at": None, "model": model if named else ""}
+            else:
+                return ""
+        with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as tmp:
+            json.dump(rows, tmp)
+        os.replace(tmp.name, path)
+    return ""
 
 
 def dor_files(description: str) -> list:
@@ -184,6 +301,50 @@ def size_route(job: str, cls: str, diff_text: str, t: dict) -> str | None:
     return spec["model"]
 
 
+# THE TRIAL (ASK-3829 S5). The kinds stand here too, so an edit of the row cannot let a risky one in.
+NORMAL_KINDS = ("single-code-file", "multi-code-file", "test-only", "config-data", "docs-text")
+TRIAL_KEYS = ("model", "start", "source", "undo", "kinds", "repos", "max_misses", "window_merges", "max_count_age_days")
+
+
+def review_trial(job, files, repo, diff_text, t, hooks=None, state=None, now=None) -> tuple:
+    """(model, reason), or (None, reason) and the class row stands. Anything unknown is a refusal.
+
+    Stricter than the class row: a review has no ticket text, so a lock change shows only in the
+    diff, and so does the old name of a renamed guard. A trial nobody counts does not run."""
+    try:
+        now = time.time() if now is None else now
+        row = ((t.get("jobs") or {}).get(job) or {}).get("trial")
+        if not isinstance(row, dict) or not all(row.get(k) for k in TRIAL_KEYS):
+            return None, "review trial row is incomplete"
+        if repo not in row["repos"]:
+            return None, "review trial does not cover this repo"
+        if not files or not diff_text:
+            return None, "review trial class is unknown"
+        # A later round's diff holds only its new commits. What round one changed is unknown then:
+        # a lock, or the old name of a guard (review of PR 1851).
+        if not set(files) <= set(diff_paths(diff_text)):
+            return None, "review trial sees only a part of the change in the diff"
+        names = list(files) + diff_paths(diff_text)
+        if any(n.endswith(" (unread)") for n in names):
+            return None, "review trial cannot read a diff path"
+        words = "\n".join(l for l in diff_text.splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---")))
+        cls = classify(repo, names, words, t, hooks)
+        if cls not in NORMAL_KINDS or cls not in row["kinds"]:
+            return None, f"review trial refuses class {cls}"
+        if _load_script("review_tier", "review-tier.py").risk_classes(names):
+            return None, "review trial change needs two different models"
+        folder = Path(state or os.environ.get("KIPI_STATE_DIR") or Path.home() / ".local/state/kipi")
+        count = json.loads((folder / "review-trial.json").read_text())
+        stamp = count.get("counted_at") if isinstance(count, dict) else None
+        age = now - stamp if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) else float("inf")
+        if (not isinstance(count, dict) or count.get("start") != row["start"] or count.get("off") is not False
+                or not -60 <= age <= row["max_count_age_days"] * 86400):
+            return None, "review trial has no live count"
+        return row["model"], f"review trial {row['start']} is live"
+    except Exception as exc:  # A trial that cannot check every door stays on Opus (ASK-3829).
+        return None, f"review trial refused ({type(exc).__name__}: {exc})"
+
+
 def pick(job: str, cls: str = "*", table_path: Path | None = None) -> str:
     try:
         t = load(table_path)
@@ -221,6 +382,165 @@ def route_text(row: dict) -> str:
     return "\n".join(row.get("chain") or [])
 
 
+# DOES THIS REVIEW NEED TOOLS (ASK-7844, founder 2026-12-22). Kimi and Ergo answer through
+# Bedrock Converse and cannot run or open anything, and 425 reviews of 2026-12-21/22 went to
+# one of them, code changes included. So the changed paths decide, in code, before any call.
+TEST_INPUT_DIRS = {"test", "tests", "fixtures"}
+
+
+def is_text_path(path: str) -> bool:
+    """Prose by review-tier.py's own suffix list, and not test input. Anything else is code."""
+    p = Path(path)
+    return (p.suffix.lower() in _load_script("review_tier", "review-tier.py").DOC_SUFFIX
+            and not TEST_INPUT_DIRS & set(p.parts[:-1]))
+
+
+def needs_tools(paths) -> bool:
+    """True unless every path is text. No path at all is True: an unread list is not a text list."""
+    paths = [p for p in paths if p]
+    if not paths:
+        return True
+    try:
+        return not all(is_text_path(p) for p in paths)
+    except Exception as exc:  # noqa: BLE001 -- no classifier means the seat that can check
+        _say(f"cannot classify the files ({type(exc).__name__}: {exc}); the review needs tools")
+        return True
+
+
+def seat_has_tools(link: str, table: dict) -> bool:
+    """Only a seat whose row says `tools: true`, or one whose test receipt passes the bar.
+    A missing row, field or receipt is a seat with none."""
+    row = ((table.get("routes") or {}).get("seats") or {}).get(link) or {}
+    if row.get("tools") == "receipt":
+        return not receipt_short_of_bar(link, row)
+    return row.get("tools") is True
+
+
+def receipt_short_of_bar(link: str, row: dict) -> str:
+    """Why this seat's test does not make it a seat for code, or "" when it does (ASK-7844).
+
+    The counts are added up here from one row per past review. The receipt holds no verdict of
+    its own, so nothing in it says "passed"."""
+    bar = row.get("bar") or {}
+    try:
+        rec = json.loads((TABLE.parent / row["receipt"]).read_text())
+        rows = {r["pr"]: r for r in rec["reviews"]}.values()
+        got = {"true_majors": sum(r["true_majors"] for r in rows),
+               "refused_for_a_true_reason": sum(1 for r in rows if r["verdict"] == "REQUEST CHANGES" and r["true_majors"]),
+               "usable": sum(1 for r in rows if r["usable"] is True)}
+        false = sum(r["false_majors"] for r in rows)
+        if rec["seat"] != link:
+            return f"the receipt is for {rec['seat']}"
+        for name, n in got.items():
+            if n < bar[f"min_{name}"]:
+                return f"{name} {n}, the bar is {bar[f'min_{name}']}"
+        if false > bar["max_false_majors"]:
+            return f"false_majors {false}, the bar is {bar['max_false_majors']}"
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return f"no readable receipt ({type(exc).__name__}: {exc})"
+    return ""
+
+
+def diff_paths(text: str) -> list:
+    """Both names of every `diff --git` line, so a rename from code to text counts as code.
+    A merge diff (`diff --cc`) and a plain `---`/`+++` pair name their files too.
+
+    A line this cannot split (a quoted name, another prefix) comes back marked unread, which
+    has no text suffix, so the caller reads it as code."""
+    out = []
+    for line in re.findall(r"^diff --git .*$", text, re.M):
+        rest = line[len("diff --git "):].rstrip("\r")
+        half = (len(rest) - 1) // 2
+        two = re.fullmatch(r"a/(\S+) b/(\S+)", rest)
+        if two:
+            out += two.groups()
+        elif rest[:2] == "a/" and rest[half:half + 3] == " b/" and rest[2:half] == rest[half + 3:]:
+            out.append(rest[2:half])      # the same name twice, with spaces in it
+        else:
+            out.append(rest + " (unread)")
+    out += re.findall(r"^diff --(?:cc|combined) (.*?)\r?$", text, re.M)
+    if not out:
+        for pair in re.findall(r"^--- (\S.*?)\r?\n\+\+\+ (\S.*?)\r?$", text, re.M):
+            out += [re.sub(r"^[ab]/", "", n.split("\t")[0]) for n in pair if n != "/dev/null"]
+    return out
+
+
+def review_links(row: dict, table: dict, tools: bool) -> list:
+    """The links a review may walk. A seat without tools never appears for a job that needs them,
+    even when a later edit of the table puts one in `chain`."""
+    if tools:
+        return [l for l in row.get("chain") or [] if seat_has_tools(l, table)]
+    return list(row.get("text_chain") or []) or list(row.get("chain") or [])
+
+
+def built_by(model: str, root: str, branch: str = "") -> bool | None:
+    """True for this model's work, False for another builder, None without a record.
+    PR 1111 (2026-12-26): the lane's subject let Kimi approve its own build alone; read the branch's build line too."""
+    name = next((n for n in ("kimi", "ergo") if n in model.lower()), "")
+    # Seven fleet repos are on master, not main (PR #1622 round 2). With no default branch to
+    # ask, the last 50 commits: that can refuse Kimi once too often, never let it in wrongly.
+    span = ["-50", "HEAD"]
+    for ref in ("origin/main", "origin/HEAD", "origin/master"):
+        if subprocess.run(["git", "-C", root, "rev-parse", "-q", "--verify", f"refs/remotes/{ref}^{{commit}}"],
+                          capture_output=True).returncode == 0:
+            span = [f"refs/remotes/{ref}..HEAD"]
+            break
+    r = subprocess.run(["git", "-C", root, "log", "--format=%s", *span, "--"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"cannot read who built the change: {r.stderr.strip()[:120]}")
+    builders = {n for n in ("kimi", "ergo")
+                if any(l.lower().startswith(n + " build edits") for l in r.stdout.splitlines())}
+    if not branch:
+        branch = subprocess.run(["git", "-C", root, "symbolic-ref", "--short", "-q", "HEAD"],
+                                capture_output=True, text=True).stdout.strip()
+    url = subprocess.run(["git", "-C", root, "remote", "get-url", "origin"],
+                         capture_output=True, text=True).stdout.strip()
+    repo = url.rsplit("/", 1)[-1].removesuffix(".git") or "none"
+    log = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".config" / "kipi") / "fleet-run.log"
+    try:
+        lines = log.read_text(errors="replace").splitlines()
+    except FileNotFoundError:
+        lines = []                      # no log is no record; every other read error stays loud
+    for line in lines:
+        fields = dict(re.findall(r"(\w+)=(\S+)", line))
+        # The log holds the seats' own words too, so only a line that starts as one. A tree with
+        # no branch matches none: its build says branch=none, as every other such build does.
+        if (branch not in ("", "none") and re.match(r"\S+Z build model=", line) and fields.get("edited") == "1"
+                and fields.get("repo") == repo and fields.get("branch") == branch):
+            builders.update(n for n in ("kimi", "ergo") if n in fields.get("model", "").lower())
+    return (name in builders) if builders else None
+
+
+def review_door(model: str, files_from, diffs, root: str = "", branch: str = "", early: bool = False) -> tuple:
+    """-> (why `model` may not take this review or "", does it get a shell). fleet-run.sh
+    review:bedrock. Text only is read without one, as before.
+
+    Every list that is there is joined, so an argument that names a text file cannot hide the
+    code in the prompt's own diff."""
+    paths = _diff_files(files_from) if files_from else []
+    for d in diffs or []:
+        if Path(d).is_file():
+            paths += diff_paths(Path(d).read_text(errors="replace"))
+    ask = "use codex:primary, codex:secondary or claude:seat"
+    if not paths:
+        return f"no file list: pass --files-from <file>, or {ask}", False
+    # Before the text-only exit (PR #1622 round 1): Kimi is the whole chain for text, so there
+    # its own work would have had no other reader at all.
+    builder = built_by(model, root, branch) if root else False
+    if builder:
+        return f"{model} built this change and may not review it: {ask}", False
+    if not needs_tools(paths):
+        return "", False
+    if root and builder is None and not early:
+        return f"no record of who built this change; {model} may not review its code: {ask}", False
+    if not seat_has_tools(model, load()):
+        return f"{model} has no tools and this change has code: {ask}", False
+    if not root:
+        return f"{model} needs --root <the tree of the change> to run its tools: {ask}", False
+    return "", True
+
+
 def _issue(ident: str) -> dict:
     """title and description of one issue, read-only, through linear-sync's graphql().
 
@@ -237,8 +557,19 @@ def _issue(ident: str) -> dict:
 def _diff_files(path: str) -> list:
     """Changed paths from a unified diff or a plain one-path-per-line list."""
     text = Path(path).read_text(errors="replace")
-    heads = re.findall(r"^diff --git a/(\S+) b/", text, re.M)
-    return heads or [l.strip() for l in text.splitlines() if l.strip()]
+    return diff_paths(text) or [l.strip() for l in text.splitlines() if l.strip()]
+
+
+def _job_needs_tools(a) -> bool:
+    """The fork for one `pick`: the file list, joined with the names in the diff."""
+    try:
+        files = _diff_files(a.files_from) if a.files_from else []
+        if files and a.diff_from:
+            files += diff_paths(Path(a.diff_from).read_text(errors="replace"))
+    except OSError as exc:
+        _say(f"could not read the changed files ({exc}); the review needs tools")
+        return True
+    return needs_tools(files)
 
 
 def main(argv=None) -> int:
@@ -257,16 +588,56 @@ def main(argv=None) -> int:
     p.add_argument("--seat", choices=["route", "claude"],
                    default=os.environ.get("KIPI_ROUTE_SEAT") or "route",
                    help="claude: the Claude class row (the degraded reviewer), never the route")
+    p.add_argument("--not-model", default="",
+                   help="with --seat claude: the model that already read this head; prints another")
+    d = sub.add_parser("review-door")
+    d.add_argument("--model", required=True)
+    d.add_argument("--files-from")
+    d.add_argument("--diff-from", action="append", default=[])
+    d.add_argument("--root", default="")
+    d.add_argument("--branch", default="")
+    d.add_argument("--early", action="store_true")
     sub.add_parser("bedrock")
+    f = sub.add_parser("fallback", help="the links a refused build moves to, one per line")
+    f.add_argument("--job", required=True)
     h = sub.add_parser("codex-home")
     h.add_argument("name", choices=["primary", "secondary"])
+    s = sub.add_parser("seat")
+    s.add_argument("action", choices=["ask", "look", "result"])
+    s.add_argument("--link", required=True)
+    s.add_argument("--model", default="")
+    s.add_argument("--rc", type=int, default=0)
+    s.add_argument("--why", default="")
     c = sub.add_parser("classify")
     c.add_argument("--files", nargs="*", default=[])
     c.add_argument("--repo", default="")
     c.add_argument("--text", default="")
     a = ap.parse_args(argv)
+    if a.verb == "seat":
+        try:
+            reason = seat_memory(a.action, a.link, a.model, a.rc, a.why)
+            if reason:
+                print(reason)
+            return 77 if reason and a.action != "result" else 0
+        except Exception as exc:  # Memory must never stop a seat call (ASK-3829).
+            _say(f"seat memory failed ({type(exc).__name__}: {exc}); calling the seat")
+            return 0
     if a.verb == "classify":
         print(classify(a.repo, a.files, a.text))
+        return 0
+    if a.verb == "review-door":
+        try:
+            why, shell = review_door(a.model, a.files_from, a.diff_from, a.root, a.branch, early=a.early)
+        except Exception as exc:  # noqa: BLE001 -- a door that cannot read its input stays shut
+            why, shell = f"cannot read the file list ({type(exc).__name__}: {exc})", False
+        if why or shell:
+            print(why or "shell")
+        return 2 if why else 0
+    if a.verb == "fallback":
+        # Founder 2026-12-21 (ASK-7844): Ergo, then Kimi, then Opus, so a build never
+        # fails closed on one refusing model. No row prints nothing: the caller holds.
+        links = (route(a.job) or {}).get("fallback") or []
+        print("\n".join(l for l in links if isinstance(l, str) and l))
         return 0
     if a.verb in ("bedrock", "codex-home"):
         # Exit 1 with nothing on stdout when the row is missing: the door then refuses
@@ -281,6 +652,9 @@ def main(argv=None) -> int:
             if not (b.get("profile") and b.get("region")):
                 _say("no routes.bedrock profile/region in the table")
                 return 1
+            if _in_a_test_run():
+                print(f"{TEST_ACCOUNT} {TEST_ACCOUNT}")
+                return 0
             print(f"{b['profile']} {b['region']}")
             return 0
         home = (r.get("codex_homes") or {}).get(a.name)
@@ -295,9 +669,12 @@ def main(argv=None) -> int:
         a.seat = "route"
     if a.seat == "route":
         row = route(a.job)
-        if row and route_text(row):
-            _say(f"job={a.job} routed (RULE-2026-12-19-ROUTE) -> {route_text(row).replace(chr(10), ' > ')}")
-            print(route_text(row))
+        links = route_text(row) if row else ""
+        if row and row.get("needs_tools") == "from-diff":
+            links = "\n".join(review_links(row, load(), _job_needs_tools(a)))
+        if links:
+            _say(f"job={a.job} routed (RULE-2026-12-19-ROUTE) -> {links.replace(chr(10), ' > ')}")
+            print(links)
             return 0
     try:
         t = load()
@@ -325,14 +702,26 @@ def main(argv=None) -> int:
     hooks = wired_hooks(a.tree) if a.tree and Path(a.tree).is_dir() else None
     cls = classify(repo, files, text, t, hooks)
     model = pick(a.job, cls)
+    diff = ""
     if a.diff_from:
         try:
-            small = size_route(a.job, cls, Path(a.diff_from).read_text(errors="replace"), t)
+            diff = Path(a.diff_from).read_text(errors="replace")
+            small = size_route(a.job, cls, diff, t)
         except OSError:
             small = None  # an unreadable diff is not small: the class row stands
         if small:
             _say(f"small diff in class {cls}: {model} -> {small}")
             model = small
+    # A test that names no state folder must not read the live count.
+    if ("trial" in t["jobs"].get(a.job, {}) and a.files_from and a.diff_from
+            and (os.environ.get("KIPI_STATE_DIR") or not _in_a_test_run())):
+        trial_model, why = review_trial(a.job, files, repo, diff, t, hooks)
+        _say(f"review trial -> {trial_model}" if trial_model else why)
+        model = trial_model or model
+    if a.not_model and a.not_model == model:
+        # The second read of a HIGH change must be another model (ASK-7787). With both Codex
+        # logins out the first read is Opus, and Kimi no longer stands in for the second one.
+        model = (route(a.job) or {}).get("second_claude") or model
     _say(f"job={a.job} class={cls} files={len(files)} -> {model}")
     print(model)
     return 0

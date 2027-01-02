@@ -27,19 +27,21 @@ BASH = os.environ.get("KIPI_TEST_BASH", "/bin/bash")
 
 
 def decide(command):
-    home = tempfile.mkdtemp(prefix="fleetprefix-")
-    os.makedirs(os.path.join(home, ".claude", "audit"), exist_ok=True)
-    env = dict(os.environ, HOME=home)
-    env.pop("ALLOW_DESTRUCTIVE", None)
-    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/tmp"}
-    proc = subprocess.run([BASH, str(HOOK)], input=json.dumps(payload),
-                          capture_output=True, text=True, env=env, timeout=30)
-    out = proc.stdout.strip()
-    if proc.returncode == 2:
-        return "deny"
-    if not out:
-        return "allow"
-    return json.loads(out)["hookSpecificOutput"].get("permissionDecision", "allow")
+    # The hook only reads this HOME; removing it on return keeps a run from
+    # leaving one folder per case in the temp folder (1,508 fleetprefix-* on 2026-12-22).
+    with tempfile.TemporaryDirectory(prefix="fleetprefix-") as home:
+        os.makedirs(os.path.join(home, ".claude", "audit"), exist_ok=True)
+        env = dict(os.environ, HOME=home)
+        env.pop("ALLOW_DESTRUCTIVE", None)
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/tmp"}
+        proc = subprocess.run([BASH, str(HOOK)], input=json.dumps(payload),
+                              capture_output=True, text=True, env=env, timeout=30)
+        out = proc.stdout.strip()
+        if proc.returncode == 2:
+            return "deny"
+        if not out:
+            return "allow"
+        return json.loads(out)["hookSpecificOutput"].get("permissionDecision", "allow")
 
 
 DENY = [

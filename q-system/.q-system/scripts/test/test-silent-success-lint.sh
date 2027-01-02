@@ -42,7 +42,7 @@ run() {
 flags() {
   local file="$1" code="$2" line="$3" name="$4"
   run "$file"
-  if printf '%s' "$OUT" | grep -qE ":$line: $code\b"; then
+  if grep -qE ":$line: $code\b" <<<"$OUT"; then
     ok "$name"
   else
     bad "$name" "expected $code at line $line; got: $(printf '%s' "$OUT" | head -3 | tr '\n' ' ')"
@@ -53,7 +53,7 @@ flags() {
 quiet_for() {
   local file="$1" code="$2" name="$3"
   run "$file"
-  if printf '%s' "$OUT" | grep -qE ": $code\b"; then
+  if grep -qE ": $code\b" <<<"$OUT"; then
     bad "$name" "$code fired: $(printf '%s' "$OUT" | grep -E ": $code\b" | head -2 | tr '\n' ' ')"
   else
     ok "$name"

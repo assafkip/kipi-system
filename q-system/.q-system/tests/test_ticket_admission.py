@@ -59,7 +59,9 @@ INFO_ONLY = {
 }
 # Real failures from the same window. Each must still file.
 FAILURES = {
-    "ASK-7101": "[unknown-project] Daily podcast failed (2026-12-15): Resend send failed",
+    # ASK-7101 ("Daily podcast failed: Resend send failed", Canceled) left this list on
+    # 2026-12-21: it names nothing a builder changes, so RULE-2026-12-21-NOUNBUILDABLE
+    # refuses it (test_no_unbuildable_tickets.py).
     "ASK-7102": ("[ask-content-engine-b03c80fc] ftc-feed DEGRADED (Apify read the FTC feed and got "
                  "nothing usable; last good snapshot kept). The cause is the last lines of "
                  "<home>/.local/state/kipi/consulting/logs/ask-ftc-feed.err"),
@@ -343,6 +345,7 @@ def test_the_watchdog_closes_recovered_tickets_when_every_job_is_healthy(monkeyp
     # Review minor 3: the all-healthy state is the one a recovery produces.
     calls = []
     monkeypatch.setattr(wd, "discover_problems", lambda: [])
+    monkeypatch.setattr(wd, "ladder_problems", lambda problems, _state: problems)
     monkeypatch.setattr(wd, "run_intent_check", lambda dry_run, broken_labels=None: None)
     monkeypatch.setattr(wd, "publish_heartbeat_pauses", lambda dry_run: None)
     monkeypatch.setattr(wd, "close_recovered_tickets", lambda dry_run: calls.append(dry_run))

@@ -26,6 +26,7 @@
   "q-system/.q-system/scripts/probe_hook_envelope.py": {"class": "NOT-TICKET", "why": "founder-launched hook probe"},
   "q-system/.q-system/scripts/skill-trigger-eval.py": {"class": "NOT-TICKET", "why": "skill trigger evaluation"},
   "plugins/kipi-core/voiceloop/prompt_render.py": {"class": "NOT-TICKET", "why": "voice loop drafting (claude and opencode), content not ticket work"},
+  "plugins/kipi-core/reddit_arctic/headless.py": {"class": "NOT-TICKET", "why": "reads Reddit through one tool of the CLI's own connection (ASK-7228), no ticket work"},
   "plugins/kipi-core/voiceloop/call_sites.py": {"class": "NOT-TICKET", "why": "the detector; its patterns name the launches"},
   "q-system/.q-system/scripts/fleet-model-gate-scan.py": {"class": "NOT-TICKET", "why": "the scan; its unscanned list names launches in text"},
   "q-system/.q-system/scripts/review-redrive.py": {"class": "NOT-TICKET", "why": "a docstring quotes `codex exec`; it re-runs pr-review-agent.sh, which holds the route"}

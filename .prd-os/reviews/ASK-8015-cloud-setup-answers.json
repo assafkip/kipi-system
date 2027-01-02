@@ -1,0 +1,67 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/cloud-setup.sh",
+      "disposition": "accepted",
+      "finding": "10fe3f9d5bddf91185976a6fc4b74105dc8bad06a7ef84513a4c71a2974cfa75",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Fixed in de1c51e68, in the cloud session: the script installs pyyaml and pytest-xdist and checks each with a real import, and a test reads requirements-verify.txt, so a package added there and not to the script goes red.",
+            "path": "q-system/.q-system/scripts/cloud-setup.sh:41",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: pytest-xdist and pyyaml follow on the next two lines, each with its own check",
+            "path": "q-system/.q-system/scripts/cloud-setup.sh:46",
+            "sha": "9505446d344378dda60a56f163b063b1d374d3b4",
+            "text": "install_pytest() { pip_install pytest; }"
+          },
+          {
+            "answer": "not the same: the next step installs kipi-mcp, which brings pyyaml, and the nightly run of December 31 is green",
+            "path": ".github/workflows/gates.yml:112",
+            "sha": "c330619e205acaaaf0a9f276bd95fac058b74c00",
+            "text": "run: pip install pytest git-filter-repo lefthook==2.1.6"
+          },
+          {
+            "answer": "not the same: the same line installs kipi-mcp with its dependencies, and pyyaml is one",
+            "path": ".github/workflows/gates.yml:251",
+            "sha": "c330619e205acaaaf0a9f276bd95fac058b74c00",
+            "text": "run: pip install pytest git-filter-repo lefthook==2.1.6 -e \"plugins/kipi-core/kipi-mcp[dev]\" uv playwright pillow && pip uninstall -y kipi-mcp && python -m playwright install chromium"
+          },
+          {
+            "answer": "not the same: it installs pyyaml and pytest-xdist already",
+            "path": ".github/workflows/ticket-passes.yml:63",
+            "sha": "533ac31231814ea063f713dbc0b165a6e2778251",
+            "text": "- run: pip install pytest pytest-xdist pyyaml git-filter-repo"
+          },
+          {
+            "answer": "not the same: it installs pyyaml already",
+            "path": ".github/workflows/validate.yml:223",
+            "sha": "d39a340651dc0838b8d25b4f8c15e6465ab8d634",
+            "text": "run: pip install pytest pyyaml git-filter-repo lefthook==2.1.6"
+          },
+          {
+            "answer": "not the same: this job runs named hook tests that need pytest only",
+            "path": ".github/workflows/validate.yml:322",
+            "sha": "d39a340651dc0838b8d25b4f8c15e6465ab8d634",
+            "text": "run: pip install pytest"
+          },
+          {
+            "answer": "not the same: a made-up line in a test about something else",
+            "path": "q-system/.q-system/tests/test_full_suite_doors.py:43",
+            "sha": "ba58f12401ad7f68492177df98c1f3ec649f8c52",
+            "text": "(\"      - run: pip install pytest\", False),"
+          }
+        ],
+        "search": "pip_install pytest;|run: pip install pytest"
+      },
+      "resolved_at": "2027-01-01T01:24:53Z",
+      "review": "de1c51e68427bc2bea46d9f5a6874ca555bce10a",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-8015-cloud-setup"
+}

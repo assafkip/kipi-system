@@ -69,6 +69,11 @@ def harness(tmp_path):
     skel = tmp_path / "skel"
     (skel / "q-system" / ".q-system").mkdir(parents=True)
     shutil.copytree(SCRIPTS, skel / "q-system" / ".q-system" / "scripts")
+    # claude_failover.py reads the shared account rule from kipi-core (ASK-7551), so the
+    # skeleton carries that package; without it fleet_door.py dies on the import.
+    shutil.copytree(SCRIPTS.parents[2] / "plugins" / "kipi-core" / "voiceloop",
+                    skel / "plugins" / "kipi-core" / "voiceloop",
+                    ignore=shutil.ignore_patterns("tests", "__pycache__"))
     (skel / "q-system" / ".q-system" / "scripts" / "linear-sync.py").write_text(STUB_SYNC)
     # PREFLIGHT STUBBED, AND ONLY HERE (ASK-840). This file asserts ONE thing: a
     # project with a checkout is not the same fact as a project without one. Since

@@ -3,6 +3,7 @@ id: validate-your-ground-truth-before-calibrating-against-it
 kind: methodology
 title: Validate Your Ground Truth Before Calibrating Against It
 date: 2026-10-31
+prose_accepted: 2026-12-24 held in the consulting repo by q-system/.q-system/scripts/test/test_calibration_reference_verification.py, no check here
 ---
 
 When you calibrate a new check, classifier, threshold, or heuristic against known examples, verify the labels on those examples by hand before using them. An unverified reference is an assumption, not a fact, and every downstream judgment inherits its error.

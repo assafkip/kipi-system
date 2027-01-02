@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q plugins/prd-os/tests/test_prd_split_from_linear.py'",
+  "output": "......................................................                   [100%]\n54 passed in 5.48s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-28T23:31:40+00:00"
+}

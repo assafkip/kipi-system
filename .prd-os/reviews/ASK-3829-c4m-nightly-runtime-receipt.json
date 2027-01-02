@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest -q -p no:cacheprovider q-system/.q-system/tests/test_gates_workflow.py'",
+  "output": ".................................                                        [100%]\n33 passed in 0.11s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-29T12:55:31+00:00"
+}

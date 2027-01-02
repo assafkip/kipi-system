@@ -21,12 +21,20 @@ Everything runs in temp dirs with a temp HOME. Run: python3 test_enforcement_cla
 from __future__ import annotations
 
 import importlib.util
+import atexit
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+# Every temp dir this file makes sits under one run root, removed at exit, so a
+# run leaves nothing behind (2026-12-22: 560 ecl-home-* and 676 mrs-home-* in the
+# temp folder, one per case, none removed).
+_RUN_ROOT = tempfile.mkdtemp(prefix="ecl-run-")
+atexit.register(shutil.rmtree, _RUN_ROOT, True)
 
 HERE = Path(__file__).resolve().parent
 LINT = HERE / "capability-claim-lint.py"
@@ -45,7 +53,7 @@ def check(name, ok, detail=""):
 
 
 def run(args, cwd=None, env_extra=None, stdin=None):
-    home = tempfile.mkdtemp(prefix="ecl-home-")
+    home = tempfile.mkdtemp(prefix="ecl-home-", dir=_RUN_ROOT)
     env = dict(os.environ, HOME=home)
     env.pop("CLAUDE_PROJECT_DIR", None)
     env.update(env_extra or {})
@@ -55,7 +63,7 @@ def run(args, cwd=None, env_extra=None, stdin=None):
 
 
 def tree(rule_body: str, extra: dict | None = None) -> Path:
-    root = Path(tempfile.mkdtemp(prefix="ecl-root-"))
+    root = Path(tempfile.mkdtemp(prefix="ecl-root-", dir=_RUN_ROOT))
     (root / ".claude/rules").mkdir(parents=True)
     (root / ".claude/rules/r.md").write_text(rule_body)
     for rel, text in (extra or {}).items():
@@ -174,7 +182,7 @@ def test_user_settings_do_not_hold_in_all_mode():
     # Review round 1: --all read ~/.claude/settings.json, so a holder wired only
     # there passed on the laptop and failed in CI.
     root = tree("## B\n\n- `glob-hook.py` blocks the write.\n", {"glob-hook.py": "x\n"})
-    home = Path(tempfile.mkdtemp(prefix="ecl-us-"))
+    home = Path(tempfile.mkdtemp(prefix="ecl-us-", dir=_RUN_ROOT))
     (home / ".claude").mkdir()
     (home / ".claude/settings.json").write_text('{"c": "glob-hook.py"}')
     rc, out = run([str(LINT), "--all", "--root", str(root)], env_extra={"HOME": str(home)})
@@ -222,7 +230,7 @@ def test_census_reader():
 
 
 def test_hook_census():
-    home = Path(tempfile.mkdtemp(prefix="ecl-hc-"))
+    home = Path(tempfile.mkdtemp(prefix="ecl-hc-", dir=_RUN_ROOT))
     hooks = home / ".claude/hooks"
     hooks.mkdir(parents=True)
     (hooks / "deny.sh").write_text("#!/bin/sh\nexit 2\n")
@@ -255,7 +263,7 @@ def test_hook_census():
 
 
 def test_memory_note_refusal():
-    home = Path(tempfile.mkdtemp(prefix="ecl-mem-"))
+    home = Path(tempfile.mkdtemp(prefix="ecl-mem-", dir=_RUN_ROOT))
     note = home / ".claude/projects/p/memory/feedback_x.md"
     note.parent.mkdir(parents=True)
 

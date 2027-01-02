@@ -45,6 +45,10 @@ review_lean_args() {
   REVIEW_LEAN_ENV=""
   REVIEW_LEAN_FLAGS=""
   if [ "${KIPI_REVIEW_LEAN:-1}" != "0" ]; then
+    # The settings file skips a guard whose file is missing, without a word. Without this
+    # one a reviewer can end every other review again (ASK-7562).
+    [ -f "$sdir/reviewer-process-guard.py" ] \
+      || echo "pr-review-agent: WARN: $sdir/reviewer-process-guard.py is missing; this reviewer can end processes by name" >&2
     REVIEW_LEAN_ENV="KIPI_REVIEW_SCRIPTS='$sdir' CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 "
     REVIEW_LEAN_FLAGS=" --setting-sources '' --settings '$sdir/../review-lean-settings.json' --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --tools Read,Grep,Glob,Bash --allowedTools Read,Grep,Glob,Bash --disable-slash-commands"
     echo "pr-review-agent: REVIEWER MODE LEAN (default; KIPI_REVIEW_LEAN=0 turns it off): no MCP, no CLAUDE.md or rules, Read/Grep/Glob/Bash only, guard hooks and the project deny list only" >&2

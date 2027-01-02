@@ -119,7 +119,7 @@ case "\$*" in
   # (case 9 gives overlay one): its PR edits held-spec.md, which reads in-progress.
   "pr view "*"--json number,headRefOid,headRefName,title,body"*)
     echo '{"number": 31, "headRefOid": "$SHA_A", "headRefName": "b", "title": "t", "body": ""}' ;;
-  "api --paginate "*"/files"*) printf 'modified\t.prd-os/issues/held-spec.md\n' ;;
+  "api "*"/files?"*) printf 'modified\t.prd-os/issues/held-spec.md\n' ;;
   "api repos/"*"contents/.prd-os/issues?"*) echo held-spec.md ;;
   "api -H "*"held-spec.md"*) printf -- '---\nid: held-spec\nstatus: in-progress\n---\n' ;;
   "pr list -R fix/home "*)

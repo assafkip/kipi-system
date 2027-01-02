@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/tests/test_cloud_setup.py",
+ "runner": "pytest",
+ "timeout_s": 60
+}

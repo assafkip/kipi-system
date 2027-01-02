@@ -28,6 +28,9 @@ what the fleet did every tick before this existed.
 CLI:
   parallel_eligibility.py decide --candidate ASK-N --live ASK-a[,ASK-b...]
         [--issues-json FILE]   offline issue payloads (tests, dry runs)
+  parallel_eligibility.py conflicts --candidates "ASK-N ASK-M ..." --live ASK-a[,ASK-b...]
+        Prints the candidates that may NOT start beside the live ones, comma-joined, from ONE
+        Linear read. Exit 0 = the list is complete. Any other exit = it could not be made.
   Prints one line. Exit 0 = parallel (start it). Exit 1 = sequential (do not).
   Exit 2 = bad arguments (the caller treats that as sequential too).
 """
@@ -230,11 +233,12 @@ def dor_files(description: str) -> tuple[list[str] | None, str]:
     allowed_files: a span it would drop makes this return None instead. The two
     sets can differ, by design; this one only ever errs toward sequential."""
     ps = _load("kipi_prd_split", PRD_SPLIT)
-    description = unwrap_autolinks(description or "")
+    description = ps.unwrap_autolinks(description or "")
     section = ps._dor_section(description)
     if section is None:
         return None, "no Definition of Ready"
-    value = ps._dor_fields(section).get("files", "")
+    fields = ps._dor_fields(section)
+    value = fields.get("files", "")
     if not value:
         return None, "DoR has no Files line"
     if ps._UNKNOWN_RE.search(value):
@@ -265,22 +269,15 @@ def dor_files(description: str) -> tuple[list[str] | None, str]:
             paths.append(tok)
     if not paths:
         return None, "DoR Files line names no path"
-    return paths, ""
+    run = ps._dor_fields(ps._dor_section(ps.open_part(description)))   # the test this run's order is given
+    tests = ps._checked_tests(ps._dor_checks(ps._check_value(run) or ""))
+    return paths + [t for t in tests if t not in paths], ""
 
 
 _REPO_GLOB_RE = re.compile(r"[A-Za-z0-9_.*?\[\]\-/]+")
 
-# Linear turns a bare `kipi-dispatch.sh` in issue text into
-# [kipi-dispatch.sh](<http://kipi-dispatch.sh>). Read as written, that is a URL,
-# and a Files line holding one was "a path outside the repo" (ASK-7472 and
-# ASK-7424, 2026-12-20). Only a link whose target is its own text is unwrapped; a
-# real link keeps its URL and stays unreadable.
-_AUTOLINK_RE = re.compile(r"\[([^\]\s]+)\]\(<?https?://([^)>\s]+)>?\)")
-
-
 def unwrap_autolinks(text: str) -> str:
-    return _AUTOLINK_RE.sub(
-        lambda m: m.group(1) if m.group(2).rstrip("/") == m.group(1) else m.group(0), text)
+    return _load("kipi_prd_split", PRD_SPLIT).unwrap_autolinks(text)
 
 
 # FILES THE BODY NAMES, for a ticket whose DoR declares none (ASK-7473). Measured
@@ -290,8 +287,9 @@ def unwrap_autolinks(text: str) -> str:
 # same-named file anywhere (paths_overlap), so a guess errs toward sequential.
 # A body that names no file stays undeclared. Not used when a Files line exists
 # but cannot be read (a path outside the repo): that ticket said where it works.
-_FILE_EXTS = ("py", "sh", "md", "json", "jsonl", "js", "mjs", "ts", "tsx", "plist",
-              "yml", "yaml", "toml", "txt", "html", "css", "sql", "cfg", "ini", "zsh")
+_FILE_EXTS = ("py", "sh", "md", "csv", "json", "jsonl", "ndjson", "js", "mjs",
+              "cjs", "ts", "tsx", "plist", "yml", "yaml", "toml", "txt", "diff",
+              "patch", "html", "css", "sql", "cfg", "ini", "zsh")
 _BODY_FILE_RE = re.compile(
     r"(?<![A-Za-z0-9_.\-])([A-Za-z0-9_.\-/~\\]*[A-Za-z0-9_\-]\.(?:%s))(?![A-Za-z0-9_\-])"
     % "|".join(_FILE_EXTS))
@@ -299,12 +297,26 @@ _DERIVABLE_NOTES = ("no Definition of Ready", "DoR has no Files line",
                     "DoR Files line says unknown", "DoR Files line names no path")
 
 
+# A FILE THE TICKET ONLY CITES IS NOT A FILE IT CHANGES (ASK-7444). On 2026-12-23 11:48 to 11:52
+# PT, 24 lanes were free and no run started: all three picks "shared" a file that neither ticket
+# would edit. The names came from lines our own filing scripts write (who reads the ticket, who
+# filed it, how it is proven, what NOT to touch) and from an RCA named as the source. A ticket that
+# does change such a file says so in its Files line, which this never reads.
+_CITING_LINE_RE = re.compile(
+    r"^[\s>*\-\[\]]*(?:Consumer:|Not doing:|Done when:|Promoted from |Split from |Filed by |Stub written by |"
+    r"This alert fired again |Action: promotes it to |alert-to-linear\.py)", re.I)
+_CITED_DOC_RE = re.compile(r"^rca-.*\.md$")
+
+
 def body_files(description: str) -> list[str]:
     names: list[str] = []
-    for m in _BODY_FILE_RE.finditer(unwrap_autolinks(description or "")):
-        base = m.group(1).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
-        if base and base not in names:
-            names.append(base)
+    for line in unwrap_autolinks(description or "").splitlines():
+        if _CITING_LINE_RE.match(line.replace("`", "").replace("**", "")):
+            continue
+        for m in _BODY_FILE_RE.finditer(line):
+            base = m.group(1).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+            if base and base not in names and not _CITED_DOC_RE.match(base):
+                names.append(base)
     return names
 
 
@@ -354,6 +366,26 @@ def fetch(ident: str, offline: dict | None) -> Item:
         return Item(ident, None, set(), f"read failed: {exc!r}"[:160])
 
 
+MANY = (
+    'query($n: [Float!]) { issues(first: 250, filter: {team: {key: {eq: "ASK"}}, number: {in: $n}}) '
+    "{ nodes { identifier description "
+    "relations { nodes { type relatedIssue { identifier } } } "
+    "inverseRelations { nodes { type issue { identifier } } } } } }"
+)
+
+
+def conflicts(cands: list[str], live_ids: list[str], offline: dict | None) -> list[str]:
+    """The candidates that cannot run beside live_ids. Raises when the read fails: no list beats a
+    short one. A ticket the read did not return is in the list."""
+    ids = cands + live_ids
+    if offline is None:
+        ls = _load("kipi_linear_sync", LINEAR_SYNC)
+        got = ls.graphql(MANY, {"n": [int(i.rsplit("-", 1)[1]) for i in ids]})["issues"]["nodes"]
+        offline = {n["identifier"]: n for n in got}
+    live = [fetch(i, offline) for i in live_ids]
+    return [c for c in cands if not decide(fetch(c, offline), live, 0)[0]]
+
+
 def disk_floor() -> tuple[int, str]:
     try:
         r = subprocess.run([sys.executable, str(DISK_FLOOR), "--check"],
@@ -370,6 +402,10 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--candidate", required=True)
     d.add_argument("--live", default="")
     d.add_argument("--issues-json")
+    c = sub.add_parser("conflicts")
+    c.add_argument("--candidates", required=True)
+    c.add_argument("--live", default="")
+    c.add_argument("--issues-json")
     args = ap.parse_args(argv)
 
     offline = None
@@ -377,6 +413,9 @@ def main(argv: list[str] | None = None) -> int:
         with open(args.issues_json, encoding="utf-8") as fh:
             offline = json.load(fh)
     live_ids = [x for x in (s.strip() for s in args.live.split(",")) if x]
+    if args.cmd == "conflicts":
+        print(",".join(conflicts(args.candidates.split(), live_ids, offline)))
+        return 0
     rc, line = disk_floor()
     if rc != 0:
         _, why = decide(Item(args.candidate, None), [], rc, line)

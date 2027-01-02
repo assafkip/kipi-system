@@ -838,7 +838,7 @@ expect_red() {  # expect_red <name> <registry> <grep-pattern> [env...]
     bad "$name -- validator returned GREEN on a case it must refuse"
     return
   fi
-  if printf '%s' "$out" | grep -q "$pat"; then
+  if grep -q "$pat" <<<"$out"; then
     ok "$name (RED, and names it)"
   else
     bad "$name -- went RED but did not name the defect (wanted /$pat/)"

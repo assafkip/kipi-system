@@ -121,12 +121,12 @@ def test_an_s_diff_verifies_with_two_repeats(tmp_path):
     assert (rep["n"], rep["size_class"], rep["repeat_min"]) == (2, "S", 2), rep
 
 
-def test_an_l_diff_keeps_ten_repeats_and_a_minimum_of_five(tmp_path):
+def test_an_l_diff_repeats_five_times_and_needs_five(tmp_path):
     repo = _sized_repo(tmp_path, {"scripts/big.py": BIG_FILE})
     r = _issue(repo, "verify")
     assert r.returncode == 0, r.stdout + r.stderr
     rep = _state(repo)["verified_green"]["repeats"]
-    assert (rep["n"], rep["size_class"], rep["repeat_min"]) == (10, "L", 5), rep
+    assert (rep["n"], rep["size_class"], rep["repeat_min"]) == (5, "L", 5), rep
 
 
 @pytest.mark.parametrize("change,ok", [({"scripts/tool.py": SMALL_EDIT}, True),
@@ -209,7 +209,7 @@ def test_an_s_review_does_not_close_a_change_that_grew_to_l(tmp_path):
     repo = _sized_repo(tmp_path, {"scripts/tool.py": SMALL_EDIT})
     _close_ready(repo)
     _commit(repo, {"scripts/big.py": BIG_FILE})
-    assert _issue(repo, "verify").returncode == 0           # re-verified at L: 10 repeats
+    assert _issue(repo, "verify").returncode == 0           # re-verified at L: 5 repeats
     r = _issue(repo, "close")
     assert r.returncode == 2, r.stdout + r.stderr
     assert "size class L" in r.stderr and "adversarial" in r.stderr
@@ -275,6 +275,13 @@ def test_origin_head_pointing_at_master_is_the_base(tmp_path):
     assert (out["class"], out["base"]) == ("S", "origin/master"), out
 
 
+def test_master_without_an_origin_head_is_the_base(tmp_path):
+    repo = _sized_repo(tmp_path, {"scripts/tool.py": SMALL_EDIT})
+    _rebase_onto(repo, "refs/remotes/origin/master")
+    out = _size(repo)
+    assert (out["class"], out["base"]) == ("S", "origin/master"), out
+
+
 def test_origin_main_wins_over_origin_head_and_config(tmp_path):
     repo = _sized_repo(tmp_path, {"scripts/tool.py": SMALL_EDIT})
     _git(repo, "update-ref", "refs/remotes/origin/master", "HEAD")
@@ -317,3 +324,23 @@ def test_a_configured_base_that_is_the_checked_out_branch_is_refused(tmp_path):
     _git(repo, "commit", "-qm", "cfg")
     out = _size(repo)
     assert out["class"] == "L" and "checked-out branch" in " ".join(out["reasons"]), out
+
+
+def test_load_says_when_the_orders_own_files_pass_the_pr_size_limit(tmp_path):
+    big = "".join(f"V{i} = {i}\n" for i in range(301))
+    repo = _sized_repo(tmp_path, {"scripts/big.py": big, "docs/outside.md": big})
+    r = _issue(repo, "load", "probe-1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert all("already hold 301 changed lines" in text for text in (r.stderr, json.loads(r.stdout)["size_note"]))
+
+
+def test_load_is_silent_on_a_small_order_and_says_when_it_could_not_count(tmp_path, monkeypatch):
+    for name in ("small", "blind"):
+        (tmp_path / name).mkdir()
+    repo = _sized_repo(tmp_path / "small", {"scripts/tool.py": SMALL_EDIT, "docs/outside.py": "line\n" * 301})
+    r = _issue(repo, "load", "probe-1")
+    assert r.returncode == 0 and "size:" not in r.stderr and "size_note" not in json.loads(r.stdout), r.stderr
+    monkeypatch.setenv("KIPI_SKEL", str(tmp_path))
+    repo = _sized_repo(tmp_path / "blind", {"scripts/tool.py": SMALL_EDIT}, classifier=False)
+    r = _issue(repo, "load", "probe-1")
+    assert r.returncode == 0 and "was not counted: ValueError: no change-size.py" in json.loads(r.stdout)["size_note"]

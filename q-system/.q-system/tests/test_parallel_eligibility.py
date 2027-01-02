@@ -307,6 +307,24 @@ def test_no_files_line_uses_the_files_the_body_names(tmp_path, env):
     assert rc == 1 and "share files" in out, out
 
 
+def test_a_file_the_ticket_only_cites_is_not_one_it_changes(tmp_path, env):
+    # The lines our filing scripts write, as they stand in ASK-7307, ASK-7415 and ASK-7759: three
+    # picks refused on 2026-12-23 11:49 to 11:52 PT over files no ticket would edit (ASK-7444).
+    cited = ("Consumer: q-system/.q-system/scripts/linear-alert-triage.py\n"
+             "Action: promotes it to [linear-worker.sh](<http://linear-worker.sh>), which fixes it\n"
+             "Done when: [alert-to-linear.py](<http://alert-to-linear.py>) counts no repeat.\n"
+             "* **Not doing:** Changing `q-system/.q-system/scripts/linear-route-decide.py` routing.\n"
+             "From q-system/output/rca/rca-chief-and-queue-circling-2026-12-21.md, plan Part 0.\n"
+             "Promoted from a fleet alert by [linear-alert-triage.py](<http://linear-alert-triage.py>).\n")
+    issues = {"ASK-1": {"description": cited + "Fix `one.py`."}, "ASK-2": {"description": cited + "Fix `two.py`."}}
+    rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
+    assert rc == 0, out
+    # twin: the same file named as the thing to change
+    issues["ASK-2"] = {"description": cited + "Fix `one.py`."}
+    rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
+    assert rc == 1 and "one.py" in out, out
+
+
 def test_body_files_meet_declared_files_by_basename(tmp_path, env):
     issues = {"ASK-1": {"description": "the tick dies in kipi-dispatch.sh"},
               "ASK-2": {"description": dor("kipi-dispatch.sh", "q-system/.q-system/scripts/a.py")}}
@@ -321,6 +339,29 @@ def test_unknown_files_line_falls_back_to_the_body(tmp_path, env):
             "`launchd-health-check.py` exits 2.\n")
     files, note = pe.item_from_payload("ASK-1", {"description": body}).files, ""
     assert files == ["launchd-health-check.py"]
+
+
+@pytest.mark.parametrize("name", [
+    "styles.csv", "worker.cjs", "fix.diff", "fix.patch", "events.ndjson",
+])
+def test_body_files_reads_an_extension_the_allow_list_missed(name):
+    assert pe.body_files(f"the ticket changes `{name}`") == [name]
+    assert pe.body_files(f"the ticket changes `some/dir/{name}`") == [name]
+
+
+def test_a_body_csv_path_meets_a_declared_csv(tmp_path, env):
+    # PR #1300 re-review, major: the extension allow-list had no csv, so a body
+    # naming this full path derived only the .sh and the gate ruled parallel
+    # against a live ticket that declared the same csv.
+    csv = "plugins/kipi-design/skills/ui-ux-pro-max/data/styles.csv"
+    body = ("Row 77 of `%s` shipped with unquoted commas. Re-align it to 22 "
+            "columns and add a width gate in "
+            "`q-system/.q-system/scripts/test/test-styles-csv-width.sh`." % csv)
+    issues = {"ASK-A": {"description": body},
+              "ASK-B": {"description": dor(csv)}}
+    assert "styles.csv" in pe.item_from_payload("ASK-A", issues["ASK-A"]).files
+    rc, out = run(tmp_path, env, issues, "ASK-A", "ASK-B")
+    assert rc == 1 and "share files" in out, out
 
 
 def test_a_body_that_names_no_file_is_unknown_scope(tmp_path, env):
@@ -343,3 +384,17 @@ def test_a_derived_set_meets_the_test_of_a_file_it_names(tmp_path, env):
     assert run(tmp_path, env, issues, "ASK-1", "ASK-2")[0] == 1
     issues["ASK-2"] = {"description": "update test_stall_check.py"}
     assert run(tmp_path, env, issues, "ASK-1", "ASK-2")[0] == 0
+
+
+def test_the_test_file_of_the_check_counts():
+    # The order takes it, so two tickets that share it share a file (PR 1837, first read).
+    files, _ = pe.dor_files("## Definition of Ready\n\n* **Files:** `a/one.py`\n"
+                            "* **Check:** `python3 -m pytest -q a/test_both.py`\n")
+    assert files == ["a/one.py", "a/test_both.py"]
+
+
+def test_the_open_parts_own_test_is_among_its_files():
+    text = ("## Definition of Ready\n- **Files:** `a/tool.py`\n- **Check:** `python3 -m pytest -q a/test_one.py`\n"
+            "- [x] Part 1: one. Check: `python3 -m pytest -q a/test_one.py`\n"
+            "- [ ] Part 2: two. Check: `python3 -m pytest -q a/test_two.py`\n")
+    assert pe.dor_files(text)[0] == ["a/tool.py", "a/test_two.py"]

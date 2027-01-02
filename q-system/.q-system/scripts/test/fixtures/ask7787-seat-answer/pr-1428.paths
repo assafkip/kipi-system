@@ -1,0 +1,10 @@
+.prd-os/receipts.jsonl
+q-system/.q-system/capability/declared_inert/q-system__.q-system__scripts__secret-reach-inventory.py.json
+q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test_secret_reach_launchd.py.json
+q-system/.q-system/launchd-needs.json
+q-system/.q-system/model-routing.json
+q-system/.q-system/scripts/com.kipi.launchd-health.plist
+q-system/.q-system/scripts/launchd-health-check.py
+q-system/.q-system/scripts/secret-reach-inventory.py
+q-system/.q-system/scripts/test_secret_reach_inventory.py
+q-system/.q-system/scripts/test_secret_reach_launchd.py

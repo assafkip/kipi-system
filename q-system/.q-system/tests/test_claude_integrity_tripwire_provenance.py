@@ -18,7 +18,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "claude-integrity-tri
 
 
 def _env(home: Path) -> dict:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "KIPI_"))}
+    env = {"PATH": os.environ["PATH"]}  # no copy of os.environ: pytest prints fixtures (PR 1787)
     env.update(HOME=str(home), KIPI_NOTIFY="/usr/bin/true", GIT_CONFIG_GLOBAL=os.devnull,
                GIT_CONFIG_SYSTEM=os.devnull, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")

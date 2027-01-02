@@ -55,7 +55,9 @@ done
 # --- 2. runs from a clone-equivalent export, no bash prefix, no chmod ---------
 TMP="$(mktemp -d)" || { echo "FAIL - mktemp"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
-if git -C "$REPO" archive HEAD plugins/kipi-core/scripts | tar -x -C "$TMP"; then
+# Through a file: under pipefail a complete `git archive | tar` can read as failed (ASK-7854).
+if git -C "$REPO" archive -o "$TMP/export.tar" HEAD plugins/kipi-core/scripts \
+    && tar -x -f "$TMP/export.tar" -C "$TMP"; then
   ok "exported HEAD to a clone-equivalent tree"
 else
   bad "git archive export failed"
@@ -75,7 +77,7 @@ out="$("$APPROVE" 2>&1)"
 rc=$?
 if [ "$rc" -eq 126 ]; then
   bad "kipi-approve exited 126 (permission denied) - not executable as shipped"
-elif [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q '64 lowercase hex'; then
+elif [ "$rc" -eq 2 ] && grep -q '64 lowercase hex' <<<"$out"; then
   ok "kipi-approve ran with no bash prefix and reached capability-token.sh mint"
 else
   bad "kipi-approve rc=$rc out=[$out] (want rc=2 and mint's hex validation)"

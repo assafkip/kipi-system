@@ -64,6 +64,7 @@ command -v git >/dev/null || { echo "FATAL: git not on PATH"; exit 1; }
 unset KIPI_LINEAR_CLAIMS KIPI_SESSION_ID CLAUDE_SESSION_ID KIPI_WORKTREE_REAPER_CONFIG 2>/dev/null || true
 
 WORK="$(mktemp -d)"
+printf 'echo 9\n' > "$WORK/lanes.sh"   # room for 9 more runs: never the reason here
 UT_WORKER=""
 trap 'rm -rf "$WORK"; [ -n "$UT_WORKER" ] && rm -f "$UT_WORKER"' EXIT
 G() { git -c user.email=t@t.t -c user.name=t "$@"; }
@@ -153,13 +154,12 @@ run_dispatch() {
        KIPI_WORKTREE_REAPER="$REAPER" \
        KIPI_NOTIFY="$WORK/notify" \
        KIPI_DISPATCH_LIVE_PATTERN="kipi-fixture-no-such-converge" \
-       KIPI_DISPATCH_MEM_READING="free=90 procs=0" \
+       KIPI_DISPATCH_LANES_SH="$WORK/lanes.sh" \
        KIPI_MEMORY_CAUSE_FIXTURE="$MEMFIX" \
        bash "$DISPATCH" ) >>"$WORK/stdout.txt" 2>&1
   # THE FIXTURE NEVER READS THE MAC (ASK-4042). Since #660 the cap is derived (1
-  # here) and the memory gate reads the real process table, so on a Mac with live
-  # converges or 14 claude processes every case read "skip: 2 converge run(s)
-  # live, cap 1" and 6 of 21 went red (green in CI, red locally, 2026-11-08).
+  # here), so on a Mac with live converges every case read "skip: 2 converge
+  # run(s) live, cap 1" and 6 of 21 went red (green in CI, red locally, 2026-11-08).
 }
 new_tick_state() {  # new_tick_state <floor-gb>
   rm -rf "$WORK/home"; mkdir -p "$WORK/home/.config/kipi"

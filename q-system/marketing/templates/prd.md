@@ -111,6 +111,8 @@ Run before approving.
 ## 11. Implementation Order
 
 Numbered list with dependencies noted. Each step should be independently deployable if possible.
+One entry is one PR under 300 changed lines, tests counted: cut a bigger one into more entries that each work alone; a Linear ticket that is too big gets `- [ ] Part 1: <outcome; its files; its check>` lines under `**Parts:**` in its Definition of Ready, never under "Not doing".
+An entry that repairs a fault covers the same fault everywhere.
 
 ## 12. Open Questions
 

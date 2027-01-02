@@ -48,6 +48,40 @@ EXIT_SELF = 0
 EXIT_ESCALATE = 10
 EXIT_ERROR = 2
 
+# One model, however its login names it: the model is the text after the last
+# slash. Claude names are a family, because the same seat can be named by its
+# CLI, model or vendor. An empty model is never a second opinion.
+CLAUDE_FAMILY = ("claude", "opus", "anthropic", "seat")
+# An id with its version (claude-opus-5, claude-opus-5-5) is one model, and two such ids are
+# two: with both Codex logins out the second read of a HIGH change is the other Opus
+# (RULE-2026-12-23-TOOLSFORK), and as one family that pair held for ever. A name without a
+# version (claude:seat, opus) can be either of them, so it is no second opinion next to any.
+# A date after the version is the same model.
+CLAUDE_ID = re.compile(r"claude-[a-z]+-\d+(?:-\d{1,2}(?!\d))?")
+
+
+def model_name(value) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    exact = CLAUDE_ID.search(text)
+    if exact:
+        return exact.group(0)
+    if any(word in text for word in CLAUDE_FAMILY):
+        return "claude"
+    return text.rsplit("/", 1)[-1].strip()
+
+
+def same_model(a, b) -> bool:
+    left, right = model_name(a), model_name(b)
+    if "claude" in (left, right) and left.startswith("claude") and right.startswith("claude"):
+        return True
+    return bool(left and right and left == right)
+
+
+def different_model(a, b) -> bool:
+    return bool(model_name(a) and model_name(b)) and not same_model(a, b)
+
 # --- escalate: scripts the autonomous loop executes ---------------------------
 # Founder-named, 2026-08-01. These run unattended: a defect here is not caught by
 # a human noticing odd output, because no human is watching when they run.
@@ -226,6 +260,22 @@ REVERT_SUBJECT = re.compile(r"^\s*revert[:\s\"']", re.IGNORECASE)
 RISK_HIGH = "high"
 RISK_NORMAL = "normal"
 EXIT_RISK_HIGH = 11
+
+
+def _road_list():
+    """The modules the judge and the order close load, from the road's own list, so no second list can fall behind
+    (PR 1874: eleven of them were normal). A list that cannot be read makes every change HIGH; a copy of this file
+    without the list has the names in road_judge."""
+    path = pathlib.Path(__file__).resolve().parents[1] / "road-files.json"
+    if not path.exists():
+        return ""
+    try:
+        data = json.loads(path.read_text())
+        return "|(^|/)(" + "|".join(re.escape(x) for x in (*data["files"], *data["runner"])) + ")$"
+    except (OSError, ValueError, KeyError, TypeError):
+        return "|"   # matches every path
+
+
 RISK_CLASSES = {
     "billing": re.compile(
         r"(^|/)(fleet_door|fleet_api_key|fleet_api_spend|plan_usage_gate|budget_check"
@@ -242,6 +292,29 @@ RISK_CLASSES = {
         r"|(^|/)linear[-_][^/]*\.(py|sh)$"),
     "launchd": re.compile(
         r"\.plist$|launchd|launchctl|(^|/)install[-_][^/]*\.sh$"),
+    # The gate's own files (ASK-7787). Measured 2026-12-21: cap-ladder.py PRs #1413 and
+    # #1422 merged on one model's approval, though a wrong edit to any of these lets a
+    # HIGH-risk change merge on one signal or never merge at all. Not in LOOP_CRITICAL:
+    # that list also moves the review tier, and only the merge rule is meant to change.
+    # Second list, 2026-12-22: the files the gate reads its inputs through. repo-slug-lib.sh
+    # resolves the verdict record the gate reads (verdict_record_path), review-rounds.py and
+    # review-cap-decide.py decide whether a seat may run at all, pr-verdict-lib.sh and
+    # receipt-carry-approval.sh carry or derive the verdict, reviewer-floor.sh is the
+    # required check over the gate's status, review-redrive.py re-runs a held head. Each was
+    # normal risk, so a wrong edit to the gate's input merged on one model.
+    "review_gate": re.compile(
+        r"(^|/)(review-tier\.py|review-risk-lib\.sh|approved_waits\.py|arm-automerge\.sh"
+        r"|cap-ladder\.py|pr-owner\.py"
+        r"|repo-slug-lib\.sh|review-rounds\.py|review-redrive\.py|pr-verdict-lib\.sh"
+        r"|reviewer-floor\.sh|review-cap-decide\.py|receipt-carry-approval\.sh)$"),
+    # What decides a merge on kipi/road, and what opens and closes the order it asks for (ASK-3829).
+    # Measured 2026-12-28: PR 1871, a way past the closed order, was graded normal and got one reader.
+    # Also every workflow that owns a required check, and the push guard that keeps other files from posting one: with
+    # auto merge on, GitHub merged 3 seconds after a fake green (PR 1881). The guard itself was graded normal (PR 1895).
+    "road_judge": re.compile(
+        r"(^|/)\.github/workflows/(road|verify|validate|reviewer-floor|reviewer-hosted)\.yml$|(^|/)road-files\.json$"
+        r"|(^|/)(spec-merge-gate|road-repair|order-close-delta|prd_road|issue_runner|prepush-workflow-guard)\.py$"
+        r"|^lefthook\.yml$" + _road_list()),
     "destructive_ops": re.compile(
         r"destructive|merge-bypass-gate|rm-guard|force-push", re.IGNORECASE),
 }
@@ -296,7 +369,7 @@ def second_signal(sha, primary_record=None, second_record=None,
         s_by = sec.get("reviewed_by") or ""
         if (str(sec.get("head_sha", "")).lower() == sha and sec.get("usable") is True
                 and str(sec.get("verdict", "")).startswith("APPROVE")
-                and s_by and s_by != "light-lane" and s_by != p_by):
+                and s_by and s_by != "light-lane" and different_model(p_by, s_by)):
             return True, f"second seat {s_by} approved {sha[:8]}"
     if receipts and issue:
         try:
@@ -315,14 +388,28 @@ def second_signal(sha, primary_record=None, second_record=None,
     return False, "no second seat on this head and no live PASS receipt"
 
 
+def carried_signal(head, primary_record, second_record):
+    """The second seat's approval of an earlier <head> counts only when the caller proved that every
+    push after it keeps an approval (risk_seat_carried_from, ASK-4947).
+    This check asks what the read head was asked, no more.
+    A stricter rule here (another maker) refused claude-opus-5 next to claude-opus-5-5.
+    That pair is RULE-2026-12-23-TOOLSFORK, and PR 1781 paid two reads for its close.
+    """
+    ok, why = second_signal(head, primary_record, second_record)
+    return ok, why + ", carried to this head"
+
+
 def risk_verdict(paths, sha="", primary_record=None, second_record=None,
-                 receipts=None, issue=""):
+                 receipts=None, issue="", carried_from=""):
     """-> dict. allowed=True only for NORMAL, or HIGH with a second signal."""
     classes = risk_classes(paths)
     risk = RISK_HIGH if classes else RISK_NORMAL
     ok, why = (True, "normal risk: reviewer approval and green CI")
     if classes:
         ok, why = second_signal(sha, primary_record, second_record, receipts, issue)
+        if not ok and carried_from:
+            carried = carried_signal(carried_from, primary_record, second_record)
+            ok, why = carried if carried[0] else (ok, why)
     return {"risk": risk, "classes": classes, "allowed": ok, "signal": why}
 
 
@@ -641,6 +728,7 @@ def main():
     ap.add_argument("--sha", default="", help="--risk: the head sha being approved")
     ap.add_argument("--primary-record", help="--risk: the gating engine's verdict record")
     ap.add_argument("--second-record", help="--risk: the advisory engine's verdict record")
+    ap.add_argument("--carried-from", default="", help="--risk: the second seat's head, when its approval carries to --sha")
     ap.add_argument("--receipts", help="--risk: live-check receipts.jsonl (ASK-7756)")
     ap.add_argument("--issue", default="", help="--risk: the ASK id the receipts are keyed on")
     ap.add_argument("--risk-report", action="store_true",
@@ -672,7 +760,7 @@ def main():
             if not paths:
                 raise DiffError("no changed paths")
             v = risk_verdict(paths, args.sha, args.primary_record, args.second_record,
-                             args.receipts, args.issue)
+                             args.receipts, args.issue, args.carried_from)
         except (DiffError, OSError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             print("ERROR unclassifiable input -- treat as HIGH risk", file=sys.stderr)

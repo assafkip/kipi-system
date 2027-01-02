@@ -14,6 +14,7 @@
 #
 # Isolation: every file is a fixture in a mktemp dir. No PR, no model, no live review dir.
 set -uo pipefail
+export KIPI_REVIEW_END_LINE=0   # ASK-6756 alone; the end line is tested in test-findings-block-reader.sh
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 REF="${KIPI_TEST_LIB_REF:-}"

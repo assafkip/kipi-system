@@ -1,0 +1,185 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/exec_ticket_gate.py",
+      "disposition": "accepted",
+      "finding": "268576d15f99f9a99d52168ae37ee3f9bc2248b93e885d6eb849ee6d454c6809",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Prose under Done when is read as lines and a wrapped line belongs to its item: _whole_lines and _items_below are the one reader. Test rows prose and own-wrapped in test_an_agent_cannot_change_a_finish_list. Run on the real prose ticket ASK-8201: changed line refused, note let through.",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:961",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the own section reads prose and wrapped lines through the repaired _items_below",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:973",
+            "sha": "6c5034f6c66e94439b6ff2771d0e0ac2dafb40cb",
+            "text": "return True, _items_below(lines[i + 1:])"
+          },
+          {
+            "answer": "fixed: the repaired _items_below now returns the paragraph as a line",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:977",
+            "sha": "6c5034f6c66e94439b6ff2771d0e0ac2dafb40cb",
+            "text": "rows += [_finish_row(m[\"text\"])] if m[\"text\"].strip() else _items_below(lines[i + 1:])"
+          }
+        ],
+        "search": "_items_below\\(lines\\[i \\+ 1:"
+      },
+      "resolved_at": "2026-12-30T21:39:44Z",
+      "review": "2638d6103fef9cfe373f82c4ed7557433eca60d8",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/exec_ticket_gate.py",
+      "disposition": "rejected",
+      "finding": "e977617285ccc35245e3aa09b3412f101eddbe7ec78eb81ca15f75f4bc2326a5",
+      "id": "finding-2",
+      "rationale": "Intended: a line the founder drops or rewords stays in the list in ~~ ~~ with his words, and the new wording is a new line with his words, so the list keeps its history. Both steps pass today (test_only_his_own_words_of_that_day_change_the_list). The refusal now says so.",
+      "resolved_at": "2026-12-30T21:39:30Z",
+      "review": "2638d6103fef9cfe373f82c4ed7557433eca60d8",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear_connector.py",
+      "disposition": "accepted",
+      "finding": "bd4e1e1c30da90d63d6c055855252898cf42e3795bef376bcf3ffe10af6a1568",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Both shapes are test rows, one refused and one let through; run on the real ticket through the hook with the same result.",
+            "path": "q-system/.q-system/scripts/linear_connector.py:152",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: each hunk is now placed by all its old lines, and new lines stand between them, also above the first",
+            "path": "q-system/.q-system/scripts/linear_connector.py:144",
+            "sha": "a80869c64fddc64677f76cca885b4d5089323a10",
+            "text": "def _patched(text, value):"
+          },
+          {
+            "answer": "fixed: reads the repaired placement",
+            "path": "q-system/.q-system/scripts/linear_connector.py:176",
+            "sha": "a80869c64fddc64677f76cca885b4d5089323a10",
+            "text": "found = found and _patched(text, str(op.get(\"value\") or \"\"))[1]"
+          },
+          {
+            "answer": "fixed: reads the repaired placement",
+            "path": "q-system/.q-system/scripts/linear_connector.py:199",
+            "sha": "a80869c64fddc64677f76cca885b4d5089323a10",
+            "text": "text = _patched(text, value)[0]"
+          }
+        ],
+        "search": "_patched\\(|len\\(lines\\) if at is None"
+      },
+      "resolved_at": "2026-12-30T21:58:29Z",
+      "review": "b73e57d1dd72c245b4c7c711b5b128424c355977",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/exec_ticket_gate.py",
+      "disposition": "accepted",
+      "finding": "2d1928a67f531fda342300b98131333a80fc24bf147e07c351beadedec3be837",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Boxes under a sub-heading or bold group of the own section hold Done again (test group). Open Part lines and boxes elsewhere do not, on purpose: the third finish line of ASK-8277 says the ticket closes when every line has its proof; parts are the order of building, not the end.",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:984",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: a smaller heading and a bold group belong to the section, and a section with no rows falls back to every open box",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:976",
+            "sha": "3f614f813dc88a2d129b7007728dc9a86eccc06e",
+            "text": "def open_lines(text) -> list:"
+          },
+          {
+            "answer": "fixed: reads the repaired open_lines",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:1032",
+            "sha": "3f614f813dc88a2d129b7007728dc9a86eccc06e",
+            "text": "left = open_lines(description)"
+          }
+        ],
+        "search": "open_lines\\("
+      },
+      "resolved_at": "2026-12-30T21:58:20Z",
+      "review": "b73e57d1dd72c245b4c7c711b5b128424c355977",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/exec_ticket_gate.py",
+      "disposition": "accepted",
+      "finding": "98e376439ce01ad4009f340ea9d35f9e1cd57590f4557a3df3285978b27e3c89",
+      "id": "finding-5",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: unchecked_items leaves out a struck line; test on a boxed line in ~~ ~~.",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:984",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: a struck line is no open item, for every reader",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:777",
+            "sha": "3f614f813dc88a2d129b7007728dc9a86eccc06e",
+            "text": "def unchecked_items(description: str) -> list:"
+          },
+          {
+            "answer": "fixed: reads unchecked_items",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:894",
+            "sha": "3f614f813dc88a2d129b7007728dc9a86eccc06e",
+            "text": "left = unchecked_items(description)"
+          },
+          {
+            "answer": "fixed: falls back to unchecked_items",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:976",
+            "sha": "3f614f813dc88a2d129b7007728dc9a86eccc06e",
+            "text": "def open_lines(text) -> list:"
+          },
+          {
+            "answer": "fixed: falls back to unchecked_items",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:978",
+            "sha": "3f614f813dc88a2d129b7007728dc9a86eccc06e",
+            "text": "return [r[\"text\"] for r in rows if not (r[\"struck\"] or r[\"proven\"])] if own and rows else unchecked_items(text)"
+          },
+          {
+            "answer": "fixed: reads open_lines",
+            "path": "q-system/.q-system/scripts/exec_ticket_gate.py:1032",
+            "sha": "3f614f813dc88a2d129b7007728dc9a86eccc06e",
+            "text": "left = open_lines(description)"
+          },
+          {
+            "answer": "fixed: reads unchecked_items",
+            "path": "q-system/.q-system/scripts/exec-ticket-sweep.py:187",
+            "sha": "140b836a626c2562cd079ea9477abf18378d48ab",
+            "text": "if not why and gate.unchecked_items(desc):"
+          },
+          {
+            "answer": "fixed: reads unchecked_items",
+            "path": "q-system/.q-system/scripts/linear-not-done-reopen.py:364",
+            "sha": "511677a59049e0499b9553c657d6b9740070dd07",
+            "text": "if not exec_gate().unchecked_items(issue.get(\"description\") or \"\"):"
+          },
+          {
+            "answer": "not the same: a test that reads an open box",
+            "path": "q-system/.q-system/tests/test_exec_ticket_gate.py:212",
+            "sha": "b5efc771b0e2d1e2f2698a391297ed284fa16943",
+            "text": "assert gate.unchecked_items(d[\"description\"])"
+          }
+        ],
+        "search": "open_lines\\(|unchecked_items\\("
+      },
+      "resolved_at": "2026-12-30T21:58:30Z",
+      "review": "b73e57d1dd72c245b4c7c711b5b128424c355977",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-8277-list-lock"
+}

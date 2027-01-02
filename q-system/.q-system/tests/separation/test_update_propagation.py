@@ -72,6 +72,7 @@ UPDATER_HELPERS = (
     # and that is fine: settings-template.json is here for the same reason, the
     # fixture has to model the skeleton the updater actually runs in.
     "kipi-update-preservation-overrides.json",
+    "kipi-update-holds.json",
 )
 
 # The fixture writes its own registry, so the updater referencing it is not a

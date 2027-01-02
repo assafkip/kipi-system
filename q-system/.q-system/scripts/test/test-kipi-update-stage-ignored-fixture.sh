@@ -68,7 +68,7 @@ fi
 
 OUT="$(bash "$SK/kipi-update.sh" 2>&1)" || true
 
-if echo "$OUT" | grep -q "could not stage q-system sync"; then
+if grep -q "could not stage q-system sync" <<<"$OUT"; then
   bad "the updater abandoned the instance: could not stage q-system sync"
 else
   ok "no 'could not stage q-system sync' line"

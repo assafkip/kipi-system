@@ -205,7 +205,7 @@ grep -q "usage breaker skipped: this run bills the fleet API key" "$TMP/state6/l
 
 # 6b. MUTATION: the keyed skip cut out. The same keyed run must now be braked,
 #     or case 6 is reading something other than the skip.
-MUT6="$TMP/worker-no-keyed-skip.sh"
+MUT6="$TMP/worker-no-keyed-skip.sh"; cp "$(dirname "$WORKER")/cap_states.py" "$(dirname "$WORKER")/review-rounds.py" "$TMP/"
 # fable-discipline-lint-skip -- this python READS $WORKER as text to build the
 # mutant; it never executes it. run_worker pins KIPI_NOTIFY=/usr/bin/true.
 python3 - "$WORKER" "$MUT6" <<'PY'

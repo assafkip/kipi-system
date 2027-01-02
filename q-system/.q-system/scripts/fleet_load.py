@@ -137,6 +137,10 @@ def lean_settings(job: str, tree: Path, guard_json: str, cfg: Path, allow: Path 
     # MEMORY.md from the transcript). A missing row key leaves the CLI default alone.
     if row.get("auto_memory") is False:
         doc["autoMemoryEnabled"] = False
+    # The job's own permission mode (ASK-7964), beside the guard's deny list. Without it the
+    # run takes the tree's defaultMode, so a change made for interactive sessions reached it.
+    if row.get("permission_mode"):
+        doc["permissions"] = {**(doc.get("permissions") or {}), "defaultMode": row["permission_mode"]}
     return json.dumps(doc) if doc else ""
 
 

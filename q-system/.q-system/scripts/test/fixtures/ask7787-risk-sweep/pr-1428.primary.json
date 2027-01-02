@@ -1,0 +1,18 @@
+{
+  "pr": 1428,
+  "issue": "ASK-7564",
+  "verdict": "APPROVE",
+  "stated": "APPROVE",
+  "derived": "APPROVE",
+  "source": "findings",
+  "engine": "claude",
+  "reviewed_by": "bedrock:us.moonshotai.kimi-k3.1",
+  "degraded": false,
+  "invoker": "worker",
+  "usable": true,
+  "round": 4,
+  "review": "~/.config/kipi/pr-reviews/assafkip_kipi-system__pr-1428-20261221-234425.md",
+  "head_sha": "2616012f500cf608fa2944779337f737e3cad846",
+  "ts": "2026-12-22T07:46:29Z",
+  "usable_round": 4
+}

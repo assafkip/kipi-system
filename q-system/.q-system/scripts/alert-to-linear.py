@@ -176,9 +176,24 @@ def sustained_defers(fp: str, observations: int) -> bool:
 #     in that 30-day window, 165 of them worked. Capping it loses about 150
 #     worked tickets. Its own limit is NEW-5 (ASK-3949), so it is outside the
 #     budget entirely and does not use it up.
-# The exempt classes still use a slot, and are never refused by it.
+# The exempt classes still use a slot, and are never refused by it. A per-job
+# launchd watchdog run is the exception: it is ONE incident, so its alerts share
+# one global slot per day instead of one per job.
 BUDGET_GLOBAL_PER_DAY = 25
 BUDGET_PER_DETECTOR_PER_DAY = 2
+
+# A per-job launchd watchdog alert is the unit of work (ASK-7895): the watchdog
+# used to aggregate every failing job into one fingerprint, and the per-detector
+# cap would digest every job after the second, which is the same silent drop one
+# layer later. These are deduped by exact job label, so a repeat costs nothing;
+# only a NEW failing job opens a ticket.
+_PER_JOB_WATCHDOG_ALERT = re.compile(
+    r"launchd watchdog: [^\s]+ \(", re.IGNORECASE)
+# Its own class because the GLOBAL charge is per incident, not per ticket: 21
+# jobs failing together must not spend 21 of the 25 slots and digest the rest of
+# the day's alerts from other detectors (ASK-7895 codex review, minor).
+WATCHDOG_JOB_BUDGET_CLASS = "exempt-watchdog"
+BUDGET_EXEMPT_CLASSES = ("exempt", WATCHDOG_JOB_BUDGET_CLASS)
 
 # Security, data loss, a red main, the queue's own alarms. Code, not config: a class
 # that pages through any budget is a decision, and a decision is reviewed. The
@@ -229,10 +244,13 @@ def alert_detector(message: str) -> str:
 
 
 def budget_class(message: str) -> str:
-    """'spillover' (outside the budget), 'exempt' (counted, never refused) or
-    'budgeted'. One function so the replay scores what production decides."""
+    """'spillover' (outside the budget), 'exempt' (counted, never refused),
+    'exempt-watchdog' (one shared global slot per day), or 'budgeted'. One
+    function so the replay scores what production decides."""
     if _SPILLOVER.search(message or ""):
         return "spillover"
+    if _PER_JOB_WATCHDOG_ALERT.search(message or ""):
+        return WATCHDOG_JOB_BUDGET_CLASS
     if _BUDGET_EXEMPT.search(message or ""):
         return "exempt"
     return "budgeted"
@@ -297,12 +315,57 @@ def read_queue_depth(now: float, path: str | None = None) -> tuple[dict | None, 
             "line": data.get("line")}, None
 
 
+# A REPEAT ON A LATER DAY IS NOT A FLOOD (ASK-7789 intake lane, 2026-12-22).
+#
+# why: over the queue line every NEW shape digests, and _digest gives the shape
+# no issue_id, so a job that fails again the next day is a new shape again and
+# digests again. The daily consulting sync failed 12-18, 19, 20 and 21 and no
+# builder saw it. Measured on the digest tickets' own comments (ASK-6810, 6817,
+# 7066, 7162: every digest since the first, 2026-12-10 to 12-22, 305 entries):
+# 234 shapes, 56 digested on 2+ distinct days, and 51 of the 56 never had a
+# ticket of their own. 47 of the 56 name a ticket as their subject
+# (critical-stall's "critical ticket ASK-n", converge ASK-n, dispatch skip
+# ASK-n): that ticket is already in the queue, so a second ticket would be the
+# flood. The other 9 are the persistent ones, at most 6 on any day.
+#
+# So a repeat leaves the digest when: budgeted, digested on an earlier day in
+# the last REPEAT_WINDOW_DAYS, and naming no ticket as its subject. It skips
+# only the queue-line term; the day budget (25 fleet-wide, 2 per detector)
+# still applies, so a detector repeating across many worktrees stays bounded.
+# A machine condition never gets here: no_consumer() refuses it first
+# (RULE-2026-12-21-NOUNBUILDABLE).
+REPEAT_WINDOW_DAYS = 7
+# "(ASK-3816)" right after a detector's name is its provenance, not a subject.
+_PROVENANCE_ID = re.compile(r"\(\s*[A-Z][A-Z0-9]*-\d+\s*\)")
+_TICKET_ID = re.compile(r"\b[A-Z][A-Z0-9]*-\d+\b")
+
+
+def names_ticket_subject(message: str) -> bool:
+    """True when the line is about a ticket that already exists."""
+    return bool(_TICKET_ID.search(_PROVENANCE_ID.sub(" ", message or "")))
+
+
+def persistent_repeat(prior: dict, message: str, now: float) -> str:
+    """'' or why this budgeted alert is a persistent repeat (see above)."""
+    earlier = str((prior or {}).get("digested_day") or "")
+    if not earlier or names_ticket_subject(message):
+        return ""
+    try:
+        gap = (datetime.date.fromisoformat(_budget_day(now))
+               - datetime.date.fromisoformat(earlier)).days
+    except ValueError:
+        return ""
+    if 1 <= gap <= REPEAT_WINDOW_DAYS:
+        return f"persistent repeat: digested {earlier}, again {gap} day(s) later"
+    return ""
+
+
 def budget_admits(tally: dict, detector: str, klass: str,
                   depth: dict | None = None) -> tuple[bool, str]:
     """(admit, reason). `tally` is today's {"global": n, "detectors": {d: n}}
     BEFORE this alert; `depth` is read_queue_depth's dict or None. Pure, so the
     replay and the tests call this exact rule."""
-    if klass in ("spillover", "exempt"):
+    if klass == "spillover" or klass in BUDGET_EXEMPT_CLASSES:
         return True, klass
     if depth and depth.get("over_line"):
         return False, (f"queue over the line: {depth.get('open_non_held', '?')} open "
@@ -318,11 +381,34 @@ def budget_admits(tally: dict, detector: str, klass: str,
 
 
 def budget_charge(tally: dict, detector: str, klass: str, sign: int = 1) -> dict:
-    """The tally after charging (sign=1) or refunding (sign=-1) one ticket."""
+    """The tally after charging (sign=1) or refunding (sign=-1) one ticket.
+
+    A watchdog run's per-job alerts share ONE global slot per day. The first
+    new job charges it and the rest ride it; a refund gives it back only when
+    the last charged job is refunded, so one failed create cannot free a slot
+    another job is still using. Other exempt classes keep their one-slot-per-
+    ticket accounting.
+    """
     if klass == "spillover":
         return tally
-    out = {"global": max(0, int(tally.get("global", 0)) + sign),
+    groups = dict(tally.get("metered_exempt") or {})
+    out = {"global": max(0, int(tally.get("global", 0))),
            "detectors": dict(tally.get("detectors") or {})}
+    if groups:
+        out["metered_exempt"] = groups
+    if klass == WATCHDOG_JOB_BUDGET_CLASS:
+        prior = int(groups.get(klass, 0))
+        total = max(0, prior + sign)
+        if prior == total:
+            return tally
+        groups[klass] = total
+        out["metered_exempt"] = groups
+        if prior == 0:
+            out["global"] += 1
+        elif total == 0:
+            out["global"] = max(0, out["global"] - 1)
+        return out
+    out["global"] = max(0, out["global"] + sign)
     if klass == "budgeted":
         out["detectors"][detector] = max(
             0, int(out["detectors"].get(detector, 0)) + sign)
@@ -382,6 +468,121 @@ _VOLATILE = [
 ]
 
 
+# A KEYED SHAPE: one ticket per key whose content is replaced, not appended
+# (ASK-7789). Group 1 of this pattern is the key.
+_KEYED_HEAD = r"(nightly red: [\w.-]+ [\w.-]+ full suite)"
+_KEYED = re.compile(_KEYED_HEAD, re.IGNORECASE)
+# linear-worker.sh is_fleet_alert() skips every body with kipi-alert-fingerprint,
+# and linear-alert-triage.py held ASK-7108 four nights before a builder saw it. A
+# keyed ticket is built from its own line, so it is filed ready: this marker, a
+# Definition of Ready, and no needs-triage label.
+KEYED_MARKER = "kipi-alert-keyed"
+_ALERT_COMMENT = re.compile(r"<!-- kipi-alert-fingerprint: (\w+) -->")
+# Constant text on purpose: the failing ids and commands live in the alert block,
+# the one part that is replaced, so this section cannot go stale beside it.
+KEYED_DOR = """## Definition of Ready
+
+### Problem
+The scheduled full suite of the repo and workflow named in the alert block above is red on main, and a red main refuses commits in that repo. alert-to-linear.py replaces the block when the failing set changes.
+
+### Approach
+Class each failing id first: a regression (name the commit), a moved pin, a read of outside state, or order dependence. Fix it at that cause. Never delete, skip, xfail or loosen a test to get green.
+
+### Reproducer
+In a clean checkout of that repo's main, run the "Reproduce one" command from the alert block. The gh command beside it lists every failing id.
+
+### Acceptance criteria
+- [ ] The id in "Reproduce one" fails on main before the change and passes after it.
+- [ ] Every id the gh command lists passes, each fixed at its cause.
+- [ ] The next scheduled run of that workflow succeeds; fleet-full-suite-scan.py then closes this ticket."""
+_DOR_HEADING = re.compile(r"(?mi)^#{1,6}[ \t]+definition of ready\b")
+
+# THE KEY THAT TAKES OVER AN OLDER TICKET (ASK-7789). Before the key, chief's red
+# nightly rode the doors line and its repeats were counted on ASK-7108, which the
+# tests agent works. A literal, like SUSTAINED_FINGERPRINT, so a change to the
+# normalizer turns test_the_chief_nightly_key_takes_over_its_old_ticket red
+# rather than re-pointing this. Read only while the key has no ticket of its own.
+_SUCCEEDS = {
+    "a595d4c71444fc79": "ASK-7108",
+    # The watchdog's no-mover ticket of chief continues the old combined ticket,
+    # which lies in the project Chief since 2026-12-29 (ASK-3829-c4p-mover).
+    "65e8ed9469eccff7": "ASK-8247",
+}
+
+
+def _successor_of(prior: dict, fp: str) -> dict:
+    if prior.get("issue_id") or fp not in _SUCCEEDS:
+        return prior
+    return {**prior, "issue_id": _SUCCEEDS[fp], "identifier": _SUCCEEDS[fp]}
+
+
+ISSUE_DESC_QUERY = """
+query($id: String!) {
+  issue(id: $id) { id description team { id } labels { nodes { id name } } }
+}
+"""
+_FENCE = re.compile(r"```\n.*?\n```", re.DOTALL)
+
+
+def _keyed_body(desc: str, message: str) -> str:
+    """`desc` with its first fenced block swapped for `message`, the alert marker
+    turned into KEYED_MARKER and the Definition of Ready added when it has none.
+    Everything else (an agent's note, a triage section) is kept. A body whose
+    block was edited away gets it back on top."""
+    block = f"```\n{message}\n```"
+    new = (_FENCE.sub(lambda _m: block, desc, count=1) if _FENCE.search(desc or "")
+           else f"{block}\n\n{desc or ''}")
+    new = _ALERT_COMMENT.sub(lambda m: f"<!-- {KEYED_MARKER}: {m.group(1)} -->", new)
+    if not _DOR_HEADING.search(_FENCE.sub("", new)):
+        new = f"{new.rstrip()}\n\n{KEYED_DOR}"
+    return new
+
+
+def _open_state_id(ln, team_id: str) -> str:
+    """The team's first `backlog` state, else its first `unstarted`, else ""."""
+    nodes = (((ln.graphql(ln.TEAM_STATES_QUERY, {"teamId": team_id}).get("team")
+               or {}).get("states") or {}).get("nodes") or [])
+    order = {"backlog": 0, "unstarted": 1}
+    mine = sorted((n for n in nodes if n.get("type") in order),
+                  key=lambda n: (order[n["type"]], n.get("position") or 0))
+    return mine[0]["id"] if mine else ""
+
+
+def _replace_keyed_content(ln, issue_id: str, message: str, reopen: bool = False) -> bool:
+    """Put the new failing set on the ticket. True when Linear took it; a failure
+    leaves the ticket as it was; the caller answers EXIT_FAILED, so the scan does
+    not record the set as told and sends it again next run.
+
+    A ticket that still carries the alert marker was filed before the key: it also
+    loses the two triage labels, takes the keyed title and moves to the repo's
+    project. Only then, so a later rewrite never undoes a route someone chose.
+    `reopen` puts a ticket --recovered closed back in the backlog, same write."""
+    try:
+        issue = (ln.graphql(ISSUE_DESC_QUERY, {"id": issue_id}) or {}).get("issue") or {}
+        if not issue.get("id"):
+            return False
+        desc = issue.get("description") or ""
+        change = {"description": _keyed_body(desc, message)}
+        team_id = (issue.get("team") or {}).get("id") or ""
+        if reopen:
+            change["stateId"] = _open_state_id(ln, team_id)
+            if not change["stateId"]:
+                return False
+        if _ALERT_COMMENT.search(desc):
+            change["title"] = title_for(message)
+            drop = [n["id"] for n in ((issue.get("labels") or {}).get("nodes") or [])
+                    if n.get("name") in (TRIAGE_LABEL, "triage:held")]
+            if drop:
+                change["removedLabelIds"] = drop
+            project = _project_id_for(ln, team_id, project_candidates(message))
+            if project:
+                change["projectId"] = project
+        data = ln.graphql(ln.ISSUE_UPDATE, {"id": issue_id, "input": change})
+        return bool(((data or {}).get("issueUpdate") or {}).get("success"))
+    except Exception:
+        return False
+
+
 # ROLLUP ALERTS WHOSE TAIL IS A LIST OF JOB NAMES (ASK-6972). Job names are
 # words, so _VOLATILE keeps them, and a rollup whose job set changed between runs
 # hashed new every run: 50 launchd-watchdog and 15 launchd-fleet tickets in 30
@@ -392,6 +593,16 @@ _VOLATILE = [
 # text. Group 1 is kept; the list between group 1 and group 2 is dropped; group 2
 # keeps a suffix that is its own condition ("[NOT filed to Linear: N]" means the
 # watchdog's per-job filing failed, which must not count on the plain ticket).
+# A per-job launchd watchdog alert (ASK-7895). The label is the job's identity,
+# so it is kept EXACT in the fingerprint instead of passing through _VOLATILE,
+# which strips digits and punctuation and would merge `job-1` with `job-2` (and
+# `daily_books` with `daily-books`). The legacy aggregate shape below is still
+# collapsed for old deployed copies and historical replay.
+_WATCHDOG_JOB_HEAD = re.compile(
+    r"^((?:\[[^\]]*\]\s*)*)launchd watchdog: "
+    r"([a-z0-9][a-z0-9._-]*\.[a-z0-9._-]+)(?=\s|$)",
+    re.IGNORECASE)
+_WATCHDOG_NOT_FILED = re.compile(r"\[not filed to linear:\s*\d+\]", re.IGNORECASE)
 _ROLLUP_LISTS = [
     # launchd-health-check.py: "launchd watchdog: N job issue(s) -- a (x), b (y)"
     re.compile(r"(launchd watchdog: \d+ job issue\(s\)) -- .*?((?: \[not filed to linear: \d+\])?)$",
@@ -405,6 +616,14 @@ _ROLLUP_LISTS = [
     # run; the condition does not, so one condition stays one ticket.
     re.compile(r"(linear-triage-health:.*?drain is owner:sana -> kipi-dispatch\.sh\.).*()$",
                re.DOTALL),
+    # Its sibling for a scheduled workflow that runs no suite: same cut, an
+    # ordinary budgeted alert that goes to triage.
+    re.compile(r"(scheduled red: [\w.-]+ [\w.-]+ workflow).*()$", re.DOTALL),
+    # fleet-full-suite-scan.py nightly_head() (ASK-7789): one ticket per repo and
+    # workflow. The failing set, run and conclusion are the ticket's content, and
+    # the green line ("... full suite green again") has the same key, so
+    # --recovered closes the ticket the red line opened.
+    re.compile(_KEYED_HEAD + r".*()$", re.DOTALL),
 ]
 
 
@@ -416,7 +635,15 @@ def fingerprint(message: str) -> str:
     messages into one ticket. Tested directly: test_alert_to_linear.py pins the
     real 2026-08-10 #general strings as same-fingerprint pairs.
     """
-    norm = message.strip().lower()
+    raw = message.strip()
+    job = _WATCHDOG_JOB_HEAD.match(raw)
+    if job:
+        identity = (f"{job.group(1).lower()}launchd watchdog job "
+                    f"{job.group(2)}")
+        if _WATCHDOG_NOT_FILED.search(raw):
+            identity += " [not filed to linear]"
+        return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+    norm = raw.lower()
     for pattern in _ROLLUP_LISTS:
         norm = pattern.sub(r"\1\2", norm)
     for pattern, repl in _VOLATILE:
@@ -427,6 +654,9 @@ def fingerprint(message: str) -> str:
 def title_for(message: str) -> str:
     """A ticket title a human can scan in a list. One line, bounded."""
     line = " ".join(message.strip().split())
+    keyed = _KEYED.search(line)
+    if keyed:       # the run and the failing ids change; the title does not
+        return f"{line[:keyed.end()]} failed, main is red"
     return line[:110] + ("..." if len(line) > 110 else "")
 
 
@@ -560,6 +790,12 @@ mutation($input: IssueCreateInput!) {
 ISSUE_STATE_QUERY = """
 query($id: String!) {
   issue(id: $id) { id identifier url state { type } }
+}
+"""
+
+ISSUE_RETIRE_QUERY = """
+query($id: String!) {
+  issue(id: $id) { id identifier state { type } team { id } }
 }
 """
 
@@ -1262,6 +1498,25 @@ def _load_queue():
     return queue
 
 
+# What a caller states about where its alert belongs, kept on the queue entry.
+_CALLER_FACTS = {"project": "KIPI_ALERT_PROJECT", "repo_path": "KIPI_ALERT_REPO_PATH"}
+
+
+@contextlib.contextmanager
+def _stated_by(facts: dict):
+    """Only `facts` hold inside, never what the alert that runs the drain stated:
+    a case of chief retried under a kipi-system alert landed in kipi-system."""
+    mine = {v: os.environ.pop(v, None) for v in _CALLER_FACTS.values()}
+    os.environ.update({v: facts[k] for k, v in _CALLER_FACTS.items() if facts.get(k)})
+    try:
+        yield
+    finally:
+        for var, value in mine.items():
+            os.environ.pop(var, None)
+            if value is not None:
+                os.environ[var] = value
+
+
 def _queue_for_retry(message: str, fp: str, reason: str) -> tuple[str | None, str]:
     """Queue a failed create. Returns (key, note); key is None if not queued.
 
@@ -1298,6 +1553,7 @@ def _queue_for_retry(message: str, fp: str, reason: str) -> tuple[str | None, st
                      f"<!-- kipi-alert-fingerprint: {fp} -->"),
             "state": "Backlog", "source": ALERT_QUEUE_SOURCE,
             "message": message, "fingerprint": fp, "reason": reason,
+            **{k: os.environ.get(v, "") for k, v in _CALLER_FACTS.items()},
         })
     except Exception as exc:
         return None, f"queue write failed ({exc})"
@@ -1307,7 +1563,7 @@ def _queue_for_retry(message: str, fp: str, reason: str) -> tuple[str | None, st
 def _alert_description(message: str, fp: str) -> str:
     """The ticket body. One builder, so the consumer pre-check in file_alert
     judges the same bytes the create sends."""
-    return (
+    body = (
         f"Filed automatically by the fleet alert path. The founder is not "
         f"paged for these.\n\n```\n{message}\n```\n\n"
         f"Repeats of this same alert will be counted on THIS ticket rather "
@@ -1315,6 +1571,7 @@ def _alert_description(message: str, fp: str) -> str:
         f"fresh ticket and a real recurrence.\n\n"
         f"<!-- kipi-alert-fingerprint: {fp} -->"
     )
+    return _keyed_body(body, message) if _KEYED.search(message) else body
 
 
 def _gate():
@@ -1336,7 +1593,221 @@ def no_consumer(message: str, fp: str = "") -> str:
     """
     v = _gate().consumer_verdict(title_for(message), _alert_description(message, fp),
                                  os.path.abspath(__file__))
-    return "" if v["ok"] else "; ".join(v["reasons"])
+    if not v["ok"]:
+        return "; ".join(v["reasons"])
+    try:
+        return no_builder_target(message, fp)
+    except Exception as exc:
+        # PR #1405 review r1, major: a crash here must not read as a refusal or
+        # kill intake. Fail toward filing, said on stderr so the job log shows it:
+        # a broken second gate must not mute the fleet (the queue-depth rule).
+        print(f"alert-to-linear: builder-target check failed ({exc.__class__.__name__}: {exc}); "
+              f"judged on the consumer verdict alone", file=sys.stderr)
+        return ""
+
+
+# RULE-2026-12-21-NOUNBUILDABLE (founder, 2026-12-21, by voice): "I don't want
+# any tickets. Created that can't work. Uh, that no builder can fix."
+#
+# why: the consumer check above proves the ROW names a consumer and an action,
+# and this row's action ("fixes the code path the alert names") is true only
+# when the alert names one. Measured 2026-12-22 (PR #1416, the verifier's replay
+# of 270 alert tickets since 2026-12-08, spillover aside, 27 of them ended in a
+# merged PR): this gate refuses 30, 18 of them already refused on origin/main;
+# the 12 this rule adds ended in 0 merged PRs. (r5 counted 250 and 12: its pull
+# capped descriptions at 3000 characters and keyed on the fingerprint marker,
+# and dropped 58 alert tickets.) A job, an exception, a file, a commit or PR, a fleet command, or
+# the emitter's own script is something a builder changes; a sentence is not.
+# The check that can fail is the caller's own: the fingerprint repeat counter
+# (ALERT_CHECK_HINT). Exempt classes still file (security, data loss, a red
+# main, the model-gate cap): those are pages through any gate by decision.
+_JOB = re.compile(r"\b(?:com|io)\.[a-z0-9][\w-]*\.[\w.-]+\b")
+_EXCEPTION = re.compile(r"\bTraceback\b|\b[A-Z]\w*(?:Error|Exception)\b")
+# r5: a commit or a PR is a git object a builder works (ASK-6878 named commit
+# e029c5e8 and PR #1011, and ended in merged PR #1095). A bare hex word is not
+# enough: the word "commit"/"sha" or "PR #" must name it.
+_GIT_OBJECT = re.compile(r"\b(?:commit|sha)\s+[0-9a-f]{7,40}\b|\bPR\s+#\d+\b", re.I)
+# r5: a fleet command the line tells a builder to run (ASK-7827: "Fix: python3 -m
+# chief.agent probe-cli") is code by name, the way a file path is.
+_COMMAND = re.compile(r"\bpython3?\s+-m\s+[a-z_][\w.]*")
+
+
+def builder_targets(message: str) -> list:
+    """What in this line a builder would change: the code signals the
+    exec-ticket gate already reads (_exec_shape, ASK-6861), plus a launchd job
+    label or an exception. [] when it names none."""
+    g = _gate()
+    got = g._signals(g._CODE, g._URL.sub(" ", message or ""))
+    if _JOB.search(message or ""):
+        got.append("job")
+    if _EXCEPTION.search(message or ""):
+        got.append("exception")
+    if _GIT_OBJECT.search(message or ""):
+        got.append("git object")
+    if _COMMAND.search(message or ""):
+        got.append("command")
+    return got
+
+
+_HERE_SCRIPTS = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.abspath(os.path.join(_HERE_SCRIPTS, "..", "..", ".."))
+
+
+def _fleet_stems() -> set:
+    """Script names (no extension) a builder of this checkout can change."""
+    out = set()
+    for d in (_HERE_SCRIPTS, _ROOT):
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        out.update(os.path.splitext(n)[0] for n in names if n.endswith((".py", ".sh")))
+    return out
+
+
+def emitter_target(message: str, emitters: dict | None = None) -> str:
+    """The fleet script that raised this alert, or ''.
+
+    PR #1405 second seat, major: fleet stop-pages ("kipi dispatch: paused --
+    this checkout is behind origin/main", "pr-owner: ... decision", "critical-
+    stall (ASK-7452): ...") name no path, yet their emitter IS the file a
+    builder changes. The detector name resolves to that emitter: the registry's
+    `emitters` map first (names that are not file names, such as "reviewer"),
+    then a script whose name the detector spells ("kipi dispatch" ->
+    kipi-dispatch.sh, "critical-stall" -> critical-stall-alarm.py). A single
+    word counts only as a whole file name, so "kipi" alone matches nothing.
+    """
+    det = alert_detector(message)
+    for name, path in (emitters or {}).items():
+        if det == name or det.startswith(name + " "):
+            return path
+    stems = _fleet_stems()
+    words = det.split()
+    for k in range(len(words), 0, -1):
+        slug = "-".join(words[:k]).strip("-")
+        if not slug:
+            continue
+        if slug in stems or ("-" in slug and any(s.startswith(slug + "-") for s in stems)):
+            return slug
+    return ""
+
+
+# PR #1405 r5 (ASK-7789): the r4 gate refused ASK-7106 ("Fleet learning ...
+# propagate FAILED", 12 PRs attached) and ASK-6878 (merged PR #1095). It knew an
+# emitter only by a script NAMED like the detector, in this checkout, so every
+# line a consulting or chief script raises read as "no fleet script". The
+# emitter is found by its own words instead: a non-test .py/.sh in a fleet repo
+# that holds a phrase of the line. Fails toward filing, the same direction as a
+# crash in this check.
+_PHRASE = re.compile(r"[A-Za-z][A-Za-z'\-]*(?: [A-Za-z][A-Za-z'\-]*)+")
+_source_cache: dict = {}
+
+
+def _source_phrases(message: str) -> list:
+    """Word runs from the line's head that only an emitter's literal would hold:
+    3+ words, or 2 words of 14+ characters ("Fleet learning")."""
+    body = _INSTANCE_PREFIX.sub("", message or "")[:160]
+    out = []
+    for m in _PHRASE.finditer(body):
+        p, n = m.group(0), len(m.group(0).split())
+        if n >= 3 or (n == 2 and len(p) >= 14):
+            out.append(p)
+    return out[:4]
+
+
+def _emitter_roots(extra=None) -> list:
+    """The fleet repos whose scripts can raise an alert: this checkout, the
+    alert's own repo, every registry row (skeleton and instances), and the
+    registry's `emitter_repos` (repos with no row, such as chief).
+    KIPI_EMITTER_ROOTS replaces the list (the test seam)."""
+    env = os.environ.get("KIPI_EMITTER_ROOTS")
+    if env is not None:
+        return [p for p in env.split(os.pathsep) if p]
+    out = [_ROOT, (os.environ.get("KIPI_ALERT_REPO_PATH") or "").strip()]
+    out += [str(r.get("path") or "") for r in _registry_rows()]
+    out += [os.path.expanduser(str(p)) for p in (extra or [])]
+    seen, roots = set(), []
+    for p in out:
+        if p and p not in seen:
+            seen.add(p); roots.append(p)
+    return roots
+
+
+_SEARCH_FAILED = "emitter search failed"
+
+
+def source_emitter(message: str, extra=None) -> str:
+    """The fleet script whose source holds this line's words, or ''.
+
+    A search that could not run returns a non-empty marker, so the line files.
+    PR #1416 verifier, medium: r5 read a git grep error, a timeout, or a list
+    of roots none of which exists as "no emitter", so with
+    KIPI_EMITTER_ROOTS=/nonexistent-root the real ASK-7106 line (merged PR
+    #1232) was refused. A broken search must not mute a buildable alert.
+    One missing root among readable ones is skipped: a registry row whose
+    checkout moved must not open the gate for every line."""
+    phrases = _source_phrases(message)
+    if not phrases:
+        return ""
+    roots = _emitter_roots(extra)
+    searched, failed = 0, []
+    for root in roots:
+        key = (root, tuple(phrases))
+        if key not in _source_cache:
+            if not os.path.isdir(root):
+                _source_cache[key] = None
+            else:
+                args = ["git", "-C", root, "grep", "-l", "-F", "-I"]
+                for p in phrases:
+                    args += ["-e", p]
+                args += ["--", "*.py", "*.sh", ":(exclude)*test*", ":(exclude)*fixture*"]
+                try:
+                    r = subprocess.run(args, capture_output=True, text=True, timeout=10)
+                    # git grep: 0 a hit, 1 no hit, anything else the search broke.
+                    if r.returncode == 0:
+                        hit = (r.stdout.splitlines() or [""])[0]
+                        _source_cache[key] = os.path.join(root, hit) if hit else ""
+                    elif r.returncode == 1:
+                        _source_cache[key] = ""
+                    else:
+                        _source_cache[key] = f"{_SEARCH_FAILED} in {root} (git grep exit {r.returncode})"
+                except (OSError, subprocess.SubprocessError) as exc:
+                    _source_cache[key] = f"{_SEARCH_FAILED} in {root} ({exc.__class__.__name__})"
+        got = _source_cache[key]
+        if got is None:
+            continue
+        searched += 1
+        if got.startswith(_SEARCH_FAILED):
+            failed.append(got)
+        elif got:
+            return got
+    if failed or (roots and not searched):
+        why = "; ".join(failed) or f"{_SEARCH_FAILED}: no emitter root exists ({', '.join(roots)})"
+        print(f"alert-to-linear: {why}; filing, not refusing", file=sys.stderr)
+        return why
+    return ""
+
+
+def no_builder_target(message: str, fp: str = "") -> str:
+    """'' when a builder has something to change for this alert, else why not."""
+    r = _gate().route(os.path.abspath(__file__),
+                      f"{title_for(message)}\n{_alert_description(message, fp)}") or {}
+    if r.get("route"):
+        # A route that sends work names the file its builder changes; the
+        # registry lint holds that at CI, and this holds a copy that skipped it.
+        if r.get("consumer") and not r.get("builds"):
+            return (f"no builder target: route {r['route']} names a consumer but no `builds` "
+                    f"file (RULE-2026-12-21-NOUNBUILDABLE)")
+        return ""
+    if r.get("builds") != "named-in-message" or budget_class(message) != "budgeted":
+        return ""
+    if (builder_targets(message) or emitter_target(message, r.get("emitters"))
+            or source_emitter(message, r.get("emitter_repos"))):
+        return ""
+    return ("no builder target: the alert names no file, script, function, launchd job, "
+            "exception, commit, PR or command a builder would change, and no fleet script "
+            "raised it "
+            "(RULE-2026-12-21-NOUNBUILDABLE)")
 
 
 def _exec_shape(title: str, description: str, check_hint: str) -> str:
@@ -1440,8 +1911,11 @@ def drain_queued_alerts(limit: int = DRAIN_PER_RUN,
     out: list[tuple[bool, str]] = []
     for item in items[:max(0, limit)]:
         key = item["key"]
+        # An entry from before it kept the facts has its best candidate in `repo`.
+        facts = item if "project" in item else {"project": item.get("repo")}
         try:
-            code, line = file_alert(item["message"], now=now)
+            with _stated_by(facts):
+                code, line = file_alert(item["message"], now=now)
         except Exception as exc:
             code, line = EXIT_FAILED, f"unexpected {exc!r}"
         filed = _FILED_LINE.match(line) if code == EXIT_OK else None
@@ -1466,7 +1940,8 @@ def drain_queued_alerts(limit: int = DRAIN_PER_RUN,
             stuck = (f"[alert-to-linear] a queued alert failed {tries} retries "
                      f"and was left in the Linear queue for /linear-drain: "
                      f"{item.get('title', '')}")
-            s_code, s_line = file_alert(stuck, now=now)
+            with _stated_by({}):
+                s_code, s_line = file_alert(stuck, now=now)
             out.append((s_code == EXIT_OK, f"escalated {key}: {s_line}"))
         break
     return out
@@ -1562,11 +2037,13 @@ def _budget_key(now: float) -> str:
     return f"budget-{_budget_day(now)}"
 
 
-def _budget_reserve(message: str, now: float) -> tuple[bool, str, tuple]:
-    """(admit, reason, refund-token). Charges the slot when admitted."""
+def _budget_reserve(message: str, now: float,
+                    repeat: str = "") -> tuple[bool, str, tuple]:
+    """(admit, reason, refund-token). Charges the slot when admitted. A
+    persistent `repeat` is judged without the queue line, on the day budget."""
     detector, klass = alert_detector(message), budget_class(message)
     depth = None
-    if klass == "budgeted":
+    if klass == "budgeted" and not repeat:
         depth, note = read_queue_depth(now)
         if note:
             print(f"alert-to-linear: {note}", file=sys.stderr)
@@ -1586,16 +2063,24 @@ def intake_decision(message: str, now: float) -> str:
     before these and are not judged here; the line says so."""
     detector, klass = alert_detector(message), budget_class(message)
     head = f"class={klass} detector='{detector}'"
+    # The refusals file_alert asks first (RULE-2026-12-13-CONSUMER and
+    # NOUNBUILDABLE), so a dry run of a memory or disk line says what production does.
+    why = no_consumer(message, fingerprint(message))
+    if why:
+        return f"{head}: refused, opens no ticket ({why})"
     if klass == "budgeted":
         low = precision_floored(detector, now)
         if low is not None:
             return f"{head}: would digest (below precision floor)"
     depth = None
-    if klass == "budgeted":
+    repeat = persistent_repeat(_read_state(fingerprint(message)), message, now)
+    if klass == "budgeted" and not repeat:
         depth, note = read_queue_depth(now)
         if note:
             head += f" [{note}]"
     admit, reason = budget_admits(_read_state(_budget_key(now)), detector, klass, depth)
+    if admit and repeat:
+        reason = repeat
     verdict = "would file its own ticket" if admit else "would digest, opens no ticket"
     return (f"{head}: {verdict} ({reason}); digest "
             f"{_read_state(DIGEST_KEY).get('identifier') or 'not open yet'}; "
@@ -1964,10 +2449,16 @@ def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
         # Two refusals share this exit: the row has no consumer (disk-low), or
         # the message is a report with nothing to fix (ASK-2551: "Everything on
         # track", "ok (was warn)"). The tag keeps them countable apart.
-        tag = "not-a-failure" if why.startswith("not a failure") else "no-consumer"
+        # A third: nothing in the line for a builder to change (NOUNBUILDABLE).
+        tag = ("not-a-failure" if why.startswith("not a failure")
+               else "no-builder" if why.startswith("no builder target") else "no-consumer")
         _log_noise(f"[{tag}] {message} :: {why}", now)
         # spillover-linear-check.py reads "refused (no consumer" / "refused (not
-        # a failure" as terminal, so the words stay fixed.
+        # a failure" as terminal, so the words stay fixed. Spillover is never
+        # judged for a builder target, so it never sees the third wording.
+        if tag == "no-builder":
+            return EXIT_OK, (f"refused (no builder target, RULE-2026-12-21-NOUNBUILDABLE), "
+                             f"logged to {_noise_log_path()}: {title_for(message)}")
         said = "not a failure" if tag == "not-a-failure" else "no consumer"
         return EXIT_OK, (f"refused ({said}, RULE-2026-12-13-CONSUMER), logged to "
                          f"{_noise_log_path()}: {title_for(message)}")
@@ -2012,6 +2503,7 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
         adopted = _drained_identifier(fp)
         if adopted:
             prior = {**prior, "issue_id": adopted, "identifier": adopted}
+    prior = _successor_of(prior, fp)
 
     # A ticket already exists for this shape. Is it still open?
     if prior.get("issue_id"):
@@ -2020,7 +2512,15 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
                                 {"id": prior["issue_id"]}) or {}).get("issue") or {}
         except Exception:
             issue = {}
-        still_open = ticket_is_open(issue)
+        keyed = bool(_KEYED.search(message))
+        # RED AGAIN AFTER --recovered CLOSED IT: the same ticket comes back. An
+        # order-dependent nightly goes red, green, red with no fix between, and
+        # each red night opened one more permanent ticket (PR #1470 second seat).
+        # A ticket a builder closed carries no closed_by, so a red after a claimed
+        # fix is still a fresh ticket.
+        reopen = bool(keyed and issue.get("id") and not ticket_is_open(issue)
+                      and prior.get("closed_by") == "recovered")
+        still_open = ticket_is_open(issue) or reopen
         if still_open:
             # Keep the UUID Linear just returned. An adopted ticket arrives here
             # carrying its identifier (ASK-n); commentCreate and the state file
@@ -2029,7 +2529,16 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
             count = int(prior.get("count", 1)) + 1
             last_comment = float(prior.get("last_comment_at", prior.get("first_at", 0)))
             said = False
-            if (now - last_comment) >= REPEAT_COMMENT_AFTER_HOURS * 3600:
+            # A keyed shape whose content changed (a new failing set) is news
+            # now, not after the quiet window, and its ticket is rewritten.
+            new_content = keyed and (reopen or prior.get("last_message") != message)
+            # Rewritten first: a comment about a set the body does not carry would
+            # repeat on every retry (PR #1470 review r1).
+            rewritten = new_content and _replace_keyed_content(ln, prior["issue_id"], message, reopen)
+            if new_content and not rewritten:
+                return EXIT_FAILED, (f"the new content did not reach {prior.get('identifier', '?')}; "
+                                     f"the ticket is unchanged. NOT filed: {message}")
+            if new_content or (now - last_comment) >= REPEAT_COMMENT_AFTER_HOURS * 3600:
                 try:
                     ln.graphql(COMMENT_CREATE, {"input": {
                         "issueId": prior["issue_id"],
@@ -2039,11 +2548,16 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
                     said = True
                 except Exception:
                     pass
-            _write_state(fp, {**prior, "count": count,
-                              "last_at": now,
-                              "last_comment_at": now if said else last_comment})
+            for spent in ("closed_at", "closed_by"):
+                prior.pop(spent, None)
+            state = {**prior, "count": count, "last_at": now,
+                     "last_comment_at": now if said else last_comment}
+            if keyed:
+                state["last_message"] = message
+            _write_state(fp, state)
+            tail = (" (reopened)" if reopen else " (description replaced)") if rewritten else ""
             return EXIT_OK, (f"repeat #{count} on {prior.get('identifier', '?')}"
-                             f"{' (commented)' if said else ' (counted)'}")
+                             f"{' (commented)' if said else ' (counted)'}{tail}")
         # Closed or gone: Sana dealt with it and it came back. That is a NEW
         # ticket on purpose -- reopening a closed one hides the recurrence,
         # which is the signal worth having.
@@ -2097,7 +2611,7 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
         low = precision_floored(detector, now)
         if low is not None:
             return _precision_digest(message, fp, ln, now, detector, low)
-    admit, reason, token = _budget_reserve(message, now)
+    admit, reason, token = _budget_reserve(message, now, persistent_repeat(prior, message, now))
     if not admit:
         return _digest(message, fp, ln, now, reason)
     created = False
@@ -2140,7 +2654,8 @@ def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]
         # an issue a human already routed is structurally impossible rather than
         # merely avoided -- if this ran on the repeat path it would undo triage
         # every time the condition fired again.
-        label_ids = _label_ids(ln, team_id, [OWNER_LABEL, TRIAGE_LABEL],
+        wanted = [OWNER_LABEL] if _KEYED.search(message) else [OWNER_LABEL, TRIAGE_LABEL]
+        label_ids = _label_ids(ln, team_id, wanted,
                                unresolved_labels)
         if label_ids:
             payload["labelIds"] = label_ids
@@ -2156,6 +2671,13 @@ def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]
         # this file already writes into the TITLE was that same fact, sitting in a
         # field no query can filter on.
         project_id = _project_id_for(ln, team_id, project_candidates(message))
+        stated = (os.environ.get("KIPI_ALERT_PROJECT") or "").strip()
+        # Only when it fell back: the repo path or label may still name the right one.
+        if (stated and not _project_id_for(ln, team_id, [stated])
+                and project_id == _project_id_for(ln, team_id, _digest_project_candidates())):
+            payload["description"] = (
+                f"The Linear project {stated!r} did not resolve, so this is filed where alerts "
+                "without a project go.\n\n" + payload["description"])
         if project_id:
             payload["projectId"] = project_id
 
@@ -2169,7 +2691,8 @@ def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]
     _write_state(fp, {"issue_id": issue["id"],
                       "identifier": issue.get("identifier"),
                       "count": 1, "first_at": now, "last_at": now,
-                      "last_comment_at": now})
+                      "last_comment_at": now,
+                      **({"last_message": message} if _KEYED.search(message) else {})})
     line = f"filed {issue.get('identifier')} {issue.get('url', '')}".strip()
     if unresolved_labels:
         # STILL EXIT_OK: the alert landed, which is the job. The suffix is so the
@@ -2212,28 +2735,44 @@ def _is_test_cmd(cmd: str) -> bool:
     return False
 
 
+def _proc_by_ps(pid):
+    """Read (ppid, command) with ps, or return None if ps cannot do so."""
+    try:
+        result = subprocess.run(["ps", "-o", "ppid=", "-o", "command=", "-p", str(pid)],
+                                capture_output=True, text=True, timeout=5)
+        out = result.stdout.strip()
+        if result.returncode or not out:
+            return None
+        ppid, _, command = out.partition(" ")
+        return int(ppid), command.strip()
+    except Exception:
+        return None
+
+
+def _test_above():
+    """("test", (pid, command)), ("no", None) or ("unknown", None) for the programs above us.
+    An unreadable step starts the walk again, twice: ps can fail once under load, and a
+    parent that ends in the middle gives its child a new one (PR 1787 review)."""
+    for wait in (0, 0.5, 2):
+        time.sleep(wait)
+        pid = os.getppid()
+        for _ in range(40):
+            if pid <= 1:
+                return "no", None
+            proc = _proc_by_ps(pid)
+            if proc is None:
+                break
+            if _is_test_cmd(proc[1]):
+                return "test", (pid, proc[1])
+            pid = proc[0]
+    return "unknown", None
+
+
 def _ancestor_runs_a_test():
     """(pid, command) of the first ancestor running a test, else None.
-    Fails OPEN when ps is missing, as slack-notify does: a swallowed real alert
-    is worse than the leak this closes."""
-    pid, depth = os.getppid(), 0
-    while pid > 1 and depth < 40:
-        try:
-            out = subprocess.run(["ps", "-o", "ppid=", "-o", "command=", "-p", str(pid)],
-                                 capture_output=True, text=True, timeout=5).stdout.strip()
-        except Exception:
-            return None
-        if not out:
-            return None
-        ppid, _, cmd = out.partition(" ")
-        if _is_test_cmd(cmd.strip()):
-            return pid, cmd.strip()
-        try:
-            pid = int(ppid)
-        except ValueError:
-            return None
-        depth += 1
-    return None
+    An unreadable chain is unknown, not no test: the alert is still filed because
+    swallowing a real alert is worse than the fixture leak this guard closes."""
+    return _test_above()[1]
 
 
 # --- RECOVERY (ASK-2551) -------------------------------------------------------
@@ -2259,16 +2798,142 @@ RECOVER_OPEN_TYPES = ("triage", "backlog", "unstarted", "started")
 RECOVER_COMMENT = ("Recovered. The emitter reported this alert's condition has "
                    "cleared.\n\nEvidence: {evidence}\n\nThe alert that opened this "
                    "ticket:\n```\n{message}\n```\nClosed by alert-to-linear "
-                   "--recovered (ASK-2551). If it fires again, a new ticket opens.")
+                   "--recovered (ASK-2551). If it fires again, {again}.")
 
 
-def _done_state_id(ln, team_id: str) -> str:
+def _done_state_id(ln, team_id: str, proof: str) -> str:
     """The team's first `completed` state (Done), or "" when it has none."""
     nodes = (((ln.graphql(ln.TEAM_STATES_QUERY, {"teamId": team_id}).get("team")
                or {}).get("states") or {}).get("nodes") or [])
-    done = sorted((n for n in nodes if n.get("type") == "completed"),
-                  key=lambda n: n.get("position") or 0)
-    return done[0]["id"] if done else ""
+    return _gate().done_state(nodes, proof)
+
+
+def _retire_state_id(ln, team_id: str) -> str:
+    """The workflow state a superseded ticket closes into, or "".
+
+    Canceled, not Done: the aggregate is being replaced, not completed. A team
+    may carry both Canceled and Duplicate; either retires it, with the plain
+    Canceled state preferred.
+    """
+    nodes = (((ln.graphql(ln.TEAM_STATES_QUERY, {"teamId": team_id}).get("team")
+               or {}).get("states") or {}).get("nodes") or [])
+    closed = [n for n in nodes if n.get("type") in ("canceled", "duplicate")]
+    if not closed:
+        return _done_state_id(ln, team_id, "retired: per-job tickets replace it")
+    rank = {"canceled": 0, "duplicate": 1}
+    closed.sort(key=lambda n: (rank.get((n.get("name") or "").lower(), 2),
+                               n.get("position") or 0))
+    return closed[0]["id"]
+
+
+def _legacy_watchdog_fingerprints(message: str) -> list:
+    """The two fingerprints the pre-ASK-7895 aggregate shape can own.
+
+    The old rollup normalizer collapsed the job list, and `_VOLATILE` collapsed
+    the count, so one synthetic aggregate per condition reproduces the exact
+    fingerprint without knowing which jobs the open ticket names. The NOT-filed
+    suffix was its own condition then, so it is a second fingerprint.
+    """
+    job = _WATCHDOG_JOB_HEAD.match((message or "").strip())
+    if not job:
+        return []
+    base = (f"{job.group(1)}launchd watchdog: 1 job issue(s) -- "
+            "com.example.job (exit 1)")
+    return list(dict.fromkeys(
+        [fingerprint(base), fingerprint(base + " [NOT filed to Linear: 1]")]))
+
+
+LEGACY_RETIRE_COMMENT = (
+    "Retired by ASK-7895: the launchd watchdog now files one alert and one "
+    "health ticket per job, so this aggregate duplicated {replacement}. "
+    "The per-job tickets are the unit of work now; this ticket is closed so "
+    "the same failures are not tracked twice.")
+
+
+def _retire_legacy_watchdog(ln, message: str, replacement: str, now: float) -> list:
+    """Close an open pre-ASK-7895 aggregate ticket, once, after a per-job
+    ticket exists. Returns the identifiers retired.
+
+    Called only by `retire_legacy_watchdog_batch`, after every affected per-job
+    alert in that watchdog run has landed. Closing the aggregate first would
+    leave a window where the old ticket is gone and a replacement write failed.
+    The `retired_at` marker makes the migration idempotent; a failed write
+    leaves it unset and the next complete batch tries again.
+    """
+    retired = []
+    for legacy_fp in _legacy_watchdog_fingerprints(message):
+        prior = _read_state(legacy_fp)
+        if not prior.get("issue_id") or prior.get("retired_at"):
+            continue
+        with _fingerprint_lock(legacy_fp) as held:
+            prior = _read_state(legacy_fp)
+            if not held or not prior.get("issue_id") or prior.get("retired_at"):
+                continue
+            try:
+                issue = (ln.graphql(ISSUE_RETIRE_QUERY,
+                                    {"id": prior["issue_id"]}) or {}).get("issue") or {}
+                if not ticket_is_open(issue):
+                    _write_state(legacy_fp, {**prior, "retired_at": now})
+                    continue
+                team_id = ((issue.get("team") or {}).get("id")) or ""
+                if not team_id:
+                    nodes = ((ln.graphql(TEAM_QUERY, {"key": TEAM_KEY}) or {})
+                             .get("teams") or {}).get("nodes") or []
+                    team_id = nodes[0]["id"] if nodes else ""
+                state_id = _retire_state_id(ln, team_id) if team_id else ""
+                if not state_id:
+                    continue
+                identifier = (issue.get("identifier")
+                              or prior.get("identifier") or legacy_fp)
+                ln.graphql(COMMENT_CREATE, {"input": {
+                    "issueId": issue["id"],
+                    "body": LEGACY_RETIRE_COMMENT.format(
+                        replacement=replacement or "its per-job tickets"),
+                }})
+                data = ln.graphql(ln.ISSUE_UPDATE, {
+                    "id": issue["id"], "input": {"stateId": state_id}})
+                if not (data or {}).get("issueUpdate", {}).get("success"):
+                    continue
+                _write_state(legacy_fp, {**prior, "retired_at": now,
+                                         "retired_by": replacement or ""})
+                retired.append(identifier)
+                print(f"alert-to-linear: retired legacy aggregate {identifier} "
+                      f"-> {replacement}")
+            except Exception as exc:  # noqa: BLE001 - migration must not break the alert
+                print(f"alert-to-linear: legacy aggregate retirement skipped "
+                      f"for {legacy_fp}: {exc}", file=sys.stderr)
+    return retired
+
+
+def retire_legacy_watchdog_batch(alerts, ln=None, now: float | None = None) -> list:
+    """Retire the pre-ASK-7895 aggregate after a WHOLE watchdog run lands.
+
+    `alerts` is (message, landed) for each alert the run attempted. Only the
+    per-job watchdog messages vote; an unrelated alert in the same run does not
+    hold the migration open. One failed per-job create leaves the old aggregate
+    in place, because it is still the only ticket carrying that job.
+
+    This is deliberately NOT called by file_alert(). Each per-job alert is an
+    independent process, so only the caller that saw the whole batch can know
+    whether every replacement exists.
+    """
+    rows = [(m, bool(landed)) for m, landed in alerts
+            if _WATCHDOG_JOB_HEAD.match((m or "").strip())]
+    if not rows or not all(landed for _message, landed in rows):
+        return []
+    now = time.time() if now is None else now
+    ln = ln or _load_linear()
+    retired = []
+    seen = set()
+    for message, _landed in rows:
+        job = _WATCHDOG_JOB_HEAD.match(message.strip())
+        prefix = (job.group(1).lower() if job else "")
+        if prefix in seen:
+            continue
+        seen.add(prefix)
+        retired.extend(
+            _retire_legacy_watchdog(ln, message, "its per-job tickets", now))
+    return retired
 
 
 def _drop_queued_failure(fp: str) -> int:
@@ -2329,13 +2994,16 @@ def recover_alert(message: str, evidence: str = "",
                 nodes = ((ln.graphql(TEAM_QUERY, {"key": TEAM_KEY}) or {})
                          .get("teams") or {}).get("nodes") or []
                 team_id = nodes[0]["id"] if nodes else ""
-            state_id = _done_state_id(ln, team_id) if team_id else ""
+            state_id = _done_state_id(ln, team_id, message) if team_id else ""
             if not state_id:
                 return EXIT_FAILED, (f"recovery NOT applied: no completed state on team "
                                      f"{TEAM_KEY}; ticket left open: {message}")
             ln.graphql(COMMENT_CREATE, {"input": {
                 "issueId": prior["issue_id"],
-                "body": RECOVER_COMMENT.format(evidence=evidence, message=message)}})
+                "body": RECOVER_COMMENT.format(
+                    evidence=evidence, message=message,
+                    again="this ticket reopens" if _KEYED.search(message)
+                    else "a new ticket opens")}})
             data = ln.graphql(ln.ISSUE_UPDATE, {"id": prior["issue_id"],
                                                 "input": {"stateId": state_id}})
             if not (data or {}).get("issueUpdate", {}).get("success"):

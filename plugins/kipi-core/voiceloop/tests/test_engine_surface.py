@@ -121,6 +121,7 @@ EXPECTED_MODULES = (
     "assistant_gate",
     "call_sites",
     "channel_registry",
+    "claude_accounts",
     "content_key",
     "corpus",
     "critic",

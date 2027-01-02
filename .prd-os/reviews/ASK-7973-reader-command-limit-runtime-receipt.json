@@ -1,0 +1,6 @@
+{
+  "command": "bash /private/tmp/claude-501/s/512183591558/scratchpad/sana-sbs/real-limit.sh .",
+  "output": "command started\nreview-command-limit: ended a command of the reviewer after 4s (limit 3s, pid 16708)\nthe read goes on after its command ended rc=143\nwhole run took 8s, the command alone needed 60s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-25T00:24:34+00:00"
+}

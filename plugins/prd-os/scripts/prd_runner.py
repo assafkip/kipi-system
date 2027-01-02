@@ -1765,15 +1765,19 @@ LINEAR_STATE_QUERY = "query($id: String!) { issue(id: $id) { state { name type }
 
 
 def _linear_api_key() -> str:
-    """The same auth path linear-sync.py uses: env first, then the 0600 secret.
+    """The Sana key, then the founder key, from env or the 0600 secrets.
 
     Read here rather than imported from linear-sync.py because prd-os ships as a
     standalone plugin into repos with no q-system tree. What is shared is the
-    CONVENTION (this env name, this file path), not code that could drift.
+    CONVENTION (this env name, these file paths), not code that could drift.
+    KIPI_LINEAR_IDENTITY=founder is the explicit opt-out from the Sana token.
     """
     env = os.environ.get("KIPI_LINEAR_API_KEY", "").strip()
     if env:
         return env
+    sana = Path(os.path.expanduser("~/.config/kipi/linear-sana-token"))
+    if os.environ.get("KIPI_LINEAR_IDENTITY") != "founder" and sana.is_file():
+        return sana.read_text().strip()
     path = Path(os.path.expanduser("~/.config/kipi/linear-api-key"))
     if not path.is_file():
         # Unreachable, not still-open: with no key the tracker was never ASKED,

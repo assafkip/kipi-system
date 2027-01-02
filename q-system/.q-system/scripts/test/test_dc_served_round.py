@@ -30,6 +30,9 @@ import threading
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dc_fixtures  # noqa: E402
+
 SCRIPTS = Path(__file__).resolve().parents[1]
 REAL_GATE = SCRIPTS / "design-chain-gate.py"
 REAL_STANDARD = SCRIPTS / "design-standard-check.py"
@@ -262,6 +265,19 @@ class GapExitCodes(Base):
     def test_the_REAL_gap_producer_exits_3_with_no_url_base(self):
         r = subprocess.run([sys.executable, str(REAL_GAP), str(self.round)], capture_output=True, text=True, env=clean())
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+
+    def test_the_REAL_gap_producer_exits_3_when_a_page_has_no_screenshot(self):
+        refs = self.tmp / "refs"
+        refs.mkdir()
+        for name in sorted(p.stem for p in dc_fixtures.FIXTURES.glob("exemplar-*.json")):
+            (refs / (name.removeprefix("exemplar-") + ".json")).write_text(dc_fixtures.load(name)["content"])
+        with _Serve(self.round) as base:
+            r = subprocess.run([sys.executable, str(REAL_GAP), str(self.round), "--url-base", base,
+                                "--refs", str(refs)], capture_output=True, text=True, env=clean())
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn(str(self.round / "Pair-laptop.png"), r.stderr)
+        self.assertIn("git sparse-checkout disable", r.stderr)
+        self.assertNotIn("BELOW FLOOR", r.stdout)
 
 
 class _Serve:

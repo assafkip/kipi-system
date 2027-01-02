@@ -126,6 +126,18 @@ def test_a_listed_dir_that_does_not_exist_is_skipped(rig):
     assert [cf.label(a) for a in cf.walk(dict(os.environ))] == ["default", "routines"]
 
 
+def test_the_walk_attempts_one_dir_per_claude_account(rig):
+    gmail = {"oauthAccount": {"accountUuid": "u-gmail",
+                              "emailAddress": "person@example.com"}}
+    other = {"oauthAccount": {"accountUuid": "u-other",
+                              "emailAddress": "other@example.com"}}
+    # The default login lives beside its config dir; a named dir keeps its own.
+    (rig.tmp / ".claude.json").write_text(json.dumps(gmail))
+    (rig.dirs[".claude-bots"] / ".claude.json").write_text(json.dumps(gmail))
+    (rig.dirs[".claude-routines"] / ".claude.json").write_text(json.dumps(other))
+    assert [cf.label(a) for a in cf.walk(dict(os.environ))] == ["default", "routines"]
+
+
 def test_the_interactive_login_runs_with_the_variable_unset(rig, monkeypatch):
     # PR #667, live 2026-11-30: ~/.claude NAMED as CLAUDE_CONFIG_DIR answered "OAuth
     # session expired" while the same login with the variable unset wrote.
@@ -282,7 +294,10 @@ def test_shell_door_streams_so_a_killed_run_keeps_its_bytes(rig, monkeypatch, tm
         proc = subprocess.Popen(["bash", str(SCRIPTS / "claude-failover.sh"), "--caller", "t",
                                  "--", rig.stub, "-p", "x"], stdout=fh,
                                 stderr=subprocess.STDOUT, start_new_session=True)
-        time.sleep(1.5)
+        # Killed once the line is out, not after a set time: on a busy machine 1.5 s came first.
+        end = time.time() + 60
+        while not out.read_text() and proc.poll() is None and time.time() < end:
+            time.sleep(0.05)
         os.killpg(proc.pid, signal.SIGTERM)
         proc.wait(timeout=10)
     assert out.read_text() == "agent line 1\n"

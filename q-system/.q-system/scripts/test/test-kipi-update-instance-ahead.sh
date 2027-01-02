@@ -31,7 +31,8 @@ build() {
            kipi-update-instance-ahead.py kipi-update-shipped-blobs.py validate-separation.py; do
     cp "$ROOT/$f" "$sk/$f"
   done
-  for f in propagation-leak-gate.py containment-targets.py fleet-replica-divergence.py; do
+  for f in propagation-leak-gate.py containment-targets.py fleet-replica-divergence.py skeleton_bytes.py \
+           instance-mirror-push.py; do
     if [ -f "$ROOT/q-system/.q-system/scripts/$f" ]; then
       cp "$ROOT/q-system/.q-system/scripts/$f" "$sk/q-system/.q-system/scripts/$f"
     fi
@@ -244,6 +245,65 @@ assert_a_shipped_then_removed_engine_file_still_propagates() {
   echo "PASS: a skeleton-shipped, later-removed engine file is deleted by the sync, not refused"
 }
 
+# A squash merge leaves the pull request's own blobs unreachable from the fan-out ref, so
+# an instance that got the engine from that branch read as ahead of the skeleton (ASK-8119).
+# The proof is a MERGED pull request, never "some ref in this clone holds the bytes": the
+# clone also holds open and rejected pull requests, work branches and stashes.
+# $2 = merged | open | branch: what became of the branch that holds the bytes.
+make_an_engine_blob_on_a_branch() {
+  local work="$1" fate="$2" sk="$1/skel" inst="$1/inst"
+  build "$work"; add_voiceloop "$work" older
+  ( cd "$sk" && G checkout -q -b carried
+    printf 'RULE = 2\nCARRIED = True\n' > plugins/kipi-core/voiceloop/engine.py
+    G add -A -f plugins && G commit -qm carried
+    G checkout -q main
+    [ "$fate" = "branch" ] || { G update-ref refs/remotes/pr/7 carried; G branch -q -D carried; }
+    [ "$fate" != "merged" ] || G -c user.email=noreply@github.com commit -q --allow-empty -m 'Carry the engine (#7)' )
+  printf 'RULE = 2\nCARRIED = True\n' > "$inst/plugins/kipi-core/voiceloop/engine.py"
+  ( cd "$inst" && G add -A -f plugins && G commit -qm inst-carried )
+}
+
+engine_is_refused() { grep -q 'voiceloop engine in this instance is ahead' "$1"; }
+
+assert_an_engine_file_from_a_merged_pull_request_syncs() {
+  local work; work="$(mktemp -d)"
+  make_an_engine_blob_on_a_branch "$work" merged
+  bash "$work/skel/kipi-update.sh" --dry-run >"$work/out" 2>&1 || true
+  if engine_is_refused "$work/out"; then
+    fail "an engine file the skeleton shipped from a merged pull request was refused"
+  fi
+  grep -q 'Updated: 1' "$work/out" || fail "the instance did not reach the sync: $(tail -5 "$work/out")"
+  echo "PASS: an engine file from a merged pull request is not ahead"
+}
+
+assert_an_engine_file_from_an_unmerged_branch_is_refused() {
+  local work fate
+  for fate in open branch; do
+    work="$(mktemp -d)"
+    make_an_engine_blob_on_a_branch "$work" "$fate"
+    bash "$work/skel/kipi-update.sh" --dry-run >"$work/out" 2>&1 || true
+    engine_is_refused "$work/out" || \
+      fail "an engine file that only an unmerged branch ($fate) holds was treated as shipped"
+  done
+  echo "PASS: an engine file on an open pull request or a work branch is still refused"
+}
+
+# A deletion takes the only copy, so a merged pull request is no proof for it.
+assert_an_engine_file_is_never_deleted_on_a_pull_requests_word() {
+  local work; work="$(mktemp -d)"
+  build "$work"; add_voiceloop "$work" older
+  ( cd "$work/skel" && G checkout -q -b carried
+    printf 'EXTRA = 1\n' > plugins/kipi-core/voiceloop/extra.py
+    G add -A -f plugins && G commit -qm carried && G checkout -q main
+    G update-ref refs/remotes/pr/7 carried
+    G -c user.email=noreply@github.com commit -q --allow-empty -m 'Carry the engine (#7)' )
+  printf 'EXTRA = 1\n' > "$work/inst/plugins/kipi-core/voiceloop/extra.py"
+  ( cd "$work/inst" && G add -A -f plugins && G commit -qm inst-extra )
+  bash "$work/skel/kipi-update.sh" --dry-run >"$work/out" 2>&1 || true
+  engine_is_refused "$work/out" || fail "an instance-only engine file would be deleted"
+  echo "PASS: an instance-only engine file is refused, also when a merged pull request once held it"
+}
+
 # ASK-6783. The updater commits the sync to the running checkout and, until
 # this, nothing carried it to origin: consulting's 2026-12-13 syncs (0cab2f4d,
 # d4e6ee3c, a722264e) went straight onto its checkout's main, skipped review
@@ -255,13 +315,34 @@ assert_the_sync_is_carried_to_origin_through_a_pr_not_main() {
   work="$(mktemp -d)"; sk="$work/skel"; inst="$work/inst"; origin="$work/origin.git"
   build "$work"
   G init -q --bare -b main "$origin"
+  mkdir -p "$sk/q-system/.q-system"
+  printf 'name: project road\n' > "$sk/q-system/.q-system/project-road.yml"
+  G -C "$sk" add q-system/.q-system/project-road.yml && G -C "$sk" commit -qm road-template
   # Round 2: a tracked file in an instance-owned subtree, dirty at sync time,
   # is swept into the sync commit by its `git add -u`; it must not be carried.
   mkdir -p "$inst/q-system/canonical"
   printf 'client list v1\n' > "$inst/q-system/canonical/client.md"
   G -C "$inst" add q-system/canonical && G -C "$inst" commit -qm "seed canonical (ASK-3)"
+  # A synced file nobody edited: origin holds the skeleton's own older version of it.
+  # The length changes with each version: rsync skips a same-size file written in the
+  # same second, and a fixture writes them all in one.
+  for v in 1 2+; do
+    printf 'skeleton v%s\n' "$v" > "$sk/q-system/.q-system/scripts/steady.txt"
+    G -C "$sk" add -A -f && G -C "$sk" commit -qm "steady v$v"
+  done
+  printf 'skeleton v1\n' > "$inst/q-system/.q-system/scripts/steady.txt"
+  # settings.json is generated per instance, so the skeleton never holds these bytes.
+  mkdir -p "$inst/.claude" "$sk/.claude"
+  printf '{"model": "instance"}\n' > "$inst/.claude/settings.json"
+  printf '{}\n' > "$sk/.claude/settings.json"
+  cp "$ROOT/kipi-settings-merge.py" "$sk/kipi-settings-merge.py"
+  printf '{"env": {"FROM_TEMPLATE": "1"}, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}\n' > "$sk/settings-template.json"
+  G -C "$sk" add -A -f && G -C "$sk" commit -qm "settings"
+  G -C "$inst" add -A -f && G -C "$inst" commit -qm "seed steady (ASK-3)"
   G -C "$inst" remote add origin "$origin"
   G -C "$inst" push -q -u origin main
+  # A case branch, never pushed, in a checkout that never recorded the default branch.
+  G -C "$inst" checkout -q --no-track -b case
   # Founder work on the same checkout, not on origin: it must never ride along.
   printf 'founder notes\n' > "$inst/notes.md"
   G -C "$inst" add notes.md && G -C "$inst" commit -qm "founder notes (ASK-1)"
@@ -288,19 +369,38 @@ if [ "\$1 \$2" = "pr list" ]; then
   [ -f "$work/gh.pr" ] && echo "https://example.invalid/pr/1"
   exit 0
 fi
+if [ "\$1" = "api" ] && [ -f "$work/gh.vis" ]; then cat "$work/gh.vis"; exit 0; fi
 if [ "\$1 \$2" = "pr create" ]; then touch "$work/gh.pr"; echo "https://example.invalid/pr/1"; exit 0; fi
 exit 1
 GH
   chmod +x "$work/bin/gh"
+  # q-system/ is synced from HEAD, so an edit nobody committed may not reach a project (PR 1977, round 1).
+  printf 'not committed\n' >> "$sk/q-system/.q-system/project-road.yml"
   PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out" 2>&1 || true
   grep -q 'Updated: 1' "$work/out" || fail "the sync did not land, so the carry was never reached: $(tail -n 15 "$work/out")"
   [ "$(G -C "$origin" rev-parse main)" = "$main_before" ] || fail "the carry pushed to origin main; it must go through a PR"
   branch="$(G -C "$origin" for-each-ref --format='%(refname:short)' 'refs/heads/kipi-sync/*')"
   [ "$branch" = "kipi-sync/main" ] || fail "expected one kipi-sync/main branch, got '$branch': $(grep -i 'carry' "$work/out" || echo 'no carry line')"
-  # gate.py is the file property 3 proves the sync overwrites.
+  # steady.txt: origin held the skeleton's own older version, so the sync is carried.
+  [ "$(G -C "$origin" rev-parse "$branch:q-system/.q-system/scripts/steady.txt")" = "$(G -C "$sk" rev-parse "HEAD:q-system/.q-system/scripts/steady.txt")" ] || \
+    fail "the carry branch does not hold the skeleton's synced steady.txt: $(grep -i 'carry\|skeleton_bytes' "$work/out")"
+  [ "$(G -C "$origin" rev-parse "$branch:.github/workflows/road.yml")" = \
+    "$(G -C "$sk" rev-parse HEAD:q-system/.q-system/project-road.yml)" ] || fail "the carry did not add the road template"
+  # gate.py: origin holds a def the skeleton never shipped (ASK-7575). Consulting PR #1086
+  # put the skeleton's version over 16 such files. It stays, and the line names it.
   [ "$(G -C "$origin" rev-parse "$branch:q-system/.q-system/scripts/gate.py")" = \
-    "$(G -C "$sk" rev-parse "HEAD:q-system/.q-system/scripts/gate.py")" ] || \
-    fail "the carry branch does not hold the skeleton's synced gate.py"
+    "$(G -C "$origin" rev-parse "main:q-system/.q-system/scripts/gate.py")" ] || \
+    fail "the carry put the skeleton's gate.py over an edit merged on origin"
+  grep -q "port the edit to the skeleton: .*q-system/.q-system/scripts/gate.py" "$work/out" || \
+    fail "the left-out edit is not named: $(grep 'sync carry' "$work/out")"
+  # settings.json: carried as this instance generated it, never named as an edit to port.
+  [ "$(G -C "$inst" rev-parse HEAD:.claude/settings.json)" != "$(G -C "$origin" rev-parse main:.claude/settings.json)" ] || \
+    fail "fixture: the sync did not regenerate settings.json, so this proves nothing"
+  [ "$(G -C "$origin" rev-parse "$branch:.claude/settings.json")" = "$(G -C "$inst" rev-parse HEAD:.claude/settings.json)" ] || \
+    fail "the carry dropped the regenerated settings.json"
+  if grep "port the edit to the skeleton" "$work/out" | grep -q "settings.json"; then
+    fail "the generated settings.json is named as an edit to port"
+  fi
   [ "$(G -C "$origin" rev-parse "$branch^")" = "$main_before" ] || fail "the carry branch is not cut from origin main"
   if G -C "$origin" cat-file -e "$branch:notes.md" 2>/dev/null; then
     fail "the founder's own commit rode along on the carry branch"
@@ -317,30 +417,50 @@ GH
   grep -q 'sync carry: left out 2 synced path' "$work/out" || fail "the left-out path is not reported: $(grep 'sync carry' "$work/out")"
   grep -q -- "pr create --base main --head $branch" "$work/gh.log" || \
     fail "no PR was opened for $branch: $(cat "$work/gh.log" 2>/dev/null || echo 'gh never called')"
+  grep -q 'road\.yml.*commit statuses' "$work/gh.log" || fail "the sync PR does not tell of the workflow it adds"
   grep -q 'SYNC CARRY PR OPENED' "$work/out" || fail "the summary does not name the opened carry"
   # Re-run with nothing new: same branch tip, no second PR.
   local tip1; tip1="$(G -C "$origin" rev-parse "$branch")"
   PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out2" 2>&1 || true
   [ "$(G -C "$origin" rev-parse "$branch")" = "$tip1" ] || fail "a re-run with nothing new moved the carry branch"
+  G clone -q "$origin" "$work/editor"
+  mkdir -p "$work/editor/.github/workflows"
+  printf 'name: project edit\n' > "$work/editor/.github/workflows/road.yml"
+  # main also got a hook of the project's own after the case branch was cut (the last read of PR 1968).
+  printf '{"model": "instance", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python3 main-only.py"}]}]}}\n' > "$work/editor/.claude/settings.json"
+  G -C "$work/editor" add .claude/settings.json .github/workflows/road.yml && G -C "$work/editor" commit -qm "project road edit"
+  G -C "$work/editor" push -q origin main && G -C "$inst" fetch -q origin main
+  G -C "$inst" remote set-head origin main   # from here the recorded default branch answers
   # Round 1: the skeleton moves between two daily runs. The same branch must
   # fast-forward and the open PR be reused, not a second branch and PR.
-  printf 'def shipped():\n    return 3\n' > "$sk/q-system/.q-system/scripts/gate.py"
+  # ASK-8339: the hourly job had GitHub merge main into the carry ("update branch"). GitHub commits that merge itself;
+  # two projects got no sync after one, "next run retries" on every run.
+  G -C "$origin" update-ref "refs/heads/$branch" "$(printf "Merge branch 'main' into $branch\n" |
+    GIT_COMMITTER_NAME=GitHub G -C "$origin" commit-tree "$branch^{tree}" -p "$branch" -p main)"
+  printf 'skeleton v3++\n' > "$sk/q-system/.q-system/scripts/steady.txt"
   ( cd "$sk" && G commit -qam skel-v3 )
   PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out3" 2>&1 || true
   [ "$(G -C "$origin" for-each-ref --format='%(refname:short)' 'refs/heads/kipi-sync/*' | wc -l | tr -d ' ')" = "1" ] || \
     fail "a moved skeleton made a second carry branch: $(G -C "$origin" for-each-ref 'refs/heads/kipi-sync/*')"
-  [ "$(G -C "$origin" show "$branch:q-system/.q-system/scripts/gate.py" | tail -n 1)" = "    return 3" ] || \
+  [ "$(G -C "$origin" show "$branch:q-system/.q-system/scripts/steady.txt")" = "skeleton v3++" ] || \
     fail "the carry branch did not take the newer sync: $(grep 'sync carry' "$work/out3")"
+  [ "$(G -C "$origin" show "$branch:.github/workflows/road.yml")" = "name: project edit" ] || \
+    fail "the carry replaced the project's own road judge"
+  G -C "$origin" show "$branch:.claude/settings.json" > "$work/carried.json"
+  [ "$(grep -c 'main-only.py\|FROM_TEMPLATE' "$work/carried.json")" = 2 ] || \
+    fail "the carry of a case branch took a hook out of main's settings.json: $(cat "$work/carried.json")"
+  grep -q 'port the edit to the skeleton: .*\.github/workflows/road\.yml' "$work/out3" || \
+    fail "the project's road judge is not named as left out: $(grep 'sync carry' "$work/out3")"
   G -C "$origin" merge-base --is-ancestor "$tip1" "$branch" || fail "the carry branch was rewritten, not fast-forwarded"
   [ "$(grep -c 'pr create' "$work/gh.log")" = "1" ] || fail "a re-run opened a second PR: $(cat "$work/gh.log")"
   grep -q 'updated the open PR' "$work/out3" || fail "the re-run did not reuse the open PR: $(grep 'sync carry' "$work/out3")"
   # Round 2 minor: a human commit pushed onto the open carry PR is never
-  # overwritten by the next run.
+  # overwritten by the next run. A merge of main made by hand is one too (PR #2011 round 1).
   local tip3 human
   tip3="$(G -C "$origin" rev-parse "$branch")"
-  human="$(printf 'review fix (ASK-4)\n' | G -C "$origin" commit-tree "$tip3^{tree}" -p "$tip3")"
+  human="$(printf "Merge branch 'main' into $branch\n" | G -C "$origin" commit-tree "$tip3^{tree}" -p "$tip3")"
   G -C "$origin" update-ref "refs/heads/$branch" "$human"
-  printf 'def shipped():\n    return 4\n' > "$sk/q-system/.q-system/scripts/gate.py"
+  printf 'skeleton v4+++\n' > "$sk/q-system/.q-system/scripts/steady.txt"
   ( cd "$sk" && G commit -qam skel-v4 )
   PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out4" 2>&1 || true
   [ "$(G -C "$origin" rev-parse "$branch")" = "$human" ] || fail "the carry overwrote a human commit on the open PR"
@@ -348,13 +468,33 @@ GH
   # PR #1174 round 1 major: an unreachable remote killed the whole fleet run
   # (exit 128 under set -e) before the summary and the capability gate.
   G -C "$inst" remote set-url origin "$work/no-such-origin.git"
-  printf 'def shipped():\n    return 5\n' > "$sk/q-system/.q-system/scripts/gate.py"
+  printf 'skeleton v5++++\n' > "$sk/q-system/.q-system/scripts/steady.txt"
   ( cd "$sk" && G commit -qam skel-v5 )
   local rc5=0
   PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out5" 2>&1 || rc5=$?
   grep -q '=== Summary ===' "$work/out5" || fail "an unreachable remote ended the run before its summary (rc $rc5): $(tail -n 5 "$work/out5")"
   grep -q 'SYNC CARRY NOT OPENED.*testinst(remote-unreachable)' "$work/out5" || \
     fail "an unreachable remote is not named in the carry handoff: $(grep -i 'carry' "$work/out5")"
+  # A public repo, and one whose visibility gh cannot give, get no push and no PR (ASK-7405).
+  # The project is updated and counted as ever. ssh is `false`, so a push would fail by name.
+  # A gate that passes: without one each run here ends in 1, and the exit code shows nothing.
+  G -C "$inst" remote set-url origin git@github.com:o/r.git
+  echo 'raise SystemExit(0)' > "$sk/q-system/.q-system/scripts/capability-gate.py"
+  ( cd "$sk" && G add -A && G commit -qm skel-gate )
+  local calls rc6=0 rc7=0
+  calls="$(grep -c '^pr ' "$work/gh.log")"
+  echo public > "$work/gh.vis"
+  GIT_SSH_COMMAND=false PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out6" 2>&1 || rc6=$?
+  grep -q 'sync carry: held, origin is a public repo; nothing pushed' "$work/out6" || \
+    fail "a public repo was not held: $(grep -i 'carry' "$work/out6")"
+  ! grep -q 'SYNC CARRY NOT OPENED' "$work/out6" || fail "a held public repo is named as a push to retry"
+  rm "$work/gh.vis"
+  GIT_SSH_COMMAND=false PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out7" 2>&1 || rc7=$?
+  grep -q 'SYNC CARRY NOT OPENED.*testinst(visibility-unknown)' "$work/out7" || \
+    fail "a repo of unknown visibility was not held: $(grep -i 'carry' "$work/out7")"
+  [ "$rc6 $rc7" = "0 0" ] || fail "a held carry made the run fail: exit $rc6 and $rc7: $(tail -n 5 "$work/out6")"
+  [ "$(grep 'Updated:' "$work/out6")" = "$(grep 'Updated:' "$work/out5")" ] || fail "a held carry changed the count"
+  [ "$(grep -c '^pr ' "$work/gh.log")" = "$calls" ] || fail "a held carry still asked for a PR"
   echo "PASS: the sync is carried to origin as one kipi-sync/main branch plus one PR, main untouched, founder, system-state and session commits left out, a moved skeleton fast-forwards the same PR"
 }
 
@@ -367,3 +507,6 @@ assert_an_ahead_engine_file_refuses_without_any_flag
 assert_a_behind_engine_file_still_syncs
 assert_an_instance_only_engine_file_refuses_instead_of_being_deleted
 assert_a_shipped_then_removed_engine_file_still_propagates
+assert_an_engine_file_from_a_merged_pull_request_syncs
+assert_an_engine_file_from_an_unmerged_branch_is_refused
+assert_an_engine_file_is_never_deleted_on_a_pull_requests_word

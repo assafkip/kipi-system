@@ -10,6 +10,7 @@ asked to receive. So this writes through chief's own alert path.
 WHAT IT SAYS, and the founder named every line of it:
 
   - spent today, against today's allowance
+  - Kimi's token use today and its list price, with unknown counts said aloud
   - credit left per key, in each key's own billing cycle
   - a key whose credit is unknown, by name, every day until it is set
   - tickets closed today
@@ -41,7 +42,7 @@ job it reports on is worse than a late report.
 Env:
   KIPI_CHIEF_ALERT     the alert command, test seam (default: chief.telegram_out.alert()
                        called as a module from KIPI_CHIEF_ROOT)
-  KIPI_CHIEF_ROOT      chief's checkout (default ~/projects/chief)
+  KIPI_CHIEF_ROOT      chief's checkout (default: its deployed runtime, DEFAULT_CHIEF_ROOT)
   KIPI_FLEET_REPORT_RECEIPT  receipt path
   KIPI_WORKER_READY_CMD      override the ready-count command (tests)
   KIPI_FLEET_NOW       epoch seconds; the test clock
@@ -51,17 +52,22 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fleet_api_spend as spend  # noqa: E402
+import model_route  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_RECEIPT = os.path.join(
     os.path.expanduser("~"), ".local", "state", "kipi", "fleet-api-report.json")
-DEFAULT_CHIEF_ROOT = os.path.join(os.path.expanduser("~"), "projects", "chief")
+#: Chief's deployed runtime, not a human's checkout (ASK-7575). The same path the founder-message
+#: door uses, pinned equal by TestWhichChiefRuns; not imported from it, because the message census
+#: counts every importer of that door as a sender.
+DEFAULT_CHIEF_ROOT = os.path.join(os.path.expanduser("~"), ".local", "state", "chief", "runtime", "chief")
 
 #: Kinds that earn their own message the moment they happen, not tomorrow.
 #:
@@ -201,6 +207,59 @@ FOUNDER_SENTENCES = {
 }
 
 
+def kimi_today(founder=False):
+    """Kimi's calls in this budget day; an unreadable count is a floor, never zero."""
+    path = os.path.join(os.environ.get("KIPI_STATE_DIR") or
+                        os.path.expanduser("~/.config/kipi"), "fleet-run.log")
+    try:
+        start, end = spend.budget_day_window_utc()
+        rows, by_model = [], {}
+        # The log holds the seats' own words too: one torn byte must not cost the day's sum.
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                m = re.match(r"^(\S+) tokens model=(\S+) verb=\S+ in=(\S+) "
+                             r"cache_read=(\S+) cache_write=(\S+) out=(\S+)$", line.rstrip("\n"))
+                if m and start <= m[1] < end and "kimi" in m[2].lower():
+                    by_model.setdefault(m[2], [0, 0, 0, 0])
+                    rows.append((m[2], m.groups()[2:]))
+    except Exception as exc:  # the report must still be sent when its ledger cannot be read
+        # Chief's phone gate refuses a message with engineering text, so no path in his line.
+        return "Kimi today: could not read" + ("" if founder else " %s (%s)" % (path, exc))
+    if not rows:
+        return "Kimi today: no calls recorded"
+    totals, unknown = [0, 0, 0, 0], 0
+    for model, counts in rows:
+        try:
+            values = [int(v) for v in counts]
+        except ValueError:
+            unknown += 1
+        else:
+            totals = [a + b for a, b in zip(totals, values)]
+            by_model[model] = [a + b for a, b in zip(by_model[model], values)]
+    try:
+        table = model_route.load()["routes"]["bedrock"]["list_price"]
+        priced = {m: table[m] for m in by_model}
+        cost = sum(v[i] * priced[m][k] for m, v in by_model.items()
+                   for i, k in enumerate(("input", "cache_read", "cache_write", "output"))) / 1000000
+        source = "%s, read %s" % (next(iter(priced.values()))["source"], next(iter(priced.values()))["read_on"])
+    except Exception:  # no complete price rows means no invented dollar figure
+        cost = None
+    floor = "at least " if unknown else ""
+    calls = "%d call%s" % (len(rows), "" if len(rows) == 1 else "s")
+    if unknown == len(rows):  # "at least 0" would read as a free day
+        return "Kimi today: %s, tokens and cost unknown" % calls
+    missed = "" if not unknown else ", %d call%s without a count" % (unknown, "" if unknown == 1 else "s")
+    tokens_in = sum(totals[:3])
+    if founder:
+        detail = "%s, %s%.1f million tokens in, %.1f million out%s" % (
+            calls, floor, tokens_in / 1000000, totals[3] / 1000000, missed)
+    else:
+        detail = "%s, %s%s tokens in (%s from the cache), %s out%s" % (
+            calls, floor, format(tokens_in, ","), format(totals[1], ","), format(totals[3], ","), missed)
+    money = "price unknown" if cost is None else "%s$%.2f at list price (%s)" % (floor, cost, source)
+    return "Kimi today: %s; %s" % (detail, money)
+
+
 def founder_text(budget, credit, closed, closed_err, ready_total, per_project,
                  ready_err, unmetered, todays_events):
     """The message for chief: the founder's own lines, no engineering text.
@@ -220,6 +279,7 @@ def founder_text(budget, credit, closed, closed_err, ready_total, per_project,
     if unmetered:
         lines.append("spent today is a floor: %d run(s) ended before their cost could be read"
                      % unmetered)
+    lines.append(kimi_today(founder=True))
     lines.append("tickets closed today: %s" % (closed if closed_err is None else "could not read"))
     if ready_err:
         lines.append("tickets left to be done: could not read")
@@ -266,6 +326,7 @@ def build():
         lines.append("spend is a FLOOR, not a total: %d run(s) had a cost nobody "
                      "could read (killed by the watchdog, or no cost in their "
                      "output)" % unmetered)
+    lines.append(kimi_today())
     lines.append("tickets closed today: %s"
                  % (closed if closed_err is None else "COULD NOT READ (%s)" % closed_err))
 

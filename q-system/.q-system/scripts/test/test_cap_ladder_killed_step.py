@@ -3,13 +3,13 @@
 
 The scar: PR #1210's delta review was killed mid-run by a caller's 165 s timeout
 wrapper. The ladder had stamped "handled" and spent the one-shot BEFORE the run,
-so the PR waited 20 h for a review that never finished.
+so the PR waited on a hold for a review that never finished.
 
 Cases (fixture world of test_cap_ladder_review_caps.py):
   1. The reviewer kills its caller (the ladder) mid-run. State: no handled stamp,
-     the shot not spent. The next run retries the review, with no 20 h hold.
+     the shot not spent. The next run retries the review, with no hold.
   2. A review that finishes (rc 0) is handled: the same cap is held, no rerun.
-  3. A review that dies every time ends at the normal rung after DELTA_TRIES.
+  3. A review that dies every time ends after DELTA_TRIES with the PR open and no rung spent.
   5. (round 1 of PR #1215) A dead marker never voids the hold once another cap joins.
   4. A stale hold written by the OLD code (handled stamp + delta_reviewed entry
      with no rc) is released by the next run through the ladder itself.
@@ -31,6 +31,16 @@ RC = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(RC)
 T = RC.T
 
+# A review that finished leaves its verdict record at the live head, as pr-review-agent.sh
+# does. rc 0 with no record is no verdict (PR 1508), so a fake that only exits is not one.
+FINISHES = RC.FAKE_REVIEWER + """
+_world = json.loads(open(os.environ["W"] + "/gh-world.json").read())
+_pr = next(p for p in _world["o/r"] if int(p["number"]) == int(sys.argv[1]))
+open(os.environ["CAP_LADDER_REVIEWS"] + "/o_r__pr-%s.verdict.json" % sys.argv[1], "w").write(json.dumps(
+    {"pr": int(sys.argv[1]), "verdict": "APPROVE", "usable": True, "round": 4, "usable_round": 4,
+     "head_sha": _pr["headRefOid"]}))
+"""
+
 KILLS_CALLER = RC.FAKE_REVIEWER + "\nimport signal\nos.kill(os.getppid(), signal.SIGKILL)\nimport time\ntime.sleep(1)\n"
 
 
@@ -48,7 +58,7 @@ def row(env: dict) -> dict:
 
 def heal(td: str) -> None:
     rv = Path(td) / "bin/reviewer"
-    rv.write_text(RC.FAKE_REVIEWER)
+    rv.write_text(FINISHES)
 
 
 def reviews(env: dict) -> int:
@@ -65,8 +75,8 @@ def case_killed_step_leaves_no_hold() -> None:
         heal(td)
         T.at(env, 0)
         out = T.ladder(env, "--apply")
-        T.check("killed: the next run retries the review, no 20 h wait",
-                "waits 20h" not in out and reviews(env) == 2, out)
+        T.check("killed: the next run retries the review, no wait",
+                "waiting on rework" not in out and reviews(env) == 2, out)
         r = row(env)
         T.check("killed: the retry finished, so the cap is handled now",
                 r.get("handled") and r["delta_reviewed"]["o/r#10"].get("rc") == 0, r)
@@ -75,6 +85,7 @@ def case_killed_step_leaves_no_hold() -> None:
 def case_finished_step_holds() -> None:
     with tempfile.TemporaryDirectory() as td:
         env = RC.world(td)
+        heal(td)
         RC.record(env, 10, 3, "APPROVE", "c" * 40)
         T.ladder(env, "--apply")
         T.check("finished: a review that ran is handled", bool(row(env).get("handled")), row(env))
@@ -89,28 +100,31 @@ def case_always_dies_ends_at_rung() -> None:
             T.ladder(env, "--apply")
         heal(td)
         out = T.ladder(env, "--apply")
-        T.check("always dies: after DELTA_TRIES the PR takes the normal rung, not a 4th review",
-                reviews(env) == 3 and "ASK-1: rung 1" in out, (reviews(env), out))
+        T.check("always dies: after DELTA_TRIES no 4th review and no rung; the PR stays open and says so",
+                reviews(env) == 3 and "ASK-1: rung" not in out and "used its tries at this head" in out
+                and not row(env).get("rung") and not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh")), (reviews(env), out))
 
 
 def case_stale_old_hold_heals() -> None:
     with tempfile.TemporaryDirectory() as td:
         env = RC.world(td)
+        heal(td)
         RC.record(env, 10, 3, "APPROVE", "c" * 40)
         T.ladder(env, "--apply")                       # a finished review, rc recorded
         st = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
         ent = st["ASK-1"]["delta_reviewed"]["o/r#10"]
         ent.pop("rc")                                   # the shape the OLD code left when killed
         Path(env["CAP_LADDER_STATE"]).write_text(json.dumps(st))
+        RC.record(env, 10, 3, "APPROVE", "c" * 40)     # killed, so its verdict never landed
         (Path(td) / "reviewer.log").unlink()
         out = T.ladder(env, "--apply")
         T.check("stale: an old-shape hold is released by the ladder, the review reruns",
-                "waits 20h" not in out and reviews(env) == 1, out)
+                "waiting on rework" not in out and reviews(env) == 1, out)
 
 
 def case_dead_key_never_voids_hold_forever() -> None:
     """PR #1215 round 1: another cap joins the row, the delta rung is never retried,
-    and the dead marker must not void the 20 h hold (an RCA every run)."""
+    and the dead marker must not void the hold (an RCA every run)."""
     with tempfile.TemporaryDirectory() as td:
         env = killed_world(td)
         T.ladder(env, "--apply")

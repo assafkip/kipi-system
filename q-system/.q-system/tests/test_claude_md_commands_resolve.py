@@ -16,6 +16,9 @@ The resolver looks only inside this repo (plugins/*/commands, plugins/*/skills,
 in KNOWN_DEAD were already dead when this test landed. They are held, not
 accepted: spillover sp-73cb3caa owns them, and test_known_dead_is_still_dead
 fails the day one of them resolves, so the list can only shrink.
+
+RULE-2026-12-26-CMDLIST (was RULE-2026-12-22-CMDLIST): this test is the enforcer CLAUDE.md's "## Commands" names. The
+rule gate reverted that section in every main checkout while it named none (ASK-6093).
 """
 from __future__ import annotations
 
@@ -87,6 +90,25 @@ class CommandsResolve(unittest.TestCase):
     def test_known_dead_is_still_dead(self):
         alive = sorted(n for n in KNOWN_DEAD if resolves(n))
         self.assertEqual(alive, [], "now resolves: drop it from KNOWN_DEAD")
+
+
+def missing_paths(text: str, root: Path = ROOT) -> list[str]:
+    """Backticked repo paths (a slash, or a root file by its extension) that are not in this repo."""
+    named = re.findall(r"`([\w.][\w./-]*/[\w./-]*|[\w.-]+\.(?:py|sh|json|yml|md))`", text)
+    return sorted({p for p in named if not (root / p).exists()})
+
+
+class SecurityPage(unittest.TestCase):
+    """RULE-2026-12-23-SECPAGE (ASK-7965): this test fails when the page lists a missing file
+    or CLAUDE.md drops its link. A listed file that is gone reads as a protection we have."""
+
+    def test_page_paths_exist_and_claude_md_links_it(self):
+        text = (ROOT / "docs/SECURITY.md").read_text(encoding="utf-8")
+        self.assertEqual(missing_paths(text), [], "listed in docs/SECURITY.md, missing here")
+        self.assertIn("`docs/SECURITY.md`", (ROOT / "CLAUDE.md").read_text(encoding="utf-8"))
+        # Negative self-test: the finder sees a path that is gone.
+        self.assertEqual(missing_paths("`q-system/no-such-guard.py`"), ["q-system/no-such-guard.py"])
+        self.assertEqual(missing_paths("`no-such-root.yml`"), ["no-such-root.yml"])
 
 
 if __name__ == "__main__":

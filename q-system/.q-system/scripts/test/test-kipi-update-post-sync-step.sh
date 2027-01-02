@@ -102,7 +102,7 @@ run() { bash "$1/skel/kipi-update.sh" "${@:2}" 2>&1; }
 # every case's step creates, so a step's untracked leftovers were invisible to
 # every status comparison (PR #780 round 3).
 status_of() { G -C "$1" status --porcelain=v1 -z | tr '\0' '\n' | sort; }
-rolled_back() { echo "$1" | grep -q "config sync did not reach a complete committed state"; }
+rolled_back() { grep -q "config sync did not reach a complete committed state" <<<"$1"; }
 # Captured first: under pipefail, grep -q closing the pipe early makes git log
 # exit 141 and the check reads false on a commit that exists.
 synced_commit() { local l; l="$(G -C "$1" log --format=%s)"; case "$l" in *"sync .claude config"*) return 0;; esac; return 1; }
@@ -117,9 +117,9 @@ assert_human() {
 W="$(newdir)"; build_fixture "$W" "$SCRIPT" ""
 B="$(status_of "$W/needy")"
 OUT="$(run "$W" --only needy)"
-echo "$OUT" | grep -q "mirror is STALE" || fail "case 1 hook never refused: $OUT"
+grep -q "mirror is STALE" <<<"$OUT" || fail "case 1 hook never refused: $OUT"
 rolled_back "$OUT" || fail "case 1 should roll back: $OUT"
-echo "$OUT" | grep -q "post-sync" && fail "case 1 mentions a post-sync step without a declaration: $OUT"
+grep -q "post-sync" <<<"$OUT" && fail "case 1 mentions a post-sync step without a declaration: $OUT"
 [ "$(status_of "$W/needy")" = "$B" ] || fail "case 1 status changed"
 assert_human "$W/needy"
 echo "PASS 1: no declaration, rolled back as before"
@@ -130,7 +130,7 @@ OUT="$(run "$W" --only needy)"
 rolled_back "$OUT" && fail "case 2 did not complete: $OUT"
 synced_commit "$W/needy" || fail "case 2 made no config commit: $OUT"
 [ -f "$W/needy/.mirror-ok" ] || fail "case 2: the step's product must stay"
-echo "$OUT" | grep -q "Running post-sync step: touch .mirror-ok" || fail "case 2 did not name the step: $OUT"
+grep -q "Running post-sync step: touch .mirror-ok" <<<"$OUT" || fail "case 2 did not name the step: $OUT"
 assert_human "$W/needy"
 echo "PASS 2: declared step makes the commit-time check pass"
 
@@ -159,9 +159,9 @@ for spec in "failing|touch .mirror-ok && sh -c 'echo step-says-no; exit 3'" "mis
   W="$(newdir)"; build_fixture "$W" "$SCRIPT" "$decl"
   OUT="$(run "$W")"
   rolled_back "$OUT" || fail "case 3/4 ($label) should roll back: $OUT"
-  echo "$OUT" | grep -qF "ERROR: post-sync step failed: $decl" || fail "case 3/4 ($label) did not name the step: $OUT"
-  echo "$OUT" | grep -qF "[post-sync step failed: $decl]" || fail "case 3/4 ($label) summary lacks the step: $OUT"
-  [ "$label" = failing ] && { echo "$OUT" | grep -q "step-says-no" || fail "step's own output missing: $OUT"; }
+  grep -qF "ERROR: post-sync step failed: $decl" <<<"$OUT" || fail "case 3/4 ($label) did not name the step: $OUT"
+  grep -qF "[post-sync step failed: $decl]" <<<"$OUT" || fail "case 3/4 ($label) summary lacks the step: $OUT"
+  [ "$label" = failing ] && { grep -q "step-says-no" <<<"$OUT" || fail "step's own output missing: $OUT"; }
   synced_commit "$W/needy" && fail "case 3/4 ($label) committed despite a failed step: $OUT"
   assert_human "$W/needy"
   synced_commit "$W/other" || fail "case 3/4 ($label) other instance was affected: $OUT"
@@ -172,7 +172,7 @@ done
 W="$(newdir)"; RAN="$W/step-ran"
 build_fixture "$W" "$SCRIPT" "touch $RAN"
 OUT="$(run "$W" --dry-run --only needy)"
-echo "$OUT" | grep -qF "post-sync step (dry run, NOT run): touch $RAN" || fail "case 5 did not print the command: $OUT"
+grep -qF "post-sync step (dry run, NOT run): touch $RAN" <<<"$OUT" || fail "case 5 did not print the command: $OUT"
 [ ! -e "$RAN" ] || fail "case 5 ran the command"
 assert_human "$W/needy"
 echo "PASS 5: dry run prints the step and does not run it"
@@ -199,9 +199,9 @@ rolled_back "$OUT" && fail "case 7 did not complete: $OUT"
 SHA="$(G -C "$W/needy" log --format='%H %s' | grep 'sync .claude config' | cut -d' ' -f1)"
 [ -n "$SHA" ] || fail "case 7 made no config commit: $OUT"
 FILES="$(G -C "$W/needy" show --name-only --format= "$SHA")"
-echo "$FILES" | grep -qE '^(\.claude/|plugins/)' || fail "case 7: config commit holds no synced path: $FILES"
+grep -qE '^(\.claude/|plugins/)' <<<"$FILES" || fail "case 7: config commit holds no synced path: $FILES"
 echo "$FILES" | grep -vE '^(\.claude/|plugins/)' | grep -q . && fail "case 7: config commit holds a path outside the synced ones: $FILES"
-echo "$FILES" | grep -qE 'NOTES-AT-ROOT.md|outside-new.txt' && fail "case 7: the step's outside write is in the commit: $FILES"
+grep -qE 'NOTES-AT-ROOT.md|outside-new.txt' <<<"$FILES" && fail "case 7: the step's outside write is in the commit: $FILES"
 [ "$(cat "$W/needy/NOTES-AT-ROOT.md")" = "edited by step" ] || fail "case 7: the updater undid the step's write"
 [ -f "$W/needy/outside-new.txt" ] || fail "case 7: the updater removed the step's new file"
 assert_human "$W/needy"
@@ -237,7 +237,7 @@ OUT="$(run "$W")"
 for inst in needy other third; do
   synced_commit "$W/$inst" || fail "case 9: $inst was not synced after a step read stdin: $OUT"
 done
-echo "$OUT" | grep -qE "Updated: +3" || fail "case 9: summary does not count three instances: $OUT"
+grep -qE "Updated: +3" <<<"$OUT" || fail "case 9: summary does not count three instances: $OUT"
 echo "PASS 9: a step that reads stdin leaves every later instance synced"
 
 # ---------------- 10. a step that hangs must not hold the sweep ----------------
@@ -251,7 +251,7 @@ START="$SECONDS"
 OUT="$(KIPI_POST_SYNC_TIMEOUT=3 run "$W")"
 ELAPSED="$((SECONDS - START))"
 rolled_back "$OUT" || fail "case 10 should refuse a step that runs past its deadline: $OUT"
-echo "$OUT" | grep -qF "post-sync step exceeded 3s and was killed" ||
+grep -qF "post-sync step exceeded 3s and was killed" <<<"$OUT" ||
   fail "case 10 did not name the deadline: $OUT"
 [ "$ELAPSED" -lt 40 ] || fail "case 10 waited ${ELAPSED}s on a 3s deadline"
 synced_commit "$W/other" || fail "case 10: the hung step stopped the rest of the sweep: $OUT"

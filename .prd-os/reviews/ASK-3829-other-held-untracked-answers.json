@@ -1,0 +1,87 @@
+{
+  "answers": [
+    {
+      "affected_path": "kipi-update.sh",
+      "disposition": "accepted",
+      "finding": "af203d4380be45bf4221c7805822909a100d8dea2b58cd55ec1164b352a64df3",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The loader, the one place that fills the list, takes a file only when the project has it committed as it stands. So every reader of the list, both staging functions included, meets committed bytes only. Case i covers an untracked and an edited file in q-system and plugins.",
+            "path": "kipi-update.sh:3039",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: only committed bytes get here",
+            "path": "kipi-update.sh:808",
+            "sha": "18a5107531c704c2bee27ab983301ffeb9738105",
+            "text": "UPDATE_HOLDS+=(\"$row\"); HELD_TOTAL=$((HELD_TOTAL + 1))"
+          },
+          {
+            "answer": "fixed: reads the list the loader checked",
+            "path": "kipi-update.sh:1083",
+            "sha": "18a5107531c704c2bee27ab983301ffeb9738105",
+            "text": "is_held_path \"$shown\" && continue"
+          },
+          {
+            "answer": "fixed: reads the list the loader checked",
+            "path": "kipi-update.sh:1105",
+            "sha": "18a5107531c704c2bee27ab983301ffeb9738105",
+            "text": "is_held_path \"$shown\" && continue"
+          },
+          {
+            "answer": "fixed: an untracked file is never on the list now",
+            "path": "kipi-update.sh:4450",
+            "sha": "18a5107531c704c2bee27ab983301ffeb9738105",
+            "text": "is_held_path \"$uf\" && continue"
+          }
+        ],
+        "search": "UPDATE_HOLDS\\+=|is_held_path \"\\$(uf|shown|relative)\""
+      },
+      "resolved_at": "2026-12-31T03:57:37Z",
+      "review": "8227ebd8ba25dd0ba69ad1f1de38d3a82aa7e1c7",
+      "severity": "major"
+    },
+    {
+      "affected_path": "kipi-update.sh",
+      "disposition": "accepted",
+      "finding": "f413f18824022e1a42342e435279af0deec5e7c0de49d6f6fbfd45771ecbfb1e",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The new skip is taken out, and the loader refuses a row outside q-system and plugins, so a .claude file never reads as held. Case i covers it.",
+            "path": "kipi-update.sh:3039",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: q-system or plugins paths only",
+            "path": "kipi-update.sh:1083",
+            "sha": "18a5107531c704c2bee27ab983301ffeb9738105",
+            "text": "is_held_path \"$shown\" && continue"
+          },
+          {
+            "answer": "not the same: q-system or plugins paths only",
+            "path": "kipi-update.sh:1105",
+            "sha": "18a5107531c704c2bee27ab983301ffeb9738105",
+            "text": "is_held_path \"$shown\" && continue"
+          },
+          {
+            "answer": "not the same: q-system paths only",
+            "path": "kipi-update.sh:4450",
+            "sha": "18a5107531c704c2bee27ab983301ffeb9738105",
+            "text": "is_held_path \"$uf\" && continue"
+          }
+        ],
+        "search": "is_held_path \"\\$(uf|shown|relative)\""
+      },
+      "resolved_at": "2026-12-31T03:57:38Z",
+      "review": "8227ebd8ba25dd0ba69ad1f1de38d3a82aa7e1c7",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-other-held-untracked"
+}

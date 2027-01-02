@@ -32,6 +32,7 @@ command -v git >/dev/null || { echo "FATAL: git not on PATH"; exit 1; }
 unset KIPI_LINEAR_CLAIMS KIPI_SESSION_ID CLAUDE_SESSION_ID KIPI_WORKTREE_REAPER_CONFIG KIPI_DISPATCH_DAILY_MAX KIPI_DISPATCH_LANE 2>/dev/null || true
 
 WORK="$(mktemp -d)"
+printf 'echo 9\n' > "$WORK/lanes.sh"   # room for 9 more runs: never the reason here
 trap 'rm -rf "$WORK"' EXIT
 G() { git -c user.email=t@t.t -c user.name=t "$@"; }
 
@@ -76,7 +77,8 @@ esac
 exit 0
 GHEOF
 chmod +x "$STUB/gh"
-printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/notify"; chmod +x "$WORK/notify"
+# The notifier records each page: page() files a Linear ticket for Sana.
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexit 0\n' "$WORK/pages.txt" > "$WORK/notify"; chmod +x "$WORK/notify"
 REG="$WORK/registry.json"; printf '{"instances":[]}\n' > "$REG"
 DLOG="$WORK/home/.config/kipi/dispatch.log"
 BUDGET_DAY="$(date -v-7H +%Y-%m-%d 2>/dev/null || date -d '-7 hours' +%Y-%m-%d)"
@@ -91,7 +93,7 @@ tick() {  # tick <count-file-suffix> <count> [extra env assignments...]
        KIPI_DISPATCH_REGISTRY="$REG" KIPI_DISPATCH_CURSOR="$WORK/cursor" \
        KIPI_DISPATCH_TURNLOCK="$WORK/turn.lock" KIPI_WORKTREE_REAPER="$REAPER" \
        KIPI_NOTIFY="$WORK/notify" KIPI_DISPATCH_LIVE_PATTERN="kipi-fixture-no-such-converge" \
-       KIPI_DISPATCH_MEM_READING="free=90 procs=0" \
+       KIPI_DISPATCH_LANES_SH="$WORK/lanes.sh" \
        bash "$DISPATCH" ) >"$WORK/stdout.txt" 2>&1
 }
 capped() { grep -q "DAILY CAP" "$DLOG" 2>/dev/null; }
@@ -109,9 +111,14 @@ tick "" 5000 KIPI_DISPATCH_DAILY_MAX=96
 if capped; then bad "case 2: an old plist env KIPI_DISPATCH_DAILY_MAX=96 must not re-cap at 5000" "$(ctx)"
 else ok "case 2: 5000 counted with the old plist env, no DAILY CAP"; fi
 
+: > "$WORK/pages.txt"
 tick "-test" 2 KIPI_DISPATCH_LANE=test
 if capped; then ok "case 3: the test lane keeps its own cap (negative control)"
 else bad "case 3: the test lane no longer stops at its cap" "$(ctx)"; fi
+# ASK-7444: the cap page said "Do: nothing", a ticket no builder can act on.
+if grep -qi "daily cap" "$WORK/pages.txt" 2>/dev/null; then
+  bad "case 4: the test-lane cap files no ticket" "pages: $(tr '\n' '|' < "$WORK/pages.txt" | cut -c1-300)"
+else ok "case 4: the test-lane cap files no ticket"; fi
 
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

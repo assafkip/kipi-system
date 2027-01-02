@@ -1,0 +1,43 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/prepush-approved-head.py",
+      "disposition": "accepted",
+      "finding": "0559d350f70d3cc3de5095ea7af6d0c125c23bc7b25e80ece99b6487d9835e1a",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The order comes from the order files in the PR's own diff, so a tree without the state file is served too. A test pushes from such a tree.",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:146",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the orders are those whose file the PR itself holds",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:150",
+            "sha": "77f4ea3c7151b55b31683f7eb2cf683980797a80",
+            "text": "rows = [r for order in orders for r in _ledger(root, \"list\", order)"
+          },
+          {
+            "answer": "not the same: gives the open order of a session's tree, and None says there is none",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:225",
+            "sha": "77f4ea3c7151b55b31683f7eb2cf683980797a80",
+            "text": "def work_order(root: Path, new: str) -> dict | None:"
+          },
+          {
+            "answer": "not the same: a fleet worker asks for its answers itself before its push; this place says that it did not check",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:247",
+            "sha": "77f4ea3c7151b55b31683f7eb2cf683980797a80",
+            "text": "state = work_order(root, new)"
+          }
+        ],
+        "search": "def work_order\\(root|work_order\\(root, new\\)|for order in orders"
+      },
+      "resolved_at": "2026-12-30T16:28:26Z",
+      "review": "a3782a57adba9a374404cf8bf01f0e35de67e1f2",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-approved-major"
+}

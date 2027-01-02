@@ -3,6 +3,7 @@ id: reconcile-static-source-lists-against-live-inventory
 kind: pattern
 title: Reconcile Static Source Lists Against Live Inventory
 date: 2026-10-31
+prose_accepted: 2026-12-24 held in the consulting repo by q-consult/pipeline/tests/test_source_inventory_ask_7593.py, no check here
 ---
 
 When a process draws its inputs from a hand-maintained list of sources (directories, feeds, tables, modules, config entries), treat that list as a claim to be verified rather than a fact. Validate it against an independent enumeration of what actually exists, not just against the items it already names — a list can only ever be self-consistent, never self-correcting.

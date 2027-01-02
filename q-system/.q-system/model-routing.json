@@ -10,8 +10,10 @@
  "known_models": [
   "claude-opus-5",
   "claude-opus-5-5",
+  "claude-opus-5-6",
   "claude-sonnet-5",
-  "claude-sonnet-5-5"
+  "claude-sonnet-5-5",
+  "claude-sonnet-5-6"
  ],
  "client_path_markers": [
   "/consulting/projects/",
@@ -133,49 +135,49 @@
   "review": {
    "classes": {
     "guards-hooks": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "No-go for Sonnet: risk class. Sonnet 5 8 full rounds: approve 75%, gating 0.25/round, majors 0.38, all findings 1.00. Opus 5 120 rounds: 72%, 0.33, 0.60, 3.29."
     },
     "dispatcher-worker": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "No-go for Sonnet: risk class. Sonnet 5 4 rounds: approve 100%, gating 0, majors 0, findings 0.25. Opus 5 52 rounds: 85%, 0.21, 0.46, 2.63."
     },
     "concurrency-locks": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "No evidence for Sonnet: no Sonnet review round. Opus 5 7 rounds: approve 86%, majors 0.29."
     },
     "client-repo": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "Thin: Sonnet 5 8 rounds, under 10: approve 75%, gating 0.25, majors 0.38, findings 0.88. Opus 5 7 rounds: 71%, 0.14, 0.43, 2.86. Closest class to the bar; re-measure at 10."
     },
     "multi-code-file": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "Thin: Sonnet 5 5 rounds: approve 80%, gating 0.20, majors 0.40, findings 0.60. Opus 5 151 rounds: 87%, 0.17, 0.51, 3.30."
     },
     "single-code-file": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "Thin: Sonnet 5 5 rounds: approve 100%, gating 0, majors 0.40, findings 0.80. Opus 5 152 rounds: 88%, 0.09, 0.34, 3.05."
     },
     "test-only": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "No evidence for Sonnet: no Sonnet review round. Opus 5 12 rounds: approve 100%."
     },
     "config-data": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "No evidence for Sonnet: no Sonnet review round. Opus 5 6 rounds: approve 67%, gating 0.50."
     },
     "docs-text": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "Thin: Sonnet 5 2 rounds. Opus 5 10 rounds: approve 90%."
     },
     "unknown": {
-     "model": "claude-opus-5",
+     "model": "claude-opus-5-6",
      "evidence": "No-go for Sonnet: class unreadable. Sonnet 5 4 rounds. Opus 5 42 rounds: approve 95%."
     }
    },
-   "note": "Across all classes Sonnet 5 reviewed 36 full rounds (37 PRs had a Sonnet round), approve 83% vs Opus 5 84% over 559, gating 0.14 vs 0.17 per round, but 0.75 findings per round vs 3.06. Zero PRs had a Sonnet approval later re-reviewed by Opus, so how many defects Sonnet misses cannot be read from history. The founder's stated risk is exactly that.",
+   "note": "ASK-3829, 2026-12-28: the rows moved from Opus 5 to Opus 5.6. Measured 2026-12-27 on 16 old changes with 15 known faults: both found about 12; $3.17 became $1.05 and 8.9 minutes became 3.0 a read. The evidence in the rows is from Opus 5. Across all classes Sonnet 5 reviewed 36 full rounds (37 PRs had a Sonnet round), approve 83% vs Opus 5 84% over 559, gating 0.14 vs 0.17 per round, but 0.75 findings per round vs 3.06. Zero PRs had a Sonnet approval later re-reviewed by Opus, so how many defects Sonnet misses cannot be read from history. The founder's stated risk is exactly that.",
    "small_diff": {
-    "model": "claude-opus-5",
+    "model": "claude-opus-5-6",
     "classes": [
      "single-code-file",
      "multi-code-file",
@@ -184,6 +186,28 @@
     ],
     "max_changed_lines": 30,
     "evidence": "ASK-6627, founder lean ruling 2026-12-08: a small change gets one cheap reviewer. HELD AT OPUS: RULE-2026-11-13-B allows a non-Opus review only with a both-models receipt (model-quality-receipts/review__small-diff.json, 10 samples, no-worse) and none exists. Risky classes (guards-hooks, dispatcher-worker, concurrency-locks, client-repo, unknown) are not in the classes list, and a diff that adds or removes a branch, loop, function, assert or boolean join fails small_diff(); test-only is not eligible, since a test edit can weaken the check; both are held by test_model_routing.py (SmallDiffRow). Flip = this model plus the receipt, nothing else."
+   },
+   "trial": {
+    "_": "ASK-3829 S5. While this row stands, model_route.py review_trial() gives the Claude seat's read of a normal change to this model. The class rows above stay on Opus. review-outcome-watch.py counts the misses each day and switches the trial off by itself.",
+    "model": "claude-sonnet-5-6",
+    "start": "2026-12-28",
+    "kinds": [
+     "single-code-file",
+     "multi-code-file",
+     "test-only",
+     "config-data",
+     "docs-text"
+    ],
+    "repos": [
+     "assafkip/kipi-system"
+    ],
+    "repos_why": "The count reads the main branch of this repo alone. A repo whose misses nobody counts stays on Opus.",
+    "max_misses": 2,
+    "window_merges": 30,
+    "max_count_age_days": 3,
+    "source": "The founder's go of 2026-12-28 for the plan of 2026-12-27, step S5 (RULE-2026-12-28-ONEPATH). A trial, not a quality receipt: RULE-2026-11-13-B asks for one, and none exists.",
+    "undo": "Delete this row. After a stop by the count, a new trial needs a new start date here.",
+    "evidence": "16 old changes read once by each model on 2026-12-27, 15 known faults, scored by the lead, not blind: Opus 5.6 about 12, $1.05 and 3.0 minutes a read; Sonnet 5.6 11, $0.47 and 3.1 minutes. No change of the 16 was tests, config or text alone, so nothing is shown for those three kinds."
    }
   },
   "second-runner": {
@@ -241,7 +265,19 @@
   "bedrock": {
    "profile": "ktlyst",
    "region": "us-east-1",
-   "why": "Measured 2026-12-19: this profile answers Ergo, Kimi K3/K3.1 and Nova. Every Anthropic model is refused because the account has not submitted the Anthropic use-case form (agreementAvailability NOT_AVAILABLE), not because Claude is unavailable on Bedrock; submit the form before routing Claude here."
+   "why": "Measured 2026-12-19: this profile answers Ergo, Kimi K3/K3.1 and Nova; every Anthropic model is refused on the account, so Claude cannot move onto Bedrock.",
+   "list_price": {
+    "_": "fleet-api-report.py reads these rows to price the Kimi token lines in fleet-run.log.",
+    "us.moonshotai.kimi-k3.1": {
+     "input": 4.40,
+     "output": 22.00,
+     "cache_read": 0.22,
+     "cache_write": 5.50,
+     "per": "1M tokens, US CRIS, Standard tier",
+     "source": "https://aws.amazon.com/bedrock/pricing/",
+     "read_on": "2026-12-28"
+    }
+   }
   },
   "codex_homes": {
    "primary": "~/.codex",
@@ -250,24 +286,71 @@
   },
   "jobs": {
    "worker": {
-    "build": "bedrock:us.amazon.ergo-1.0",
+    "build": "bedrock:us.moonshotai.kimi-k3.1",
+    "build_founder": "2026-12-26, verbatim: \"let kimi build like you suggested\" and \"I dont care about the kimi cost, all I want is quality and how fast it goes.\"",
+    "fallback": [
+     "bedrock:us.amazon.ergo-1.0",
+     "claude:seat"
+    ],
+    "fallback_founder": "2026-12-21, verbatim (voice): \"fix Ergo and put Kimmy as a backup whenever Ergo doesn't work, so it doesn't just die. And if Kimmy doesn't work, go back to Opus. So we don't fail closed.\" A refused build moves to the next link in the same run, with the reason in fleet-run.log. fleet-run.sh walks the bedrock: links; claude:seat is the worker's link, because fleet-run.sh is the non-Claude door. on_unreachable applies only when every link refused (ASK-7844).",
     "on_unreachable": "hold",
-    "evidence": "chief 2026-12-17..19: 75 Ergo-built PRs, 72 merged, $157 of Bedrock credits; Claude usage per merged PR fell from about $18 to about $0.36. Held for P1 escapes by chief p1-gate (ASK-7390)."
+    "evidence": "Ergo built first until 2026-12-26: chief 2026-12-17..19: 75 Ergo-built PRs, 72 merged, $157 of Bedrock credits; Claude usage per merged PR fell from about $18 to about $0.36. Held for P1 escapes by chief p1-gate (ASK-7390)."
    },
    "second-runner": {
-    "build": "bedrock:us.amazon.ergo-1.0",
-    "on_unreachable": "hold",
-    "evidence": "Same seat as the worker: the stand-in when Codex cannot take the second run. OpenCode has no Claude Code sensitive-path guard, which is the capability the second runner exists for."
+    "chain": [
+     "codex:primary",
+     "codex:secondary",
+     "bedrock:us.amazon.ergo-1.0",
+     "bedrock:us.moonshotai.kimi-k3.1",
+     "claude:seat"
+    ],
+    "founder": "2026-12-24, verbatim (typed): \"every single ticket should work with kimi and ergo and we are not waiting\". Supersedes for this row the 2026-12-23 order Codex, Codex, Opus. Opus stays the last link.",
+    "evidence": "2026-12-19..23: Ergo stood in 54 times for a build Ergo had already stopped on, and 33 of those answers were filed as a Codex outage that held 22 tickets (rca-codex-down-holds-tickets-2026-12-23). So a bedrock link this pass already asked is skipped. Opus, last, has tools the build seat lacks. Walked by second_seat_run in linear-worker.sh (ASK-3817)."
    },
    "review": {
+    "needs_tools": "from-diff",
     "chain": [
      "codex:primary",
      "codex:secondary",
      "bedrock:us.moonshotai.kimi-k3.1",
      "claude:seat"
     ],
-    "degraded_from": "claude:seat",
-    "evidence": "Kimi through opencode returned 'The provided request is not valid' (2026-12-19); Converse direct answered, so bedrock_review.py calls Converse. Opus is the last link and is stamped degraded."
+    "text_chain": [
+     "bedrock:us.moonshotai.kimi-k3.1",
+     "claude:seat"
+    ],
+    "second_claude": "claude-opus-5-5",
+    "founder": "2026-12-22, verbatim (voice): \"If we need a model with tools, it should be Opus, and there should be a fork saying, 'Does this need tools? Go to Opus. Does this not need tools? Go to Kimi or the other one.'\" / 2026-12-23, verbatim (typed): \"if codex is down, you switch to opus. that is already in canon\" / 2026-12-23, verbatim (typed): \"great. we should have kimi work as it should and replace opus when its supposed to\".",
+    "evidence": "On 2026-12-23 both Codex logins were out, Kimi reviewed PR 1535 with no tools, wrote \"Reproducer not run\" and blocked it on a major that is false. model_route.py needs_tools reads the changed files and picks `chain` or `text_chain`; fleet-run.sh refuses a bedrock: review of a code change. second_claude is the second read of a HIGH change when the first approval came from the Claude seat (ASK-7844)."
+   }
+  },
+  "seats": {
+   "codex:primary": {
+    "tools": true,
+    "family": "openai"
+   },
+   "codex:secondary": {
+    "tools": true,
+    "family": "openai"
+   },
+   "claude:seat": {
+    "tools": true,
+    "family": "anthropic"
+   },
+   "bedrock:us.moonshotai.kimi-k3.1": {
+    "tools": "receipt",
+    "receipt": "kimi-tools-test.json",
+    "bar": {
+     "min_true_majors": 7,
+     "min_refused_for_a_true_reason": 6,
+     "min_usable": 7,
+     "max_false_majors": 2
+    },
+    "family": "moonshot"
+   },
+   "bedrock:us.amazon.ergo-1.0": {
+    "tools": false,
+    "family": "amazon"
    }
   }
  }

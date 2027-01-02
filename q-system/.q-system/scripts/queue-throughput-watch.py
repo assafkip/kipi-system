@@ -147,7 +147,7 @@ REPAIR = {
     "environment": "linear-worker.sh pages the environment failure itself; read linear-worker.log for the run",
     "stale-checkout": "com.kipi.checkout-follow fast-forwards the pinned checkout",
     "disk-floor": "com.kipi.disk-janitor frees space",
-    "memory-gate": "the dispatcher's memory gate clears when load drops",
+    "memory-gate": "the dispatcher's memory stop reads again each tick and clears when memory or disk is free",
     "dispatcher-silent": "com.kipi.dispatch is not logging: launchctl print gui/501/com.kipi.dispatch",
     "after-dispatch": "runs were dispatched and nothing merged: stall-check reads the worker's run outcomes (ASK-7556), cap-ladder the capped PRs",
     "yield": "runs end without a PR: the fault:<class> line beside it names the class; linear-worker.log has each run",
@@ -502,6 +502,20 @@ def publish_depth(report: dict, incomplete: list, path: str | None = None) -> No
         incomplete.append(f"depth file not written: {e}")
 
 
+def refresh_problem_classes() -> None:
+    """Recount the problem classes (ASK-7785). Here because this job already reads the same
+    worker log and merged PRs every 2h from a pinned checkout; a new label would be a second
+    clock on one source. Its result never changes this watch's own exit code."""
+    if os.environ.get("KIPI_THROUGHPUT_STATE_DIR"):
+        return  # a fixture run: never read live GitHub or write live state from it
+    script = pathlib.Path(__file__).resolve().parent / "problem_classes.py"
+    try:
+        out = subprocess.run([sys.executable, str(script), "refresh"], capture_output=True, text=True, timeout=600)
+        print((out.stdout + out.stderr).rstrip())
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"problem-classes: refresh did not run: {e}")
+
+
 def cmd_run(args) -> int:
     # Under pytest both the state dir and the worker log must be fixtures.
     live_state = not os.environ.get("KIPI_THROUGHPUT_STATE_DIR") or not os.environ.get("KIPI_WORKER_LOG")
@@ -581,6 +595,8 @@ def cmd_run(args) -> int:
         why = ("filed rc " + str(report["filed"])) if report["filed"] is not None else \
             ("not filed: incomplete read" if incomplete else "not filed (no --apply)")
         print(f"  new RED -> {why}")
+    if args.apply:
+        refresh_problem_classes()
     if incomplete:
         print("  INCOMPLETE: " + "; ".join(incomplete))
         return EXIT_INCOMPLETE

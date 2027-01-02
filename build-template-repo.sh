@@ -23,7 +23,7 @@ else
   LEAK_RC=$?
 fi
 printf '%s\n' "$LEAK_OUT"
-if ! printf '%s' "$LEAK_OUT" | grep -q "^propagation leak gate: "; then
+if ! grep -q "^propagation leak gate: " <<<"$LEAK_OUT"; then
   echo "ABORT: the propagation leak gate did not report a verdict"
   exit 1
 fi
@@ -36,7 +36,7 @@ fi
 # reasonable trade for a fleet update: the instances are registered, the blast
 # radius is known, and a rollback is possible. None of that is true of a tree
 # strangers fork. This one does not ship on an unarmed gate.
-if printf '%s' "$LEAK_OUT" | grep -q "NOT ENFORCING"; then
+if grep -q "NOT ENFORCING" <<<"$LEAK_OUT"; then
   echo "ABORT: the leak gate is not armed."
   echo "A fleet update can run reports-only; a public template cannot. Arm the"
   echo "baseline before building a tree other people will fork."
@@ -57,13 +57,16 @@ mkdir -p "$TEMPLATE_DIR"
 # fork with no registry to trace it. The five excludes match the gate's scope,
 # so what ships is exactly what was scanned.
 mkdir -p "$TEMPLATE_DIR/q-system"
-git -C "$SCRIPT_DIR" archive --format=tar HEAD -- q-system/ \
-  | tar -x --strip-components=1 -C "$TEMPLATE_DIR/q-system" \
+# Through a file: under pipefail a complete `git archive | tar` can read as failed (ASK-7854).
+SEED_TAR="$(mktemp)"
+git -C "$SCRIPT_DIR" archive --format=tar -o "$SEED_TAR" HEAD -- q-system/
+tar -x -f "$SEED_TAR" --strip-components=1 -C "$TEMPLATE_DIR/q-system" \
       --exclude='q-system/my-project/*' \
       --exclude='q-system/canonical/*' \
       --exclude='q-system/memory/*' \
       --exclude='q-system/output/*' \
       --exclude='q-system/.q-system/agent-pipeline/bus/*'
+rm -- "$SEED_TAR"
 
 # 2. Copy .claude: only the kinds the gate scans, never the whole directory.
 # `cp -R .claude` swept in .claude/plans/ (gitignored plan-mode output) and

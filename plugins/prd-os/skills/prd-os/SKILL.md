@@ -7,7 +7,7 @@ description: PRD creation and PRD execution operating system. Use when the found
 
 Formal, repo-native workflow for PRD creation and PRD execution inside Claude Code. An independent reviewer is the gate at both phases: Codex, or a Claude senior-staff-engineer subagent when Codex is unavailable.
 
-Whichever reviewer ran is recorded in the findings ledger as `codex-review`, `codex-adversarial`, `claude-review`, or `claude-adversarial`. Stamping one for another puts false provenance in a repo whose thesis is receipts. Enforcement is partial and the boundary matters: the `REVIEWER_SOURCES` validator in `findings_writer.py` refuses any value outside that set (so `manual` and `plan` cannot fill a review gate), but no checker can tell which of the four actually ran. That last step is a model decision with no gate behind it.
+Whichever reviewer ran is recorded in the findings ledger as `codex-review`, `codex-adversarial`, `claude-review`, `claude-adversarial`, `kimi-review`, or `kimi-adversarial`. Stamping one for another puts false provenance in a repo whose thesis is receipts. Enforcement is partial and the boundary matters: the `REVIEWER_SOURCES` validator in `findings_writer.py` refuses any value outside that set (so `manual` and `plan` cannot fill a review gate), but no checker can tell which of the six actually ran. That last step is a model decision with no gate behind it.
 
 ## Status
 
@@ -39,6 +39,7 @@ Ledger CLI (no slash command; run through `kipi judgment <subcommand>`): the Jud
 - Every finding gets a disposition before approve or closeout. The enum is exactly `pending`, `accepted`, `rejected`, `deferred` (`DISPOSITIONS` in `findings_writer.py`); the writer refuses anything else. No finding may be left `pending`. `rejected` and `deferred` require `--rationale`.
 - Concurrent PRD and issue contexts are blocked. `/prd-start` refuses if an issue is `in-progress`; `/issue-start` refuses if a PRD is `in-review`.
 - Every review, PRD or issue, runs under five rules, handed to the reviewer word for word by `/prd-review` and `/issue-review`. Report only what would hurt. A pattern is one finding. Later rounds review only the delta. A closed finding stays closed. Zero findings approves. Why: a reviewer told to find something always found something, and work spent every round without landing (ASK-6627).
+- One issue is one PR under 300 changed lines, tests counted; a bigger entry is cut into more entries that each work alone before it is built. A Linear ticket that is too big gets `- [ ] Part 1: <outcome; its files; its check>` lines under `**Parts:**` in its Definition of Ready, never under "Not doing" unless that work is dropped for good. When a review names a fault, look for the same fault everywhere and answer each place (ASK-4617).
 - The reviewer never edits. Claude is the sole editor. Codex runs through `/codex:review` and `/codex:adversarial-review` and returns findings for Claude to triage; a Claude reviewer subagent runs read-only under the same contract.
 - Runtime state (`.claude/state/active-{prd,issue}.json`) is never committed. The bootstrap command adds the state directory to `.gitignore`.
 - Out-of-scope findings are never dropped. A `deferred` disposition auto-creates an open spillover item, and `gates run` stays red until it is resolved. See Spillover below.

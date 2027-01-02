@@ -5,6 +5,9 @@ Deterministic rule: inside scope, once the session transcript shows N or more
 research tool calls (Grep/Glob/WebSearch/WebFetch) and zero Miyo usages, block
 the next research call (exit 2) with instructions to run a Miyo search first.
 
+A subagent is released by its own search or by its parent's, never by another
+agent's (ASK-2637).
+
 Fail-open policy: missing/unreadable transcript, malformed input, or any error
 exits 0 so infrastructure problems never brick a session. Kill switch for the
 founder shell: MIYO_GATE_OFF=1. Threshold override: MIYO_GATE_THRESHOLD (default 4).
@@ -60,6 +63,20 @@ def scan_transcript(transcript_path):
     return research, miyo_used
 
 
+def own_log(transcript_path, agent_id):
+    """A subagent's own transcript, or None. Its events carry the PARENT's
+    transcript_path plus its own agent_id (token-guard.py reads the same layout).
+
+    Only the calling agent's log, never every log in the folder: one agent's
+    search would then release another that never searched, and on a real session
+    reading them all took 14 s against this hook's 5 s limit (ASK-2637)."""
+    if not agent_id:
+        return None
+    base, ext = os.path.splitext(transcript_path)
+    path = os.path.join(base, "subagents", f"agent-{agent_id}{ext}")
+    return path if os.path.exists(path) else None
+
+
 def blocked_message(research, limit):
     return (
         f"[miyo-research-gate] {research} research calls this session, zero "
@@ -98,6 +115,9 @@ def main():
         if not transcript or not os.path.exists(transcript):
             return 0
         research, miyo_used = scan_transcript(transcript)
+        own = own_log(transcript, payload.get("agent_id"))
+        if own and not miyo_used:
+            miyo_used = scan_transcript(own)[1]
         should_block, message = decide(research, miyo_used, threshold())
         if should_block:
             print(message, file=sys.stderr)

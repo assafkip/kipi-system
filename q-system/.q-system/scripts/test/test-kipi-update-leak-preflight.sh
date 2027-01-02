@@ -83,10 +83,10 @@ assert_aborts_untouched() {
   before="$(instance_fingerprint "$inst")"
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
   after="$(instance_fingerprint "$inst")"
-  if echo "$out" | grep -q -- "--- testinst"; then
+  if grep -q -- "--- testinst" <<<"$out"; then
     fail "$what: the instance loop was ENTERED instead of aborting: $out"
   fi
-  echo "$out" | grep -qi "ABORT" || fail "$what aborted without saying so: $out"
+  grep -qi "ABORT" <<<"$out" || fail "$what aborted without saying so: $out"
   [ "$before" = "$after" ] || fail "$what: instance was touched"
 }
 
@@ -188,9 +188,9 @@ PY
   # that into the assertion would make this test pass or fail for reasons that
   # have nothing to do with leaks.
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  echo "$out" | grep -q "propagation leak gate: clean" || \
+  grep -q "propagation leak gate: clean" <<<"$out" || \
     fail "armed clean run did not pass the leak gate: $out"
-  if echo "$out" | grep -q "ABORT: a fact absent"; then
+  if grep -q "ABORT: a fact absent" <<<"$out"; then
     fail "armed clean run was blocked by the leak gate"
   fi
 
@@ -209,12 +209,12 @@ PY
   # deletion, `git rebase --abort`, and the `git fetch`/`git pull --rebase` a
   # direct-clone instance gets at kipi-update.sh:565. Moving the whole preflight
   # INTO the loop left this test passing 4/4 until this line existed.
-  if echo "$out" | grep -q -- "--- testinst"; then
+  if grep -q -- "--- testinst" <<<"$out"; then
     fail "the instance loop was ENTERED before the gate aborted: $out"
   fi
-  echo "$out" | grep -qi "ABORT" || fail "abort did not announce itself: $out"
-  echo "$out" | grep -q "outreach.md" || fail "abort did not name the file: $out"
-  echo "$out" | grep -q "client_identity" || fail "abort did not name the fact class: $out"
+  grep -qi "ABORT" <<<"$out" || fail "abort did not announce itself: $out"
+  grep -q "outreach.md" <<<"$out" || fail "abort did not name the file: $out"
+  grep -q "client_identity" <<<"$out" || fail "abort did not name the fact class: $out"
 
   echo "PASS: a new leak aborts before any instance is read or written, naming file and class"
 }
@@ -235,9 +235,9 @@ assert_unarmed_reports_and_says_so() {
   # Same discipline as the armed case: assert on the GATE, not on the updater's
   # overall exit code, which this minimal fixture trips for unrelated reasons.
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  echo "$out" | grep -qi "NOT ENFORCING" || fail "unarmed run did not announce itself: $out"
-  echo "$out" | grep -q "client_identity" || fail "unarmed run did not report what it saw: $out"
-  if echo "$out" | grep -q "ABORT: a fact absent"; then
+  grep -qi "NOT ENFORCING" <<<"$out" || fail "unarmed run did not announce itself: $out"
+  grep -q "client_identity" <<<"$out" || fail "unarmed run did not report what it saw: $out"
+  if grep -q "ABORT: a fact absent" <<<"$out"; then
     fail "an unarmed baseline blocked the run"
   fi
 
@@ -265,11 +265,11 @@ assert_unarmed_report_covers_every_area() {
 
   out="$(python3 "$sk/$GATE_REL" --check --repo-root "$sk" 2>&1)" || \
     fail "gate CLI failed on the fixture: $out"
-  echo "$out" | grep -q "by area:" || \
+  grep -q "by area:" <<<"$out" || \
     fail "unarmed report has no per-area counts: $out"
-  echo "$out" | grep -q "q-system=" || \
+  grep -q "q-system=" <<<"$out" || \
     fail "unarmed report omits q-system, where real facts land: $out"
-  echo "$out" | grep -q "plugins=" || \
+  grep -q "plugins=" <<<"$out" || \
     fail "unarmed report omits plugins: $out"
 }
 
@@ -299,7 +299,7 @@ path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 ARMPY
   out="$(python3 "$sk/$GATE_REL" --check --repo-root "$sk" 2>&1)" || \
     fail "unstamped-with-entries run failed unexpectedly: $out"
-  echo "$out" | grep -qi "IGNORED" || \
+  grep -qi "IGNORED" <<<"$out" || \
     fail "reviewed entries are silently inert while unstamped: $out"
 }
 
@@ -312,7 +312,7 @@ assert_a_junk_object_is_not_treated_as_unarmed() {
   printf '{"hello": "world"}\n' > "$sk/$BASELINE_REL"
   out="$(python3 "$sk/$GATE_REL" --check --repo-root "$sk" 2>&1)" && \
     fail "a junk JSON object was accepted as an unarmed baseline: $out"
-  echo "$out" | grep -qi "ABORT" || fail "junk baseline did not abort: $out"
+  grep -qi "ABORT" <<<"$out" || fail "junk baseline did not abort: $out"
 }
 
 if [ "${1:-}" = "--assert-no-silent-skip" ]; then

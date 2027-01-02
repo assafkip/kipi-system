@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- kipi-scope: skeleton-only
+     Nightly at 23:55: moves the audit logs into the archive folder. (ASK-7444)
+     TEMPLATE, not a loadable plist: install-plist.sh renders __HOME__.
+     Install: install-plist.sh com.kipi.audit-rotate, from the primary checkout.
+     THE SCRIPT IS NOT IN THIS REPO. It lives on the machine, ~/.claude/audit/rotate.sh, so a
+     rebuilt machine needs that file back before this job can work. The template exists so the
+     job's settings are held here and a change to them reaches the installed copy. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.audit-rotate</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__HOME__/.claude/audit/rotate.sh</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>23</integer><key>Minute</key><integer>55</integer></dict>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). -->
+    <key>KIPI_FLEET_API_KEYS</key>
+    <string>0</string>
+  </dict>
+  <key>StandardOutPath</key><string>__HOME__/.claude/audit/rotate.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.claude/audit/rotate.err.log</string>
+</dict>
+</plist>

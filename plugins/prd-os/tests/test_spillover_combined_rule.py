@@ -175,3 +175,24 @@ def test_census_still_prints_the_inherited_backlog_on_a_green_run(repo):
     assert "18 open total" in out, f"census did not state the total.\nout={out}"
     assert "17" in out and "blocking severity" in out, (
         f"census went green without naming the 17 inherited majors.\nout={out}")
+
+
+# --- a deferral is a disposition, never an exit ------------------------------
+# A draft exempted every row named `defer-*` from the verdict, so deferring your own
+# blocker, or only choosing that id, turned the gate green.
+
+@pytest.mark.parametrize("severity", ["major", "blocker"])
+def test_a_deferred_finding_of_your_own_work_still_blocks(repo, severity):
+    _scope(repo, "ISSUE-MINE")
+    _add(repo, "defer-ISSUE-MINE-finding-1", "ISSUE-MINE", severity)
+    result = run(repo, "gates", "run")
+    assert result.returncode != 0
+    assert "defer-ISSUE-MINE-finding-1" in result.stdout
+
+
+def test_an_inherited_deferred_major_does_not_block_but_a_blocker_does(repo):
+    _scope(repo, "ISSUE-MINE")
+    _add(repo, "defer-prd-other-finding-1", "prd-other", "major")
+    assert run(repo, "gates", "run").returncode == 0
+    _add(repo, "defer-prd-other-finding-2", "prd-other", "blocker")
+    assert run(repo, "gates", "run").returncode != 0

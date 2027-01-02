@@ -1,0 +1,49 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "604b3764ae3dd9820785858ed2f776dd17d088f7f3534b07434116d562e8c1fb",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: True: the saved refusals would have closed both after 48 hours. Three false records stood in the job's state; consulting 1159's was false too. They were taken out on 2027-01-01 at 7:38 PM PT under the job's lock, with a copy kept, and they are looked at again after the merge, for the old code may write one more. No lasting rule for three records: their cause is gone with this change.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1504",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the false records are out of the state, so the seal is asked again",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1504",
+            "sha": "4799cadd04b2a577ffe55a229b91f66951622d9b",
+            "text": "if ended and (own.get(\"error\") or not judge_no):"
+          },
+          {
+            "answer": "not the same: it reads the same record, which is gone",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1411",
+            "sha": "4799cadd04b2a577ffe55a229b91f66951622d9b",
+            "text": "take_in = judge_no or fit and pr.get(\"no_order\", own.get(\"error\") and not own.get(\"sealed\") if ended"
+          },
+          {
+            "answer": "not the same: it reads the same record, which is gone",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1419",
+            "sha": "4799cadd04b2a577ffe55a229b91f66951622d9b",
+            "text": "and not (ended and own.get(\"error\")) and pr.get(\"provenance\") == ci_redrive().SAME_REPO)"
+          },
+          {
+            "answer": "not the same: it prints the same record, which is gone",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1506",
+            "sha": "4799cadd04b2a577ffe55a229b91f66951622d9b",
+            "text": "\"reason\": f\"order take-in already ended at this head: {own.get('error') or own.get('order')}\"}"
+          }
+        ],
+        "search": "own\\.get\\(.error.\\)"
+      },
+      "resolved_at": "2027-01-02T03:38:26Z",
+      "review": "0b3e8bd69acd6d768d7df1b7e9d5f9890835d085",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-8339-e"
+}

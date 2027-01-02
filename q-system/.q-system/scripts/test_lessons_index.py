@@ -18,11 +18,18 @@ directions:
                      the payload creeps up every session and nobody sees the
                      moment it stops being worth it.
 
-So the cap is gone and a CEILING replaces it. The ceiling never drops a lesson;
-it fails this test, which turns growth into a decision someone makes on purpose
-instead of a drift nobody watches.
+So the cap is gone and a CEILING replaces it. Until 2026-12-23 the ceiling failed
+this test when the corpus grew. That put a red check on the daily lessons PR, which
+cannot decide anything, and it stopped the lessons job twice (ASK-6878, PR #1522).
+Now the list shortens itself, says how many titles it left out, and names the search
+that finds them (ASK-6909). NOTHING HERE MAY GO RED BECAUSE THE CORPUS GREW: the size
+cases run on a corpus built in tmp_path, never on a count of the real one.
 """
 import importlib.util
+import json
+import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -52,6 +59,89 @@ def _load():
 L = _load()
 
 
+def _read_list(body):
+    """(titles shown, number the list says it left out), read from the text a session gets."""
+    lines = body.split("\n")
+    count = re.match(r"(\d+) older lessons are not in this list\.", lines[1])
+    rows = lines[2:] if count else lines[1:]
+    assert all(row.startswith("- ") for row in rows), rows[:2]
+    return [row[2:] for row in rows], int(count.group(1)) if count else 0
+
+
+_THINGS = ("backup branch browser calendar capture checkout client commit container counter "
+           "credential deadline document download fixture folder installer invoice journal "
+           "keyboard launcher ledger manifest marker message migration mirror monitor notebook "
+           "parser password pipeline printer process profile receipt registry").split()
+_ACTIONS = ("archive balance borrow combine compress convert decorate delay describe divide "
+            "encrypt estimate expand explain forward freeze gather harvest inspect inventory "
+            "measure negotiate observe organize polish postpone practice predict publish "
+            "purchase recycle rehearse repair replace schedule separate simplify translate").split()
+
+
+def _grown_corpus(root, extra):
+    """At least `extra` more lessons than the list has room for. The bodies do not name the
+    title, so a search that reads bodies alone finds none of them."""
+    lessons = root / "q-system" / "lessons"
+    lessons.mkdir(parents=True)
+    title = "When you %s something, look at the %s of the other machine first and write it down"
+    pairs = [(a, t) for a in _ACTIONS for t in _THINGS]
+    total = L.PAYLOAD_CEILING_CHARS // len(title % ("", "")) + extra
+    assert total <= len(pairs), "the fixture ran out of distinct titles"
+    for i, (a, t) in enumerate(pairs[:total]):
+        (lessons / ("n%04d.md" % i)).write_text(
+            "---\ntitle: %s\ndate: 2026-%02d-%02d\n---\n\nNothing in this text names it.\n"
+            % (title % (a, t), 1 + i // 28 % 12, 1 + i % 28))
+    return lessons
+
+
+def test_a_list_that_fits_is_whole_and_gives_no_count():
+    titles = ["Alpha", "Beta"]
+    assert _read_list(L.build_body(titles)) == (titles, 0)
+    assert "older lessons" not in L.build_body(titles)
+
+
+def test_the_list_stops_at_the_ceiling_and_counts_the_rest():
+    row = "x" * 97  # with "- " and the newline that is 100
+    room = (L.PAYLOAD_CEILING_CHARS - len(L.HEAD) + 1) // 100
+    assert _read_list(L.build_body([row] * room)) == ([row] * room, 0)
+    body = L.build_body([row] * (room + 1))
+    shown, left_out = _read_list(body)
+    assert len(body) <= L.PAYLOAD_CEILING_CHARS
+    assert 1 <= left_out <= 4 and len(shown) + left_out == room + 1
+
+
+def test_200_lessons_more_than_fit_stay_green_and_each_one_is_found(tmp_path):
+    """The hook is run for real on the grown corpus, and so is the command its list names."""
+    lessons = _grown_corpus(tmp_path, 200)
+    r = subprocess.run([sys.executable, str(_HOOK)], capture_output=True, text=True,
+                       env=dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path)))
+    assert r.returncode == 0, r.stderr
+    body = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert len(body) <= L.PAYLOAD_CEILING_CHARS
+    titles = L.collect_titles(lessons)
+    shown, left_out = _read_list(body)
+    assert left_out >= 200
+    assert shown == titles[:len(shown)], "the newest titles are the ones shown"
+    assert len(shown) + left_out == len(titles)
+
+    named = re.search(r"python3 (q-system/\S+/lessons_recall\.py) search", body).group(1)
+    tool = Path(__file__).resolve().parents[3] / named
+    sys.path.insert(0, str(tool.parent))
+    try:
+        import lessons_recall as R
+    finally:
+        sys.path.pop(0)
+    index = R.search_index(R.corpus(str(lessons)))
+    lost = [t for t in titles[len(shown):]
+            if t not in [R.title_of(p) for _, p in index.rank(index.vector_for_text(t))[:5]]]
+    assert not lost, (len(lost), lost[:3])
+
+    oldest = titles[-1]
+    r = subprocess.run([sys.executable, str(tool), "--corpus", str(lessons), "search", oldest],
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and oldest in r.stdout, r.stdout + r.stderr
+
+
 def test_no_cap_remains():
     """The structural half. A behavioural test could be satisfied while a cap
     lurked behind a condition, so this pins the absence of the slice itself."""
@@ -60,40 +150,16 @@ def test_no_cap_remains():
     assert "[:CAP]" not in src
 
 
-def test_every_lesson_with_a_title_is_injected():
+def test_every_lesson_with_a_title_is_shown_or_counted():
     """THE POINT. 126 of 146 lessons were invisible in every session."""
     titles = L.collect_titles(_LESSONS)
     on_disk = [f for f in _LESSONS.glob("*.md") if f.name != "README.md"]
     titled = [f for f in on_disk if L.frontmatter(f).get("title")]
     assert len(titles) == len(titled), (len(titles), len(titled))
     assert len(titles) > 20, "a corpus at or under the old cap would not test anything"
-    body = L.build_body(titles)
-    for t in titles:
-        assert t in body
-
-
-def test_payload_stays_under_the_measured_ceiling():
-    """THE CEILING, measured not estimated.
-
-    At 146 lessons the payload is 9,933 chars, about 2,483 tokens (chars/4). The
-    ceiling is 20,000 chars, roughly double, which is about 300 lessons at the
-    current 2.61 writes/day -- somewhere over a year of headroom.
-
-    That estimate was wrong by 3x: the corpus reached 402 lessons and 26,950
-    chars by 2026-12-05, and the red sat unowned for 6 days (ASK-6878). The
-    ceiling is now 40,000 chars (~600 lessons); the reasoning and the measured
-    numbers sit next to PAYLOAD_CEILING_CHARS in lessons-index.py.
-
-    WHEN THIS GOES RED, DO NOT RAISE IT REFLEXIVELY. Red means the SessionStart
-    cost has doubled and someone has to decide whether every title still earns its
-    place. That decision is the whole point; a cap made it silently and badly.
-    """
-    body = L.build_body(L.collect_titles(_LESSONS))
-    assert len(body) <= L.PAYLOAD_CEILING_CHARS, (
-        "lessons payload is %d chars (~%d tokens), over the %d ceiling. This is a "
-        "decision to make, not a number to bump: prune, split the corpus, or raise "
-        "the ceiling deliberately."
-        % (len(body), len(body) // 4, L.PAYLOAD_CEILING_CHARS))
+    shown, left_out = _read_list(L.build_body(titles))
+    assert shown == titles[:len(shown)]
+    assert len(shown) + left_out == len(titles)
 
 
 def test_ordering_is_total_and_breaks_ties_by_title(tmp_path):
@@ -144,9 +210,6 @@ def test_payload_matches_what_the_hook_emits():
     """END TO END. Runs the hook as a subprocess and asserts the emitted payload
     is byte-identical to what the ceiling test measures. A ceiling on a body the
     hook does not actually send would be measuring the wrong thing."""
-    import json
-    import os
-    import subprocess
     root = Path(__file__).resolve().parents[3]
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(root))
     r = subprocess.run([sys.executable, str(_HOOK)], capture_output=True,

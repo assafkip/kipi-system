@@ -113,6 +113,10 @@ ACTED_PATH = EVIDENCE_PATH.with_name("acted.json")
 # Merged PRs never change their file list, so one read per PR is kept (ASK-6861).
 PR_FILES_PATH = EVIDENCE_PATH.with_name("pr-files.json")
 PLAN_MERGE = "plan-merge"
+PARTS = "parts"
+# Since that day Linear moves a merge to In Review, and this job moves it on: to Done with its
+# proof, else back to Backlog (ASK-8277). An older Done stays under the older rules.
+PROOF, SWITCHED = "proof", "2026-12-31"
 
 # "is NOT done: held at <label>." names the hold; "is NOT done and is NOT held" does not.
 NOT_DONE = re.compile(r"^(\S+Z) (ASK-\d+) is NOT done(?:: held at ([a-z:-]+))?")
@@ -127,6 +131,9 @@ NEXT = {
                 "Done-when items are the work, and the code they name is what closes it "
                 "(RULE-2026-12-11-EXECTICKET).",
 }
+NEXT[PROOF] = ("the fleet worker (linear-worker.sh) takes it from Backlog: it builds what is missing, or shows "
+               "with a run that it holds (`Line N: <what it saw>` in .sana-already-done).")
+NEXT[PARTS] = "the fleet worker (linear-worker.sh) takes the first open part from Backlog."
 
 TEAM_QUERY = 'query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}'
 LABELLED_QUERY = """query($t:ID!,$s:DateTimeOrDuration!,$a:String){issues(filter:{team:{id:{eq:$t}},
@@ -136,13 +143,17 @@ LABELLED_QUERY = """query($t:ID!,$s:DateTimeOrDuration!,$a:String){issues(filter
 # ASK-6861: completed tickets that still carry an unchecked box. The plan-merge
 # reopen reads only these, so the gh file reads stay bounded per run.
 UNCHECKED_QUERY = """query($t:ID!,$s:DateTimeOrDuration!,$a:String){issues(filter:{team:{id:{eq:$t}},
- state:{type:{eq:"completed"}},completedAt:{gt:$s},description:{contains:"[ ]"}},first:100,after:$a){
+ or:[{state:{name:{eq:"In Review"}},updatedAt:{gt:$s}},{state:{type:{eq:"completed"}},completedAt:{gt:$s},
+ or:[{description:{contains:"[ ]"}},{description:{contains:"work is finished when"}},{completedAt:{gte:"2026-12-31"}}]}]},first:100,after:$a){
  nodes{identifier} pageInfo{hasNextPage endCursor}}}"""
-ISSUE_QUERY = """query($id:String!){issue(id:$id){id identifier state{type} completedAt description
+ISSUE_QUERY = """query($id:String!){issue(id:$id){id identifier state{type name} completedAt description
  labels{nodes{id name}}
  attachments(first:50){nodes{url createdAt metadata}}
  history(first:100){nodes{createdAt addedLabelIds} pageInfo{hasNextPage}}
  comments(first:100){nodes{body} pageInfo{hasNextPage}}}}"""
+PROJECTS_QUERY = """query{projects(first:200,filter:{status:{type:{nin:["completed","canceled"]}}}){
+ nodes{id name content}}}"""
+PROJECT_UPDATE = """mutation($id:String!,$input:ProjectUpdateInput!){projectUpdate(id:$id,input:$input){success}}"""
 STATE_QUERY = 'query($id:String!){issue(id:$id){id state{type}}}'
 COMMENT_CREATE = """mutation($input:CommentCreateInput!){commentCreate(input:$input){success}}"""
 ISSUE_UPDATE = """mutation($id:String!,$input:IssueUpdateInput!){issueUpdate(id:$id,input:$input){success}}"""
@@ -188,7 +199,8 @@ def last_merge(issue: dict):
         if "/pull/" in (a.get("url") or "") and str(m.get("status") or "").lower() == "merged":
             at, opened = _ts(m.get("mergedAt")), _ts(a.get("createdAt"))
             if at and opened:
-                merged.append({"url": a["url"], "merged_at": at, "opened_at": opened})
+                merged.append({"url": a["url"], "merged_at": at, "opened_at": opened,
+                               "branch": str(m.get("branch") or "")})
     return max(merged, key=lambda r: r["merged_at"]) if merged else None
 
 
@@ -209,14 +221,43 @@ def merged_urls(issue: dict) -> list:
     return exec_gate().merged_pr_urls(((issue.get("attachments") or {}).get("nodes") or []))
 
 
+def _switched(issue: dict) -> bool:
+    """In Review by a merge, or Done since the switch. One with needs-live-check belongs to chief's
+    live_close_gate.py, which moves it by its own live proof (hold-label-consumers.json)."""
+    state = issue.get("state") or {}
+    if "needs-live-check" in [n.get("name") for n in ((issue.get("labels") or {}).get("nodes") or [])]:
+        return False
+    if state.get("type") != "completed":
+        return state.get("name") == "In Review"
+    return (issue.get("completedAt") or "") >= SWITCHED
+
+
 def decide(issue: dict, log: dict, acted=None, pr_files=None) -> dict:
+    """What the merge left open comes first, then the proof. "close": the ticket goes to Done."""
+    out = _work_left(issue, log, acted, pr_files)
+    if out["merge"] is None or pr_files is None or not _switched(issue):
+        return out
+    prs = (issue.get("attachments") or {}).get("nodes") or []
+    why = exec_gate().close_refusal(issue.get("description") or "", prs, pr_files)
+    if exec_gate().open_prs(prs):
+        return {**out, "reopen": False, "tick": False, "why": "a PR of it is still open"}
+    if out["reopen"]:
+        return out
+    if not why:
+        return {**out, "close": issue["state"]["type"] != "completed", "why": "it has its proof"}
+    if "could not be read" in why or "once for this merge" in out["why"] or "over 100" in out["why"]:
+        return {**out, "why": f"{out['why']}; {why}"}
+    return {**out, "reopen": True, "label": PROOF, "why": why}
+
+
+def _work_left(issue: dict, log: dict, acted=None, pr_files=None) -> dict:
     """{"reopen": bool, "why": str, "label": str|None, "merge": {...}|None}. Pure.
 
     pr_files: {merged PR url: [files] | None}. None skips the plan-merge check
     (the pre-ASK-6861 behaviour, which the older tests pin)."""
     out = {"identifier": issue.get("identifier"), "reopen": False, "why": "", "label": None,
            "merge": None}
-    if ((issue.get("state") or {}).get("type")) != "completed":
+    if ((issue.get("state") or {}).get("type")) != "completed" and not _switched(issue):
         out["why"] = "not completed"
         return out
     merge = last_merge(issue)
@@ -237,6 +278,26 @@ def decide(issue: dict, log: dict, acted=None, pr_files=None) -> dict:
     if (comments.get("pageInfo") or {}).get("hasNextPage"):
         out["why"] = "over 100 comments and no marker on page one; the marker may be later, so no action"
         return out
+    # PARTS (ASK-4617). Another branch's merge proves work landed, not which part it was.
+    # Ticking the first open line could skip a part, so only the worker's branch ticks.
+    open_parts = [label for landed, label in exec_gate().ticket_parts(
+        issue.get("description") or "") if not landed]
+    present = {(n.get("name") or ""): n.get("id") for n in ((issue.get("labels") or {}).get("nodes") or [])}
+    if open_parts and not any(h in present for h in HOLD_LABELS):
+        ours = merge.get("branch") == "sana/" + (issue.get("identifier") or "").lower()
+        files = pr_files.get(url) if ours and pr_files is not None else []
+        if files is None:  # unknown, as in plan_merge_close; not cached, so the next run asks again
+            out["why"] = "the merged PR's files could not be read; no action until they are"
+            return out
+        no_part = ours and pr_files is not None and (not files or exec_gate().doc_only(files))
+        ours = ours and not no_part
+        left = len(open_parts) - ours
+        why = f"{open_parts[0]} landed, {left} still open" if ours else f"{left} part(s) are still open"
+        if no_part:
+            why = f"the merged PR changed no code file; {len(open_parts)} part(s) are still open"
+        # The last part is ticked too, and the ticket stays Done (PR #1766 review).
+        out.update(reopen=left > 0, label=PARTS, tick=ours, why=why)
+        return out
     # PLAN MERGE (ASK-6861). The hold-label rule below exists so a reopen never
     # puts merged WORK back in the pool. When every merged PR changed only plan
     # or doc files, no work merged: what is left is the code its own Done-when
@@ -247,7 +308,6 @@ def decide(issue: dict, log: dict, acted=None, pr_files=None) -> dict:
         if why:
             out.update(reopen=True, label=PLAN_MERGE, why=why)
             return out
-    present = {(n.get("name") or ""): n.get("id") for n in ((issue.get("labels") or {}).get("nodes") or [])}
     held = [h for h in HOLD_LABELS if h in present]
     if not held:
         out["why"] = ("no hold label on it, so nothing shows the merge left work open; a reopen "
@@ -284,8 +344,8 @@ def reopen_comment(d: dict) -> str:
     """THE body. One producer, so the marker lookup reads what it writes."""
     m = d["merge"]
     return (f"<!-- {MARKER}: {m['url']} -->\n"
-            f"**Back to Backlog: this merge carried only half the work.** Linear closed the "
-            f"ticket Done when {m['url']} merged at {m['merged_at'].isoformat(timespec='seconds')}, "
+            f"**Back to Backlog: this merge carried only half the work.** The "
+            f"ticket was taken as finished when {m['url']} merged at {m['merged_at'].isoformat(timespec='seconds')}, "
             f"but {d['why']}.\n\n"
             f"Next step: {NEXT[d['label']]}\n\n"
             f"linear-not-done-reopen.py (com.kipi.linear-not-done-reopen, hourly, ASK-4020) "
@@ -339,7 +399,7 @@ def read_pr_files(issues: list, path: pathlib.Path, fetch=None) -> dict:
         cache = {}
     out = {}
     for issue in issues:
-        if not exec_gate().unchecked_items(issue.get("description") or ""):
+        if not _switched(issue) and not exec_gate().unchecked_items(issue.get("description") or ""):
             continue  # plan_merge_close needs an unchecked item; skip the reads
         for url in merged_urls(issue):
             if url not in cache:
@@ -453,7 +513,7 @@ REOPENED_TYPES = ("backlog", "unstarted", "triage")
 
 def split_plan(issues: list, decisions: list) -> tuple:
     """(the reopens this run makes, the identifiers past MAX_REOPENS, left for next run)."""
-    want = [(i, d) for i, d in zip(issues, decisions) if d["reopen"]]
+    want = [(i, d) for i, d in zip(issues, decisions) if d["reopen"] or d.get("tick") or d.get("close")]
     return want[:MAX_REOPENS], [d["identifier"] for _, d in want[MAX_REOPENS:]]
 
 
@@ -499,14 +559,24 @@ def retry_pending(sync, path: pathlib.Path) -> tuple:
 
 
 def apply_one(sync, issue: dict, d: dict, backlog_id: str, pending_path: pathlib.Path,
-              acted_path: pathlib.Path) -> str:
+              acted_path: pathlib.Path, done_id="") -> str:
     """State first, then this job's record, then the comment. A marker on a ticket that
     never moved would make every later run skip it, so nothing is recorded before the
     move lands; the record lands before the comment is tried, so a refused comment
     cannot lose it. A comment that fails is kept in pending_path for the next run."""
-    res = sync.graphql(ISSUE_UPDATE, {"id": issue["id"], "input": {"stateId": backlog_id}}) or {}
+    update = {"stateId": done_id if d.get("close") else backlog_id} if d["reopen"] or d.get("close") else {}
+    if d.get("tick"):
+        fresh = (sync.graphql(ISSUE_QUERY, {"id": issue.get("identifier") or issue["id"]}) or {}).get("issue")
+        if not fresh:
+            raise RuntimeError(f"{d['identifier']}: could not re-read to tick its part")
+        update["description"] = exec_gate().land_part(fresh.get("description") or "")[0]
+    res = sync.graphql(ISSUE_UPDATE, {"id": issue["id"], "input": update}) or {}
     if not (res.get("issueUpdate") or {}).get("success"):
         raise RuntimeError(f"{d['identifier']}: issueUpdate(stateId) refused; still Done")
+    if not d["reopen"]:
+        return "closed" if d.get("close") else "ticked"
+    if d.get("tick"):
+        sync.fresh_attempts(d["identifier"])
     record_acted(acted_path, d["identifier"], d["merge"]["url"])
     body = reopen_comment(d)
     try:
@@ -528,6 +598,21 @@ def write_evidence(path: pathlib.Path, payload: dict) -> None:
     with os.fdopen(fd, "w") as fh:
         json.dump(payload, fh, indent=2, sort_keys=True, default=str)
     os.replace(tmp, path)
+
+
+def finish_projects(sync, apply) -> list:
+    """The names of the projects whose own list is proven to the last line; with `apply` they complete."""
+    ready = []
+    for p in sync.graphql(PROJECTS_QUERY, {})["projects"]["nodes"]:
+        own, rows = exec_gate().finish_list(p.get("content") or "")
+        if own and any(r["proven"] for r in rows) and all(r["proven"] or r["struck"] for r in rows):
+            ready.append(p)
+    states = sync.graphql("query{projectStatuses{nodes{id type}}}", {}) if ready and apply else {}
+    for p in ready if apply else ():
+        done = next(s["id"] for s in states["projectStatuses"]["nodes"] if s["type"] == "completed")
+        if not sync.graphql(PROJECT_UPDATE, {"id": p["id"], "input": {"statusId": done}})["projectUpdate"]["success"]:
+            raise RuntimeError(f"project {p['name']}: Linear did not complete it")
+    return [p["name"] for p in ready]
 
 
 def main(argv: list) -> int:
@@ -582,7 +667,7 @@ def main(argv: list) -> int:
         # The cache is an optimisation; without it the plan-merge check is skipped
         # this run and the hold-label rule still runs.
         print(f"linear-not-done-reopen: PR file read skipped ({exc})", file=sys.stderr)
-        files = None
+        files = {}
     decisions = [decide(i, log, acted, files) for i in issues]
     plan, capped = plan_for_run(issues, decisions, recovered)
     done, failed = [], []
@@ -594,19 +679,26 @@ def main(argv: list) -> int:
         if not backlog_id:
             failed.append({"id": "*", "error": "team has no Backlog or Todo state"})
         else:
+            team = (sync.graphql(sync.TEAM_STATES_QUERY, {"teamId": team_id}) or {}).get("team") or {}
+            done_id = exec_gate().done_state((team.get("states") or {}).get("nodes") or [], "each close names it")
             for issue, d in plan:
                 try:
                     done.append({"id": d["identifier"],
                                  "did": apply_one(sync, issue, d, backlog_id, PENDING_PATH,
-                                                  ACTED_PATH)})
+                                                  ACTED_PATH, done_id)})
                 except Exception as exc:
                     failed.append({"id": d["identifier"], "error": str(exc)[:200]})
 
+    try:
+        projects = finish_projects(sync, bool(args.apply))
+    except Exception as exc:  # noqa: BLE001 - the tickets above are done; said as a failed row
+        projects = failed.append({"id": "projects", "error": str(exc)[:200]}) or []
     result = {"ts": now.isoformat(timespec="seconds"), "applied": bool(args.apply),
               "candidates": len(issues),
               "reopen": [{"id": d["identifier"], "why": d["why"], "merge": d["merge"]["url"]}
-                         for _, d in plan],
+                         for _, d in plan if d["reopen"]],
               "stays_done": [{"id": d["identifier"], "why": d["why"]} for d in decisions if not d["reopen"]],
+              "close": [d["identifier"] for _, d in plan if d.get("close")], "projects": projects,
               "capped": capped,
               "done": done, "failed": failed,
               "pending_posted": retried, "pending_left": still_pending, "pending_dropped": dropped}
@@ -618,9 +710,11 @@ def main(argv: list) -> int:
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True, default=str))
     else:
-        print(f"linear-not-done-reopen: {len(issues)} candidate(s); {len(plan)} to reopen.")
+        print(f"linear-not-done-reopen: {len(issues)} candidate(s); {len(result['reopen'])} to reopen.")
         for r in result["reopen"]:
             print(f"  REOPEN {r['id']}: {r['why']} ({r['merge']})")
+        for name in [*result["close"], *projects]:
+            print(f"  DONE {name}: it has its proof")
         if capped:
             print(f"  CAPPED {len(capped)} more past {MAX_REOPENS} this run, next run: {', '.join(capped)}")
         for f in failed:

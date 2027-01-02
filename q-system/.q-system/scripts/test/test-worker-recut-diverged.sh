@@ -51,13 +51,13 @@ $(extract_fn tree_holds_pr_head "$WORKER")
 $(extract_fn position_tree_on_pr_head "$WORKER")
 $(extract_fn recut_diverged_tree "$WORKER")"
 for fn in tree_holds_pr_head position_tree_on_pr_head recut_diverged_tree; do
-  if printf '%s\n' "$SRC" | grep -q "^$fn() {"; then
+  if grep -q "^$fn() {" <<<"$SRC"; then
     ok "self-test: $fn was lifted from the worker"
   else
     bad "self-test: $fn was lifted from the worker" "not found in $WORKER; the cases below would be vacuous"
   fi
 done
-if printf '%s\n' "$SRC" | grep -q "RUNNER_SENTINEL_EXCLUDES+="; then
+if grep -q "RUNNER_SENTINEL_EXCLUDES+=" <<<"$SRC"; then
   ok "self-test: the sentinel list was lifted from the worker"
 else
   bad "self-test: the sentinel list was lifted from the worker" "RUNNER_SENTINEL_EXCLUDES block not found"
@@ -224,6 +224,38 @@ if [ "$rc" != 0 ] && [ "$(g -C "$TREE5" rev-parse HEAD)" = "$OWN5" ]; then
 else
   bad "a salvage that names no ref is not trusted" "rc=$rc, refusal: $POSITION_REFUSAL"
 fi
+
+# --- 6. the worker's own position step, with NO open PR (worker-resume) -------
+# ASK-7587: closed PR's branch, a tree cut from main, its push rejected, the tree
+# kept by converge.sh. The next build must start on the branch or its push is
+# rejected again. The step is lifted from the main loop and run on real git.
+STEP="$(awk '/^  # 3\. THE TREE MUST STAND/ {p=1} /^  # 3b\. THE GUARD SET/ {exit} p {print}' "$WORKER")"
+eval "position_step() { local _once; for _once in 1; do
+$STEP
+return 0; done; return 1; }"
+SAID=""; say() { SAID="$SAID $*"; }; page_once() { return 1; }; requeue_issue() { SAID="$SAID REQUEUED:$2:$3"; }
+ISSUE=ASK-9001; BRANCH=sana/ask-9001; EXISTING_PR=""; NOTIFY=/usr/bin/true; CLAIM=/dev/null; AGENT=t; SESSION=t
+D6="$(build six)"; TREE="$D6/tree"
+g -C "$D6/repo" worktree add -q -b "$BRANCH" "$TREE" origin/main 2>/dev/null
+printf 'a build\n' > "$TREE/build.py"; g -C "$TREE" add -A; g -C "$TREE" commit -qm "a build"
+if g -C "$TREE" push -q origin "$BRANCH" 2>/dev/null; then
+  bad "control: the main-cut tree's push is rejected" "it was accepted; the fixture is not the scar"
+else
+  ok "control: the main-cut tree's push is rejected, as at 2:15 AM"
+fi
+OWN6="$(g -C "$TREE" rev-parse HEAD)"
+NEXT_ACTOR="worker|no open PR: a build"; position_step
+[ "$(g -C "$TREE" rev-parse HEAD)" = "$OWN6" ] && ok "a plain build's tree is not moved" \
+  || bad "a plain build's tree is not moved" "HEAD $(g -C "$TREE" rev-parse HEAD), want $OWN6"
+NEXT_ACTOR="worker-resume|closed PR #1048 already had head"; position_step; rc=$?
+printf 'resumed\n' > "$TREE/resumed.py"; g -C "$TREE" add -A; g -C "$TREE" commit -qm "resumed"
+if [ "$rc" = 0 ] && g -C "$TREE" push -q origin "$BRANCH" 2>/dev/null; then
+  ok "worker-resume: the kept tree is moved onto the branch and the next push is accepted"
+else
+  bad "worker-resume: the kept tree is moved onto the branch and the next push is accepted" "rc=$rc; said:$SAID"
+fi
+case "$SAID" in *"saved to $WORK/salvage"*) ok "worker-resume: the old tree's commit is saved first, and the log says where" ;;
+  *) bad "worker-resume: the old tree's commit is saved first" "said:$SAID" ;; esac
 
 echo
 echo "  $PASS passed, $FAIL failed"

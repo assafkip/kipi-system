@@ -35,7 +35,7 @@ done
 [ -n "$TEXT" ] || { echo "usage: friction-note.sh \"<text>\" --target <target>" >&2; exit 1; }
 [ -n "$TARGET" ] || { echo "refused: --target is required (unknown is a refusal)" >&2; exit 1; }
 
-if printf '%s' "$TEXT" | grep -Eq '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'; then
+if grep -Eq '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' <<<"$TEXT"; then
   echo "refused: a friction line must not carry an email address (it is delivered to Slack)" >&2
   exit 1
 fi

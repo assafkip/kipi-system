@@ -185,6 +185,48 @@ class TestGateMain:
         rc = self.run_gate(tmp_path, p)
         assert rc.returncode == 0
 
+    # ASK-2637. A subagent's event carries the PARENT's transcript_path plus its own
+    # agent_id; its records live in <session>/subagents/agent-<agent_id>.jsonl.
+    @pytest.mark.parametrize("searched,caller,blocked", [
+        ("own", "one", False),       # the alert: its own search never released it
+        ("parent", "one", False),    # as today
+        ("nobody", "one", True),
+        ("sibling", "one", True),    # another agent's search is not this agent's
+        ("sibling", None, True),     # nor the parent's
+    ])
+    def test_a_subagent_is_released_by_its_own_or_its_parents_search_only(
+            self, tmp_path, monkeypatch, searched, caller, blocked):
+        monkeypatch.delenv("MIYO_GATE_OFF", raising=False)
+        monkeypatch.setenv("MIYO_GATE_THRESHOLD", "4")
+        search = '{"name":"mcp__miyo__search"}\n'
+        side = tmp_path / "s" / "subagents"
+        side.mkdir(parents=True)
+        logs = {"parent": tmp_path / "s.jsonl", "own": side / "agent-one.jsonl",
+                "sibling": side / "agent-two.jsonl"}
+        for who, log in logs.items():
+            log.write_text('{"name":"Grep"}\n' * 5 + (search if who == searched else ""))
+        p = dict(self.BASE, tool_name="WebSearch", transcript_path=str(logs["parent"]))
+        if caller:
+            p["agent_id"] = caller
+        rc = self.run_gate(tmp_path, p)
+        assert rc.returncode == (2 if blocked else 0), rc.stderr
+
+    def test_a_subagents_own_research_adds_no_new_block(self, tmp_path, monkeypatch):
+        """Its log may only release. Some agents have neither Miyo nor a shell, so
+        counting their searches here would stop them with no way on."""
+        monkeypatch.setenv("MIYO_GATE_THRESHOLD", "4")
+        side = tmp_path / "s" / "subagents"
+        side.mkdir(parents=True)
+        (tmp_path / "s.jsonl").write_text('{"name":"Read"}\n')
+        (side / "agent-one.jsonl").write_text('{"name":"Grep"}\n' * 5)
+        p = dict(self.BASE, transcript_path=str(tmp_path / "s.jsonl"), agent_id="one")
+        assert self.run_gate(tmp_path, p).returncode == 0
+
+    def test_a_subagent_without_a_log_yet_is_judged_on_its_parents(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MIYO_GATE_THRESHOLD", "4")
+        p = dict(self.BASE, transcript_path=self.make_transcript(tmp_path), agent_id="new")
+        assert self.run_gate(tmp_path, p).returncode == 2
+
     def test_fails_open_without_transcript(self, tmp_path):
         p = dict(self.BASE, transcript_path="/nonexistent/t.jsonl")
         rc = self.run_gate(tmp_path, p)

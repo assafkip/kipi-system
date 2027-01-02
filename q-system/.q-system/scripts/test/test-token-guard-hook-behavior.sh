@@ -17,6 +17,8 @@ GUARD="$REPO_ROOT/q-system/.q-system/token-guard.py"
 SESSION="tg-behavior-test-$$"
 CACHE="/tmp/claude-guard-$SESSION.json"
 FIXTURE="$(mktemp -d)"
+# The guard logs a refusal into the checkout unless told; no test leaves a file there (ASK-7854).
+export KIPI_FABLE_LEDGER_DIR="$FIXTURE/escalations"
 trap 'rm -f "$CACHE"; python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$FIXTURE"' EXIT
 
 run_guard() { # $1 = event JSON on stdin; guard runs with fixture as project dir

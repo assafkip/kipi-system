@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- kipi-scope: skeleton-only
+     Reads free disk every 5 seconds and keeps who held the memory around each dip (ASK-7562).
+     TEMPLATE, not a loadable plist: install-plist.sh renders __KIPI_REPO__ and __HOME__.
+     Install: install-plist.sh com.kipi.disk-dips (pinned by job-checkouts.json)
+
+     WHY A JOB. The dips of 2026-12-24 took 23 to 60 seconds, so a check every 5 minutes
+     missed most of them. Read the day with: disk_dips.py lowest
+
+     IT ENDS ITSELF AFTER 6 HOURS and launchd starts it again within a minute, on the code
+     origin/main has then. launchd starts no second one while it lives. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.disk-dips</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>__KIPI_REPO__/q-system/.q-system/scripts/disk_dips.py</string>
+    <string>watch</string>
+    <string>--minutes</string>
+    <string>360</string>
+  </array>
+  <key>StartInterval</key><integer>60</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>KIPI_FLEET_API_KEYS</key><string>0</string>
+    <key>HOME</key><string>__HOME__</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StandardOutPath</key><string>__HOME__/.config/kipi/logs/disk-dips.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/logs/disk-dips.err.log</string>
+</dict>
+</plist>

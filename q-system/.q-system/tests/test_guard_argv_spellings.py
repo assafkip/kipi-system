@@ -29,6 +29,9 @@ def _load_gate():
     spec = importlib.util.spec_from_file_location("merge_bypass_gate_6952", GATE)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # These cases ask what a command means, not how fast the gate is. Its 3.2 seconds ran out on a busy
+    # GitHub machine and a safe merge read as refused (run 53087403491 attempt 6, ASK-8300).
+    mod._GH_BUDGET_S = 120.0
     return mod
 
 
@@ -117,19 +120,24 @@ def test_git_dir_push_to_feature_is_allowed(gh_repo):
 
 
 def decide(command):
-    home = tempfile.mkdtemp(prefix="argvspell-")
-    os.makedirs(os.path.join(home, ".claude", "audit"), exist_ok=True)
-    env = dict(os.environ, HOME=home)
-    env.pop("ALLOW_DESTRUCTIVE", None)
-    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/tmp"}
-    proc = subprocess.run(["bash", str(HOOK)], input=json.dumps(payload),
-                          capture_output=True, text=True, env=env, timeout=30)
-    out = proc.stdout.strip()
-    if not out:
-        return "allow"
-    return json.loads(out)["hookSpecificOutput"].get("permissionDecision", "allow")
+    # The hook only reads this HOME; removing it on return keeps a run from
+    # leaving one folder per case in the temp folder (399 argvspell-* on 2026-12-22).
+    with tempfile.TemporaryDirectory(prefix="argvspell-") as home:
+        os.makedirs(os.path.join(home, ".claude", "audit"), exist_ok=True)
+        env = dict(os.environ, HOME=home)
+        env.pop("ALLOW_DESTRUCTIVE", None)
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/tmp"}
+        proc = subprocess.run(["bash", str(HOOK)], input=json.dumps(payload),
+                              capture_output=True, text=True, env=env, timeout=30)
+        out = proc.stdout.strip()
+        if not out:
+            return "allow"
+        return json.loads(out)["hookSpecificOutput"].get("permissionDecision", "allow")
 
 
+# Lesson a-blocked-branch-delete-is-an-approval-request: these forced forms are
+# the block half of the approval loop. The deny routes to a one-shot grant for
+# the identical command; the allow cases below pin the merged-only boundary.
 @pytest.mark.parametrize("command", [
     "git branch --delete --force foo",
     "git branch -d -f foo",

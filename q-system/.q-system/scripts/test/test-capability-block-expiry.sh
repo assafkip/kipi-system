@@ -424,7 +424,7 @@ fi
 # The bar is the MUTATION, not the log line. A script that says "unblocked" and
 # sends nothing is the exact shape of the discarded-mutation defect linear-sync
 # already carries two comments about.
-if printf '%s' "$MUTATIONS" | grep -q "ASK-901"; then
+if grep -q "ASK-901" <<<"$MUTATIONS"; then
   ok "a passing probe sends the label removal for ASK-901"
 else
   bad "a passing probe clears the block" "no issueUpdate naming ASK-901 in requests.log"
@@ -464,7 +464,7 @@ else
 fi
 
 # --- 2. a probe that fails leaves it parked, quietly ------------------------
-if printf '%s' "$MUTATIONS" | grep -q "ASK-902"; then
+if grep -q "ASK-902" <<<"$MUTATIONS"; then
   bad "a failing probe leaves the block in place" "ASK-902 was unblocked anyway"
 else
   ok "a failing probe leaves the block in place"
@@ -483,14 +483,14 @@ if grep -q "ASK-903 WOULD BE CLEARED\|ASK-903 cleared" "$WORK/run.out" 2>/dev/nu
 else
   ok "an issue with no probe is never cleared as a passed probe"
 fi
-if printf '%s\n' "$OUT" | grep -q "ASK-903"; then
+if grep -q "ASK-903" <<<"$OUT"; then
   ok "an unprobeable block is REPORTED, not silently held"
 else
   bad "an unprobeable block is reported" "ASK-903 never named in the output"
 fi
 
 # --- 4. an unknown kind fails closed ----------------------------------------
-if printf '%s' "$MUTATIONS" | grep -q "ASK-904"; then
+if grep -q "ASK-904" <<<"$MUTATIONS"; then
   bad "an unknown probe kind fails closed" "ASK-904 was unblocked on a probe nobody can run"
 else
   ok "an unknown probe kind fails closed"
@@ -502,21 +502,21 @@ if [ -f "$WORK/SHELL-ESCAPED" ]; then
 else
   ok "the probe runner executes no shell"
 fi
-if printf '%s' "$MUTATIONS" | grep -q "ASK-905"; then
+if grep -q "ASK-905" <<<"$MUTATIONS"; then
   bad "a shell-shaped probe does not unblock" "ASK-905 was unblocked"
 else
   ok "a shell-shaped probe does not unblock"
 fi
 
 # --- scope: another repo's parked issue is not touched ----------------------
-if printf '%s' "$MUTATIONS" | grep -q "ASK-906"; then
+if grep -q "ASK-906" <<<"$MUTATIONS"; then
   bad "out-of-repo parked issues are left alone" "ASK-906 (some-other-repo) was mutated"
 else
   ok "out-of-repo parked issues are left alone"
 fi
 # ASK-907 is not blocked at all. If it appears in a mutation the script is
 # operating on the whole board rather than on the parked set.
-if printf '%s' "$MUTATIONS" | grep -q "ASK-907"; then
+if grep -q "ASK-907" <<<"$MUTATIONS"; then
   bad "unblocked issues are not touched" "ASK-907 (never parked) was mutated"
 else
   ok "unblocked issues are not touched"
@@ -539,7 +539,7 @@ else
 fi
 # The absence above passes for free if ASK-908 was never examined. Pin that it
 # was, and that the reason given is the honest one.
-if printf '%s\n' "$OUT" | grep -q "ASK-908"; then
+if grep -q "ASK-908" <<<"$OUT"; then
   ok "negative self-test: ASK-908 was examined and reported, not skipped"
 else
   bad "negative self-test: ASK-908 was examined" \
@@ -550,7 +550,7 @@ fi
 # probe_env asked `is it nonblank`. An expired token is nonblank. So the park
 # that refused BECAUSE the credential does not work re-tests as a pass on the
 # unchanged environment, and the issue un-parks on the first sweep.
-if printf '%s' "$MUTATIONS" | grep -q "ASK-909"; then
+if grep -q "ASK-909" <<<"$MUTATIONS"; then
   bad "an unchanged credential does not un-park" \
       "ASK-909 was unblocked while KIPI_FIXTURE_CRED still holds the exact value the park refused"
 else
@@ -558,7 +558,7 @@ else
 fi
 # The counterpart, and the reason this is not just 'never trust env:'. A
 # credential that was genuinely ABSENT at park time and is now set DID arrive.
-if printf '%s' "$MUTATIONS" | grep -q "ASK-910"; then
+if grep -q "ASK-910" <<<"$MUTATIONS"; then
   ok "a credential that was absent at park time and is now set DOES un-park"
 else
   bad "a credential that was absent at park time and is now set un-parks" \
@@ -583,7 +583,7 @@ env "${LINEAR_ENV[@]}" KIPI_FIXTURE_CRED="$CRED_ROTATED" \
   python3 "$EXPIRY" --repo-project kipi-system --apply > "$WORK/rotated.out" 2>&1
 ROTATED_MUTATIONS="$(tail -n +"$((BEFORE_ROTATE + 1))" "$WORK/requests.log" \
   | grep -E "issueRemoveLabel|issueUpdate" || true)"
-if printf '%s' "$ROTATED_MUTATIONS" | grep -q "ASK-909"; then
+if grep -q "ASK-909" <<<"$ROTATED_MUTATIONS"; then
   ok "rotating the credential clears the block with no human in the path"
 else
   bad "rotating the credential clears the block" \
@@ -607,19 +607,19 @@ fi
 ROTATED_COMMENTS="$(tail -n +"$((BEFORE_ROTATE + 1))" "$WORK/requests.log" | grep "commentCreate" || true)"
 ROT_909="$(printf '%s\n' "$ROTATED_COMMENTS" | grep "ASK-909" || true)"
 ROT_910="$(printf '%s\n' "$ROTATED_COMMENTS" | grep "ASK-910" || true)"
-if [ -n "$ROT_909" ] && ! printf '%s' "$ROT_909" | grep -q "The capability arrived"; then
+if [ -n "$ROT_909" ] && ! grep -q "The capability arrived" <<<"$ROT_909"; then
   ok "a rotation-cleared block does not claim the capability arrived"
 else
   bad "a rotation-cleared block does not claim the capability arrived" \
       "ASK-909 cleared on a fingerprint change and the permanent comment asserted arrival, which nothing tested: $(printf '%s' "$ROT_909" | head -c 300)"
 fi
-if printf '%s' "$ROT_909" | grep -q "not proof"; then
+if grep -q "not proof" <<<"$ROT_909"; then
   ok "the rotation comment says what it actually checked"
 else
   bad "the rotation comment says what it actually checked" \
       "no 'not proof' caveat on ASK-909 -- the reader cannot tell an unverified clear from a verified one: $(printf '%s' "$ROT_909" | head -c 300)"
 fi
-if [ -n "$ROT_910" ] && printf '%s' "$ROT_910" | grep -q "The capability arrived"; then
+if [ -n "$ROT_910" ] && grep -q "The capability arrived" <<<"$ROT_910"; then
   ok "control: a genuine unset -> set arrival keeps the verified wording"
 else
   bad "control: a genuine unset -> set arrival keeps the verified wording" \
@@ -713,7 +713,7 @@ else
   bad "an unscoped --apply refuses" \
       "rc=0 -- the sweep ran with no repo scope: $(head -3 "$WORK/unscoped.out")"
 fi
-if printf '%s' "$UNSCOPED_MUTATIONS" | grep -q "ASK-906"; then
+if grep -q "ASK-906" <<<"$UNSCOPED_MUTATIONS"; then
   bad "an unscoped run never clears another repo's block" \
       "ASK-906 (some-other-repo) was unblocked by a checkout that cannot check it out"
 else
@@ -917,7 +917,7 @@ else
   bad "negative self-test: clear_block ran to a verdict" \
       "no verdict line -- the assertions above passed vacuously: $(head -5 "$WORK/reject.out")"
 fi
-if printf '%s' "$REJECT_REQS" | grep -q "issueRemoveLabel"; then
+if grep -q "issueRemoveLabel" <<<"$REJECT_REQS"; then
   ok "negative self-test: the removal really happened, only the comment failed"
 else
   bad "negative self-test: the removal really happened" \
@@ -941,7 +941,7 @@ fi
 # passing; the sweep reports "no recorded probe" and leaves it parked forever.
 # That is the never-expiring block ASK-288 removes, arriving through a
 # pagination default instead of through a missing label verb.
-if printf '%s' "$MUTATIONS" | grep -q "ASK-914"; then
+if grep -q "ASK-914" <<<"$MUTATIONS"; then
   ok "a park's probe survives 120 later comments on the thread"
 else
   bad "a park's probe survives 120 later comments on the thread" \
@@ -1029,7 +1029,7 @@ else
   bad "a park over a missing directory records the write probe" \
       "the validator returned '$KEPT_916' -- it tested $WORK (the writable parent), called it a pass, and dropped the probe, so this block is hand-clear-only"
 fi
-if printf '%s' "$MUTATIONS" | grep -q "ASK-916"; then
+if grep -q "ASK-916" <<<"$MUTATIONS"; then
   bad "a write probe fails while its directory is missing" \
       "ASK-916 was un-parked while $ABSENT_DIR does not exist"
 else
@@ -1043,7 +1043,7 @@ env "${LINEAR_ENV[@]}" python3 "$EXPIRY" --repo-project kipi-system --apply \
   > "$WORK/mkdir.out" 2>&1
 MKDIR_MUTATIONS="$(tail -n +"$((BEFORE_MKDIR + 1))" "$WORK/requests.log" \
   | grep -E "issueRemoveLabel|issueUpdate" || true)"
-if printf '%s' "$MKDIR_MUTATIONS" | grep -q "ASK-916"; then
+if grep -q "ASK-916" <<<"$MKDIR_MUTATIONS"; then
   ok "creating the directory clears the block with no human in the path"
 else
   bad "creating the directory clears the block" \

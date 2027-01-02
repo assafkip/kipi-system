@@ -25,6 +25,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
@@ -173,10 +174,11 @@ class ThePageListAndTheDetectorsOwnConfig(TheScript):
             self.assertEqual(os.listdir(c["cwd"]) if os.path.isdir(c["cwd"]) else [], [], c)
 
     def test_the_browser_unavailable_fallback_leaves_no_temp_dir(self):
-        before = set(Path(tempfile.gettempdir()).glob("impeccable-control-*"))
-        self.run_script(control="nobrowser")
-        after = set(Path(tempfile.gettempdir()).glob("impeccable-control-*"))
-        self.assertEqual(after - before, set())
+        # Its own temp folder: another test's run in the shared one is not this run's litter
+        # (validate was red on that for PR #1481, run 51176493994).
+        with tempfile.TemporaryDirectory() as own, mock.patch.dict(os.environ, {"TMPDIR": own}):
+            self.run_script(control="nobrowser")
+            self.assertEqual(list(Path(own).glob("impeccable-control-*")), [])
 
 
 class EveryRecordedStageIsBelievable(unittest.TestCase):

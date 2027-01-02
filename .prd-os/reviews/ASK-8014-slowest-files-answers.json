@@ -1,0 +1,31 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/gate_parts.py",
+      "disposition": "accepted",
+      "finding": "d756983f76d9ad0dbaef14410a6f0f69c8e67a068ac6713fdf87df0e67090ec7",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: ends() now hands each test to the first free worker, as run_jobs does, so the five 200 s tests count as 400 s. test_five_long_tests_need_two_rounds_of_four_workers holds the case; over the 50 recorded plans and 1500 random picks the new plan never ends later than the one on main",
+            "path": "q-system/.q-system/scripts/gate_parts.py:148",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: it picks the number of machines from the total work and its 240 s share, it does not say when a machine ends",
+            "path": "q-system/.q-system/scripts/gate_parts.py:163",
+            "sha": "49513a41bf7c8c4d279658cabe85722bcb30720f",
+            "text": "n = math.ceil(sum(cost.values()) / (workers * PART_TARGET_S)) if cost else 0"
+          }
+        ],
+        "search": "sum\\(.*workers"
+      },
+      "resolved_at": "2027-01-01T01:06:08Z",
+      "review": "e6544a62f260fbd3776973566f4b0b0dd6148d8f",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-8014-slowest-files"
+}

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Watchdog for the founder's launchd jobs -- surfaces silent job deaths.
 
+The cap ladder is watched while paused or disabled because capped changes wait on it.
+Its no-mover findings page once per state change, with stuck changes grouped by project.
+
 Auto-discovers every ~/Library/LaunchAgents/<prefix>*.plist for the OS's base
 job families (WATCHED_PREFIXES) plus any instance-local families listed in
 EXTRA_PREFIXES_FILE, and Slack-pings (deduped) on TWO silent-death modes:
@@ -33,8 +36,7 @@ Usage:
 
 Dry mode makes ONE read-only Linear query (the dedup fetch) so its preview of a
 permanent, undeletable action is the real number. It writes nothing: no issue, no
-state file, no ping. The only live flag is --launchd-credentials, which adds
-the daily credential inventory; any other non-dry flag is REFUSED.
+state file, no ping. Any flag that is not a dry alias is REFUSED, never run live.
 """
 import json
 import os
@@ -46,8 +48,8 @@ import traceback
 from pathlib import Path
 
 SELF_LABEL = "com.kipi.launchd-health"
-CREDENTIAL_FLAG = "--launchd-credentials"
-CREDENTIAL_STATE = ".config/kipi/launchd-credentials-state.json"
+LADDER_LABEL = "com.kipi.cap-ladder"
+NO_MOVER_LABEL = LADDER_LABEL + ".no-mover"
 FAIL_PING_TTL_SECONDS = 6 * 3600  # re-ping a still-failing job at most this often
 HERE = Path(__file__).resolve().parent
 NOTIFY_SCRIPT = HERE / "slack-notify.sh"
@@ -66,6 +68,9 @@ WATCHED_PREFIXES = (
     "com.claudedaddy.",  # social posters (Pinterest/X/YouTube/refill/repo)
     "com.ask.",          # ASK AI podcast
     "com.assaf.",        # competitive-analysis morning
+    "com.accountant.",   # daily_books; founder's books job (ASK-7895)
+    "com.leads.",        # daily + respond; founder's lead pipeline (ASK-7895)
+    "com.learned.",      # collect/file/respond; learning pipeline (ASK-7895)
 )
 
 # Instance-local additions, one prefix per line ('#' starts a comment). Lives in
@@ -90,6 +95,7 @@ IGNORED_PREFIXES = (
     "com.docker.",
     "com.google.",
     "com.contourdesign.",
+    "homebrew.mxcl.",   # Homebrew services (postgresql@15); third-party (ASK-7895)
 )
 
 # Host-local denylist additions, same format as EXTRA_PREFIXES_FILE. The skeleton
@@ -254,7 +260,11 @@ def load_stopped_labels():
 DEFAULT_PRODUCERS_FILE = HERE.parent / "ticket-producers.json"
 PRODUCERS_FILE = DEFAULT_PRODUCERS_FILE
 TICKET_PRODUCERS_FILE = DEFAULT_PRODUCERS_FILE
+HEARTBEAT_JOBS_FILE = HERE.parent / "heartbeat-jobs.json"
+LAUNCHD_PLIST_DIR = HERE
 PAUSED_CONSUMER_DETAIL = "RED: paused but still named as a ticket consumer"
+_CONSUMER_SCRIPT = re.compile(r"[\w.\-/~]+\.(?:py|sh)\b")
+_PLIST_SCRIPT = re.compile(r"q-system/\.q-system/scripts/[\w.-]+\.(?:py|sh)\b")
 
 
 def _producers_file(path=None):
@@ -273,30 +283,93 @@ def _consumer_script_stem(consumer):
     return re.sub(r"\.(?:py|sh)$", "", os.path.basename(match.group(0)))
 
 
-def producer_consumer_stems(path=None):
-    """Launchd label stems for every script named as a producer/route consumer."""
+def _producer_consumers(path=None):
     try:
         data = json.loads(_producers_file(path).read_text())
     except (OSError, ValueError):
-        return set()
-    stems = set()
+        return []
+    consumers = []
     for row in data.get("producers") or []:
-        consumers = [row.get("consumer")]
+        consumers.append(row.get("consumer"))
         consumers.extend(rt.get("consumer") for rt in row.get("routes") or []
                          if isinstance(rt, dict))
-        for consumer in consumers:
-            stem = _consumer_script_stem(consumer)
-            if stem:
-                stems.add(stem)
+    return [c for c in consumers if c]
+
+
+def _consumer_script_path(consumer):
+    match = _CONSUMER_SCRIPT.search(consumer or "")
+    if not match:
+        return ""
+    path = match.group(0).replace("\\", "/")
+    marker = "q-system/.q-system/scripts/"
+    if marker in path:
+        return path[path.index(marker):]
+    return path
+
+
+def _launchd_labels_by_script():
+    """{script path: launchd labels} from heartbeat-jobs.json and the plists."""
+    labels = {}
+    try:
+        data = json.loads(Path(HEARTBEAT_JOBS_FILE).read_text())
+        jobs = data.get("jobs") or {}
+        rows = jobs.values() if isinstance(jobs, dict) else jobs
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            producer, label = row.get("producer"), row.get("launchd")
+            if producer and label:
+                labels.setdefault(producer, set()).add(label)
+    except (OSError, ValueError):
+        pass
+    try:
+        names = os.listdir(LAUNCHD_PLIST_DIR)
+    except OSError:
+        names = []
+    for name in names:
+        if not name.endswith(".plist"):
+            continue
+        label = name[:-len(".plist")]
+        try:
+            text = (Path(LAUNCHD_PLIST_DIR) / name).read_text()
+        except OSError:
+            continue
+        for match in _PLIST_SCRIPT.finditer(text):
+            producer = match.group(0)
+            if os.path.basename(producer) in ("install-plist.sh", "kipi-job-pinned.sh",
+                                              "heartbeat.py"):
+                continue
+            labels.setdefault(producer, set()).add(label)
+    return labels
+
+
+def producer_consumer_stems(path=None):
+    """Launchd label stems for every script named as a producer/route consumer."""
+    stems = set()
+    for consumer in _producer_consumers(path):
+        stem = _consumer_script_stem(consumer)
+        if stem:
+            stems.add(stem)
     return stems
+
+
+def producer_consumer_launchd_labels(path=None):
+    """The declared launchd labels for every script consumer in the registry."""
+    table = _launchd_labels_by_script()
+    labels = set()
+    for consumer in _producer_consumers(path):
+        labels |= table.get(_consumer_script_path(consumer), set())
+    return labels
 
 
 def paused_route_consumer_labels(paused, path=None):
     """The paused labels that ticket-producers.json still names as consumers."""
     stems = producer_consumer_stems(path)
-    if not stems:
+    declared = producer_consumer_launchd_labels(path)
+    if not stems and not declared:
         return set()
-    return {label for label in paused if label.rsplit(".", 1)[-1] in stems}
+    return {label for label in paused
+            if label in declared or label.rsplit(".", 1)[-1] in stems}
 
 
 # A job whose exit code IS its answer (ASK-1687, ASK-2551). io.askconsulting.ask-sameness
@@ -335,23 +408,54 @@ def status_problem(label, paused, paused_consumers=None):
     A paused label that ticket-producers.json still names as a consumer is RED,
     not an ordinary deliberate pause. `paused_consumers` is the precomputed set
     for the caller's registry; a direct caller gets it computed once here.
+    The job's actual loaded state wins over a possibly stale pause ledger.
     """
+    kind, code = job_status(label)
+    if kind == "failing":
+        if verdict_reason(label, code):
+            return None  # its declared verdict exit: the job ran and answered
+        return (label, "failing", f"exit {code}")
+    if kind == "ok":
+        return None
     if label in paused:
         if paused_consumers is None:
             paused_consumers = paused_route_consumer_labels(paused)
         if label in paused_consumers:
             return (label, "paused_consumer", PAUSED_CONSUMER_DETAIL)
-    kind, code = job_status(label)
-    if kind == "failing" and verdict_reason(label, code):
-        return None  # its declared verdict exit: the job ran and answered
-    if kind == "failing":
-        return (label, "failing", f"exit {code}")
-    if kind != "not_loaded":
-        return None
-    if label in paused:
+        if kind == "unknown":
+            return None
         # Intentional. Reported so it stays visible, never pinged.
         return (label, "paused", "paused on purpose")
+    if kind == "unknown":
+        return None
     return (label, "not_loaded", "installed but not running")
+
+
+def job_recovered(label, stopped=None, ran_clean=None):
+    """Positive evidence that a bundle member absent from findings recovered.
+
+    Unknown is NOT recovered. A deliberately stopped job and a job whose plist
+    is gone are intentionally absent; a clean launchctl status and a declared
+    verdict exit are recovered. Used only by legacy bundle retirement.
+
+    `ran_clean` is the caller's launchctl-print probe. Status 0 alone is not
+    recovery: a loaded job that has never exited also reports status 0.
+    """
+    stopped = load_stopped_labels() if stopped is None else stopped
+    kind, code = job_status(label)
+    if kind == "ok":
+        try:
+            probe = ran_clean if ran_clean is not None else _fleet_health()._ran_clean
+            return bool(probe(label))
+        except Exception:  # noqa: BLE001 - no evidence is not recovery
+            return False
+    if kind == "failing":
+        return bool(verdict_reason(label, code))
+    if label in stopped:
+        return True
+    if kind == "not_loaded" and not (LAUNCH_AGENTS / f"{label}.plist").exists():
+        return True
+    return False
 
 
 def discover_problems():
@@ -369,6 +473,7 @@ def discover_problems():
     paused_consumers = paused_route_consumer_labels(paused_ledger) if paused_ledger else set()
     watched = load_watched_prefixes()
     ignored = load_ignored_prefixes()
+    checked = set()
     for plist in sorted(LAUNCH_AGENTS.glob("*.plist")):
         label = plist.stem
         is_watched = label.startswith(watched)
@@ -376,14 +481,23 @@ def discover_problems():
             continue
         if not is_watched:
             unwatched.setdefault(family_of(label), []).append(label)
+        checked.add(label)
         problem = status_problem(label, paused, paused_consumers)
         if problem:
             problems.append(problem)
     # A paused consumer may have no plist on this host any more. It is still a
-    # dead route, so it gets the same single red row, once per label.
-    seen = {label for label, _kind, _detail in problems}
-    for label in sorted(paused_consumers - seen):
-        problems.append((label, "paused_consumer", PAUSED_CONSUMER_DETAIL))
+    # dead route, so it gets the same single red row, once per label. A loaded
+    # healthy job is a stale ledger line, not a dead consumer.
+    for label in sorted(paused_consumers - checked):
+        kind, code = job_status(label)
+        if kind == "failing":
+            if verdict_reason(label, code):
+                continue
+            problems.append((label, "failing", f"exit {code}"))
+        elif kind == "ok":
+            continue
+        else:
+            problems.append((label, "paused_consumer", PAUSED_CONSUMER_DETAIL))
     for family, members in sorted(unwatched.items()):
         problems.append((family, "unwatched_family",
                          f"{len(members)} installed job(s) in a family neither "
@@ -488,8 +602,44 @@ def _notify_sender():
     return _NOTIFY_SENDER
 
 
-def send_ping(message):
+def notify_label():
+    """The label slack-notify.sh prefixes to every alert it files.
+
+    Retirement looks up the legacy aggregate under the fingerprint of the
+    message the notifier actually filed, so this is the same resolution the
+    shell script runs: explicit env first, then the git checkout basename, then
+    the degenerate-label guard. A mismatch here leaves the old aggregate open
+    next to its per-job replacements.
+    """
+    label = os.environ.get("KIPI_NOTIFY_LABEL") or os.environ.get("KIPI_INSTANCE_NAME") or ""
+    if not label:
+        top = ""
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                capture_output=True, text=True, timeout=10)
+            if result.returncode == 0:
+                top = result.stdout.strip()
+        except Exception:  # noqa: BLE001 - fall back to the working directory
+            pass
+        if not top:
+            top = os.getcwd()
+        label = os.path.basename(top)
+    if label in ("", "/", ".", ".."):
+        label = "unknown-project"
+    return label
+
+
+def notify_message(message):
+    """`message` as slack-notify.sh files it, with the instance prefix."""
+    return f"[{notify_label()}] {message}"
+
+
+def send_ping(message, project=""):
     """Attempt the page. Returns True only when it could actually have LEFT.
+
+    A non-empty project is exposed as KIPI_ALERT_PROJECT for the notifier
+    call only; the previous environment is restored even when sending fails.
 
     Scar (PR #134 review, major): this returned None on every path, and
     `run_intent_check` recorded the run as seen regardless. slack-notify.sh is a
@@ -537,72 +687,18 @@ def send_ping(message):
     send = _notify_sender()
     if send is None:
         return False
+    before = os.environ.get("KIPI_ALERT_PROJECT")
+    if project:
+        os.environ["KIPI_ALERT_PROJECT"] = project
     try:
         return bool(send(message, notify=str(NOTIFY_SCRIPT))["delivered"])
     except Exception:  # noqa: BLE001
         return False
-
-
-def credential_keys(output):
-    """The red row keys of a secret-reach-inventory.py --launchd run."""
-    keys = []
-    for line in (output or "").splitlines():
-        match = re.match(r"^\s*\[(?:MISSING|WRONG-IDENTITY|UNCLASSIFIED|UNREADABLE)\]\s+(\S+)", line)
-        if match:
-            keys.append(match.group(1))
-    return sorted(set(keys))
-
-
-def credential_alert(home, keys, notify):
-    """One slack-notify.sh line per state change of the red set, never per run.
-    Recovery is recorded, not filed. A failed send leaves the old state, so the
-    next daily run retries instead of losing the alert."""
-    state = Path(home) / CREDENTIAL_STATE
-    try:
-        prev = sorted(json.loads(state.read_text()).get("red") or [])
-    except (OSError, ValueError, AttributeError):
-        prev = []
-    now = sorted(set(keys))
-    if now == prev:
-        return ""
-    if now:
-        message = (f"launchd credential check: {len(now)} red need(s): "
-                   f"{', '.join(now)}")
-        if not notify(message):
-            return "credential alert not sent; retried next run"
-    state.parent.mkdir(parents=True, exist_ok=True)
-    state.write_text(json.dumps({"red": now}))
-    return "credential alert sent" if now else "credentials recovered; state recorded"
-
-
-def run_credential_check(home, dry_run=False, notify=None, script=None, registry=None):
-    """Run the launchd credential inventory and alert once per changed red set."""
-    script = Path(script) if script else HERE / "secret-reach-inventory.py"
-    notify = notify or send_ping
-    cmd = [sys.executable, str(script), "--launchd", "--home", str(home)]
-    if registry:
-        cmd += ["--launchd-registry", str(registry)]
-    env = os.environ.copy()
-    env["HOME"] = str(home)
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=300)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f"launchd credentials: {type(exc).__name__}", file=sys.stderr)
-        keys = ["launchd-check:error"]
-    else:
-        print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n")
-        if proc.stderr:
-            print(proc.stderr, end="" if proc.stderr.endswith("\n") else "\n", file=sys.stderr)
-        keys = credential_keys(proc.stdout)
-        if proc.returncode != 0 and not keys:
-            keys = ["launchd-check:error"]
-    if dry_run:
-        print(f"[dry] launchd credentials: {len(keys)} red need(s)")
-        return keys
-    note = credential_alert(home, keys, notify)
-    if note:
-        print(f"  {note}")
-    return keys
+    finally:
+        if project:
+            os.environ.pop("KIPI_ALERT_PROJECT", None)
+            if before is not None:
+                os.environ["KIPI_ALERT_PROJECT"] = before
 
 
 def is_dry_run(args):
@@ -628,8 +724,7 @@ def parse_mode(args):
     launchd invokes this script with no arguments, so refusing cannot stop the
     scheduled run; it only stops a hand-typed command from doing more than the
     operator asked."""
-    unrecognized = [arg for arg in args
-                    if arg not in DRY_FLAGS and arg != CREDENTIAL_FLAG]
+    unrecognized = [arg for arg in args if arg not in DRY_FLAGS]
     if unrecognized:
         return ("refuse", unrecognized)
     return ("dry" if is_dry_run(args) else "live", [])
@@ -663,6 +758,38 @@ def _fleet_health():
         spec.loader.exec_module(module)
         _FLEET_HEALTH = module
     return _FLEET_HEALTH
+
+
+_ALERT_TO_LINEAR = None
+
+
+def _alert_to_linear():
+    """Lazily load alert-to-linear.py for whole-batch legacy migration."""
+    global _ALERT_TO_LINEAR
+    if _ALERT_TO_LINEAR is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "a2l_watchdog", HERE / "alert-to-linear.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _ALERT_TO_LINEAR = module
+    return _ALERT_TO_LINEAR
+
+
+def retire_legacy_alerts(alerts):
+    """Retire the old aggregate only after every per-job alert landed.
+
+    `alerts` is (message, delivered) for this run's due alerts. A failed or
+    undelivered job keeps the aggregate open, because it is still the only
+    ticket carrying that job. Migration failures never stop the watchdog.
+    """
+    try:
+        return _alert_to_linear().retire_legacy_watchdog_batch(alerts)
+    except Exception as exc:  # noqa: BLE001 - migration must not stop the watchdog
+        print(f"legacy aggregate retirement skipped: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return []
 
 
 def linear_findings(problems):
@@ -711,9 +838,24 @@ def file_linear_findings(problems, apply=True):
         return {"created": 0, "existing": 0, "skipped_no_key": owed, "owed": owed}
     if not findings:
         return {"created": 0, "existing": 0, "skipped_no_key": 0, "owed": 0}
+    filer = _fleet_health()
+    migration = {}
     try:
-        outcome = _fleet_health().file_findings(
-            findings, apply=apply, filer="launchd-health-check.py")
+        import inspect
+        if "recovery_check" in inspect.signature(
+                filer.file_findings).parameters:
+            try:
+                stopped = load_stopped_labels()
+            except Exception:  # noqa: BLE001 - unknown stopped is not recovery
+                stopped = set()
+            migration["recovery_check"] = (
+                lambda label: job_recovered(label, stopped))
+    except (TypeError, ValueError):
+        pass  # an older filer has no recovery-evidence contract
+    try:
+        outcome = filer.file_findings(
+            findings, apply=apply, filer="launchd-health-check.py",
+            bundle=False, **migration)
     except Exception as exc:  # noqa: BLE001
         print(f"linear filing skipped: {exc}", file=sys.stderr)
         return {"created": 0, "existing": 0, "skipped_no_key": len(findings),
@@ -723,6 +865,12 @@ def file_linear_findings(problems, apply=True):
     # without that number the reporter below can only trust the failure buckets
     # it happens to know the names of.
     outcome["owed"] = len(findings)
+    by_key = outcome.get("by_key")
+    if by_key:
+        outcome["per_job"] = {
+            f["subject"]: by_key.get(f["key"], "unreported")
+            for f in findings
+        }
     return outcome
 
 
@@ -773,6 +921,21 @@ def unfiled_count(outcome):
     return max(outcome["owed"] - landed, fallback)
 
 
+def job_filing_failed(outcome, label):
+    """True/False when the filer reported per-job outcomes; None when it did not.
+
+    None means an older or stubbed filer returned only aggregate buckets. The
+    caller keeps the old conservative batch warning for that case rather than
+    inventing an attribution the data cannot support. A bucket the filer did
+    not report for this job is treated as not filed, the same allowlist rule
+    `unfiled_count` applies to the whole batch.
+    """
+    per_job = outcome.get("per_job")
+    if per_job is None:
+        return None
+    return per_job.get(label, "unreported") not in LANDED_BUCKETS
+
+
 def linear_report_line(outcome, dry_run):
     """The filing result as one line that cannot lie by omission.
 
@@ -815,6 +978,113 @@ def _intent_module():
         spec.loader.exec_module(module)
         _INTENT = module
     return _INTENT
+
+
+_LADDER = None
+
+
+def _ladder():
+    """Load the ladder only for the stuck-change check, not for every watchdog import."""
+    global _LADDER
+    if _LADDER is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "cap_ladder_for_health", HERE / "cap-ladder.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if not os.environ.get("CAP_LADDER_GH"):
+            gh = _fleet_health()._find_gh()
+            module.GH = [gh] if gh else module.GH
+        _LADDER = module
+    return _LADDER
+
+
+def mover_tickets(rows):
+    """Return one no-mover alert per Linear project, with unknown projects last."""
+    if not rows:
+        return []
+    try:
+        projects = {t.get("slug"): t.get("project") or "" for t in _ladder().targets()}
+    except Exception as exc:  # noqa: BLE001 - an unknown project must not lose the alert
+        print(f"no-mover project lookup failed: {exc}", file=sys.stderr)
+        projects = {}
+
+    groups = {}
+    for row in rows:
+        slug = row[0].split("#", 1)[0]
+        groups.setdefault(projects.get(slug, ""), []).append(row)
+    ordered = [(project, group) for project, group in groups.items() if project]
+    if "" in groups:
+        ordered.append(("", groups[""]))
+
+    tickets = []
+    for project, group in ordered:
+        # The tail is part of the job label because alert-to-linear.py fingerprint()
+        # keeps only that label; without it the second project would be counted as
+        # a repeat on the first one's ticket (ASK-8247 held two changes of chief in
+        # the paused project kipi-system, until it was moved to Chief).
+        if project:
+            tail = re.sub(r"[^a-z0-9._-]+", "-", project.lower()).strip("-")
+            where = f"the project {project}"
+            sentence = ("A paused project keeps this case: the worker takes it after triage, "
+                        "when the founder starts that project.")
+        else:
+            tail = "unknown-project"
+            where = "repositories without a project"
+            sentence = ("For these repositories no Linear project is known, so this is filed "
+                        "where the watchdog's own alerts go.")
+        changes = ", ".join(f"{key} ({detail})" for key, _kind, detail in group)
+        message = (
+            f"launchd watchdog: {NO_MOVER_LABEL}.{tail} ({len(group)} change(s) in {where} "
+            f"used up their reviews and had no mover for 24 hours: {changes}; repair the open "
+            "findings of each or close it with the reason; all of them now: the NO_MOVER lines "
+            "in ~/.config/kipi/launchd-health.out). " + sentence)
+        tickets.append((project, message, group))
+    return tickets
+
+
+def ladder_problems(problems, state):
+    """Check the job and its stuck changes independently so one failure hides neither."""
+    if not isinstance(state, dict):
+        state = {}
+    carried = [
+        (key, "no_mover", row.get("detail", ""))
+        for key, row in state.items()
+        if isinstance(row, dict) and row.get("kind") == "no_mover"
+    ]
+    result = []
+    for label, kind, detail in problems:
+        if label == LADDER_LABEL and kind in ("paused", "paused_consumer"):
+            result.append((label, "ladder_off", "paused in a launchd pause ledger"))
+        else:
+            result.append((label, kind, detail))
+
+    if not any(label == LADDER_LABEL for label, _kind, _detail in result):
+        try:
+            detail = ""
+            if job_status(LADDER_LABEL)[0] == "not_loaded":
+                detail = "not loaded and no plist"
+            elif _intent_module().read_overrides().get(LADDER_LABEL) == "disabled":
+                detail = "disabled in launchd, so it does not come back at the next login"
+            if detail:
+                result.append((LADDER_LABEL, "ladder_off", detail))
+        except Exception as exc:  # noqa: BLE001 - the second check must still run
+            print(f"ladder launchd overrides could not be read: {exc}", file=sys.stderr)
+
+    try:
+        rows, unread = _ladder().unmoved()
+    except Exception as exc:  # noqa: BLE001 - a watchdog reports an unread check
+        unread_row = (NO_MOVER_LABEL, "ladder_unread", f"check could not run: {exc}")
+        return result + [unread_row] + carried
+
+    known = {key for key, _detail in rows}
+    result.extend((key, "no_mover", detail) for key, detail in rows)
+    result.extend(row for row in carried
+                  if row[0].split("#", 1)[0] in unread and row[0] not in known)
+    if unread:
+        print("ladder unread repositories: " + ", ".join(sorted(unread)), file=sys.stderr)
+    return result
 
 
 def file_intent_coverage(intent, findings, coverage_tuple, dry_run):
@@ -974,6 +1244,17 @@ def run_intent_check(dry_run, broken_labels=frozenset()):
     commit(delivered=bool(everyone_told or delivered))
 
 
+def job_alert_message(label, kind, detail):
+    """One job's alert line. The label is the identity, so it leads.
+
+    ASK-7895: the old aggregate rendered every due job into one message, which
+    alert-to-linear.py's rollup rule fingerprinted as one condition. A line per
+    job is what makes the job label part of the fingerprint input.
+    """
+    shown = "installed but NOT running" if kind == "not_loaded" else detail
+    return f"launchd watchdog: {label} ({shown})"
+
+
 def problems_to_ping(problems, state, now):
     """Problems whose kind changed since the last ping, or whose last ping is
     older than the TTL (dedupe spam, but re-ping when failing -> not_loaded)."""
@@ -990,7 +1271,12 @@ def problems_to_ping(problems, state, now):
         prev = state.get(label, {})
         kind_changed = prev.get("kind") != kind
         last_pinged = prev.get("pinged_at", 0)
-        if kind_changed or now - last_pinged >= FAIL_PING_TTL_SECONDS:
+        repeat = (
+            label != LADDER_LABEL
+            and kind not in ("ladder_off", "no_mover", "ladder_unread")
+            and now - last_pinged >= FAIL_PING_TTL_SECONDS
+        )
+        if kind_changed or repeat:
             due.append((label, kind, detail))
     return due
 
@@ -1074,7 +1360,7 @@ def close_recovered_tickets(dry_run):
 
 
 def run(dry_run):
-    problems = discover_problems()
+    problems = ladder_problems(discover_problems(), load_state())
 
     # BEFORE the early return below, not after. `problems` is empty exactly when
     # every watched job is loaded and healthy -- which is the state a job running
@@ -1111,22 +1397,43 @@ def run(dry_run):
 
     if dry_run:
         print(f"[dry] would ping {len(due)} job(s)")
+        due_keys = {key for key, _kind, _detail in due}
+        mover_rows = [row for row in problems if row[1] == "no_mover"]
+        for project, _message, rows in mover_tickets(mover_rows):
+            keys = ", ".join(key if key in due_keys else f"{key} (already told)" for key, _kind, _d in rows)
+            print(f"[dry] no-mover ticket in "
+                  f"{project or 'no known project (where alerts go today)'}: {keys}")
         return
 
     if due:
-        parts = [
-            f"{label} (installed but NOT running)" if kind == "not_loaded"
-            else f"{label} ({detail})"
-            for label, kind, detail in due
-        ]
-        message = f"launchd watchdog: {len(due)} job issue(s) -- " + ", ".join(parts)
-        if unfiled_count(filed):
-            # Slack is the only channel the founder actually reads. Fixing the
-            # stdout counter alone would leave this ping saying "here are the
-            # problems" while the issues meant to hold them never reached the
-            # board. No NEW ping: the one that was already firing carries it.
-            message += f" [NOT filed to Linear: {unfiled_count(filed)}]"
-        record_pings(state, due, now, send_ping(message))
+        unfiled = unfiled_count(filed)
+        alert_outcomes = []
+        mover_due = [row for row in due if row[1] == "no_mover"]
+        for project, message, rows in mover_tickets(mover_due):
+            record_pings(state, rows, now, send_ping(message, project))
+        for label, kind, detail in (row for row in due if row[1] != "no_mover"):
+            message = job_alert_message(label, kind, detail)
+            failed = job_filing_failed(filed, label)
+            if failed is None:
+                failed, not_filed = bool(unfiled), unfiled
+            else:
+                not_filed = 1
+            if failed and kind in LINEAR_DETECTOR_BY_KIND:
+                # Slack is the only channel the founder actually reads. Fixing
+                # the stdout counter alone would leave this alert saying "here
+                # is the problem" while the issue meant to hold it never reached
+                # the board. Only the job whose own filing failed carries the
+                # warning; a batch-wide count on every job mislabels the ones
+                # that landed.
+                message += f" [NOT filed to Linear: {not_filed}]"
+            delivered = send_ping(message)
+            # alert-to-linear fingerprints the notifier's prefixed text, so
+            # retirement must see that same identity, not the raw message.
+            alert_outcomes.append((notify_message(message), delivered))
+            record_pings(state, [(label, kind, detail)], now, delivered)
+        # Every per-job alert is its own alert-to-linear process. Only this
+        # caller saw the whole set, so only it may retire the legacy aggregate.
+        retire_legacy_alerts(alert_outcomes)
 
     problem_labels = {label for label, _, _ in problems}
     for label in [k for k in state if k not in problem_labels]:
@@ -1146,13 +1453,10 @@ def main(argv):
     mode, unrecognized = parse_mode(argv)
     if mode == "refuse":
         print(f"unrecognized flag(s): {' '.join(unrecognized)} -- refusing to run. "
-              f"Dry: {' / '.join(DRY_FLAGS)}. "
-              f"Live: no flags, or {CREDENTIAL_FLAG}.", file=sys.stderr)
+              f"Dry: {' / '.join(DRY_FLAGS)}. Live: no flags at all.", file=sys.stderr)
         return 0
     try:
         run(mode == "dry")
-        if CREDENTIAL_FLAG in argv:
-            run_credential_check(Path.home(), dry_run=(mode == "dry"))
     except Exception:  # noqa: BLE001
         traceback.print_exc()
     return 0

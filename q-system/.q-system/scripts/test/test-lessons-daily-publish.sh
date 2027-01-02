@@ -99,7 +99,7 @@ seed_updater() {
     "$tmp/inst" > "$s/instance-registry.json"
 }
 
-# build_fixture <gh-mode: ok|fail-create|pending-branch|merged-branch>
+# build_fixture <gh-mode: ok|fail-create|pending-branch|merged-branch|closed-branch|reopened-branch>
 #               <skel-state: feature|main-behind|main-ahead> -> echoes the temp root
 build_fixture() {
   local mode="$1" state="${2:-main-behind}" tmp
@@ -150,10 +150,10 @@ build_fixture() {
   printf '#!/bin/bash\nexit 0\n' > "$tmp/skel/q-system/.q-system/scripts/install-plist.sh"
   printf '#!/bin/bash\nexit 0\n' > "$tmp/bin/claude"
   # gh: records argv. `pr create` prints a PR URL unless gh.mode says fail.
-  # `pr list --state merged --search head:P` prints the merged.txt names that
+  # `pr list --state all --search head:P` prints the merged.txt names that
   # start with P, one per line, which is what gh's --jq '.[].headRefName' gives
   # (GitHub's head: qualifier is a prefix match, measured 2026-10-23). Without
-  # --state merged it prints nothing, so a wrong query reads as "nothing merged"
+  # --state all it prints nothing, so a wrong query reads as "nothing merged"
   # and holds the run. `pr list --head B` (one call per branch, the old shape)
   # answers 1 when B is in merged.txt, else 0.
   # gh.mode is a file so one fixture can change behaviour between two runs.
@@ -164,16 +164,21 @@ mode="\$(cat "$tmp/gh.mode" 2>/dev/null)"
 case "\$1 \$2" in
   "pr create") [ "\$mode" = "fail-create" ] && { echo "gh: create refused" >&2; exit 1; }
                echo "https://github.com/fixture/repo/pull/77" ;;
+  "pr view")   case "\$*" in   # spec-merge-gate.py asks for the head, the job for the URL
+                 *headRefOid*) echo '{"number": 77, "headRefOid": "cafe0077", "headRefName": "auto/lessons-x"}' ;;
+                 *) echo "https://github.com/fixture/repo/pull/77" ;; esac ;;
   "pr list")   [ "\$mode" = "fail-list" ] && { echo "gh: auth expired" >&2; exit 1; }
-               head=""; search=""; merged=""
+               head=""; search=""; all=""
                while [ \$# -gt 0 ]; do
                  case "\$1" in --head) head="\$2" ;; --search) search="\$2" ;; esac
-                 [ "\$1" = "--state" ] && [ "\$2" = "merged" ] && merged=1
+                 [ "\$1" = "--state" ] && [ "\$2" = "all" ] && all=1
                  shift
                done
                if [ -n "\$search" ]; then
                  case "\$search" in head:*)
-                   [ -n "\$merged" ] && awk -v p="\${search#head:}" 'index(\$0, p) == 1' "$tmp/merged.txt" 2>/dev/null ;;
+                   # "STATE branch", what the --jq in lessons-daily.sh gives.
+                   [ -n "\$all" ] && awk -v p="\${search#head:}" 'index(\$0, p) == 1 {print "MERGED " \$0}' "$tmp/merged.txt" 2>/dev/null
+                   [ -n "\$all" ] && awk -v p="\${search#head:}" 'index(\$2, p) == 1' "$tmp/states.txt" 2>/dev/null ;;
                  esac
                else
                  grep -qx "\$head" "$tmp/merged.txt" 2>/dev/null && echo 1 || echo 0
@@ -183,10 +188,30 @@ exit 0
 GH
   printf '%s' "$mode" > "$tmp/gh.mode"
   # An earlier run's branch already on origin: unmerged, or merged.
-  case "$mode" in pending-branch|merged-branch|fail-list)
+  case "$mode" in pending-branch|merged-branch|fail-list|closed-branch|reopened-branch)
     g -C "$tmp/seed" push -q "$tmp/origin.git" main:refs/heads/auto/lessons-old ;;
   esac
   [ "$mode" = "merged-branch" ] && echo "auto/lessons-old" > "$tmp/merged.txt"
+  [ "$mode" = "closed-branch" ] && echo "CLOSED auto/lessons-old" > "$tmp/states.txt"
+  [ "$mode" = "reopened-branch" ] && printf 'CLOSED auto/lessons-old\nOPEN auto/lessons-old\n' > "$tmp/states.txt"
+  # prd_road.py: `open` writes the order, `seal` closes and commits it, as the real one does.
+  # A file road.<verb> makes that verb refuse, with the file's text as the reason.
+  cat > "$tmp/road.py" <<ROAD
+import json, pathlib, subprocess, sys
+tmp, a = pathlib.Path("$tmp"), sys.argv[1:]
+verb, tree, order = a[0], pathlib.Path(a[a.index("--repo-root") + 1]), a[a.index("--order") + 1]
+with open(tmp / "gh.calls", "a") as fh: fh.write("road " + " ".join(a) + "\n")
+if (tmp / f"road.{verb}").exists():
+    print(json.dumps({"result": "refused", "why": (tmp / f"road.{verb}").read_text().strip()})); sys.exit(3)
+spec = tree / ".prd-os/issues" / f"{order}.md"
+if verb == "open":
+    spec.parent.mkdir(parents=True, exist_ok=True)
+    spec.write_text(f"---\nid: {order}\nstatus: in-progress\n---\n")
+if verb == "seal":
+    spec.write_text(spec.read_text().replace("in-progress", "closed"))
+    subprocess.run(["git", "-C", tree, "commit", "-qm", f"Order closed: {order}", "--", spec], check=True)
+print(json.dumps({"result": "passed"}))
+ROAD
   chmod +x "$tmp/bin/claude" "$tmp/bin/gh" "$tmp/skel/q-system/.q-system/scripts/install-plist.sh"
   printf '%s' "$tmp"
 }
@@ -210,7 +235,8 @@ run_job() {
   PATH="$tmp/bin:$PATH" \
   KIPI_CLAUDE_BIN="$(cat "$tmp/claude.bin" 2>/dev/null || echo claude)" \
   KIPI_DISTILL_CMD="[ -e '$tmp/distill.fail' ] && exit 3; if [ -e '$tmp/stray.on' ]; then printf 'not a lesson\n' > \"\${LESSONS_DIR%/q-system/lessons}/lesson-candidates/stray.txt\"; fi; if grep -q 'a fixture lesson' '$tmp/summary.json'; then printf '# a fixture lesson\n' > \"\${LESSONS_DIR:-$tmp/skel/q-system/lessons}/fixture-lesson.md\"; fi; cat '$tmp/summary.json'" \
-  KIPI_REVIEW_CMD="echo \"\$PR_NUMBER\" >> '$tmp/review.calls'; mkdir -p q-system/memory && date > q-system/memory/.sycophancy-monthly-stamp" \
+  KIPI_LESSONS_ROAD="$tmp/road.py" KIPI_LESSONS_FLOOR_SECONDS=0 \
+  KIPI_REVIEW_CMD="echo \"\$PR_NUMBER\" >> '$tmp/review.calls'; echo review >> '$tmp/gh.calls'; mkdir -p q-system/memory && date > q-system/memory/.sycophancy-monthly-stamp" \
   KIPI_PROPAGATE_CMD="cd '$tmp/skel' && TMPDIR='$tmp' KIPI_FLEET_SWEEP_HISTORY='$tmp/sweep.jsonl' bash kipi-update.sh --dry-run" \
   KIPI_NOTION_SYNC_CMD="true" \
   KIPI_NOTIFY_CMD="printf '%s\\n' \"\$1\" >> '$tmp/notify.txt'" \
@@ -535,6 +561,65 @@ echo "      fixture (prefix-unmerged): $T (exit=$JOB_RC)"
   && ok "prefix-unmerged: only the unmerged wk1 holds the run, and the alert names it" \
   || bad "prefix-unmerged: exit=$JOB_RC, alert: $(cat "$T/notify.txt" 2>/dev/null)"
 rm -rf "$T"
+
+# --- 16. a branch whose PR closed unmerged holds nothing (ASK-7491) --------
+# The real case: pr-owner.py closed #1255 on 2026-12-18 and kept its branch, and
+# this guard held distilling and exited 1 every day after.
+T="$(build_fixture closed-branch)"
+run_job "$T"
+echo "      fixture (closed-branch): $T (exit=$JOB_RC, branches=$(auto_count "$T"))"
+[ "$JOB_RC" -eq 0 ] && [ "$(auto_count "$T")" = "1" ] \
+  && ok "closed-branch: the run distills and publishes, exit 0" \
+  || bad "closed-branch: a closed PR's branch held the run (exit=$JOB_RC)"
+grep -q 'lessons branch auto/lessons-old: its PR closed unmerged' "$T/lessons-daily.log" 2>/dev/null \
+  && ok "closed-branch: the release is logged with the branch name" \
+  || bad "closed-branch: no release line in the log"
+rm -rf "$T"
+# 16b. Control: the same branch with a PR open again still holds.
+T="$(build_fixture reopened-branch)"
+run_job "$T"
+echo "      fixture (reopened-branch): $T (exit=$JOB_RC)"
+[ "$JOB_RC" -ne 0 ] && ! find "$T" -name fixture-lesson.md | grep -q . \
+  && grep -q 'not merged yet: auto/lessons-old' "$T/notify.txt" 2>/dev/null \
+  && ok "reopened-branch: an open PR on the branch still holds distilling" \
+  || bad "reopened-branch: exit=$JOB_RC, alert: $(cat "$T/notify.txt" 2>/dev/null)"
+rm -rf "$T"
+
+# --- 17. a lessons PR carries its own order (ASK-3829, step R5) -------------
+# The road judge lets no PR through without a closed order, and this job's PRs had none.
+events() { sed -n 's/^road \([a-z]*\) .*/\1/p; s/^pr create.*/create/p; s/^review$/review/p; s/^pr merge.*/arm/p' "$1/gh.calls" | tr '\n' ' '; }
+order_status() { g -C "$1/origin.git" show "$2:.prd-os/issues/ASK-2736-${2#auto/}.md" 2>/dev/null | sed -n 's/^status: //p'; }
+T="$(build_fixture ok)"; run_job "$T"; BR="$(auto_branch "$T")"
+[ "$(events "$T")" = "open verify create review seal review arm " ] \
+  && ok "order: opened and verified before the PR, closed after the review, armed last" \
+  || bad "order: wrong sequence: $(events "$T")"
+[ "$(order_status "$T" "$BR")" = closed ] && ok "order: the pushed branch holds it, closed" \
+  || bad "order: on $BR it reads '$(order_status "$T" "$BR")'"
+rm -rf "$T"
+
+# 17b. No closed order, no arm. The next run goes on with that PR and distills nothing.
+T="$(build_fixture ok)"; echo "was refused at 1234" > "$T/road.seal"; run_job "$T"; BR="$(auto_branch "$T")"
+! grep -q '^pr merge' "$T/gh.calls" && [ "$(order_status "$T" "$BR")" = in-progress ] \
+  && ok "seal-refused: the PR waits, not armed" || bad "seal-refused: events: $(events "$T")"
+[ "$JOB_RC" -ne 0 ] && grep -q 'was refused at 1234' "$T/notify.txt" && ok "seal-refused: exit $JOB_RC, and the alert says why" \
+  || bad "seal-refused: exit $JOB_RC, alert: $(cat "$T/notify.txt")"
+rm -f "$T/road.seal"; : > "$T/gh.calls"; echo "OPEN $BR" > "$T/states.txt"; run_job "$T"
+[ "$(events "$T")" = "review seal review arm " ] && [ "$(order_status "$T" "$BR")" = closed ] \
+  && [ "$(auto_count "$T")" = 1 ] && ok "seal-later: the next run closes the order and arms the same PR" \
+  || bad "seal-later: events: $(events "$T"), order $(order_status "$T" "$BR"), branches $(auto_count "$T")"
+grep -q 'pull/77. Its order is closed and auto-merge is armed' "$T/notify.txt" \
+  && ! grep -q "this run's lessons\|delete the branch" "$T/notify.txt" \
+  && ok "seal-later: the alert tells nobody to act on that PR" || bad "seal-later: alert: $(cat "$T/notify.txt")"
+rm -rf "$T"
+
+# 17c. An order that does not open or verify: nothing leaves the machine, so tomorrow distills again.
+for v in open verify; do
+  T="$(build_fixture ok)"; echo "no such check" > "$T/road.$v"; run_job "$T"
+  [ "$JOB_RC" -ne 0 ] && [ "$(auto_count "$T")" = 0 ] && grep -q 'publish FAILED.*no such check' "$T/notify.txt" \
+    && ok "$v-refused: nothing pushed, and the alert says why" \
+    || bad "$v-refused: exit $JOB_RC, branches $(auto_count "$T"), alert: $(cat "$T/notify.txt")"
+  rm -rf "$T"
+done
 
 echo "---"
 echo "passed=$PASS failed=$FAIL"

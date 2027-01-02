@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The worker builds a ticket on Ergo through fleet-run.sh, never `claude -p`
+# The worker builds a ticket on Kimi, then Ergo, through fleet-run.sh, never `claude -p`
 # (RULE-2026-12-19-ROUTE, ASK-7393).
 #
 # WHAT IT PROVES, through the REAL linear-worker.sh, fleet-run.sh and model_route.py
@@ -8,7 +8,8 @@
 #   R2. `claude` is never called
 #   R3. the prompt carries the runner note (edit only; the worker commits)
 #   R4. the worker commits the runner's edit on the issue branch
-#   U1. Bedrock unreachable: opencode is never called, `claude` is never called
+#   U1. Bedrock unreachable under a usage pause: opencode and `claude` are never called
+#   U3. ...with no pause: the chain's last link builds, one `claude` run (ASK-7844)
 #   U2. ...and the issue is charged no attempt (a hold, not a failure)
 # Same harness shape as test-worker-env-halt.sh. No network, no real model:
 # the Bedrock probe is the KIPI_BEDROCK_PROBE seam, HOME and state are temp dirs.
@@ -25,6 +26,9 @@ ok()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; }
 
 WORK="$(mktemp -d)"
+# The free disk of this Mac decides nothing here (ASK-7562): the worker reads a floor of 0.
+printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"
+export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
 trap 'kill "${SRV_PID:-}" 2>/dev/null; [ -n "${KEEP:-}" ] && echo "kept: $WORK" || rm -rf "$WORK"' EXIT
 
 cat > "$WORK/fixture-server.py" <<'PY'
@@ -45,6 +49,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
         data = ({"teams": {"nodes": [{"id": "t"}]}} if "teams(" in body else
+                {"issue": dict(BOARD[0], comments={"nodes": []})} if "issue(" in body and "comments" in body else
                 {"issues": {"nodes": BOARD,
                             "pageInfo": {"hasNextPage": False, "endCursor": None}}})
         out = json.dumps({"data": data}).encode()
@@ -76,13 +81,15 @@ cat > "$STUB/opencode" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$@" > "$WORK/opencode.argv"
 echo call >> "$WORK/opencode.calls"
+if [ -f "$WORK/ergo-refuses" ]; then case "\$*" in *ergo-1.0*) echo "Error: The provided request is not valid"; exit 1 ;; esac; fi
 dir=""; prev=""
 for a in "\$@"; do [ "\$prev" = "--dir" ] && dir="\$a"; prev="\$a"; done
 # F-cases: the first build leaves an edit the commit hook refuses; a build whose
 # prompt carries the refusal note repairs it (ASK-7806).
 if [ -n "\$dir" ] && [ -f "$WORK/refuse-mode" ]; then
   case "\$*" in
-    *"REFUSAL NOTE"*) [ "\$(cat "$WORK/refuse-mode")" = "fixable" ] && echo "built by ergo" > "\$dir/ergo-output.txt" ;;
+    *"REFUSAL NOTE"*) [ "\$(cat "$WORK/refuse-mode")" = "down" ] && { echo "Error: The provided request is not valid"; exit 1; }
+                      [ "\$(cat "$WORK/refuse-mode")" = "fixable" ] && echo "built by ergo" > "\$dir/ergo-output.txt" ;;
     *) echo "bad build" > "\$dir/ergo-output.txt" ;;
   esac
 elif [ -n "\$dir" ]; then
@@ -93,6 +100,7 @@ exit 0
 SH
 chmod +x "$STUB"/* "$WORK"/*.sh
 
+export KIPI_AWS_BIN=/usr/bin/false   # Kimi gives no answer, and no test asks the real one
 make_skel() {  # make_skel <parent-dir> -> echoes the skeleton path (basename is load-bearing)
   local parent="$1" skel="$1/kipi-system"
   mkdir -p "$parent"
@@ -108,6 +116,7 @@ make_skel() {  # make_skel <parent-dir> -> echoes the skeleton path (basename is
 run_worker() {  # run_worker <name> <probe-command>
   local skel; skel="$(make_skel "$WORK/run-$1")"
   rm -f "$WORK/opencode.argv" "$WORK/claude.calls" "$WORK/opencode.calls"
+  [ -z "${PAUSED:-}" ] || printf 'usage pause\n' > "$skel/.kipi-no-dispatch"
   [ -z "${3:-}" ] || { cp "$3" "$skel/.git/hooks/pre-commit"; chmod +x "$skel/.git/hooks/pre-commit"; }
   PATH="$STUB:$PATH" HOME="$WORK/home-$1" \
      KIPI_SKEL="$skel" KIPI_STATE_DIR="$WORK/state-$1" \
@@ -145,18 +154,48 @@ case "$SUBJECTS_R" in
   *) bad "R4: the worker committed the runner's edit" "$(git -C "$SKEL_R" log --all --oneline 2>/dev/null | head -5)" ;;
 esac
 
-run_worker u false > /dev/null
+PAUSED=1 run_worker u false > /dev/null
 if [ ! -f "$WORK/opencode.argv" ] && [ ! -s "$WORK/claude.calls" ]; then
-  ok "U1: Bedrock unreachable -> no opencode build and no claude build"
+  ok "U1: Bedrock unreachable under a usage pause -> no opencode build and no claude build"
 else
-  bad "U1: unreachable runs nothing" "opencode argv: $(cat "$WORK/opencode.argv" 2>/dev/null) claude: $(cat "$WORK/claude.calls" 2>/dev/null)"
+  bad "U1: unreachable under a pause runs nothing" "opencode argv: $(cat "$WORK/opencode.argv" 2>/dev/null) claude: $(cat "$WORK/claude.calls" 2>/dev/null)"
 fi
+grep -aq "every Bedrock link refused and a usage pause is set; held" "$WORK/state-u/linear-worker.log" 2>/dev/null \
+  && ok "U1b: the hold names the pause" || bad "U1b: the hold names the pause" "$(tail -5 "$WORK/state-u/linear-worker.log" 2>/dev/null)"
 if grep -aq "bedrock is unreachable" "$WORK/state-u/linear-worker.log" 2>/dev/null \
    && ! python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get('ASK-811',{}).get('count',0)>0 else 1)" "$WORK/state-u/linear-worker-attempts.json" 2>/dev/null; then
   ok "U2: the unreachable line is logged and the issue is charged no attempt (a hold)"
 else
   bad "U2: hold, no attempt" "attempts: $(cat "$WORK/state-u/linear-worker-attempts.json" 2>/dev/null); log tail: $(tail -5 "$WORK/state-u/linear-worker.log" 2>/dev/null)"
 fi
+
+# U3. The chain's last link (founder 2026-12-21, ASK-7844): no pause, so Claude builds.
+run_worker u3 false > /dev/null
+if [ ! -f "$WORK/opencode.argv" ] && [ "$(grep -c '^claude -p ' "$WORK/claude.calls" 2>/dev/null)" = "1" ] \
+   && grep -q -- '--model claude-' "$WORK/claude.calls"; then
+  ok "U3: every Bedrock link refused, no pause -> one build on the Claude seat, model named"
+else
+  bad "U3: the Claude seat is the last link" "claude: $(cut -c1-120 "$WORK/claude.calls" 2>/dev/null | head -3); log: $(grep -a 'ASK-811' "$WORK/state-u3/linear-worker.log" 2>/dev/null | tail -4)"
+fi
+grep -aq "every Bedrock link refused (fleet-run.log has each reason); building on the Claude seat (claude-" "$WORK/state-u3/linear-worker.log" 2>/dev/null \
+  && ok "U3b: the fall is said in the log, never silent" || bad "U3b: the fall is said in the log"
+
+# K1. KIMI BUILDS FIRST (founder 2026-12-26). In every other case here Kimi gives no answer.
+# Kimi builds in the closed shell of bedrock_review.py: its aws, its box and the Mac library are
+# the stand-ins of test_ticket_route.py, so there is one copy of them.
+mkdir -p "$WORK/kimi"
+python3 -c 'import sys, types, pathlib
+sys.path.insert(0, sys.argv[1])
+import test_ticket_route as t
+d = pathlib.Path(sys.argv[2])
+case = next(c for c in vars(t).values() if hasattr(c, "kimi_stub"))
+case.kimi_stub(types.SimpleNamespace(tmp=d, calls=d / "calls"), "build")' "$REPO_SCRIPTS/../tests" "$WORK/kimi"
+SKEL_K="$(KIPI_AWS_BIN="$WORK/kimi/aws" KIPI_SANDBOX_BIN="$WORK/kimi/sandbox" PYTHONPATH="$WORK/kimi/py" run_worker k true)"
+[ ! -s "$WORK/opencode.calls" ] && ok "K0: Kimi's build is used, Ergo is not asked" || bad "K0: Ergo was asked too"
+case "$(git -C "$SKEL_K" log --all --format=%s 2>/dev/null)" in
+  *"Kimi build edits"*) ok "K1: a Kimi build is committed as Kimi's" ;;
+  *) bad "K1: a Kimi build is committed as Kimi's" "$(git -C "$SKEL_K" log --all --oneline 2>/dev/null | head -3); $(grep -a 'fleet-run' "$WORK/state-k/linear-worker.log" 2>/dev/null | tail -3)" ;;
+esac
 
 # F. A REFUSED COMMIT REACHES THE BUILDER ONCE (ASK-7806). The hook's lines are the
 # shape of the real refusal on ASK-7200, 2026-12-21T21:16:11Z in the worker log.
@@ -191,6 +230,17 @@ if [ "$CALLS_G" = "2" ] && grep -q "commit refused by verify, then after one rew
 else
   bad "F3: one pass only, both refusals charged" "calls=$CALLS_G why='$WHY_G' attempts: $(cat "$WORK/state-g/linear-worker-attempts.json" 2>/dev/null)"
 fi
+
+# F4. The rework pass finds every Bedrock link down: Claude is NOT started on a tree
+# holding edits the commit hook refused (ASK-7844).
+MODE_WAS="$(cat "$WORK/refuse-mode")"; echo down > "$WORK/refuse-mode"
+run_worker f4 true "$WORK/refusing-hook" > /dev/null
+if [ ! -s "$WORK/claude.calls" ] && grep -aq "one rework pass with the refusal output" "$WORK/state-f4/linear-worker.log"; then
+  ok "F4: links down on the rework pass -> held, no Claude build over refused edits"
+else
+  bad "F4: no Claude build over refused edits" "claude: $(cut -c1-80 "$WORK/claude.calls" 2>/dev/null); log: $(grep -a 'ASK-811' "$WORK/state-f4/linear-worker.log" | tail -4)"
+fi
+echo "$MODE_WAS" > "$WORK/refuse-mode"
 
 # H. THE SAME REFUSAL ON A THIRD TICKET IS THE MACHINE'S (ASK-7806). Two other
 # tickets were refused by verify inside the hour (seeded in the worker's own shape

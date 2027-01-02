@@ -67,6 +67,15 @@ expect "range: a gate fragment passes" 0 in_repo "$r" bash "$CHECK" --range main
 r="$(new_repo range-bad-fragment)"; branch_adds "$r" ".prd-os/receipts.d/notes.jsonl"
 expect "range: any other receipts.d name is blocked" 1 in_repo "$r" bash "$CHECK" --range main
 
+r="$(new_repo range-verify)"; branch_adds "$r" ".claude/skills/verify/SKILL.md"
+expect "range: the repo's own verify skill passes (ASK-7958)" 0 in_repo "$r" bash "$CHECK" --range main
+
+r="$(new_repo range-skill)"; branch_adds "$r" ".claude/skills/other/SKILL.md"
+expect "range: any other skill is blocked" 1 in_repo "$r" bash "$CHECK" --range main
+
+r="$(new_repo range-verify-extra)"; branch_adds "$r" ".claude/skills/verify/notes.md"
+expect "range: another file beside the verify skill is blocked" 1 in_repo "$r" bash "$CHECK" --range main
+
 # Main moving on after the branch point must not be charged to the branch. Main edits
 # an already-tracked .jsonl: a two-dot diff shows it as the branch's modification.
 r="$(new_repo range-main-moved)"

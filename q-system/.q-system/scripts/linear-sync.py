@@ -49,6 +49,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import datetime, timezone
 
@@ -356,14 +357,20 @@ class LinearAPIError(Exception):
 
 
 def linear_api_key() -> str:
-    """The key, from env or the gitignored secret file.
+    """The Sana key, then the founder key, from env or the gitignored files.
 
-    Same convention as the Slack webhook and cockpit-token: a 0600 file under
+    Same convention as the Slack webhook and cockpit-token: 0600 files under
     ~/.config/kipi/, never in the repo, never in a committed config.
+    KIPI_LINEAR_IDENTITY=founder is the explicit opt-out from the Sana token.
     """
     env = os.environ.get("KIPI_LINEAR_API_KEY")
     if env:
         return env.strip()
+    sana_path = os.path.expanduser("~/.config/kipi/linear-sana-token")
+    if (os.environ.get("KIPI_LINEAR_IDENTITY") != "founder"
+            and os.path.isfile(sana_path)):
+        with open(sana_path, encoding="utf-8") as fh:
+            return fh.read().strip()
     path = os.path.expanduser("~/.config/kipi/linear-api-key")
     if not os.path.isfile(path):
         raise LinearAPIError(
@@ -700,6 +707,20 @@ query($id: String!) {
 # The measured abandoned population is 7 to 43 days old, far past it.
 STARTED_STALE_HOURS = 24
 
+# THE WINDOW IS FOR A LANE, SO THE FLEET'S OWN START DOES NOT OPEN ONE (ASK-7444).
+# Measured 2026-12-22 08:09Z: every ticket the window held but one had a fleet run
+# on record (ASK-7551 23.9h, ASK-7322 9.4h, ASK-7564 0.3h, all dispatched and none
+# with a live claim), so the worker waited a day on its own work. A fleet start
+# holds the ticket for this long after the newer of its start and its last
+# confirmed dispatch instead: the measured start lag (up to 2843 s after the
+# dispatch, ci-redrive.py DISPATCH_START_SLACK_S) plus the 1800 s run plus the
+# minutes Linear takes to attach the PR the run opened. The run itself is held by
+# its live claim. PR #1388 read this off the claim file's mtime, but
+# linear-claim.py removes that file on release, so that clock never fired; the
+# dispatch log survives a release.
+FLEET_RUN_GUARD_HOURS = 2
+DISPATCH_LOG_NAME = "dispatch.log"
+
 # ANY OPEN PR HOLDS A STARTED TICKET, whatever branch it is on. A PR on a lane's
 # branch is someone's live work the worker cannot see as EXISTING_PR, so picking
 # the ticket would open a duplicate beside it. A PR on the worker's own branch
@@ -763,6 +784,35 @@ def lane_marker(identifier: str, now=None) -> str:
             f"until {record.get('until')}")
 
 
+def lane_ended(identifier: str, started, now=None) -> str:
+    """Why the lane that may have started this ticket is over, or "" (ASK-7444).
+
+    The 24h window guesses at a lane that wrote no marker. A marker that was live at
+    or after the start and has since ended (lane-mark.py `end`, or its "until"
+    passed) is the lane saying it is done, so the guess has nothing left to cover.
+    Real case: ASK-7444 was refused by the worker and by review-redrive.py 8h into
+    the window, its lane marker ended at 2026-12-22 05:13Z. A marker that ended
+    BEFORE the start says nothing about whoever started it after, and a marker that
+    cannot be read is lane_marker's to hold, so both read "" here.
+    """
+    base = os.environ.get("KIPI_LANES_DIR") or os.path.expanduser("~/.config/kipi/lanes")
+    path = os.path.join(base, f"{identifier}.json")
+    if started is None or not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            record = json.load(fh)
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(record, dict):
+        return ""
+    now = now or datetime.now(timezone.utc)
+    end = _parse_stamp(record.get("ended")) or _parse_stamp(record.get("until"))
+    if end is None or end > now or end < started:
+        return ""
+    return f"its lane marker ({record.get('agent') or 'an agent'}) ended at {record.get('ended') or record.get('until')}"
+
+
 def _claim_module():
     """linear-claim.py, loaded once. Its holder_death_reason is THE liveness rule.
 
@@ -782,16 +832,13 @@ def _claim_module():
     return _CLAIM_MODULE
 
 
-def live_claim(worktrees_dir: str, identifier: str) -> str:
-    """Why this issue's worker tree is claimed by a live run, or "" when it is not.
+def live_claim_file(path: str) -> str:
+    """Why one .linear-claims.json is a live or unreadable claim, or "" (ASK-7562).
 
-    The worker takes its claim with linear-claim.py inside
-    <worktrees>/<id-lowercase>, the tree it will work in, with --holder-pid set
-    to its own pid. That lock is the live claim: it exists for exactly as long
-    as a run holds the tree, and a killed run leaves a holder that reads dead.
-    FAIL CLOSED on anything unreadable: a claim nobody can read is respected.
+    The rule is linear-claim.py's holder_death_reason, loaded once by
+    _claim_module. FAIL CLOSED on anything unreadable: a claim nobody can read
+    is respected. A claim whose holder is dead reads "".
     """
-    path = os.path.join(worktrees_dir, (identifier or "").lower(), ".linear-claims.json")
     if not os.path.isfile(path):
         return ""
     try:
@@ -814,6 +861,19 @@ def live_claim(worktrees_dir: str, identifier: str) -> str:
     if gone is not None:
         return ""
     return f"a live claim by {record.get('agent')} (session {record.get('session')})"
+
+
+def live_claim(worktrees_dir: str, identifier: str) -> str:
+    """Why this issue's worker tree is claimed by a live run, or "" when it is not.
+
+    The worker takes its claim with linear-claim.py inside
+    <worktrees>/<id-lowercase>, the tree it will work in, with --holder-pid set
+    to its own pid. That lock is the live claim: it exists for exactly as long
+    as a run holds the tree, and a killed run leaves a holder that reads dead.
+    FAIL CLOSED on anything unreadable: a claim nobody can read is respected.
+    """
+    path = os.path.join(worktrees_dir, (identifier or "").lower(), ".linear-claims.json")
+    return live_claim_file(path)
 
 
 def open_prs(issue_id: str) -> list:
@@ -842,6 +902,19 @@ def open_prs(issue_id: str) -> list:
 # The worker's own record of every issue the fleet has run: linear-worker.sh
 # ATTEMPTS, written only by attempts-ledger.py. Read here, never written.
 ATTEMPTS_LEDGER_NAME = "linear-worker-attempts.json"
+
+
+def fresh_attempts(ident):
+    """Clear the worker's spend on a part that just landed (ASK-4617)."""
+    state_dir = os.environ.get("KIPI_STATE_DIR") or os.path.expanduser("~/.config/kipi")
+    path = os.path.join(state_dir, ATTEMPTS_LEDGER_NAME)
+    ledger = os.path.join(os.path.dirname(os.path.abspath(__file__)), "attempts-ledger.py")
+    if not os.path.isfile(path):
+        return
+    out = subprocess.run([sys.executable, ledger, path, "clear-flag", ident, "count"],
+                         capture_output=True, text=True)
+    if out.returncode != 0:   # said, not raised: the state move has already landed
+        print(f"linear-sync: attempts not cleared for {ident}: {out.stderr.strip()[:200]}", file=sys.stderr)
 
 
 def worker_history(state_dir: str, identifier: str) -> str:
@@ -874,6 +947,52 @@ def worker_history(state_dir: str, identifier: str) -> str:
         return ""
     return ("no worker history: started outside the fleet worker, so nothing "
             "proves nobody is on it")
+
+
+_REDRIVE_MODULE = None
+
+
+def _redrive_module():
+    """ci-redrive.py, loaded once, for its fleet_ran and last_dispatch.
+
+    Those two are the redrives' rule for "the fleet started this run" (ASK-4011,
+    ASK-7115). Reused, not copied, so the worker's pick and both redrives cannot
+    disagree about whose start a stamp is.
+    """
+    global _REDRIVE_MODULE
+    if _REDRIVE_MODULE is None:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-redrive.py")
+        spec = importlib.util.spec_from_file_location("ci_redrive_for_sync", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _REDRIVE_MODULE = mod
+    return _REDRIVE_MODULE
+
+
+def fleet_started(state_dir: str, identifier: str, started):
+    """The newer of the start and the last fleet dispatch when the fleet started it, else None.
+
+    The fleet started it when the dispatcher confirmed a run no more than
+    DISPATCH_START_SLACK_S before the start, or after it (ci-redrive.py lane_live's
+    own rule). A ledger row alone is NOT this start's evidence (PR #1437 round 1,
+    major): ASK-3678 had rounds 3 from a run 29h earlier, and a session lane started
+    it at 06:00Z; read as the fleet's start, a lane with no marker would get a second
+    writer after 2h. Only `state_dir`'s dispatch log is read, never the live default,
+    so a test's empty state dir proves nothing. Any failure reads None: the window
+    then applies, which is the old hold, never a new release.
+    """
+    if not state_dir or started is None:
+        return None
+    try:
+        ci = _redrive_module()
+        dispatched = ci.last_dispatch(identifier, os.path.join(state_dir, DISPATCH_LOG_NAME))
+        slack = ci.DISPATCH_START_SLACK_S
+    except Exception:  # noqa: BLE001 - no rule loaded, no release
+        return None
+    if dispatched is None or (started - dispatched).total_seconds() > slack:
+        return None
+    return max(started, dispatched)
 
 
 # A STARTED TICKET THE FLEET NEVER RAN IS ABANDONED AFTER 6 QUIET HOURS (ASK-5845).
@@ -913,10 +1032,11 @@ def quiet_hours(issue: dict, now) -> tuple:
 def started_hold_reason(issue: dict, now=None, state_dir: str = "") -> str:
     """"" when a STARTED issue is abandoned and a drain may take it; else why not.
 
-    Two ways to be abandoned. The fleet ran it (a ledger row): started longer
-    than STARTED_STALE_HOURS ago, no live worker claim, no open PR. The fleet
-    never ran it: no Linear update for STARTED_ABANDONED_QUIET_HOURS, no lane
-    marker, no live claim, no open PR. `state_dir` is the worker's
+    Always: no live lane marker, no live worker claim, no open PR. A start the
+    fleet made (fleet_started) is past FLEET_RUN_GUARD_HOURS; any other start is
+    past STARTED_STALE_HOURS or its lane's marker ended after it (lane_ended).
+    The fleet never ran it (no ledger row): also no Linear update for
+    STARTED_ABANDONED_QUIET_HOURS. `state_dir` is the worker's
     KIPI_STATE_DIR: its worktrees/ and its attempts ledger are both read from
     there. Cheap checks first; the Linear reads run only for a ticket that
     passed every local one. Any doubt holds the ticket (fail closed): an
@@ -934,21 +1054,29 @@ def started_hold_reason(issue: dict, now=None, state_dir: str = "") -> str:
     if history and not never_ran:
         return history
     hours = (now - started).total_seconds() / 3600.0
-    # The 24h lane window applies to EVERY started ticket, ledger row or not
-    # (PR #906 review, finding 1): updatedAt equals startedAt on a ticket a person
-    # moved by hand, so the 6h quiet clock alone would be a 6h window, and a lane
-    # that has not yet pushed a PR would get an agent on top of it. The measured
-    # abandoned tickets are 2 to 36 days old, far past it.
-    if hours < STARTED_STALE_HOURS:
-        return (f"started {hours:.1f}h ago, inside the {STARTED_STALE_HOURS}h window "
-                f"a lane gets before the worker may take it")
-    if never_ran:
-        marker = lane_marker(ident, now)
-        if marker:
-            return marker
+    # A live lane marker holds EVERY started ticket, fleet-run or not: with the
+    # window gone for the fleet's own starts (below) it is the lane's only signal
+    # on a ticket the fleet also ran.
+    marker = lane_marker(ident, now)
+    if marker:
+        return marker
     claim = live_claim(os.path.join(state_dir, "worktrees"), ident)
     if claim:
         return claim
+    # The 24h lane window is a guess at a lane that wrote no marker (PR #906 review,
+    # finding 1): updatedAt equals startedAt on a ticket a person moved by hand, so
+    # the 6h quiet clock alone would be a 6h window. Two kinds of evidence answer
+    # the guess (ASK-7444): the fleet started it (then only FLEET_RUN_GUARD_HOURS,
+    # for the run's PR to attach), or the lane's own marker ended after the start.
+    fleet = fleet_started(state_dir, ident, started)
+    if fleet is not None:
+        since = (now - fleet).total_seconds() / 3600.0
+        if since < FLEET_RUN_GUARD_HOURS:
+            return (f"the fleet started it {since:.1f}h ago, inside the "
+                    f"{FLEET_RUN_GUARD_HOURS}h a run and its PR attachment take")
+    elif hours < STARTED_STALE_HOURS and not lane_ended(ident, started, now):
+        return (f"started {hours:.1f}h ago, inside the {STARTED_STALE_HOURS}h window "
+                f"a lane gets before the worker may take it")
     if never_ran:
         quiet, unknown = quiet_hours(issue, now)
         if unknown:
@@ -1043,6 +1171,45 @@ def cmd_requeue(args) -> int:
     return EXIT_OK
 
 
+ISSUE_FOR_DONE_Q = """
+query($id: String!) { issue(id: $id) { id identifier title description state { name type } team { id }
+                                       labels { nodes { name } } } }
+"""
+
+# A LEARNED-LESSON TICKET NEVER CLOSES HERE, FOR ANY CALLER (ASK-7734). Its one
+# ending is a reviewed PR. The refusal first sat in one caller, the worker's
+# lesson_held_check.py, so any other caller of this writer (a session, a script)
+# could close a lesson on any non-empty text. It is read from Linear's own title
+# and labels, never from a caller's row. Chief's learned producer gives every
+# lesson both: the "learned-lesson" label and a title carrying "learned-lesson:<key>"
+# (chief bots/learned/skills/tickets.py LABELS and ticket_title). Either one refuses.
+# Chief's own `drop N` veto cancels a lesson through its own path; this writer
+# never touches Canceled, so the veto is unchanged.
+LESSON_LABEL = "learned-lesson"
+LESSON_TITLE_MARK = "learned-lesson:"
+# Kept word for word with lesson_held_check.py ENDINGS; test_done_refuses_lessons.py
+# fails when the two drift, because the worker says either one.
+LESSON_ENDINGS = (
+    "a learned-lesson ticket never closes on a run's own evidence (a held block, prose or "
+    "won't-fix are all refused). Open one small PR instead, and the reviewer judges it: "
+    "(1) build: the check plus the change, and the lesson file gains held_by naming the check; "
+    "(2) held: a test already enforces the lesson, so the lesson file gains held_by naming that "
+    "test, and the PR body shows a one-line break of the behaviour that makes the test fail, with "
+    "the failing output; (3) refused: it must not be built, so the lesson file gains "
+    "prose_accepted: <date> <reason naming the ruling it conflicts with, or why no check can hold it>. "
+    "The lesson file is in q-system/lessons/ of kipi-system, or docs/lessons/ of any other repo, titled with "
+    "the ticket's first line"
+)
+
+
+def is_lesson_issue(issue: dict) -> bool:
+    """True when Linear's own record marks this issue a learned lesson."""
+    labels = ((issue.get("labels") or {}).get("nodes") or [])
+    if any(str((n or {}).get("name") or "").strip().lower() == LESSON_LABEL for n in labels):
+        return True
+    return LESSON_TITLE_MARK in str(issue.get("title") or "").lower()
+
+
 def cmd_done(args) -> int:
     """Move an issue to Done because recon proved its outcome already holds (ASK-7448).
 
@@ -1064,12 +1231,15 @@ def cmd_done(args) -> int:
         print("BLOCK: empty evidence; a verified no-op names the commands and their output", file=sys.stderr)
         return EXIT_USAGE
     try:
-        issue = (graphql(ISSUE_FOR_REQUEUE_Q, {"id": args.issue}) or {}).get("issue")
+        issue = (graphql(ISSUE_FOR_DONE_Q, {"id": args.issue}) or {}).get("issue")
         if not issue:
             print(f"BLOCK: no issue {args.issue}", file=sys.stderr)
             return EXIT_USAGE
         ident = issue.get("identifier") or args.issue
         stype = (issue.get("state") or {}).get("type") or ""
+        if is_lesson_issue(issue):
+            print(f"BLOCK: {ident}: .sana-already-done refused, {LESSON_ENDINGS} (ASK-7734)", file=sys.stderr)
+            return EXIT_USAGE
         if stype == "completed":
             print(f"{ident}: already Done, nothing to move")
             return EXIT_OK
@@ -1078,8 +1248,7 @@ def cmd_done(args) -> int:
             return EXIT_USAGE
         nodes = (((graphql(TEAM_STATES_QUERY, {"teamId": (issue.get("team") or {}).get("id") or ""})
                    .get("team") or {}).get("states") or {}).get("nodes") or [])
-        done = sorted((n for n in nodes if n.get("type") == "completed"),
-                      key=lambda n: n.get("position") or 0)
+        done = _exec_ticket_gate().done_state(nodes, evidence)
         if not done:
             print(f"BLOCK: {ident}: the team has no completed state", file=sys.stderr)
             return EXIT_USAGE
@@ -1088,21 +1257,38 @@ def cmd_done(args) -> int:
         # Three answers reach this writer since ASK-7806 (PR #1386 review, minor):
         # already true, made true by a step outside the repo, or no change is right.
         # The evidence says which; this line must not claim the first for all three.
+        new_desc, part_text, open_left = _exec_ticket_gate().land_part(issue.get("description") or "")
+        back = open_left > 0
+        target_id = requeue_state_id((issue.get("team") or {}).get("id") or "") if back else done
+        if not back:
+            new_desc = _exec_ticket_gate().land_seen(new_desc, evidence, stamp[:10])
+            if why := _exec_ticket_gate().close_refusal(new_desc, [], {}, ran=evidence):
+                print(f"BLOCK: {ident}: {why}. Write `Line N: <what the run showed>` for each", file=sys.stderr)
+                return EXIT_USAGE
+        if back and not target_id:
+            print(f"BLOCK: {ident}: the team has no Backlog or Todo state", file=sys.stderr)
+            return EXIT_USAGE
+        moved = (f"{part_text} holds with no repo change; {open_left} part(s) are "
+                 "still open, so back to Backlog for the next worker run") if back else "Moving to Done."
         body = (f"**{who}** · {stamp}\n\nVerified with no repo change: the evidence below shows the "
                 f"outcome holds (already true, made true by a step outside the repo, or no change is "
-                f"the right answer), so there is no PR. Moving to Done. Evidence:\n\n```\n{evidence}\n```")
+                f"the right answer), so there is no PR. {moved} Evidence:\n\n```\n{evidence}\n```")
         made = (graphql(COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": body}}) or {})
         if not (made.get("commentCreate") or {}).get("success"):
             print(f"BLOCK: {ident}: the evidence comment did not post, nothing moved. Raw: {made}", file=sys.stderr)
             return EXIT_USAGE
-        res = (graphql(ISSUE_UPDATE, {"id": issue["id"], "input": {"stateId": done[0]["id"]}}) or {})
+        update = {"stateId": target_id, **({"description": new_desc} if new_desc != issue.get("description") else {})}
+        res = (graphql(ISSUE_UPDATE, {"id": issue["id"], "input": update}) or {})
         if not (res.get("issueUpdate") or {}).get("success"):
-            print(f"BLOCK: {ident}: evidence posted but Linear did not move it to Done. Raw: {res}", file=sys.stderr)
+            print(f"BLOCK: {ident}: evidence posted but Linear did not move it. Raw: {res}", file=sys.stderr)
             return EXIT_USAGE
+        if back:
+            fresh_attempts(ident)
     except LinearAPIError as exc:
         print(f"BLOCK: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    print(f"{ident}: moved to {done[0].get('name') or 'Done'} (verified already done)")
+    print(f"{ident}: {moved}" if back else
+          f"{ident}: moved to Done (verified already done)")
     return EXIT_OK
 
 
@@ -1402,8 +1588,8 @@ LABEL_CREATE = """mutation($input: IssueLabelCreateInput!){
 ICEBOX_LABEL = "icebox"
 PARKED_LABEL = "parked"
 # NO READY CAP (founder ruling 2026-12-21, ASK-7444, RULE-2026-12-21-NOCAPS). The
-# cap hid work; it never limited work in progress (the WIP ceiling and the lanes do
-# that). On 2026-12-21 the worker log read "63 were already iceboxed and waiting".
+# cap hid work; it never limited work in progress (memory, disk and the lanes
+# do that). On 2026-12-21 the worker log read "63 were already iceboxed and waiting".
 # icebox_plan now caps nothing and returns every iceboxed ticket to the view, so
 # icebox_apply unlabels them, bounded per tick, and nothing reaches the park close.
 # READY_CAP stays only because linear-worker.sh (owned by other lanes) still reads
