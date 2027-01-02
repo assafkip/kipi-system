@@ -133,6 +133,7 @@ def fake_pr(wc, monkeypatch, *, state="OPEN", cross=False, in_fleet=True, killed
     monkeypatch.setattr(po, "gh_json", lambda argv: raw if argv[:2] == ["pr", "view"] else {"statuses": []})
     monkeypatch.setattr(po, "ladder_check", lambda pr, state_dir=None: "")
     monkeypatch.setattr(po, "read_ticket", lambda ident: None)
+    monkeypatch.setattr(po, "review_running", lambda pr: False)
 
 
 # --- the four cases the ticket names, each seen red before the script existed ---
@@ -575,6 +576,19 @@ def test_a_young_pr_with_a_live_lane_marker_passes_and_names_the_lane(wc, monkey
     assert ok
     assert "ASK-5002" in text and "lane marker" in text
 
+def test_pr_owner_live_ownership_and_unreadable_signal(wc, monkeypatch):
+    fake_pr(wc, monkeypatch, age_h=1)
+    po = wc.pr_owner()
+    monkeypatch.setattr(po, "review_running", lambda pr: True)
+    ok, text = wc.consumer_for("assafkip/kipi-system#9")
+    assert ok and "reviewer" in text
+    monkeypatch.setattr(po, "review_running", lambda pr: False)
+    monkeypatch.setattr(po, "ladder_check", lambda pr: "cap ladder owns it")
+    ok, text = wc.consumer_for("assafkip/kipi-system#9")
+    assert ok and "cap-ladder" in text
+    monkeypatch.setattr(po, "decide", lambda *a: {"action": "hold", "reason": "process table unreadable"})
+    with pytest.raises(wc.CannotLook):
+        wc.consumer_for("assafkip/kipi-system#9")
 
 def test_a_pr_pr_owner_decide_will_act_on_passes(wc, monkeypatch):
     fake_pr(wc, monkeypatch, age_h=100)
