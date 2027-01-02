@@ -82,6 +82,7 @@ BOARD = {
 def wc(tmp_path, monkeypatch):
     monkeypatch.setenv("KIPI_LANES_DIR", str(tmp_path / "lanes"))
     monkeypatch.setenv("KIPI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("KIPI_PS", "true")
     (tmp_path / "lanes").mkdir()
     mod = load("wait-has-consumer.py", "wait_has_consumer_under_test")
     ls = mod.linear_sync()
@@ -543,12 +544,13 @@ def test_wait_guard_with_the_real_check_rejects_a_typo_and_no_argument():
 
 # --- PR #715 round 2: a consumer counts only when its own decide() says it acts ---
 
-def test_a_young_pr_with_no_live_lane_is_refused(wc, monkeypatch):
+def test_a_young_pr_is_pr_owners_next_hour_unless_nobody_owns_it(wc, monkeypatch):
     fake_pr(wc, monkeypatch, age_h=1)
     ok, text = wc.consumer_for("assafkip/kipi-system#9")
-    assert not ok
-    assert text.startswith("nothing picks this up:")
-    assert "young" in text
+    assert ok and "decide(): review" in text
+    monkeypatch.setattr(wc.pr_owner(), "decide", lambda *a, **k: {"action": "no-owner", "reason": "nothing live"})
+    ok, text = wc.consumer_for("assafkip/kipi-system#9")
+    assert not ok and text.startswith("nothing picks this up:") and "no-owner" in text
 
 
 def test_a_young_pr_with_pr_owners_order_is_read_like_pr_owner_reads_it(wc, monkeypatch, tmp_path):
@@ -574,6 +576,10 @@ def test_a_young_pr_with_a_live_lane_marker_passes_and_names_the_lane(wc, monkey
     ok, text = wc.consumer_for("assafkip/kipi-system#9")
     assert ok
     assert "ASK-5002" in text and "lane marker" in text
+    (wc.tmp / "lanes" / "ASK-5002.json").unlink()
+    monkeypatch.setattr(wc.pr_owner().review_redrive(), "reviewer_live", lambda number: True)
+    ok, text = wc.consumer_for("assafkip/kipi-system#9")
+    assert ok and "running review" in text
 
 
 def test_a_pr_pr_owner_decide_will_act_on_passes(wc, monkeypatch):

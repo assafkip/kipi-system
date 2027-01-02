@@ -422,7 +422,7 @@ def _lane_pr(waiter: str) -> str:
 
 
 # pr-owner.decide() actions that are an act within WITHIN_HOURS. Everything else
-# (skip, reopened, young, wait, outside, outside-filed, hold) is pr-owner declining.
+# (skip, reopened, young, wait, outside, outside-filed, no-owner, hold) is pr-owner declining.
 # "ladder" stays in: cap-ladder.py is a real consumer of that PR.
 PR_OWNER_ACTS = frozenset({"ladder", "take-in", "seal", "restack", "merge", "update", "review", "close-superseded",
                            "close-requeue", "close-comment"})
@@ -478,31 +478,17 @@ def _consumer_for_pr(m, waiter: str = "") -> tuple:
             return False, NO_ONE + f"{slug}#{number} is not open"
         if ci.head_provenance(raw) != ci.SAME_REPO:
             return False, NO_ONE + f"{slug}#{number} has a head outside the repo (a fork or unstated), and pr-owner.py acts on none of those"
-        # A CONSUMER COUNTS ONLY WHEN ITS OWN DECISION CODE SAYS IT ACTS (PR #715 round 2,
-        # major). "The PR is open" named pr-owner.py for a PR it leaves alone for 48h (young)
-        # or indefinitely (reopened), so the check said wait while nothing moved. Ask decide().
         pr = po.normalize(slug, name, path, raw)
         now = po.now_s()
         state = po.load_state(Path(os.environ.get("KIPI_PR_OWNER_STATE") or po.live_state()))
-        if now - (pr["created"] or now) >= po.AGE_S or ((state.get("orders") or {}).get(f"{slug}#{number}") or {}).get("order"):
-            # Past the age gate decide() reads the reviewer status, the ladder and whether the
-            # base has a workflow; pr-owner main() fills them the same way before it asks.
-            try:
-                st = po.gh_json(["api", f"repos/{slug}/commits/{pr['head']}/status"])
-                pr["reviewer"] = po.reviewer_state((st or {}).get("statuses"), po.floor_desc())
-                if pr["touches_ledger"]:
-                    pr["lessons"] = po.lessons_verdict(slug, pr)
-                if pr["ci"] == "none":
-                    pr["no_ci"] = po.no_workflows(slug, pr["base"])
-                pr["ladder"] = po.ladder_check(pr)
-            except (RuntimeError, ValueError) as exc:
-                raise CannotLook(f"could not read {slug}#{number} for pr-owner.py's decide() ({str(exc)[:100]})")
+        try: po.evidence(pr, po.floor_desc())
+        except (RuntimeError, ValueError) as exc: raise CannotLook(f"could not read {slug}#{number} for pr-owner.py's decide() ({str(exc)[:100]})")
         d = po.decide(pr, now, state, po.read_ticket, 1)
         if d["action"] in PR_OWNER_ACTS:
             return True, f"pr-owner.py (hourly, com.kipi.pr-owner) owns open PR {slug}#{number} (its decide(): {d['action']})"
         if d.get("mover"):
             return True, f"{d['mover']} takes open PR {slug}#{number}, as linear-worker.sh --next-actor says ({d['reason']})"
-        lane = _lane_for_pr(po, pr)
+        lane = _lane_for_pr(po, pr) or (pr["lane"] if d["action"] == "lane" else "")
         if lane:
             return True, f"{lane} drives open PR {slug}#{number}; pr-owner.py would not act ({d['action']}: {d['reason']})"
         return False, NO_ONE + f"{slug}#{number}: pr-owner.py's own decide() says {d['action']} ({d['reason']}), and no live lane marker or worker claim names a ticket on its branch"
