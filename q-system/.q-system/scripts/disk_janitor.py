@@ -4986,7 +4986,10 @@ OPENCODE_EVENTS = "opencode-events"
 OPENCODE_CHATS = "opencode-chats"
 OPENCODE_RULES = (OPENCODE_CHATS, OPENCODE_EVENTS)
 OPENCODE_IDLE_HOURS = 6.0
-OPENCODE_SECONDS = 60.0     # for every rule of one run together; disk-janitor.json opencode_seconds overrides
+# For the steps of every rule of one run together; disk-janitor.json opencode_seconds overrides. The
+# full VACUUM below has no limit: it cannot stop half way, and it runs once in the life of a database,
+# because it sets auto_vacuum=INCREMENTAL. The one on this Mac has had it since December.
+OPENCODE_SECONDS = 60.0
 # VACUUM rewrites the whole file (it writes the used size twice), and
 # SQLite reuses free pages for new events anyway. Under 1 GB of freelist the
 # rewrite costs more than it returns; the first trim freed ~2.9 GB, a day of
