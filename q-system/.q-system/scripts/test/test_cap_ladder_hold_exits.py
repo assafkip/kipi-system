@@ -82,12 +82,48 @@ def c_parse(ladder, out: str) -> str:
     return m.group(2) if m else ""
 
 
+def _held_on(c, answers: list, target: str = "") -> tuple:
+    """ASK-1 decides on `answers`. With `target`, its hold is then pointed there, as the four of ASK-8339 stood."""
+    td, env = c.decision_world([c.RCA + f"DECISION: BLOCKED-ON {a}\n" for a in answers])
+    w = json.loads((Path(env["W"]) / "gh-world.json").read_text())
+    own = next(p for p in w["o/r"] if p["state"] == "OPEN" and p["headRefName"].startswith("sana/ask-1"))
+    c.world(env, **{"o/r": w["o/r"] + [{**own, "number": n, "headRefName": b, "title": "x"} for n, b in
+                                       ((901, "sana/ask-1-guard"), (902, "sana/ask-77"), (903, "sana/ask-12"))]})
+    out = c.ladder(env, "--apply")
+    path = Path(env["CAP_LADDER_STATE"])
+    if target:
+        st = json.loads(path.read_text())
+        st["ASK-1"]["decision"].update(target=target, target_kind="pr" if "/pull/" in target else "ticket")
+        path.write_text(json.dumps(st))
+        out = c.ladder(env, "--apply")
+    row = json.loads(path.read_text())["ASK-1"]
+    held = c.ledger_row(env, "ASK-1").get("ladder_hold") is True
+    td.cleanup()
+    return held, (row.get("decision") or {}).get("target"), out
+
+
+def case_own_pr_is_no_blocker(c) -> None:
+    """ASK-8339: 4 tickets waited a week for their own PRs. The PR waited for the ladder, the ladder for the PR."""
+    url = "https://github.com/o/r/pull/%d"
+    for name, first in (("its own second PR", url % 901), ("itself", "ASK-1")):
+        held, on, out = _held_on(c, [first, "ASK-50"])
+        c.check(f"a ticket may not wait for {name}: refused, asked again, held on the real blocker", (held, on) == (True, "ASK-50"), (held, on, out[-500:]))
+        held, _, out = _held_on(c, ["ASK-50"], first)
+        c.check(f"... and a hold on {name} from before is let go", not held and "re-entered on (f)" in out, out[-500:])
+    for n, whose in ((902, "another ticket's"), (903, "ASK-12's, whose name only starts like ASK-1's")):
+        held, on, out = _held_on(c, [url % n])
+        c.check(f"{whose} open PR is a blocker as before", (held, on) == (True, url % n), (held, on, out[-500:]))
+        held, _, out = _held_on(c, ["ASK-50"], url % n)
+        c.check("... and its hold stands", held and "re-entered" not in out, out[-500:])
+
+
 def main() -> int:
     c = load(HERE / "test_cap_ladder.py", "test_cap_ladder_cases")
     print("test_cap_ladder_hold_exits.py")
     if not c.LADDER.exists():
         print(f"FAIL: no {c.LADDER}")
         return 1
+    case_own_pr_is_no_blocker(c)
     bad = case_digest_reply_climbs(c, c.LADDER)
     c.check("digest reply: no hold on the digest, the tickets climb their own rungs", not bad, bad)
     try:
