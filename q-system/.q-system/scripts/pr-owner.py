@@ -70,8 +70,9 @@ an agent pushed it and held its review on purpose. So it gates every write. Then
       - open ticket on any other branch: close, then the same resume note.
       - no ticket, or a closed one: close with a comment.
   * checks still running, or GitHub has not computed mergeability: wait.
-  * a kipi-sync/ carry PR in the same repo: no 48h age and no 12h quiet, and never
-    closed. Red files one alert per head (is_sync_pr()).
+  * a kipi-sync/ carry PR in the same repo: no 48h age and no 12h quiet.
+    Red files one alert per head. It closes, branch kept, when it is open for 48h and
+    its head did not move for 48h, once per head (is_sync_pr()).
 THE RED TABLE READS THE PR, NEVER OUR OWN WRITES (PR #693, its round-3 RCA). It
 reads what GitHub says about the PR, never pr-owner's record of its own writes. A
 write of pr-owner's own that fails or does not take (a gh call that errors, an
@@ -690,15 +691,20 @@ REGISTRY_OWNED = (SYNC_PREFIX, OWN_PREFIX)   # what is ours in a registry repo t
 def is_sync_pr(pr: dict) -> bool:
     """A skeleton-sync carry PR that kipi-update.sh opened (ASK-7575).
 
-    WHY IT SKIPS THE 48H AGE AND THE 12H QUIET, AND IS NEVER CLOSED HERE. Both gates
+    WHY IT SKIPS THE 48H AGE AND THE 12H QUIET, AND HAS ITS OWN CLOSE. Both gates
     protect whoever opened a PR and still works on it. A carry is opened by a script
     that never comes back to it, so the wait was a wait on nobody. consulting #956 sat
     6 days, got REQUEST CHANGES, and closed as "no ticket named in the branch or
     title"; #1086 then waited the same 48h. Meanwhile consulting's main checkout went
     287 ahead and 130 behind, because the synced files conflict with origin until the
-    carry lands. A close helps nothing: the next kipi-update.sh run opens the same PR
-    again. That run also rebuilds the head from current main, so it is the next actor
-    for a red carry, plus one alert per head when the red is not only a conflict.
+    carry lands. The nightly kipi-update.sh run rebuilds the head from current main, so it
+    is the next actor for a red carry, plus one alert per head when the red is not only a
+    conflict. When two of its runs left the head as it was, it does not come back to this
+    PR: it carries to another base by then, or has nothing left to carry (brag #5 and two
+    more waited for it on 65 hourly runs, ASK-8339). Such a red carry closes, branch kept,
+    and the next run opens a new one if anything is left. ONCE PER HEAD: a carry that comes
+    back at a head that was closed has something left and is still red, so its alert is the
+    next step, and a second close would only open a third (PR #2011 round 1).
     Same repo only: a fork can name its branch kipi-sync/ too."""
     return (pr.get("branch") or "").startswith(SYNC_PREFIX) and pr.get("provenance") == ci_redrive().SAME_REPO
 
@@ -1598,9 +1604,14 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     if sync and red:  # red and `behind` cannot both hold: see where behind is set
         # Before the ticket table: it has no ticket, and "no ticket" there is a close.
         nxt = "the next kipi-update.sh run rebuilds the carry on current main"
+        closed_here = any(k.startswith(f"{pr['slug']}#") and r.get("head") == pr["head"]
+                          for k, r in (state.get("closed") or {}).items())
+        if min(age, quiet) >= AGE_S and not closed_here:
+            return {"action": "close-superseded", "reason": f"sync carry: {why}; no kipi-update.sh run moved it for "
+                                                            f"{hours(quiet)}, and the next one opens a new carry if anything is left"}
         if red == ["conflicts with " + pr["base"]]:
             return {"action": "wait", "reason": f"sync carry: {why}; {nxt}"}
-        return {"action": "sync-red", "reason": f"sync carry: {why}; {nxt}, never closed here"}
+        return {"action": "sync-red", "reason": f"sync carry: {why}; {nxt}"}
 
     # A BEHIND PR READS ITS TICKET TOO (PR #693 round 1, minor, kept on purpose).
     # update-branch writes a commit onto the PR's branch, and a lane inside its

@@ -220,9 +220,11 @@ promise("P59", "no day wait on a moved head: whatever the outcome, only the same
         '"refused" if outcome == "refused"', "was refused (", '{nxt}"), "refused"',
         "a PR head is restacked once per")
 
-promise("P60", "a same-repo kipi-sync/ carry waits for no 48h and no 12h, and a red one is never closed or reworked: one alert per head",
-        "no 48h age and no 12h quiet", "Red files one alert per head", "IS NEVER CLOSED HERE",
-        "plus one alert per head when", "Same repo only: a fork can name", "never closed here", "so the wait was a wait on nobody")
+promise("P60", "a same-repo kipi-sync/ carry waits for no 48h and no 12h, and a red one is never reworked: one alert per head, "
+        "and one close per head, branch kept, when the PR is open for 48h and its head did not move for 48h",
+        "no 48h age and no 12h quiet", "Red files one alert per head", "HAS ITS OWN CLOSE", "ONCE PER HEAD",
+        "its head did not move for 48h, once per head", "a second close would only open a third",
+        "plus one alert per head when", "Same repo only: a fork can name", "so the wait was a wait on nobody")
 
 promise("P61", "a fleet PR whose restack already answered at the same two heads, or whose push was refused twice, "
         "leaves the restack gate for the red table and the age gate, whatever its branch; a moved base is a different "
@@ -1025,6 +1027,9 @@ add(OB, 5, "kipi-sync/main", title="chore: carry skeleton sync", verdict=CHANGES
 rc, C60 = run_main("C60", ["--apply"], NOW)
 holds("P60", "a 1h old red carry gets no GitHub write and one alert",
       (gh_writes(C60, OB, 5), "SYNC-RED o/b#5" in OUT["C60"], "alert filed on" in OUT["C60"]), ([], True, True))
+rc, C60b = run_main("C60b", ["--apply"], NOW + 48 * H)
+holds("P60", "48h later at the same head it is closed, branch kept",
+      ([a[2] for a in gh_writes(C60b, OB, 5)], "closed, branch kept" in OUT["C60b"]), (["close"], True))
 
 REPOS.clear()
 fresh_state("C13")
