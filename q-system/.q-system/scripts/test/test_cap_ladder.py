@@ -107,6 +107,8 @@ elif a[:2] == ["pr", "view"]:
             print(json.dumps({"headRefOid": head}) if "--jq" not in a else head)
         elif fields == ["comments"]:
             print(json.dumps({"comments": w.get("comments", [])}))
+        elif fields == ["headRefName", "title"]:               # ASK-8339: whose PR is it
+            print(json.dumps({k: (p[0] if p else {}).get(k) for k in fields}))
         elif set(fields) == {"number", "state", "headRefName", "headRefOid"}:
             row = p[0] if p else {}
             print(json.dumps({k: row.get(k) for k in fields}))

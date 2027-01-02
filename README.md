@@ -292,17 +292,6 @@ Every copy shares the same skeleton and differs only in what it knows. Six roles
 
 ---
 
-## The full explanation
-
-A handbook is in review as [PR #306](https://github.com/assafkip/kipi-system/pull/306): six short pages for anyone, each with a
-drawing and a "what this means for you" section; fifteen deeper pages, one per part of the
-system, each with two drawings and every script listed with what it does and the mistake
-that made it exist; generated catalogs of every tool, hook, job and rule; and a coverage
-check that fails, naming the gap, if any part of the code is missing from the docs. It
-lands at `docs/README.md` when that review closes.
-
----
-
 ## Install
 
 ```bash

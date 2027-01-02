@@ -198,8 +198,8 @@ promise("P51", "the merge is asked of merge-bypass-gate.py first, re-read as the
 promise("P55", "after merge-bypass-gate.py, the merge is asked of spec-merge-gate.py; a refusal or no answer is no merge",
         "refused by /issue-start until a closeout PR landed")
 
-promise("P56", "a registry repo outside the dispatch set is read; only the fleet's kipi-sync PRs there are owned, every other PR is printed unowned and gets no write",
-        "owns ONLY their kipi-sync PRs", "printed as unowned, never acted on", "pr-owner owns only the ")
+promise("P56", "a registry repo outside the dispatch set is read; only the fleet's kipi-sync and sana/ PRs there are owned, every other PR is printed unowned and gets no write",
+        "owns ONLY their kipi-sync and sana/ PRs", "printed as unowned, never acted on", "pr-owner owns only the ")
 
 promise("P57", "an approved, armed, CONFLICTING PR on a branch the fleet opened gets pr-restack.py; never a fork, "
         "never a human's branch; the run pushes only a clean merge",

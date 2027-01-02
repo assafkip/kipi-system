@@ -1,0 +1,43 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "6e9b146db6b5277ce7ebeceea6aa2f4f52519c1f65588369901e4ac84dabc80f",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The capped loop ends the hold as release() does: the flag is cleared, held is off, the decide try that made the hold is given back, and the same run decides anew. Test with the recorded shape of the four rows, red on the code before with the same message.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5918",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: the function itself, it only names the event",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:2417",
+            "sha": "55c9405f7276fe7f3a0c17c600b33fb94dbe958f",
+            "text": "def event_for(issue: str, row: dict, t: dict, slug: str, fleet_groups: dict | None = None) -> str:"
+          },
+          {
+            "answer": "fixed: an event ends the hold here before the ladder decides",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:5918",
+            "sha": "55c9405f7276fe7f3a0c17c600b33fb94dbe958f",
+            "text": "ev = event_for(issue, row, t, slug, live_fleet)"
+          },
+          {
+            "answer": "not the same: the sweep of tickets with no cap, it calls release() already",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:6135",
+            "sha": "55c9405f7276fe7f3a0c17c600b33fb94dbe958f",
+            "text": "ev = event_for(issue, row, t, slug, live_fleet)"
+          }
+        ],
+        "search": "event_for\\("
+      },
+      "resolved_at": "2027-01-02T02:05:39Z",
+      "review": "60122d886fe619e034152541c30c13f129473eb7",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-8339-b"
+}
