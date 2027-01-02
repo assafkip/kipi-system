@@ -99,9 +99,10 @@ promise("P05", "a missing archive hook refuses the run", "A missing hook refuses
 promise("P06", "a guard that cannot answer is never read as an allow",
         "A GUARD THAT CANNOT ANSWER IS NOT AN ALLOW", "so any other exit is no answer",
         "read and closed PRs in what may be the archive", "Now every non-answer raises")
-promise("P07", "a PR younger than 48h belongs to whatever opened it",
-        "A PR younger than 48 hours belongs to")
-promise("P08", "12h of quiet gates every write", "So it gates every write")
+promise("P07", "age can defer a write but never names an owner; no live signal says NOBODY",
+        "AGE AND QUIET CAN DEFER A WRITE", "no live signal the line says NOBODY")
+promise("P08", "12h of quiet still gates writes, without inferring an owner",
+        "Age and quiet still gate writes", "no owner is inferred")
 promise("P09", "a lessons PR is superseded by its content, not its branch name", "Decided by content")
 promise("P10", "a merge is the fleet's one shape, gh pr merge --auto --squash <n>, from the repo's own checkout",
         "`gh pr merge --auto --squash <n>`, run from the")
@@ -141,7 +142,7 @@ promise("P26", "a PR cap-ladder.py owns gets no write and no Linear read",
 promise("P27", "once cap-ladder.py is in the tree, ladder_owns() answers and the fallback is unused",
         "Once cap-ladder.py is in the pinned tree this path is")
 promise("P28", "a cap-ladder.py that cannot answer holds the PR", '"could not ask" is not "the ladder does not own it"')
-promise("P29", "a live lane is never closed or reworked", "A LIVE LANE IS NEVER CLOSED")
+promise("P29", "a live lane is never closed or reworked", "A LIVE LANE IS NEVER CLOSED", "pr-owner writes nothing")
 promise("P30", "one writer: the state file is written under a lock, as a temp file plus rename",
         "is written only here, under a lock", "another pr-owner run holds the lock")
 promise("P31", "Linear writes go through linear-sync.py requeue and progress, and the fork alert's sink",
@@ -154,8 +155,8 @@ promise("P32", "exit 0 clean, 2 a repo unread or an action failed, 3 refused, 64
 promise("P33", "the floor description comes from reviewer-floor.sh, so never-reviewed is not rejected",
         'alone cannot tell "never reviewed"', "description is the only difference",
         "would close never-reviewed PRs as rejected")
-promise("P34", "commits and files are read per aged PR, never in the list",
-        "Read per aged PR, never in the list", "traverses the authors connection")
+promise("P34", "commits and files are read per PR, never in the list",
+        "Read per PR, never in the list", "traverses the authors connection")
 promise("P35", "a pending kipi/reviewer-approved means the round cap", "posts pending for one thing only: its round cap")
 promise("P36", "a lane branch never asks the worker door: the worker commits only onto sana/<id>",
         "the worker commits only onto sana/<id>", "lane branch never asks --next-actor")
@@ -255,6 +256,8 @@ promise("P66", "an approved PR whose order somebody else opened is closed here a
         "this file closed only what it had opened", "WHOEVER OPENED IT")
 promise("P67", "a closed order the judge still says no to is told once per head, and the PR closes 48 hours later; the judge's yes merges it",
         "is refused before the close", "the PR is told once, in the judge's words")
+promise("P68", "a running review owns only its PR and checkout; every PR line names its live owner or NOBODY and its next step",
+        "A RUNNING REVIEW IS LIVE OWNERSHIP", "owner={owner}; next={next_step}", "One PR line: the live owner")
 
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
@@ -264,7 +267,6 @@ EXEMPT = [
     ("wip_release moves a PR only when", "history: the audit"),
     ("spec-merge-gate: REFUSED PR #\\d+", "the gate's own text, matched by a regex"),
     ('"--name-only", "--diff-filter=d"', "a flag of git diff, not a promise"),
-    ("in front of closes only", "history: the first design, replaced by 'it gates every write' (P08)"),
 ]
 
 # ================================================================ never live data
@@ -301,6 +303,8 @@ def blocked_run(argv, timeout=120, env=None, cwd=None):
 
 
 po.run = blocked_run  # nothing reaches a real gh before the fake is in
+PROCESS_TABLE = [""]
+po.ci_redrive().process_table = lambda: PROCESS_TABLE[0]
 
 live = [str(p) for p in (po.state_path(), po.worker_state_dir(), Path.home(), po.archive_guard())
         if not str(p).startswith(str(TMP))]
@@ -1689,7 +1693,7 @@ holds("P61", "old lessons PR, same conflicted heads -> close-comment, the exit l
       _dec(_l_old, _l_cf), "close-comment")
 holds("P61", "lessons PR, the live base moved since the conflict (gh's snapshot did not) -> restack",
       _dec(dict(_l_young, base_now="9afb04d7a2b9b9c87806f824ee5ff4d214032023"), _l_cf), "restack")
-holds("P61", "lessons PR, an unreadable live base tip cannot prove a move -> the age gate owns it",
+holds("P61", "lessons PR, an unreadable live base tip cannot prove a move -> the age gate defers it",
       _dec(dict(_l_young, base_now=""), _l_cf), "young")
 holds("P61", "lessons PR, the recorded attempt had no base tip -> no same-pair hold, restack",
       _dec(_l_young, {"restacks": {"o/fx#1306": {"head": _rs_head, "main": "",
@@ -1770,6 +1774,73 @@ for _action in ("ladder", "outside-filed"):
            (_h_state.get("stall_handoffs") or {}).get("o/handoff#64", {}).get("mark")),
           ([_action, _action], ["a" * 40, "b" * 40], f"{_action}:{'b' * 40}"))
 po.record_stall_action, po.save_state = _save_record, _save_state
+
+# ================================================================ live ownership, never age (ASK-3962 part 1)
+print("-- live signals own a PR; every line names owner and next step")
+REPOS.clear()
+LIVE = repo("o/live", "live")
+for _n in range(1, 7):
+    _ident = f"ASK-{6800 + _n}"
+    add(LIVE, _n, f"sana/ask-{6800 + _n}", verdict=APPROVE, mergeStateStatus="CLEAN",
+        createdAt=FRESH if _n == 5 else OLD)
+    TICKETS[_ident] = tk(_ident, "backlog")
+REPOS[LIVE]["prs"][1]["headRefName"] = "feat/no-ticket-in-branch-or-title"
+_lanes = TMP / "live-lanes"
+_lanes.mkdir()
+os.environ["KIPI_LANES_DIR"] = str(_lanes)
+(_lanes / "ASK-6999.json").write_text(json.dumps(
+    {"issue": "ASK-6999", "agent": "interactive-lane", "pr": "o/live#1",
+     "until": "2999-01-01T00:00:00Z"}))
+claim("ASK-6802", os.getpid())
+PROCESS_TABLE[0] = f"bash /fleet/pr-review-agent.sh 3 --repo {REPOS[LIVE]['path']} --post"
+_real_ladder_check = po.ladder_check
+po.ladder_check = lambda pr, state_dir=None: "review cap is live" if pr["number"] == 4 else ""
+fresh_state("LIVE")
+rc, LIVE_RUN = run_main("LIVE", ["--apply"], NOW)
+po.ladder_check = _real_ladder_check
+PROCESS_TABLE[0] = ""
+_lines = {int(m.group(1)): m.group(0) for m in
+          (re.search(r"^.*o/live#(\d+) .*$", line) for line in OUT["LIVE"].splitlines()) if m}
+
+def _owner_next(n):
+    m = re.search(r"owner=(.*?); next=(.*)$", _lines.get(n, ""))
+    return m.groups() if m else ("", "")
+
+holds("P29", "a live lane marker owns an old merge-ready PR before pr-owner can merge it",
+      (_lines.get(1, "").startswith("lane "), _owner_next(1), gh_writes(LIVE_RUN, LIVE, 1)),
+      (True, ("lane marker: interactive-lane holds ASK-6999 until 2999-01-01T00:00:00Z",
+              "wait for the live owner"), []))
+holds("P29", "a live worker claim owns the PR and is named, without a merge",
+      (_lines.get(2, "").startswith("lane "), _owner_next(2)[0], gh_writes(LIVE_RUN, LIVE, 2)),
+      (True, "ASK-6802: a live claim by w1 (session s1)", []))
+holds("P68", "a running review of this PR in this checkout owns it; the next step is to wait",
+      (_lines.get(3, "").startswith("lane "), _owner_next(3), gh_writes(LIVE_RUN, LIVE, 3)),
+      (True, ("a running review of this PR", "wait for the live owner"), []))
+holds("P26", "the cap ladder is named as owner and next actor, with no pr-owner merge",
+      (_owner_next(4), gh_writes(LIVE_RUN, LIVE, 4), po.live_owner({"ladder": "cap", "branch": "", "title": "", "slug": LIVE, "number": 4,
+                                     "path": REPOS[LIVE]["path"]})),
+      (("cap-ladder.py", "cap-ladder.py takes the PR"), [], "cap-ladder.py"))
+holds("P07", "young and old PRs with no live signal both say NOBODY; age changes no owner",
+      (_owner_next(5), _owner_next(6)), (("NOBODY", "young"), ("NOBODY", "pr-owner.py: merge")))
+holds("P68", "all six PR lines carry both fields, including the live cap-ladder handoff and the young NOBODY case",
+      (rc, sorted(_lines), all("owner=" in line and "; next=" in line for line in _lines.values())),
+      (0, [1, 2, 3, 4, 5, 6], True))
+# The same PR number under review in another checkout is not this PR's owner.
+PROCESS_TABLE[0] = f"bash /fleet/pr-review-agent.sh 3 --repo {TMP / 'another-checkout'} --post"
+_review_pr = po.normalize(LIVE, "live", REPOS[LIVE]["path"], REPOS[LIVE]["prs"][3])
+holds("P68", "a same-number review in another checkout does not own this PR", po.running_review(_review_pr), "")
+PROCESS_TABLE[0] = f"bash /fleet/pr-review-agent.sh 30 --repo {REPOS[LIVE]['path']} --post"
+holds("P68", "PR #30's review is not PR #3's owner, even in the same checkout", po.running_review(_review_pr), "")
+for _table in (None, "bash /fleet/pr-review-agent.sh 3 --post"):
+    PROCESS_TABLE[0] = _table
+    try:
+        po.running_review(_review_pr)
+    except RuntimeError:
+        _unknown_review = True
+    else:
+        _unknown_review = False
+    holds("P68", f"unknown review evidence ({_table!r}) is never proof of NOBODY", _unknown_review, True)
+PROCESS_TABLE[0] = ""
 
 # ================================================================ coverage
 print("-- coverage: every promise-shaped line of pr-owner.py has a row")
