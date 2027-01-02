@@ -1292,6 +1292,7 @@ elif [ -z "$ONLY_ISSUE" ]; then
   [ "$WIP_GH_ERRF" = "/dev/null" ] || rm -f "$WIP_GH_ERRF"
 fi
 export WIP_OWN_RC WIP_OWN_PRS
+export PICK_SLUG="$TARGET_SLUG"   # its own name: a child script must not inherit TARGET_SLUG
 
 # --- pick ready issues ------------------------------------------------------
 _ICEBOX_WRITES=0; { [ "$APPLY" = "1" ] || [ "$ICEBOX_ONLY" = "1" ]; } && _ICEBOX_WRITES=1
@@ -1916,6 +1917,15 @@ def no_end(i):
     name = project_of(i)
     return project_end.get(name, "its project was not in the list") if name else "the ticket has no project"
 
+# Under --issue the open PRs were not read above, but converge names its ticket on every round and
+# its work was started before. So they are asked for here, and only when the rule would hold it.
+if only and os.environ.get("PICK_SLUG") and any(no_end(i) for i in pool):
+    import subprocess
+    _heads = subprocess.run(["gh", "pr", "list", "-R", os.environ["PICK_SLUG"], "--state", "open", "--limit", "200",
+                             "--json", "headRefName", "-q", ".[].headRefName"], capture_output=True, text=True)
+    if _heads.returncode != 0:
+        print(json.dumps({"infra_error": "GitHub did not say if " + only + " has an open PR"})); raise SystemExit(0)
+    _OPEN_HEADS += _heads.stdout.split()
 endless = {}
 for i in pool:
     if no_end(i):

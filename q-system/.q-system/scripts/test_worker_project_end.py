@@ -73,10 +73,21 @@ def start(tmp_path):
     git("-C", skel, "remote", "add", "origin", origin)
     git("-C", skel, "push", "--quiet", "-u", "origin", "main")
 
-    def run(projects, *args):
+    def run(projects, *args, gh=None):
         board["projects"] = projects
+        if gh is not None:   # a repo on GitHub, whose `gh pr list` prints this or fails
+            stub = tmp_path / "bin" / "gh"
+            stub.parent.mkdir(exist_ok=True)
+            stub.write_text(f'#!/bin/sh\ncase "$*" in "pr list"*) {gh} ;; esac\n')
+            stub.chmod(0o755)
         env = dict(os.environ, KIPI_SKEL=str(skel), KIPI_STATE_DIR=str(tmp_path / "state"), KIPI_NOTIFY="/usr/bin/true",
                    KIPI_LINEAR_API_URL=f"http://127.0.0.1:{server.server_address[1]}/graphql", KIPI_LINEAR_API_KEY="made-up")
+        if gh is not None:
+            env["PATH"] = f"{stub.parent}:{env['PATH']}"
+            registry = tmp_path / "registry.json"
+            registry.write_text(json.dumps({"instances": [{"name": "skel", "path": str(skel), "dispatch": {
+                "enabled": True, "expected_remote": "https://github.com/made-up/skel.git"}}]}))
+            env["KIPI_SLUG_REGISTRY"] = str(registry)
         done = subprocess.run(["bash", WORKER, "--limit", "99", *args], env=env, capture_output=True, text=True)
         said = done.stdout + done.stderr
         return sorted(set(re.findall(r"would work (ASK-\d+)", said))), said
@@ -111,6 +122,15 @@ def test_a_ticket_named_by_hand_is_held_too(start):
     assert start(projects(OPEN), "--issue", "ASK-901")[0] == ["ASK-901"]
     offered, said = start(projects(NO_LINE["none-known"]), "--issue", "ASK-901")
     assert offered == [] and "its 1 ready ticket(s) are not started" in said, said
+
+
+def test_a_named_ticket_with_an_open_pull_request_goes_on(start):
+    """converge names its ticket on every round; the work was started before."""
+    named = (projects(NO_LINE["none-known"]), "--issue", "ASK-901")
+    assert start(*named, gh="echo sana/ask-901-made-up")[0] == ["ASK-901"]
+    assert start(*named, gh="echo sana/ask-9012")[0] == []
+    offered, said = start(*named, gh="exit 1")
+    assert offered == [] and "did not say if ASK-901 has an open PR" in said, said
 
 
 def test_a_project_missing_from_the_answer_starts_nothing(start):
