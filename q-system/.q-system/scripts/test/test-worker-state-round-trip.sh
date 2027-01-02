@@ -167,6 +167,10 @@ class H(BaseHTTPRequestHandler):
             return self.reply({"errors": [{"message": "fixture: unknown mutation"}]})
         if "teams(" in q:
             return self.reply({"data": {"teams": {"nodes": [{"id": "team-fixture", "key": "ASK"}]}}})
+        if "projects(" in q:   # each board project has a finish line left (ASK-8352)
+            names = {i["project"]["name"] for i in BOARD.values() if i.get("project")}
+            return self.reply({"data": {"projects": {"pageInfo": {"hasNextPage": False}, "nodes": [
+                {"name": n, "content": "## The work is finished when\n\n- [ ] made-up line"} for n in names]}}})
         if "attachments(" in q:
             if v.get("id") == "uuid-ASK-960":
                 return self.reply({"errors": [{"message": "fixture: attachments unavailable"}]})
