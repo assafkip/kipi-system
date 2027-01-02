@@ -1044,6 +1044,122 @@ def _load(name, path):
     return m
 
 
+class OpenCodeChatTrim(unittest.TestCase):
+    """ASK-8351: old chats go whole, and every row of a chat that stays is untouched."""
+    NOW, setUp, config = OpenCodeEventTrim.NOW, OpenCodeEventTrim.setUp, OpenCodeEventTrim.config
+    OLD, YOUNG = int((NOW - 8 * 86400) * 1000), int((NOW - 6 * 86400) * 1000)
+    TABLES = ("part", "message", "todo", "session_context_epoch", "session_input", "session_message", "session_share")
+
+    def run_janitor(self, *args, **kw):
+        return OpenCodeEventTrim.run_janitor(self, *args, **dict({"rules": "opencode-chats"}, **kw))
+
+    def sql(self, *lines):
+        with contextlib.closing(sqlite3.connect(self.db, isolation_level=None)) as con:
+            return [con.execute(line).fetchall() for line in lines]
+
+    def build(self, *chats, rows=1):
+        ref = "session_id TEXT REFERENCES session(id), data TEXT"
+        self.sql("PRAGMA auto_vacuum=INCREMENTAL", "PRAGMA journal_mode=WAL", "CREATE TABLE workspace (id TEXT)",
+                 "CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, time_updated INTEGER)",
+                 "CREATE TABLE event (aggregate_id TEXT, data TEXT)", "CREATE TABLE event_sequence (aggregate_id TEXT)",
+                 *("CREATE TABLE %s (%s)" % (t, ref) for t in self.TABLES))
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            for chat in chats:
+                con.execute("INSERT INTO session VALUES (?, ?, ?, ?)", chat)
+                con.execute("INSERT INTO event_sequence VALUES (?)", chat[:1])
+                for t in ("event",) + self.TABLES[:-1]:
+                    con.executemany("INSERT INTO %s VALUES (?, ?)" % t, [(chat[0], "x" * 2048)] * rows)
+            con.commit()
+
+    def rows(self):
+        out = {}
+        for t in ("event", "event_sequence", "session") + self.TABLES:
+            for row in self.sql("SELECT * FROM %s" % t)[0]:
+                out.setdefault(row[0], []).append((t, row))
+        return out
+
+    def stays(self, text, **kw):
+        before = self.rows()
+        out = self.run_janitor(**kw)
+        self.assertIn("opencode-chats: skip, " + text, out)
+        self.assertEqual(self.rows(), before)
+
+    def test_old_families_go_and_every_other_row_stays(self):
+        old, young, client = self.OLD, self.YOUNG, "/h/consulting/projects"
+        go = [("old", None, "/w", old), ("p1", None, "/w", old), ("c1", "p1", "/w", old), ("lost", "gone", "/w", old)]
+        stay = [("young", None, "/w", young), ("p2", None, "/w", old), ("c2", "p2", "/w", old), ("g2", "c2", "/w", young),
+                ("p3", None, "/w", young), ("c3", "p3", "/w", old), ("client", None, client + "/acme/x", old),
+                ("top", None, client, old), ("p4", None, client.upper() + "/acme", old), ("c4", "p4", "/w", old),
+                ("nowhere", None, "", old), ("undated", None, "/w", None),
+                ("loop1", "loop2", "/w", old), ("loop2", "loop1", "/w", young)]
+        self.build(*go, *stay)
+        before = self.rows()
+        self.assertIn("would delete 4 of 18 chats", self.run_janitor("--dry"))
+        self.assertEqual(self.rows(), before)
+        self.assertIn("deleted 4 of 18 chats, no change in 7 days; kept 5 as old in client", self.run_janitor())
+        self.assertEqual(self.rows(), dict((c[0], before[c[0]]) for c in stay))
+
+    def test_what_cannot_be_judged_is_a_skip_and_nothing_goes(self):
+        self.build(("old", None, "/w", self.OLD))
+        self.stays("an opencode process has the db open", live=[self.db + "-wal"])
+        self.stays("lsof failed", live=None)
+        self.stays("0.50 GB free", free_gb="0.5")
+        for table in ("new (session_id TEXT)", "new (chat TEXT REFERENCES session(id))"):
+            self.sql("CREATE TABLE " + table)
+            self.stays("schema: not the known tables: new")
+            self.sql("DROP TABLE new")
+        self.sql("INSERT INTO workspace VALUES ('w')")
+        self.stays("refused: workspace or session_share rows exist")
+        self.sql("DELETE FROM workspace")
+        with contextlib.closing(sqlite3.connect(self.db, isolation_level=None)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            self.stays("sqlite: database is locked")
+        self.assertIn("deleted 1 of 1", self.run_janitor())
+
+    def test_space_goes_back_with_no_chat_due_and_when_no_message_is_left(self):
+        self.build(("a", None, "/w", self.YOUNG), ("b", None, "/w", self.YOUNG), rows=600)
+        self.sql("DELETE FROM part")
+        size = os.path.getsize(self.db)
+        self.assertIn("deleted 0 of 2 chats", self.run_janitor())
+        self.assertLess(os.path.getsize(self.db), size)
+        self.sql("UPDATE session SET time_updated = 0")
+        out = self.run_janitor(rules="opencode-chats,opencode-events")
+        self.assertIn("deleted 2 of 2 chats", out)
+        self.assertIn("opencode-events: skip, refused: message or part is empty", out)
+        self.assertEqual((self.rows(), self.sql("PRAGMA freelist_count")), ({}, [[(0,)]]))
+
+    def test_each_batch_asks_again_who_has_it_and_which_chats_are_old(self):
+        self.build(*((i, None, "/w", self.OLD) for i in "abcd"))
+        dj, looks = _load("janitor_chats", SCRIPT), []
+
+        def look(ctx, db):
+            looks.append(db)
+            self.sql("UPDATE session SET time_updated = %d WHERE id = 'b'" % self.YOUNG)
+            return len(looks) == 3
+        ctx = SimpleNamespace(now=self.NOW, home=self.e.home)
+        with mock.patch.multiple(dj, _opencode_held_now=look, OPENCODE_CHAT_BATCH=1, free_gb=lambda p: 9), \
+                contextlib.closing(dj.sqlite3.connect(self.db, isolation_level=None)) as con:
+            got = dj._delete_old_chats(ctx, con, self.db, self.NOW * 1000 - 7 * 86400000, time.monotonic() + 60)
+            self.assertEqual(got, (2, "an opencode process has the db open"))
+            self.assertEqual(sorted(self.rows()), ["b", "d"])
+            dj._opencode_held_now = lambda ctx, db: False
+            self.sql("UPDATE session SET time_updated = 0")
+            got = dj._delete_old_chats(ctx, con, self.db, self.NOW * 1000, 0)
+            self.assertEqual(got, (1, "the time for this run is over"))
+
+    def test_the_fresh_look_sees_another_process_and_not_itself(self):
+        self.build()
+        dj = _load("janitor_held", SCRIPT)
+        with mock.patch.dict(os.environ), contextlib.closing(dj.sqlite3.connect(self.db)) as con:
+            os.environ.pop("JANITOR_LIVE", None)
+            con.execute("SELECT 1 FROM session").fetchall()
+            self.assertIs(dj._opencode_held_now(None, self.db), False)
+            with open(self.db) as held, subprocess.Popen(["sleep", "60"], stdin=held) as other:
+                self.assertIs(dj._opencode_held_now(None, self.db), True)
+                other.kill()
+        self.assertIsNone(dj._opencode_held_now(None, self.db), "without our own pid it is no answer")
+
+
 def fingerprint(d):
     return _load("janitor_fp", SCRIPT).tree_fingerprint(os.path.realpath(d))
 
