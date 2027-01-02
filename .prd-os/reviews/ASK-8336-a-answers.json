@@ -1,0 +1,193 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "6627bdb1be054d5b9e3de8f29b61add40fe6386d3dfb1462976aadd2dbbd427c",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The list of barred files is a list of allowed files now: pages, tests and the order records. A test holds .codex/hooks.json, hook_fail_closed.py and reviewer-floor.sh out.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:677",
+            "sha": "",
+            "text": ""
+          }
+        ],
+        "search": "UPKEEP_BARRED"
+      },
+      "resolved_at": "2027-01-01T23:40:59Z",
+      "review": "6653fa94a41062e2aeadb084eb85c3ee3f17294c",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "1ccf01bfd0823e77197c55f3a7dec250b6a6ab5560537b8bf12e018f1d232a45",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The judge is asked again for a paused project too, for the upkeep pull requests alone. A test counts one call for upkeep/ and none for another branch.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2276",
+            "sha": "",
+            "text": ""
+          }
+        ],
+        "search": "not paused and ask_unread_road"
+      },
+      "resolved_at": "2027-01-01T23:40:59Z",
+      "review": "6653fa94a41062e2aeadb084eb85c3ee3f17294c",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "2acabea2cce7c886fdd638fd90f6ee8f0a97c4f76860c6f8f0b96a970cddf030",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A barred pull request goes on to the close table although it is approved. The contract test P65 closes an approved one.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1548",
+            "sha": "",
+            "text": ""
+          }
+        ],
+        "search": "if kept and not behind:"
+      },
+      "resolved_at": "2027-01-01T23:41:00Z",
+      "review": "6653fa94a41062e2aeadb084eb85c3ee3f17294c",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "9813bc6d718aa08839a067c0a0adac172a9a320fd06dea9f2f2d96457032bd77",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: decide() bars a list of 100 files or more as not read whole. A test gives a list of more than 100 allowed files and sees no merge.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1010",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the list is still read here, and decide() bars it at 100 files or more",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1012",
+            "sha": "79f8be06fa251ac043322dd6f3f1356b554684ee",
+            "text": "for f in raw.get(\"files\") or []],"
+          },
+          {
+            "answer": "not the same: it asks whether the lessons ledger is in a pull request of the lessons job, and permits nothing",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1013",
+            "sha": "79f8be06fa251ac043322dd6f3f1356b554684ee",
+            "text": "\"touches_ledger\": any((f.get(\"path\") or \"\") == LEDGER for f in raw.get(\"files\") or []),"
+          }
+        ],
+        "search": "raw\\.get\\(\"files\"\\)"
+      },
+      "resolved_at": "2027-01-01T23:41:22Z",
+      "review": "6653fa94a41062e2aeadb084eb85c3ee3f17294c",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "db8777fc34179567b4762f2a5fc5cca2e7cc4781d47872a6fbb7dd8c2bda609e",
+      "id": "finding-5",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Only an added or a changed file keeps its bare path. A moved or deleted one carries what happened to it in front of the path, so no allowed pattern can match it. Tests move a guard into tests/, move a script into the order records and delete a test, and see no merge; letting RENAMED through turns them red.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:679",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the pattern stays, normalize() gives it no bare path for a moved or deleted file",
+            "path": "q-system/.q-system/scripts/pr-owner.py:678",
+            "sha": "79f8be06fa251ac043322dd6f3f1356b554684ee",
+            "text": "UPKEEP_MAY = re.compile(r\"(README|SETUP)\\.md|(docs|q-system/methodology)/(?!(.*/)?CLAUDE\\.md$).+\\.md\""
+          },
+          {
+            "answer": "fixed: the one reader of the pattern gets the marked path",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1380",
+            "sha": "79f8be06fa251ac043322dd6f3f1356b554684ee",
+            "text": "next((f for f in files if not UPKEEP_MAY.fullmatch(f)), \"\"))"
+          }
+        ],
+        "search": "UPKEEP_MAY"
+      },
+      "resolved_at": "2027-01-01T23:47:21Z",
+      "review": "69307b47fb87d996fd51b0e7b7f477ea4e87da52",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "047514ce981a39669d84ccca7883c6bf90904bd8e3106afd28bd7fe09d364ca4",
+      "id": "finding-6",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A draft is not taken past the pause: it keeps its ready line, as on main. A test holds a draft older than 48 hours: no close, one ready line; red on the code before.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2267",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: owned_upkeep() says no for a draft",
+            "path": "q-system/.q-system/scripts/pr-owner.py:933",
+            "sha": "b0fe79ccfe5d39d4d227d113a081fd196c1be45a",
+            "text": "def owned_upkeep(item: dict) -> bool:"
+          },
+          {
+            "answer": "fixed: the one reader of owned_upkeep() leaves a draft with the others",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2269",
+            "sha": "b0fe79ccfe5d39d4d227d113a081fd196c1be45a",
+            "text": "mine = [r for r in raw or [] if road_repo and not only_sync and owned_upkeep(r)]"
+          }
+        ],
+        "search": "owned_upkeep"
+      },
+      "resolved_at": "2027-01-02T00:21:27Z",
+      "review": "4f1f3545fbd415a2b807badb0cbdd765482174d8",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "b169fc1fff157345f1a10b65b607075de84d088026baf08d6cae9eb971afe1a2",
+      "id": "finding-7",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: A draft is not taken past the pause: it keeps its ready line, as on main. A test holds a draft older than 48 hours: no close, one ready line; red on the code before.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2267",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: owned_upkeep() says no for a draft",
+            "path": "q-system/.q-system/scripts/pr-owner.py:933",
+            "sha": "b0fe79ccfe5d39d4d227d113a081fd196c1be45a",
+            "text": "def owned_upkeep(item: dict) -> bool:"
+          },
+          {
+            "answer": "fixed: the one reader of owned_upkeep() leaves a draft with the others",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2269",
+            "sha": "b0fe79ccfe5d39d4d227d113a081fd196c1be45a",
+            "text": "mine = [r for r in raw or [] if road_repo and not only_sync and owned_upkeep(r)]"
+          }
+        ],
+        "search": "owned_upkeep"
+      },
+      "resolved_at": "2027-01-02T00:21:27Z",
+      "review": "4f1f3545fbd415a2b807badb0cbdd765482174d8",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-8336-a"
+}

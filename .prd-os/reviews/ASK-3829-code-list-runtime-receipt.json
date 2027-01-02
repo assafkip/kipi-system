@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 q-system/.q-system/scripts/test/test_code_list.py'",
+  "output": "  ok   the list has the functions that say what they do, from git, without tests and output\n  ok   one git process reads all files\n  ok   a slow git ends at the limit\n  ok   a function is shown with its comment, decorator and line numbers\n  ok   a shell function too\n  ok   of two with one name, the one that is on the list is shown\n  ok   without a function the script itself is shown\nbedrock_review: m ran 0 commands, 0 tokens in (0 from the cache), 0 out\n\nan answer\n  ok   a question reaches the model as it is written\n  ok   the door takes no tree with a question\nPASS: 0 failed\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-30T22:51:52+00:00"
+}

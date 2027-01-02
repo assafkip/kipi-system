@@ -292,17 +292,6 @@ Every copy shares the same skeleton and differs only in what it knows. Six roles
 
 ---
 
-## The full explanation
-
-A handbook is in review as [PR #306](https://github.com/assafkip/kipi-system/pull/306): six short pages for anyone, each with a
-drawing and a "what this means for you" section; fifteen deeper pages, one per part of the
-system, each with two drawings and every script listed with what it does and the mistake
-that made it exist; generated catalogs of every tool, hook, job and rule; and a coverage
-check that fails, naming the gap, if any part of the code is missing from the docs. It
-lands at `docs/README.md` when that review closes.
-
----
-
 ## Install
 
 ```bash
@@ -327,12 +316,12 @@ The scheduled jobs are a separate step. Nothing above arms them:
 
 The pages above are the knowledge half. The rest of the repo, with the command that counts each one:
 
-- **A CLI with 23 verbs** (`grep -cE '^  [a-z][a-z0-9|_-]*\)' kipi`). `./kipi help` prints them. `check` runs the validation harness. `list` shows every copy. `health` finds dark or failing jobs, double schedules and open spillover. `work` and `converge` take a ready issue to an approved pull request. `judgment` freezes the context behind a triage decision so it can be replayed.
-- **A local MCP server with 73 tools** (`grep -c '@mcp.tool' plugins/kipi-core/kipi-mcp/src/kipi_mcp/server.py`): deterministic linters and scorers, morning-routine step logging, follow-up loop tracking, backup, export, import.
-- **21 namespaced slash commands**, listed above. Six in `kipi-core`, six in `kipi-dsse`, nine in `prd-os`.
-- **65 hook entries** in `settings-template.json` (`grep -o '"command": "[^"]*"' settings-template.json | wc -l`), plus seven more in the plugins' own `hooks.json`. Every copy gets the same switches, because they ship as one file.
+- **A CLI with 27 verbs** (`grep -cE '^  [a-z][a-z0-9|_-]*\)' kipi`). `./kipi help` prints them. `check` runs the validation harness. `list` shows every copy. `health` finds dark or failing jobs, double schedules and open spillover. `work` and `converge` take a ready issue to an approved pull request. `judgment` freezes the context behind a triage decision so it can be replayed.
+- **A local MCP server with 69 tools** (`grep -c '@mcp.tool' plugins/kipi-core/kipi-mcp/src/kipi_mcp/server.py`): deterministic linters and scorers, morning-routine step logging, follow-up loop tracking, backup, export, import.
+- **23 namespaced slash commands**, listed below. Eight in `kipi-core`, six in `kipi-dsse`, nine in `prd-os`.
+- **90 hook entries** in `settings-template.json` (`grep -o '"command": "[^"]*"' settings-template.json | wc -l`), plus 15 more in the plugins' own `hooks.json`. Every copy gets the same switches, because they ship as one file.
 - **Six plugins** under `plugins/`, all six listed in `.claude-plugin/marketplace.json`.
-- **16 launchd jobs** committed as plists. `./kipi install-jobs` enumerates them with `git ls-files`, so a plist outside the scripts directory is still reached; run `bash q-system/.q-system/scripts/install-plist.sh` with no arguments to see the label list it will install.
+- **43 launchd jobs** committed as plists. `./kipi install-jobs` enumerates them with `git ls-files`, so a plist outside the scripts directory is still reached; run `bash q-system/.q-system/scripts/install-plist.sh` with no arguments to see the label list it will install.
 
 ---
 
@@ -354,7 +343,7 @@ The `/q-*` names are **conventions**, not registered slash commands. No file und
 | `/q-wrap` | End-of-day health check |
 | `/q-handoff` | Save context for next session |
 
-The **registered** commands ship inside the plugins and are namespaced. Three of the six plugins carry them. `find plugins/*/commands -name '*.md'` lists all 21; the table names the shapes rather than every row, because the list is one command away and a front page is not a manifest.
+The **registered** commands ship inside the plugins and are namespaced. Three of the six plugins carry them. `find plugins/*/commands -name '*.md'` lists all 23; the table names the shapes rather than every row, because the list is one command away and a front page is not a manifest.
 
 | Command | What it does |
 |---|---|

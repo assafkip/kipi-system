@@ -61,7 +61,7 @@ AMBER_SUBREDDITS = (
 )
 
 # The scam rooms the threat feed must never lose again. r/Scams, r/phishing
-# and r/antivirus went dark through the PullPush fallback on 2026-12-09 and
+# and r/antivirus went dark on 2026-12-09 and
 # the feed read that as a quiet day. The collector reports a zero in plain
 # words instead.
 SCAM_SUBREDDITS = (

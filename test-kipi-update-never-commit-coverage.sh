@@ -104,6 +104,15 @@ for dirpath, dirnames, filenames in os.walk(root / "q-system"):
             continue
         candidates.append(str(rel))
 
+# The state files a RUNNING machine has and a fresh clone does not: the single files
+# .gitignore names. Without them this check found 0 candidates on GitHub and only ever
+# worked on a machine that was already armed (ASK-7804).
+for line in (root / ".gitignore").read_text(encoding="utf-8").splitlines():
+    rel = line.strip()
+    if (rel.startswith("q-system/") and not rel.endswith("/") and not set("*?[") & set(rel)
+            and rel not in candidates and not any(rel.startswith(f"q-system/{sub}/") for sub in owned)):
+        candidates.append(rel)
+
 if not candidates:
     print("FAIL: walked q-system/ and found no files; the check would pass vacuously")
     sys.exit(1)

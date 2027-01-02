@@ -796,7 +796,7 @@ l18_mutant() {  # l18_mutant <name> <old> <new>
   fi
 }
 l18_mutant "approval asked after the cap (#1301 is named as capped)" \
-  '  approved_head_why "$pr" && return 0
+  '  if ap="$(approved_head_why "$pr")"; then due="$(road_due "$pr" "$issue")" || printf '"'%s'"' "${due:-$ap}"; return 0; fi
 ' ''
 l18_mutant "a completed ticket's approved PR is closed" \
   '          w_ap="$(approved_head_why "$w_pr" || approved_conflict_why "$w_pr")" && w_why="$w_ap"' '          :'

@@ -81,6 +81,8 @@ gone() {  # gone <when>: both children existed and neither is left
   for n in same own; do
     p="$(cat "$W/pid-$n" 2>/dev/null)"
     [ -n "$p" ] || { bad "$1: the stub never started its '$n' child, so this proves nothing"; continue; }
+    # A killed child whose parent has not collected it yet still answers for a moment (GitHub, PR 1650).
+    for _ in $(seq 1 20); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
     if kill -0 "$p" 2>/dev/null; then bad "$1: the '$n' child is still running"; kill -KILL "$p" 2>/dev/null
     else ok "$1: the '$n' child is gone"; fi
   done

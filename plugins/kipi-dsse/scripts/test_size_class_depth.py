@@ -275,6 +275,13 @@ def test_origin_head_pointing_at_master_is_the_base(tmp_path):
     assert (out["class"], out["base"]) == ("S", "origin/master"), out
 
 
+def test_master_without_an_origin_head_is_the_base(tmp_path):
+    repo = _sized_repo(tmp_path, {"scripts/tool.py": SMALL_EDIT})
+    _rebase_onto(repo, "refs/remotes/origin/master")
+    out = _size(repo)
+    assert (out["class"], out["base"]) == ("S", "origin/master"), out
+
+
 def test_origin_main_wins_over_origin_head_and_config(tmp_path):
     repo = _sized_repo(tmp_path, {"scripts/tool.py": SMALL_EDIT})
     _git(repo, "update-ref", "refs/remotes/origin/master", "HEAD")
@@ -317,3 +324,23 @@ def test_a_configured_base_that_is_the_checked_out_branch_is_refused(tmp_path):
     _git(repo, "commit", "-qm", "cfg")
     out = _size(repo)
     assert out["class"] == "L" and "checked-out branch" in " ".join(out["reasons"]), out
+
+
+def test_load_says_when_the_orders_own_files_pass_the_pr_size_limit(tmp_path):
+    big = "".join(f"V{i} = {i}\n" for i in range(301))
+    repo = _sized_repo(tmp_path, {"scripts/big.py": big, "docs/outside.md": big})
+    r = _issue(repo, "load", "probe-1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert all("already hold 301 changed lines" in text for text in (r.stderr, json.loads(r.stdout)["size_note"]))
+
+
+def test_load_is_silent_on_a_small_order_and_says_when_it_could_not_count(tmp_path, monkeypatch):
+    for name in ("small", "blind"):
+        (tmp_path / name).mkdir()
+    repo = _sized_repo(tmp_path / "small", {"scripts/tool.py": SMALL_EDIT, "docs/outside.py": "line\n" * 301})
+    r = _issue(repo, "load", "probe-1")
+    assert r.returncode == 0 and "size:" not in r.stderr and "size_note" not in json.loads(r.stdout), r.stderr
+    monkeypatch.setenv("KIPI_SKEL", str(tmp_path))
+    repo = _sized_repo(tmp_path / "blind", {"scripts/tool.py": SMALL_EDIT}, classifier=False)
+    r = _issue(repo, "load", "probe-1")
+    assert r.returncode == 0 and "was not counted: ValueError: no change-size.py" in json.loads(r.stdout)["size_note"]

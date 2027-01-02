@@ -233,11 +233,12 @@ def dor_files(description: str) -> tuple[list[str] | None, str]:
     allowed_files: a span it would drop makes this return None instead. The two
     sets can differ, by design; this one only ever errs toward sequential."""
     ps = _load("kipi_prd_split", PRD_SPLIT)
-    description = unwrap_autolinks(description or "")
+    description = ps.unwrap_autolinks(description or "")
     section = ps._dor_section(description)
     if section is None:
         return None, "no Definition of Ready"
-    value = ps._dor_fields(section).get("files", "")
+    fields = ps._dor_fields(section)
+    value = fields.get("files", "")
     if not value:
         return None, "DoR has no Files line"
     if ps._UNKNOWN_RE.search(value):
@@ -268,22 +269,15 @@ def dor_files(description: str) -> tuple[list[str] | None, str]:
             paths.append(tok)
     if not paths:
         return None, "DoR Files line names no path"
-    return paths, ""
+    run = ps._dor_fields(ps._dor_section(ps.open_part(description)))   # the test this run's order is given
+    tests = ps._checked_tests(ps._dor_checks(ps._check_value(run) or ""))
+    return paths + [t for t in tests if t not in paths], ""
 
 
 _REPO_GLOB_RE = re.compile(r"[A-Za-z0-9_.*?\[\]\-/]+")
 
-# Linear turns a bare `kipi-dispatch.sh` in issue text into
-# [kipi-dispatch.sh](<http://kipi-dispatch.sh>). Read as written, that is a URL,
-# and a Files line holding one was "a path outside the repo" (ASK-7472 and
-# ASK-7424, 2026-12-20). Only a link whose target is its own text is unwrapped; a
-# real link keeps its URL and stays unreadable.
-_AUTOLINK_RE = re.compile(r"\[([^\]\s]+)\]\(<?https?://([^)>\s]+)>?\)")
-
-
 def unwrap_autolinks(text: str) -> str:
-    return _AUTOLINK_RE.sub(
-        lambda m: m.group(1) if m.group(2).rstrip("/") == m.group(1) else m.group(0), text)
+    return _load("kipi_prd_split", PRD_SPLIT).unwrap_autolinks(text)
 
 
 # FILES THE BODY NAMES, for a ticket whose DoR declares none (ASK-7473). Measured

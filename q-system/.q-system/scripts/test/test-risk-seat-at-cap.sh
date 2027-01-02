@@ -43,6 +43,7 @@ if command -v risk_seat_cap_pass >/dev/null && risk_seat_cap_pass "\$STUB_SHA" >
 else
   echo "refuse \$\$ \$(cat "$WORK/why.\$\$" 2>/dev/null)" >> "$WORK/pass.calls"
 fi
+echo "\${KIPI_CAP_LADDER_RUN:-none}" > "$WORK/seat.mark"
 if t="\$(mktemp "\${TMPDIR:-/tmp}/risk-paths.XXXXXX" 2>/dev/null)"; then
   echo "tmp ok" >> "$WORK/tmp.calls"; rm -f "\$t"
 else
@@ -61,6 +62,7 @@ cat > "$WORK/caller.sh" <<EOF
 risk_demote() { echo "demote \$*" >> "$WORK/demote.calls"; }
 SCRIPT_DIR="$WORK/scripts"; OUT_DIR="$WORK/out"; REVIEW_SLUG=assafkip/fixture; PR=7; REPLAY=0
 export TMPDIR="$WORK/run.scratch"; mkdir -p "\$TMPDIR"
+KIPI_CAP_LADDER_RUN=1; export -n KIPI_CAP_LADDER_RUN   # as the reviewer script holds it by then
 risk_kick_second_seat "$SHA"
 rm -rf "$WORK/run.scratch"
 EOF
@@ -85,6 +87,9 @@ ok "B1: a seat the lib started for this head may review once past the cap"
 grep -q "^tmp ok" "$WORK/tmp.calls" 2>/dev/null \
   || fail "D1: the seat's mktemp failed in its caller's deleted scratch: $(cat "$WORK/tmp.calls" 2>/dev/null)"
 ok "D1: the seat does not inherit its caller's scratch TMPDIR"
+
+[ "$(cat "$WORK/seat.mark")" = 1 ] || fail "D2: the seat of a ladder's review lost the ladder's mark, so its cap starts the ladder"
+ok "D2: the seat of a review that the ladder started carries the ladder's mark"
 
 # B2. A hand run with the variable set is not the started seat.
 rm -f "$REC" "$WORK/pass.calls"

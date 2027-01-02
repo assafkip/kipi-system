@@ -16,7 +16,8 @@
 #
 # Two properties:
 #   1. a dirty .claude/ or plugins/ ABORTS before any instance is touched;
-#   2. a skeleton off SKELETON_BRANCH ABORTS the same way.
+#   2. a skeleton off SKELETON_BRANCH ABORTS the same way; a detached one aborts unless its
+#      commit IS that branch's tip.
 #
 # The branch half is armed only when an `origin` remote exists. SKELETON_BRANCH
 # names a branch ON origin; a repo with no origin has no main to be stale
@@ -260,11 +261,20 @@ assert_off_branch_aborts() {
   ( cd "$sk" && G checkout -q -b sana/some-feature )
   assert_aborts_untouched "$sk" "$inst" "off SKELETON_BRANCH" "sana/some-feature"
 
-  # Detached HEAD is off-branch too, and reads as "" rather than a wrong name.
+  # A DETACHED HEAD IS JUDGED BY ITS COMMIT (ASK-7953, reversing "detached always aborts").
+  # A checkout pinned to origin/main is detached by construction. At the tip it is main, so
+  # it passes, and the proof must have RUN; at any other commit it aborts and says detached.
   ( cd "$sk" && G checkout -q --detach HEAD )
-  assert_aborts_untouched "$sk" "$inst" "detached HEAD" "detached"
+  out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
+  if grep -q "ABORT: the skeleton" <<<"$out"; then
+    fail "a detached HEAD that IS origin/main was refused: $out"
+  fi
+  grep -q "provenance: OK" <<<"$out" || fail "detached at the tip: provenance never ran: $out"
+  printf 'never pushed\n' >> "$sk/plugins/demo/README.md"
+  ( cd "$sk" && G commit -qam "detached local only" )
+  assert_aborts_untouched "$sk" "$inst" "detached HEAD off main" "HEAD is detached"
 
-  echo "PASS: a skeleton off SKELETON_BRANCH, attached or detached, aborts before any instance is touched"
+  echo "PASS: a skeleton off SKELETON_BRANCH, or detached at a commit that is not its tip, aborts before any instance is touched"
 }
 
 # --------------------------------------------------- the name is not the commit

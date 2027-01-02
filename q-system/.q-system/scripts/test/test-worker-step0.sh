@@ -59,6 +59,9 @@ BOARD = [
 # Linear shows it after that --apply run.
 if os.environ.get("FIXTURE_BOARD") in ("built-only", "labelled"):
     BOARD = BOARD[:1]
+if os.environ.get("FIXTURE_BOARD") == "no-list":
+    BOARD = BOARD[1:]
+    BOARD[0]["description"] = "## Definition of Ready\n\n* **Files:** a.py\n"
 if os.environ.get("FIXTURE_BOARD") == "labelled":
     BOARD[0]["labels"]["nodes"].append({"name": "step0:already-built"})
 
@@ -103,10 +106,16 @@ printf 'import sys\nsys.exit(1)\n' > "$WORK/broken.py"
 printf 'import time\ntime.sleep(30)\n' > "$WORK/hang.py"
 
 # KIPI_NOTIFY=/usr/bin/true: a suite that can reach slack-notify.sh pages the founder.
+# The stand-ins for the CLIs stand first on PATH: the worker builds through fleet-run.sh, which reads no
+# seam of its own, so an --apply run here started a real bot turn, and two of them wrote on the live ASK-961.
+mkdir -p "$WORK/bin"
+for cli in claude codex opencode; do printf '#!/bin/sh\necho %s >> "%s/cli-called"\nexit 1\n' "$cli" "$WORK" > "$WORK/bin/$cli"; done
+chmod +x "$WORK/bin/"*
+printf '#!/bin/sh\necho asked >> "%s/asked"\necho "{\\"new\\": false, \\"candidates\\": []}"\n' "$WORK" > "$WORK/ask-door"
 run_worker() {  # run_worker <limit> [args]
-  env KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" \
+  env PATH="$WORK/bin:$PATH" KIPI_CODE_ASK_DOOR="$WORK/ask-door" KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" \
       KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" \
-      KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" KIPI_NOTIFY="/usr/bin/true" \
+      KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" KIPI_FLEET_API_KEYS=0 KIPI_AWS_BIN=/usr/bin/false KIPI_NOTIFY="/usr/bin/true" \
       KIPI_LESSONS_CORPORA="$WORK/lessons" \
       bash "$WORKER" --limit "$@" 2>&1
 }
@@ -162,6 +171,9 @@ apply_worker() { KIPI_FLEET_CLAUDE="$WORK/claude-stub" KIPI_CODEX_RUNNER="$WORK/
 # rc mutant, round 2). A plain redirect returns when the worker does.
 apply_worker > "$WORK/apply.out" 2>&1
 OUTA="$(cat "$WORK/apply.out")"
+grep -q 'ASK-961.*code search: none' <<<"$OUTA" && [ "$(cat "$WORK/asked" 2>/dev/null)" = asked ] \
+  && ok "--apply asks once which code already does it, and the dry runs before asked nothing" \
+  || bad "only --apply asks" "asked [$(cat "$WORK/asked" 2>/dev/null)] $(grep 'step 0' <<<"$OUTA" | head -2)"
 # Each call as "verb issue [label]": the comment's text is checked below.
 CALLS="$(python3 -c 'import json,sys
 print("|".join(" ".join(c[:2] + (c[2:3] if c[0] == "label" else [])) for c in map(json.loads, open(sys.argv[1]))))' "$WORK/sync.log" 2>/dev/null)"
@@ -190,6 +202,19 @@ OUTL="$(run_worker 5)"
 grep -q 'worker: 1 issue(s) held at step0:already-built .*ASK-961' <<<"$OUTL" \
   && ok "the run line counts the step-0 hold, like every other hold bucket" \
   || bad "the run line counts the step-0 hold" "$(printf '%s\n' "$OUTL" | grep -E 'held at' | head -3)"
+
+# ASK-8277: no builder starts on a ticket that does not say when its work is finished.
+kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
+FIXTURE_BOARD=no-list python3 "$WORK/fixture-server.py" > "$WORK/port5" 2> "$WORK/server5.err" &
+SRV_PID=$!
+for _ in $(seq 1 100); do PORT="$(cat "$WORK/port5" 2>/dev/null)"; [ -n "${PORT:-}" ] && break; sleep 0.1; done
+OUTN="$(run_worker 5)"
+# The dispatcher starts only what the dry run offers, so the dry run offers it and the real run hands it over.
+printf '#!/bin/sh\necho "$@" >> "%s/drafted"\n' "$WORK" > "$WORK/drafter"; chmod +x "$WORK/drafter"
+KIPI_DOR_DRAFTER="$WORK/drafter" apply_worker > "$WORK/no-list.out" 2>&1
+[ "$(picks "$OUTN")" = "ASK-962 " ] && grep -q -- '--issue ASK-962' "$WORK/drafted" && [ ! -e "$WORK/claude-called" ] \
+  && ok "a ticket without a finish list is offered, goes to the drafter and is not built" \
+  || bad "a ticket without a finish list goes to the drafter" "picks [$(picks "$OUTN")] $(grep ASK-962 "$WORK/no-list.out" | head -3)"
 
 # The label removed: step 0 stands down (step0_labelled) and the ticket is picked.
 kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null

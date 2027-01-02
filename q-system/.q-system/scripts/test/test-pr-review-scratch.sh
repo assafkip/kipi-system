@@ -118,7 +118,7 @@ drive() {   # drive <slice-prelude>
 release_wt_lock() { :; }
 run_bounded() { shift; "\$@"; }
 REVIEW_REPO="$T/repo"; REVIEW_ROOT="$T/repo"; HEAD_SHA="$SHA"
-CLAUDE_MODEL=m; CODEX_MODEL=m; TIMEOUT_SECONDS=5; PROMPT="the-prompt"
+CLAUDE_MODEL=m; CODEX_MODEL=m; READ_SECONDS=5; PROMPT="the-prompt"
 # The slice starts below the reviewer's FLEET_CLAUDE resolution (ASK-4311), so
 # the prelude sets the value that resolution gives with KIPI_FLEET_API_KEYS=0.
 FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"

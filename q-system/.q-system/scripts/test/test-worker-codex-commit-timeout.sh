@@ -36,7 +36,7 @@ LIB="$WORK/lib.sh"
   sed -n '/^RUNNER_DISPATCH_CLEARED=/,/^unset _s$/p' "$WORKER" | grep -q '^unset _s$' \
     || { echo "FATAL: could not lift the sentinel list block from $WORKER" >&2; exit 1; }
   sed -n '/^RUNNER_DISPATCH_CLEARED=/,/^unset _s$/p' "$WORKER"
-  for f in manual_issue_run_bills_plan run_bounded reap_group stage_runner_edits commit_runner_edits tree_fingerprint edits_in_last_10m codex_runner_note; do
+  for f in manual_issue_run_bills_plan run_bounded reap_group stage_runner_edits commit_runner_edits conflict_open conflict_fresh tree_fingerprint second_seat_run edits_in_last_10m codex_runner_note; do
     body="$(lift "$f")"
     [ -n "$body" ] || { echo "FATAL: could not lift $f() from $WORKER" >&2; exit 1; }
     printf '%s\n' "$body"
@@ -164,19 +164,60 @@ grep -q 'Do NOT run git add or git commit' <<<"$NOTE" && ok "the Codex note says
 grep -q 'DOR_MARKER for ASK-9' <<<"$NOTE" && ok "the note carries the issue the worker read" \
   || bad "the issue text is not in the note; stub said: $(python3 "$SYNC" comments ASK-9 --with-description 2>&1 | tr '\n' ' ') (python3=$(command -v python3), SYNC=$SYNC)"
 
-# 7. Call sites: both Codex launches are followed by the worker's commit, and the
-#    duration line is written.
-grep -c 'commit_runner_edits "\$TREE" "\$ISSUE" "Codex' "$WORKER" | grep -qx 2 \
-  && ok "both Codex launches (rung 2 and second runner) commit through the worker" \
-  || bad "expected 2 Codex commit sites, found $(grep -c 'commit_runner_edits "\$TREE" "\$ISSUE" "Codex' "$WORKER")"
+# 7. Both hand-overs (rung 2 and the second runner) go through second_seat_run, the one
+#    place that runs a second seat and commits its edits (ASK-3817). Rung 2 passes `wip`.
+[ "$(grep -c '^ *second_seat_run "' "$WORKER")" = "2" ] \
+  && grep -q '^ *second_seat_run ".*(cap-ladder rung 2)" wip; return' "$WORKER" \
+  && ok "both second-seat launches go through second_seat_run, rung 2 with wip" \
+  || bad "expected 2 second_seat_run call sites, rung 2 with wip: $(grep -n '^ *second_seat_run "' "$WORKER" | tr '\n' ' ')"
 grep -q 'say "run-duration \$ISSUE secs=' "$WORKER" && ok "every run logs a run-duration line" || bad "no run-duration line"
-grep -A1 '^      \[ "\${RUN_TIMED_OUT:-0}" = "1" \] \\$' "$WORKER" \
-  | grep -q '^        || commit_runner_edits "\$TREE" "\$ISSUE" "Codex (cap-ladder rung 2)' \
-  && ok "a rung-2 Codex run commits unless it timed out (then the WIP commit owns the tree)" \
-  || bad "the rung-2 Codex commit is not exactly 'skip on timeout, commit otherwise'"
-[ "$(grep -c 'if \[ "\$(tree_fingerprint "\$TREE")" != "\$PRE_SECOND_RUNNER_TREE" \]; then' "$WORKER")" = "2" ] \
-  && ok "both second-runner commits fire only on a tree the runner changed" \
-  || bad "a second-runner commit is not gated on the fingerprint"
+SCRIPT_DIR="$ROOT/q-system/.q-system/scripts"
+# The commit rule itself, with the run stubbed: $1 = edit the tree?, $2 = timed out?, $3 = wip
+seat_commits() {
+  ( TREE="$WORK/seat-$1$2${3:-}"; mkdir -p "$TREE"; git init -q "$TREE"; G -C "$TREE" commit -q --allow-empty -m s
+    ISSUE=ASK-9; LOG=/dev/null; RUN_OUT_FILE="$WORK/seat.out"; TIMEOUT_SECONDS=1; STATE_DIR="$WORK"; N=0
+    SECOND_RUNNER_CHAIN="codex:primary "; CODEX_CMD=true; say() { :; }; codex_env_reason() { return 1; }
+    run_bounded() { RUN_TIMED_OUT="$TO"; [ "$ED" = 1 ] && echo edit > "$TREE/e.txt"; return 0; }
+    commit_runner_edits() { N=$((N + 1)); }
+    ED="$1"; TO="$2"; second_seat_run p "(label)" "${3:-}"; printf '%s' "$N" )
+}
+[ "$(seat_commits 1 0 wip)" = "1" ] && [ "$(seat_commits 1 1 wip)" = "0" ] && [ "$(seat_commits 1 1)" = "1" ] \
+  && ok "a second-seat run commits unless rung 2 timed out (then the WIP commit owns the tree)" \
+  || bad "second-seat commit rule: edited=$(seat_commits 1 0 wip) timed-out-wip=$(seat_commits 1 1 wip) timed-out=$(seat_commits 1 1), want 1 0 1"
+[ "$(seat_commits 0 0)" = "0" ] && ok "no second-seat commit on a tree the runner did not change" \
+  || bad "a second-seat commit is not gated on the fingerprint"
+
+# 7b. A dead Codex login is remembered by the worker's own run, in the one store that every
+#     caller reads (ASK-3829). The login's own model is refused: the reviewer names another one.
+export KIPI_CODEX_BIN="$WORK/codex.sh"
+seat_env() { env HOME="$WORK/home" KIPI_STATE_DIR="$WORK/seats" "$@"; }
+LOGIN="$(seat_env python3 "$SCRIPT_DIR/model_route.py" codex-home primary)"
+case "$LOGIN" in "$WORK"/*) mkdir -p "$LOGIN" "$WORK/seats"; : > "$LOGIN/auth.json" ;; *) bad "the login folder is not the test's: $LOGIN" ;; esac
+seat_run() {  # seat_run <error line>: one second-seat run, then the worker's own door, then the reviewer's question
+  ( TREE="$FP0"; ISSUE=ASK-9; LOG=/dev/null; RUN_OUT_FILE="$WORK/seat.out"; TIMEOUT_SECONDS=20; STATE_DIR="$WORK"
+    export HOME="$WORK/home" KIPI_STATE_DIR="$WORK/seats"
+    SECOND_RUNNER_CHAIN="codex:primary "; say() { :; }; codex_env_reason() { return 1; }
+    CODEX_CMD="bash '$SCRIPT_DIR/fleet-run.sh' codex-exec --model @LINK@ --"
+    printf '%s\n' '#!/usr/bin/env bash' "[ -z \"$1\" ] || { echo \"$1\"; exit 1; }" > "$KIPI_CODEX_BIN"; chmod +x "$KIPI_CODEX_BIN"
+    second_seat_run p "(label)" >/dev/null 2>&1
+    bash "$SCRIPT_DIR/fleet-run.sh" codex-exec --model codex:primary -- p >/dev/null 2>&1; printf '%s ' "$?"
+    python3 "$SCRIPT_DIR/model_route.py" seat look --link codex:primary --model gpt-other >/dev/null 2>&1; printf '%s' "$?" )
+}
+FP0="$WORK/seat-tree"; git init -q "$FP0"; G -C "$FP0" commit -q --allow-empty -m s
+REFUSED="ERROR: The 'gpt-x' model is not supported when using Codex"
+got="$(seat_run "ERROR: You have hit your usage limit.")"
+[ "$got" = "77 77" ] && ok "a login that is out of quota is skipped by the next caller" || bad "after an outage the callers read '$got', want 77 77"
+seat_env python3 "$SCRIPT_DIR/model_route.py" seat result --link codex:primary --model default --rc 0
+got="$(seat_run "2026-12-28T00:00:00Z ERROR rmcp::transport::worker: AuthRequired")"
+[ "$got" = "1 0" ] && ok "a crash after the Canva sign-in error closes no login" || bad "after an rmcp error: '$got', want 1 0"
+got="$(seat_run "$REFUSED")"
+[ "$got" = "77 0" ] && ok "a refused default model closes the login for the worker only" || bad "after a refused model: '$got', want 77 0"
+seat_env python3 "$SCRIPT_DIR/model_route.py" seat result --link codex:primary --model gpt-other --rc 1 --why "$REFUSED"
+got="$(seat_run "")"
+[ "$got" = "77 77" ] && ok "two refused models of one login are both remembered" || bad "after two refused models: '$got', want 77 77"
+seat_env python3 "$SCRIPT_DIR/model_route.py" seat result --link codex:primary --model default --rc 0
+got="$(seat_run "")"
+[ "$got" = "0 77" ] && ok "a run that answered opens the login again, for its own model" || bad "after an answer: '$got', want 0 77"
 
 # 8. The fingerprint: still on an untouched tree, moves on a real edit, blind to
 #    sentinels. Leftovers nobody touched must not score as a continuation.

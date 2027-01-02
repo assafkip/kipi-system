@@ -271,11 +271,27 @@ class SavesExit(unittest.TestCase):
         self.assertEqual(self.run_saves(apply=True).returncode, 0)
         self.assertTrue(os.path.exists(young))
 
-        with_git = self.tar("scratch___private_tmp_case7-git.tar.gz",
-                            {".git/config": b"[core]", "f.txt": b"x"})
-        age(with_git, 15 * 24)
+        # Git data is an object, a pack or a bundle, wherever it lies. A test's empty repo has none.
+        oid = "objects/ab/" + "c" * 38
+        for n, name in enumerate((".git/" + oid, "r.git/" + oid, "x/" + oid, ".git/modules/s/" + oid,
+                                  ".git/objects/pack/p.pack", ".git/objects/tmp_obj_a1", "a/b.bundle",
+                                  ".git/lfs/objects/ab/cd/" + "e" * 64, "x/objects/ab/" + "c" * 62)):
+            with self.subTest(name=name):
+                with_git = self.tar("scratch___private_tmp_case7-git%d.tar.gz" % n, {name: b"g", "f.txt": b"x"})
+                age(with_git, 15 * 24)
+                self.assertEqual(self.run_saves(apply=True).returncode, 0)
+                self.assertTrue(os.path.exists(with_git))
+        no_object = self.tar("scratch___private_tmp_case7-empty.tar.gz",
+                             {".git/HEAD": b"ref: refs/heads/main", ".git/config": b"[core]",
+                              ".git/objects/info/alternates": b"/elsewhere", "o.git/HEAD": b"x",
+                              "o.git/objects/info/packs": b"", "f.txt": b"x"},
+                             dirs=(".git", ".git/objects", ".git/objects/info", ".git/objects/pack"))
+        age(no_object, 13 * 24)
         self.assertEqual(self.run_saves(apply=True).returncode, 0)
-        self.assertTrue(os.path.exists(with_git))
+        self.assertTrue(os.path.exists(no_object))
+        age(no_object, 15 * 24)
+        self.assertEqual(self.run_saves(apply=True).returncode, 0)
+        self.assertFalse(os.path.exists(no_object))
 
         wt = os.path.join(self.e.tmpbase, "T", "real-wt")
         os.makedirs(os.path.dirname(wt), exist_ok=True)

@@ -131,22 +131,42 @@ GOOD = ("Change q-system/.q-system/scripts/x.py so it returns 0.\n\nTest: pytest
         "Consumer: sana\nAction: change q-system/.q-system/scripts/x.py so it returns 0")
 
 
+OWN = ("Why.\n\n**Outcome, the work is finished when:**\n\n1. Every ticket carries a list.\n"
+       "2. The list is locked.\n\n**Files:** `a.py`\n")
+CARD = "Repo: x\n\n## The work is finished when\n\n- [ ] P0: the gate.\n- [ ] P1: sign-in ([ASK-2](https://l/2)).\n"
+OLD = ("## Definition of Ready\n* **Outcome:** it works\n* Done when: the run exits 0\n* **Parts:**\n"
+       "  - [ ] Part 1: one\n")
+GROUP = "## The work is finished when\n### Now\n- [ ] P0: the gate.\n**Later**\n- [ ] P1: sign-in.\n"
+OUTCOME = "## Definition of Ready\n* **Outcome:** it works\n"
+PROJECTS = {"p-open": ("started", CARD), "p-done": ("completed", CARD), "p-bare": ("started", "words"),
+            "p-none": ("started", "## The work is finished when\n\nNo finish line known. Searched 2026-12-30.")}
+PROSE = "Why.\n\n## Done when\nOne day after the merge\nno new line.\n"
+WORDS = "work needs to have an end state"
+
+
 @pytest.fixture
 def linear(monkeypatch):
     issues = {"open": ("started", GOOD), "thin": ("completed", "old text"),
-              "closed-good": ("completed", GOOD), "unticked": ("started", "## Done when\n- [ ] ship it")}
+              "closed-good": ("completed", GOOD), "p-done": ("completed", GOOD), "unticked": ("started", "## Done when\n- [ ] ship it"),
+              "own": ("started", OWN), "card": ("started", CARD), "old": ("started", OLD), "prose": ("started", PROSE),
+              "outcome": ("started", OUTCOME), "group": ("started", GROUP)}
 
     def fake(query, variables):
+        if "projectStatuses" in query:
+            return {"projectStatuses": {"nodes": [{"id": f"i-{t}", "name": t.title(), "type": t} for t in ("completed", "canceled")]}}
+        if "projects(" in query:
+            i = [*variables["f"].values()][0]["eq"]
+            return {"projects": {"nodes": [{"name": i, "content": PROJECTS[i][1], "status": {"type": PROJECTS[i][0]}}]}}
         i = variables["id"]
         if "workflowState" in query:
             if i != OTHER_TEAM_DONE:
                 raise RuntimeError("Entity not found")
             return {"workflowState": {"type": "completed"}}
         kind, desc = issues[i]
-        return {"issue": {"identifier": i, "title": "Fix x.py", "state": {"type": kind}, "description": desc,
+        return {"issue": {"identifier": i, "title": "Fix x.py", "state": {"type": kind}, "description": desc, "project": {"id": i} if i in PROJECTS else None,
                           "team": {"states": {"nodes": STATES}}, "attachments": {"nodes": []}}}
     monkeypatch.setattr(gate, "_linear", fake)
-    return lambda tool, tin: gate.connector_refusal(f"mcp__linear__{tool}", tin)
+    return lambda tool, tin, log=None: gate.connector_refusal(f"mcp__linear__{tool}", tin, log)
 
 
 def one(ident, **kw):
@@ -187,6 +207,118 @@ def test_a_restore_is_judged_unless_the_ticket_comes_back_closed(linear, monkeyp
     assert "would be open again" in linear("RestoreIssue", one("unticked"))
 
 
+# ------------------------------------------------------------ the finish list and its lock
+
+def said(tmp_path, text, origin="human", at="2026-12-30T20:00:00.000Z"):
+    """A transcript with one record, in the shape sessions of 2026-12-30 carry."""
+    path = tmp_path / "t.jsonl"
+    path.write_text(json.dumps({
+        "type": "user", "timestamp": at, "origin": {"kind": origin} if origin else None,
+        "message": {"role": "user", "content": [{"type": "text", "text": text}]}}) + "\n")
+    return str(path)
+
+
+def patch(*lines):
+    return [{"type": "patch", "value": "\n".join(lines)}]
+
+
+@pytest.mark.parametrize("ident,desc", [
+    ("own", OWN.replace("locked.", "locked.\n3. A dashboard.")),
+    ("own", patch("@@", " 2. The list is locked.", "+3. A dashboard.")),
+    ("own", patch("@@ 2. The list is locked.", "+3. A dashboard.")),
+    ("own", patch("@@", "-Why.", "+Why, longer.", "@@", "+3. A dashboard.", " **Files:** `a.py`")),
+    ("group", GROUP.replace("P1: sign-in.", "P1: sign-in and a dashboard.")),
+    ("own", OWN.replace("1. Every ticket carries a list.\n", "")),
+    ("card", CARD.replace("the gate", "the gate and its dashboard")),
+    ("old", OLD.replace("exits 0", "exits 0 and a dashboard shows it")),
+    ("prose", PROSE.replace("One day", "Thirty days")),
+    ("own", OWN.replace("locked.", "locked\n   and shown on a dashboard.")),
+    ("old", OLD + "\n## The work is finished when\n- [ ] A dashboard.\n"),
+])
+def test_an_agent_cannot_change_a_finish_list(linear, ident, desc):
+    why = linear("UpdateIssue", one(ident, description=desc))
+    assert "fleet ticket" in why and ident in why
+    lost = patch("@@", " 2. No such line.", "+3. A dashboard.")
+    assert "Send the whole text" in linear("UpdateIssue", one(ident, description=lost))
+
+
+@pytest.mark.parametrize("ident,desc", [
+    ("own", OWN.replace("Why.", "Why, longer.").replace("`a.py`", "`b.py`")),
+    ("own", OWN.replace("1. Every ticket carries a list.", "- [ ] Every ticket carries a `list`")),
+    ("card", CARD.replace("(https://l/2)", "(<https://l/2/title>)")),
+    ("own", patch("@@", "+Note.", "+", " **Outcome, the work is finished when:**")),
+    ("old", OLD.replace("Part 1: one", "Part 1: one\n  - [ ] Part 2: two")),
+    ("old", OLD + "\n## The work is finished when\n- [ ] the run exits 0\n"),
+    ("old", OLD.replace("* **Parts:**", "* Not doing: a dashboard\n* **Parts:**")),
+    ("outcome", OUTCOME + "* **Done when:** the run exits 0\n"),
+    ("thin", OWN),
+])
+def test_what_is_no_change_of_the_list_goes_through(linear, ident, desc):
+    assert linear("UpdateIssue", one(ident, description=desc)) == ""
+
+
+def test_only_his_own_words_of_that_day_change_the_list(linear, tmp_path):
+    def add(day="2026-12-30", words=WORDS):
+        line = f'locked.\n3. Projects close. Founder {day}: "{words}"'
+        return one("own", description=OWN.replace("locked.", line))
+    typed = said(tmp_path, f"<system-reminder>be brief</system-reminder>Look, {WORDS}. And go.")
+    struck = one("own", description=OWN.replace(
+        "The list is locked.", f'~~The list is locked.~~ Founder 2026-12-30: "{WORDS}"'))
+    assert linear("UpdateIssue", add(), typed) == "" == linear("UpdateIssue", struck, typed)
+    # Another day, words he did not say, one word, and no transcript to look in.
+    for tin in (add(day="2026-12-28"), add(words="build a dashboard for me now"), add(words="go")):
+        assert "fleet ticket" in linear("UpdateIssue", tin, typed)
+    assert "fleet ticket" in linear("UpdateIssue", add()) and "fleet ticket" in linear("UpdateIssue", struck)
+    # A brief one agent writes for another is a user record too, and so is text the harness adds.
+    for text, more in ((WORDS, {"origin": None}), (WORDS, {"origin": "task-notification"}), (WORDS, {"at": None}),
+                       (f"<system-reminder>{WORDS}</system-reminder>go", {})):
+        assert "fleet ticket" in linear("UpdateIssue", add(), said(tmp_path, text, **more))
+
+
+def test_a_line_is_ticked_only_with_what_was_seen(linear):
+    for end, why in (("", "Seen"), (" Seen 2026-12-30: the run printed 0 errors", "")):
+        ticked = one("card", description=CARD.replace("[ ] P0: the gate.", "[x] P0: the gate." + end))
+        assert linear("UpdateIssue", ticked).count("`Seen") == bool(why)
+
+
+def test_an_own_list_without_boxes_holds_a_ticket_open(linear):
+    done = {"type": "completed"}
+    assert "cannot move to Done" in linear("UpdateIssue", one("own", state=done))
+    seen = OWN.replace("a list.", "a list. Seen 2026-12-30: 24 of 24").replace(
+        "locked.", "locked. Seen 2026-12-30: the hook refused it")
+    assert linear("UpdateIssue", one("own", state=done, description=seen)) == ""
+    assert "2 Done-when" in linear("UpdateIssue", one("group", state=done))
+    assert linear("UpdateIssue", one("outcome", state=done, description="## Done when\n- [ ] ~~ship it~~")) == ""
+
+
+def test_a_project_has_the_same_lock_and_completes_on_proof(linear):
+    def edit(ident, **kw):
+        return linear("UpdateProject", {"project": {"id": ident}, **kw})
+    more = [{"type": "replace", "value": CARD + "- [ ] A dashboard.\n"}]
+    assert "fleet ticket" in edit("p-open", content=more)
+    assert edit("p-open", name="New name") == "" == edit("p-bare", content=more) == edit("p-none", content=more)
+    for ident, done in (("p-open", {"id": "i-completed"}), ("p-none", {"name": "Completed"}), ("p-bare", {"type": "completed"})):
+        assert "cannot be completed" in edit(ident, status=done)
+    assert edit("p-open", status={"name": "Canceled"}) == ""
+    seen = CARD.replace("[ ]", "[x]").replace("gate.", "gate. Seen 2026-12-30: ran").replace(
+        "/2)).", "/2)). Seen 2026-12-30: signed in")
+    assert edit("p-open", status={"id": "i-completed"}, content=[{"type": "replace", "value": seen}]) == ""
+    assert "The work is finished when" in linear("CreateProject", {"name": "n", "content": "words"})
+    assert linear("CreateProject", {"name": "n", "content": CARD}) == ""
+
+
+def test_nothing_is_added_to_a_finished_project(linear):
+    new = {"title": "Fix x.py", "description": GOOD}
+    assert "is finished" in linear("CreateIssue", {**new, "project": {"id": "p-done"}})
+    assert "is finished" in linear("UpdateIssue", one("open", project={"id": "p-done"}))
+    assert linear("CreateIssue", {**new, "project": {"id": "p-open"}}) == ""
+    # A closed ticket of it does not open again, unless it moves to an open project.
+    todo = {"type": "unstarted"}
+    assert "is finished" in linear("UpdateIssue", one("p-done", state=todo))
+    assert linear("UpdateIssue", one("p-done", state=todo, project={"id": "p-open"})) == ""
+    assert linear("UpdateIssue", one("open", project=None)) == ""
+
+
 def test_an_automation_that_could_file_tickets_is_refused(linear):
     grant = "allowChangesOutsideTrigger"
     assert "could file tickets" in linear("CreateAutomation", {"name": "a"})
@@ -217,15 +349,16 @@ def test_the_wired_matcher_reaches_every_write_on_every_server(path):
                     for h in g["hooks"])]
     names = [f"mcp__{s}__{t}" for s in ("linear", "claude_ai_Linear", "plugin_x_linear", BY_ID)
              for t in OFFERED if t in lc.WRITES] + [f"mcp__{BY_ID}__file_issue", "mcp__linear__anything_new"]
+    if path == PLUGIN:  # the old names on an id-named server: the plugin reaches them for every project
+        names += [f"mcp__{BY_ID}__{t}" for t in lc.WRITES]
     missed = [n for n in names if not any(re.fullmatch(m, n) for m in found)]
     assert missed == []
     assert not any(re.fullmatch(m, f"mcp__{BY_ID}__create_draft") for m in found)
 
 
 def test_the_plugin_hook_judges_only_where_the_project_does_not(tmp_path):
-    payload = json.dumps({"tool_name": "mcp__linear__CreateIssue", "tool_input": REAL_CREATE})
-
-    def run(project):
+    def run(project, tool="mcp__linear__CreateIssue", tin=REAL_CREATE):
+        payload = json.dumps({"tool_name": tool, "tool_input": tin})
         env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "KIPI_EXEC_TICKET_LOG": str(tmp_path / "l"),
                "CLAUDE_PROJECT_DIR": str(project)}
         res = subprocess.run([sys.executable, str(ROOT / "plugins/kipi-core/hooks/linear-connector-door.py")],
@@ -238,6 +371,9 @@ def test_the_plugin_hook_judges_only_where_the_project_does_not(tmp_path):
     (home / "kipi-system").symlink_to(ROOT)
     assert "is not a fleet agent" in run(tmp_path), "no project settings"
     assert run(ROOT) == "", "the project's own hook judges this call"
+    (tmp_path / ".config/kipi").mkdir(parents=True)
+    (tmp_path / ".config/kipi/client-tokens").write_text("Zorblatt\n")
+    assert "names 1 client" in run(ROOT, f"mcp__{BY_ID}__save_comment", {"issueId": "ASK-1", "body": "for Zorblatt"})
     # A worktree from before the rename: its settings know the old tool name only.
     old = json.loads((ROOT / ".claude/settings.json").read_text())
     old["hooks"]["PreToolUse"] = [g for g in old["hooks"]["PreToolUse"] if g.get("matcher") == "mcp__linear__save_issue"]

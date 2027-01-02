@@ -8,6 +8,8 @@
     "advances with `git checkout`, which can stop half-written on ENOSPC and leave the janitor a mix of two",
     "versions at the moment it matters most. The installer writes <dst>.new and renames it, so a full disk",
     "leaves the old copy whole.",
+    "labels: the jobs that run the copy. Empty: no job does (sessions and scripts do), so the carrier's",
+    "label is the one that says whether the copy belongs on this machine and that the red line names.",
     "stale_after_s: the carrier runs every 7200 s; one cycle plus one hour of launchd drift."
   ],
   "carrier": "com.kipi.worktree-reaper",
@@ -19,6 +21,15 @@
       "dst": ".config/kipi/disk_janitor.py",
       "installer": "q-system/.q-system/scripts/install-disk-janitor.sh",
       "dst_env": "KIPI_JANITOR_DST",
+      "stale_after_s": 10800
+    },
+    {
+      "name": "git_low_memory",
+      "labels": [],
+      "src": "q-system/.q-system/scripts/git-low-memory.sh",
+      "dst": ".local/state/kipi/shims/git",
+      "installer": "q-system/.q-system/scripts/install-git-low-memory.sh",
+      "dst_env": "KIPI_GIT_LOW_MEMORY_DST",
       "stale_after_s": 10800
     }
   ]

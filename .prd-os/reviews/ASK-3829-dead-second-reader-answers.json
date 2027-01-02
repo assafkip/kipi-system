@@ -1,0 +1,111 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "5468030d69ca7013721a0fa25d517514bdd242aaa710e8e32f8906d0d8c07fd9",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Exit 9 and 127 hand the read back for at most 12 ladder runs; the spent mark is its own file, not the log.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3852",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: reads the spent file or the marker, never the log",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3611",
+            "sha": "95c45246d0830074ce66663c30cf4cd225acdfeb",
+            "text": "def _extra_read_spent(rec: dict, slug: str, n: int) -> bool:"
+          },
+          {
+            "answer": "fixed: the function itself hands the read back",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3615",
+            "sha": "95c45246d0830074ce66663c30cf4cd225acdfeb",
+            "text": "def _second_seat_once(slug: str, new: int, head: str, prim: Path, issue: str, tgts: list) -> str:"
+          },
+          {
+            "answer": "fixed: this is the new hand-back for exit 9 and 127",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3649",
+            "sha": "95c45246d0830074ce66663c30cf4cd225acdfeb",
+            "text": "if rc in (9, 127) and not second.get(\"verdict\") and k + 1 < EXTRA_READ_UNRUN:"
+          },
+          {
+            "answer": "fixed: the carry caller gets the same answer, the record keeps no marker",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3688",
+            "sha": "95c45246d0830074ce66663c30cf4cd225acdfeb",
+            "text": "out += \": no second-seat verdict; \" + _second_seat_once(slug, new, head, prim, issue, tgts)"
+          },
+          {
+            "answer": "fixed: a handed-back read is not spent, so this is no cap",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3803",
+            "sha": "95c45246d0830074ce66663c30cf4cd225acdfeb",
+            "text": "return (_seat_stamp(slug, int(n), head).get(\"starts\") or 0) >= SEAT_MAX_STARTS and _extra_read_spent(prim_rec, slug, n)"
+          },
+          {
+            "answer": "fixed: a handed-back read is started again here at the next run",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3861",
+            "sha": "95c45246d0830074ce66663c30cf4cd225acdfeb",
+            "text": "if _extra_read_spent(d, slug, n):"
+          },
+          {
+            "answer": "fixed: the sweep calls the function that hands back",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3867",
+            "sha": "95c45246d0830074ce66663c30cf4cd225acdfeb",
+            "text": "line = f\"{issue}: PR #{n} held at {head[:10]}: \" + _second_seat_once(slug, n, head, prim, issue, tgts)"
+          },
+          {
+            "answer": "fixed: needs the marker, which a handed-back read has not",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3870",
+            "sha": "95c45246d0830074ce66663c30cf4cd225acdfeb",
+            "text": "if (not second.get(\"verdict\") and current.get(\"carry_second_seat\")"
+          }
+        ],
+        "search": "not second\\.get\\(\"verdict\"\\)|_second_seat_once\\(|_extra_read_spent\\("
+      },
+      "resolved_at": "2026-12-29T19:44:46Z",
+      "review": "e05e5662cc5b2d0c4634a7bb2670a3311b371fac",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/cap-ladder.py",
+      "disposition": "accepted",
+      "finding": "6af35569eade46377ff6dabe0b8dca30e79a5bd9b8b83798d0859ffcadd6e6b5",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: _seat_stamp is as on main again: an empty stamp is one dead start and the library starts the seat again.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3705",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: the carry copies the stamp file, it judges no start",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3563",
+            "sha": "95c45246d0830074ce66663c30cf4cd225acdfeb",
+            "text": "src = SEAT_STAMPS / f\"{slug}__pr-{old}.{head}\""
+          },
+          {
+            "answer": "not the same: the target of that copy",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3564",
+            "sha": "95c45246d0830074ce66663c30cf4cd225acdfeb",
+            "text": "dst = SEAT_STAMPS / f\"{slug}__pr-{new}.{head}\""
+          },
+          {
+            "answer": "fixed: identical to main, and the test case that pinned the mismatch is gone",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:3721",
+            "sha": "95c45246d0830074ce66663c30cf4cd225acdfeb",
+            "text": "d = json.loads((SEAT_STAMPS / f\"{slug}__pr-{n}.{head}\").read_text())"
+          }
+        ],
+        "search": "SEAT_STAMPS / f"
+      },
+      "resolved_at": "2026-12-29T19:45:18Z",
+      "review": "e05e5662cc5b2d0c4634a7bb2670a3311b371fac",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-dead-second-reader"
+}

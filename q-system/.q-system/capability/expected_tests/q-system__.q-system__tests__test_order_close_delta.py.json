@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/tests/test_order_close_delta.py",
+ "runner": "pytest",
+ "timeout_s": 300
+}

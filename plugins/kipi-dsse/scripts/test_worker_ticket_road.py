@@ -138,11 +138,11 @@ def _start(repo: Path, tmp_path: Path, *state) -> dict:
     return json.loads(loaded.stdout)
 
 
+WRONG = ("--file", "scripts/tool.py", "--anchor", "42", "--replacement", "41")
+
+
 def _record_break(repo: Path, *state) -> None:
-    good = (repo / "scripts/tool.py").read_text()
-    (repo / "scripts/tool.py").write_text(good.replace("42", "41"))
-    r = _issue(repo, *state, "mutant", "wrong-answer")
-    (repo / "scripts/tool.py").write_text(good)
+    r = _issue(repo, *state, "mutant", "wrong-answer", *WRONG)
     assert r.returncode == 0, r.stderr
 
 
@@ -197,19 +197,15 @@ def test_taking_the_change_away_is_a_break_the_runner_can_make_itself(tmp_path):
     assert json.loads(r.stdout)["break"] == "made: without-the-change"
 
 
-def test_a_hand_break_that_stops_a_shell_test_is_unread_not_silent(tmp_path):
+def test_a_one_line_break_that_stops_a_shell_test_is_unread_not_silent(tmp_path):
     # `set -e` stops it before a FAIL line. The run went red, so "the tests were shown unable
     # to fail" was the opposite of what happened (PR #1511, second seat).
     sh = ("#!/bin/bash\nset -e\npython3 -c 'import sys; sys.path.insert(0, \"scripts\"); "
           "import tool; assert tool.answer() == 42'\necho 'PASS: a'\n")
     repo = _ticket_repo(tmp_path, {"scripts/tool.py": TOOL, "tests/test-tool.sh": sh})
     _start(repo, tmp_path)
-    tool = repo / "scripts/tool.py"
-    good = tool.read_text()
-    tool.write_text(good.replace("42", "41"))
-    r = _issue(repo, "mutant", "wrong-answer")
+    r = _issue(repo, "mutant", "wrong-answer", *WRONG)
     assert r.returncode == 0 and 1 in json.loads(r.stdout)["returncodes"], r.stdout + r.stderr
-    tool.write_text(good)
     r = _issue(repo, "verify")
     assert r.returncode == 2 and "unable to fail" not in r.stderr, r.stdout + r.stderr
     assert "none shown by its own runner output: wrong-answer" in r.stderr, r.stderr
@@ -245,8 +241,8 @@ def test_a_ticket_that_only_adds_files_shows_its_break_too(tmp_path, test, body)
     assert json.loads(r.stdout)["break"] == "made: without-the-change"
 
 
-def test_a_stopped_break_puts_the_change_back(tmp_path):
-    # A worker's timeout sends SIGTERM. The next commit in that tree would drop the change.
+def test_the_tree_keeps_the_change_while_the_break_runs(tmp_path):
+    # Two commits of PR 1648 carried a break: it ran in the tree they were made from (ASK-7973).
     import signal
     import time
     repo = _ticket_repo(tmp_path, {**CHANGE, "tests/test_tool.py": TOOL_TEST +
@@ -260,11 +256,44 @@ def test_a_stopped_break_puts_the_change_back(tmp_path):
         if (tmp_path / "started").exists():
             break
         time.sleep(0.1)
-    assert (repo / "scripts/tool.py").read_text() != TOOL
+    assert (tmp_path / "started").exists()
+    assert (repo / "scripts/tool.py").read_text() == TOOL
     p.send_signal(signal.SIGTERM)
     assert p.wait(timeout=30) == 128 + signal.SIGTERM
     assert (repo / "scripts/tool.py").read_text() == TOOL
     assert not _git(repo, "status", "--porcelain", "scripts", "tests")
+    assert len(_git(repo, "worktree", "list").splitlines()) == 1, "the copy was left behind"
+
+
+def test_a_one_line_break_never_touches_the_tree(tmp_path):
+    repo = _ticket_repo(tmp_path, CHANGE)
+    _start(repo, tmp_path)
+    tool = repo / "scripts/tool.py"
+    new = repo / "scripts/new.py"
+    new.write_text("LIMIT = 42\n")  # not tracked yet: an order that only adds files
+    before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (tool, new)}
+    r = _issue(repo, "mutant", "wrong-answer", *WRONG)
+    assert r.returncode == 0 and 1 in json.loads(r.stdout)["returncodes"], r.stdout + r.stderr
+    r = _issue(repo, "mutant", "wrong-limit", "--file", "scripts/new.py", "--anchor", "42", "--replacement", "1")
+    assert r.returncode == 0, r.stderr
+    assert before == {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (tool, new)}
+
+
+@pytest.mark.parametrize("said, why", [
+    ((), "say which break"),
+    (("--revert-change", *WRONG), "say which break"),
+    (WRONG[:4], "say which break"),
+    (("--file", "../payload.json", *WRONG[2:]), "not a file of this tree"),
+    (("--file", "scripts/tool.py", "--anchor", "nowhere", "--replacement", "x"), "0 times"),
+    (("--file", "scripts/tool.py", "--anchor", "r", "--replacement", "x"), "must be there once"),
+    (("--file", "scripts/tool.py", "--anchor", "42", "--replacement", "42"), "differ"),
+], ids=["typed by hand", "both", "half", "outside", "no such text", "more than once", "no break"])
+def test_a_break_the_runner_cannot_make_is_refused_and_not_recorded(tmp_path, said, why):
+    repo = _ticket_repo(tmp_path, CHANGE)
+    _start(repo, tmp_path)
+    r = _issue(repo, "mutant", "wrong-answer", *said)
+    assert r.returncode == 2 and why in r.stderr, r.stdout + r.stderr
+    assert not list(repo.rglob("mutants/*/wrong-answer.json"))
 
 
 def test_a_break_is_refused_over_uncommitted_work(tmp_path):
@@ -283,6 +312,115 @@ def test_an_order_with_no_code_to_break_says_so_and_verifies(tmp_path):
     r = _issue(repo, "verify")
     assert r.returncode == 0, r.stdout + r.stderr
     assert json.loads(r.stdout)["break"].startswith("none: ")
+
+
+# The files of PR 1901 at 12870f488: a test, its helper and its new register entry, no code.
+REGISTER = "q-system/.q-system/capability/expected_tests/"
+ROAD = "q-system/.q-system/tests/test_road_three_runs.py"
+HELPER = "q-system/.q-system/tests/fixtures/road_world.py"
+ENTRY = REGISTER + ROAD.replace("/", "__") + ".json"
+OLD = REGISTER + "tests__test_old.py.json"
+
+
+def _register_entry(path, **more) -> str:
+    return json.dumps({"path": path, "runner": "pytest", "timeout_s": 300, **more}, indent=1) + "\n"
+
+
+def _register_repo(tmp_path, change, moved=(), scope=None) -> Path:
+    """Main with a test and its entry, then `change` on the branch; a file given as None is deleted."""
+    repo = _ticket_repo(tmp_path, {"notes.md": "a\n"})
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, {"tests/test_old.py": "def test_old():\n    assert True\n", OLD: _register_entry("tests/test_old.py")})
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "-qB", "sana/ask-999")
+    if moved:
+        _git(repo, "mv", *moved)
+    for gone in [p for p, text in change.items() if text is None]:
+        _git(repo, "rm", "-q", gone)
+    _commit(repo, {ROAD: "def test_a():\n    assert 1 + 1 == 2\n", HELPER: "ONE = 1\n",
+                   **{p: text for p, text in change.items() if text is not None}})
+    _start(repo, tmp_path)
+    if scope:
+        spec = repo / ".prd-os/issues/ASK-999.md"
+        lines = "allowed_files:\n" + "".join(f"  - {p}\n" for p in scope)
+        text = re.sub(r"^allowed_files:\n(  - .*\n)+", lines, spec.read_text(), flags=re.M)
+        spec.write_text(re.sub(r"^new_files:\n(  - .*\n)+", "", text, flags=re.M))
+        r = _issue(repo, "amend", "--reason", "a narrower order")
+        assert r.returncode == 0, r.stderr
+    return repo
+
+
+def test_the_new_register_entry_of_an_orders_own_test_is_no_code(tmp_path):
+    # PR 1901: two approvals, and verify refused, because taking the entry away turns no test red.
+    repo = _register_repo(tmp_path, {ENTRY: _register_entry(ROAD)})
+    r = _issue(repo, "mutant", "without-the-change", "--revert-change")
+    assert r.returncode == 2 and "nothing to take away" in r.stderr, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("change, more, named", [
+    ({OLD: _register_entry("tests/test_old.py", timeout_s=9)}, {}, OLD),
+    ({OLD: None}, {}, OLD),
+    ({ENTRY: _register_entry(ROAD)}, {"moved": (OLD, ENTRY)}, ENTRY),
+    ({ENTRY: _register_entry([ROAD, "tests/test_old.py"])}, {}, ENTRY),
+    ({ENTRY: '{"path": "%s", "path": "tests/test_old.py"}' % ROAD}, {}, ENTRY),
+    ({ENTRY: _register_entry("tests/test_old.py")}, {"scope": [ENTRY, "tests/*"]}, ENTRY),
+    ({ENTRY: _register_entry(ROAD)}, {"scope": [ENTRY, HELPER]}, ENTRY),
+    ({ENTRY: _register_entry("q-system/.q-system/tests/test_gone.py")}, {}, ENTRY),
+    ({ENTRY: _register_entry("tests/test_old.py"), "tests/test_old.py": None}, {}, ENTRY),
+    ({ENTRY: _register_entry("notes.md"), "notes.md": "b\n"}, {}, ENTRY),
+    ({ENTRY: "{not json"}, {}, ENTRY),
+    ({"q-system/other/test_road.json": _register_entry(ROAD).replace("pytest", "x"), "conf/road.json": _register_entry(ROAD)}, {}, "conf/road.json"),
+], ids=["changed", "deleted", "renamed", "two names", "a name twice", "test not touched", "test outside the order",
+        "no such test", "test deleted", "not a test", "unreadable", "another folder"])
+def test_any_other_register_change_stays_code(tmp_path, change, more, named):
+    repo = _register_repo(tmp_path, change, **more)
+    r = _issue(repo, "mutant", "without-the-change", "--revert-change")
+    assert r.returncode == 0 and named in json.loads(r.stdout)["reverted"], r.stdout + r.stderr
+
+
+def test_a_register_entry_that_differs_from_its_commit_is_refused(tmp_path):
+    repo = _register_repo(tmp_path, {ENTRY: _register_entry("tests/test_old.py")})
+    (repo / ENTRY).write_text(_register_entry(ROAD))
+    r = _issue(repo, "mutant", "without-the-change", "--revert-change")
+    assert r.returncode == 2 and "uncommitted edits in " + ENTRY in r.stderr, r.stdout + r.stderr
+
+
+def _edit_spec(repo: Path, old: str, new: str) -> None:
+    spec = repo / ".prd-os/issues/ASK-999.md"
+    text = spec.read_text()
+    assert old in text, text
+    spec.write_text(text.replace(old, new, 1))
+
+
+@pytest.mark.parametrize("old, new, field", [
+    ("\nallowed_files:\n", "\nallowed_files:\n  - scripts/more.py\n", "allowed_files"),
+    ("\nrequired_checks:\n", "\nrequired_checks:\n  - python3 scripts/tool.py\n", "required_checks"),
+    ("\ndisallowed_files: []\n", "\ndisallowed_files:\n  - notes.md\n", "disallowed_files"),
+])
+def test_no_step_runs_on_a_scope_the_order_no_longer_states(tmp_path, old, new, field):
+    # Order ASK-3829-r4j-road-world, 2026-12-29: verify passed on the files and the check of an older text.
+    repo = _ticket_repo(tmp_path, CHANGE)
+    _start(repo, tmp_path)
+    _record_break(repo)
+    _edit_spec(repo, old, new)
+    for step in (("mutant", "wrong-answer", *WRONG), ("verify",)):
+        r = _issue(repo, *step)
+        assert r.returncode == 2 and field in r.stderr and "issue_runner.py amend" in r.stderr, r.stdout + r.stderr
+    assert not _state(repo)["receipts"]["verified"]
+    _edit_spec(repo, new, old)
+    _seal(repo)
+    _edit_spec(repo, old, new)
+    r = _issue(repo, "close")
+    assert r.returncode == 2 and field in r.stderr, r.stdout + r.stderr
+
+
+def test_a_ticked_box_is_no_new_scope(tmp_path):
+    repo = _ticket_repo(tmp_path, CHANGE)
+    _start(repo, tmp_path)
+    _record_break(repo)
+    _edit_spec(repo, "- [ ]", "- [x]")
+    r = _issue(repo, "verify")
+    assert r.returncode == 0, r.stderr
 
 
 def test_state_and_receipts_live_in_the_folder_the_caller_passes(tmp_path):

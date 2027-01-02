@@ -51,6 +51,8 @@ DEAD_LEDGER="$BLOCKER/sub/ledger.jsonl"
 # on the append line survived, because no case ever got that far.
 APPEND_ONLY_DEAD="$WORK/ledger-is-a-directory"; mkdir -p "$APPEND_ONLY_DEAD"
 
+export BREAK_GLASS_DUE="$WORK/due"   # never the real one: the hourly pr-owner run acts on it
+
 FAILURES=0
 CHECKS=0
 

@@ -573,12 +573,17 @@ pass_verdict_write() {
   # refused: the issue a capacity pass's parallel gate turned down, so the next
   # capacity pass offers a different one (ASK-7444). Written only when set, so
   # every other verdict keeps the exact line test-dispatch-fill-verdict.sh pins.
-  # ask_on=1: refused names EVERY ready ticket here that conflicts with a live one, so this repo's
-  # next pick is independent and the repo stays in the tick.
+  # ask_on=1: the repo stays in the tick, because refused names every ticket that cannot start: each
+  # ready one that conflicts with a live one, or the one ticket_not_started() was called for.
   printf 'entered=%s repos=%s dispatched=%s pid=%s%s\n' "$PASS_ENTERED" "$PASS_REPOS" "$PASS_DISPATCHED" "$PASS_PID" \
     "${PASS_REFUSED:+ refused=$PASS_REFUSED${PASS_ASK_ON:+ ask_on=1}}" \
     > "$KIPI_DISPATCH_PASS_FILE" 2>/dev/null || true
 }
+# ONE TICKET THAT DOES NOT START IS NOT THE REPO'S ANSWER (ASK-7444). 2026-12-24T15:32:06Z: a branch
+# refusal of ASK-7444 left the verdict at "entered" alone, which says that the repo has nothing. The
+# tick left kipi-system out with 10 lanes free and 120 ready tickets. So every exit below the pick
+# that concerns one ticket says this first; the pick with nothing ready is the one exit that does not.
+ticket_not_started() { PASS_REFUSED="$NEXT"; PASS_ASK_ON=1; }
 turn_lock() {
   local LOCK="${KIPI_DISPATCH_TURNLOCK:-$HOME/.config/kipi/dispatch-turn.lock}"
   # THE OWNER MARKER SITS BESIDE THE LOCK, NEVER INSIDE IT (ASK-3915, PR #635
@@ -904,22 +909,46 @@ PACER_ROUTE_EOF
 # the worker's route_of into a second place. A 0 from the dry pick this script
 # already runs costs nothing extra and means the same thing the pass would find.
 #
-# ONLY A COUNT OF 0 IS REMEMBERED. "nothing ready (3 ready issue)" is a repo held
-# by a hold that can lift any minute; skipping it for an hour
-# would starve the busiest repo. The cost of the hour: a ticket made ready in an
-# empty repo waits up to EMPTY_REPO_TTL_S for its first pass.
+# AFTER THE HOUR IT IS ASKED LAST, NOT FIRST (ASK-7444). A repo with no live run goes before a
+# busy one, so each hour the empty repos were asked ahead of kipi-system. Measured 2026-12-24,
+# 4:04 to 10:12 AM PT: 44 turns in six empty repos and 16 in one whose only ticket was held,
+# 51 minutes in all. So an empty repo is offered only when no other repo has something left to
+# start, and it has its old place again once its answer is 4 hours old. The cost: while another
+# repo has work, a first ticket in an empty repo waits up to 4 hours, and so does a red PR there.
+#
+# A COUNT ABOVE 0 IS REMEMBERED FOR 15 MINUTES ONLY: "nothing ready (3 ready issue)" is a hold
+# that can lift any minute, so an hour would starve the busiest repo. A repo that starts
+# something is forgotten at once.
 #
 # One writer (empty_repo_note, at the "nothing ready" exit), one reader (pick_list).
 EMPTY_REPOS_FILE="${KIPI_DISPATCH_EMPTY_FILE:-$HOME/.config/kipi/dispatch-empty-repos.tsv}"
 EMPTY_REPO_TTL_S="${KIPI_DISPATCH_EMPTY_TTL_S:-3600}"
-empty_repo_recent() {  # empty_repo_recent <name> -> 0 when its last 0-ready answer is inside the TTL
-  local now at
+EMPTY_REPO_LATE_S="${KIPI_DISPATCH_EMPTY_LATE_S:-14400}"
+HELD_REPO_TTL_S="${KIPI_DISPATCH_HELD_TTL_S:-900}"
+repo_memory() {  # repo_memory <name>: skip (asked not long ago), late (asked last), or nothing
+  local now at count age
   now="${KIPI_DISPATCH_NOW:-$(date +%s)}"
-  at="$(awk -F'\t' -v n="$1" '$1 == n { t = $2 } END { print t }' "$EMPTY_REPOS_FILE" 2>/dev/null)"
-  case "$at" in ''|*[!0-9]*) return 1 ;; esac
-  [ $((now - at)) -lt "$EMPTY_REPO_TTL_S" ]
+  # A row from before the count was written has two fields, and it was always a 0.
+  IFS=' ' read -r at count <<<"$(awk -F'\t' -v n="$1" '$1 == n { t = $2; c = ($3 == "" ? 0 : $3) } END { print t, c }' "$EMPTY_REPOS_FILE" 2>/dev/null)"
+  case "$at" in ''|*[!0-9]*) return 0 ;; esac
+  age=$((now - at))
+  if [ "$count" != "0" ]; then
+    [ "$age" -ge "$HELD_REPO_TTL_S" ] || echo skip
+  elif [ "$age" -lt "$EMPTY_REPO_TTL_S" ]; then echo skip
+  elif [ "$age" -lt "$EMPTY_REPO_LATE_S" ]; then echo late
+  fi
 }
-empty_repo_note() {  # empty_repo_note <name> <ready count>: remember a 0, forget anything else
+repo_left_to_ask() {  # repo_left_to_ask <names...> -> 0 when one of them may still start something this tick
+  local name
+  for name in "$@"; do
+    [ "${CAPACITY_LANE:-0}" = "1" ] || return 0
+    # A repo that had its turn in this round comes again in the next one: it is not done.
+    case " ${KIPI_DISPATCH_LANE_TURN_REPOS:-} " in *" $name "*) return 0 ;; esac
+    case " ${KIPI_DISPATCH_LANE_SKIP_REPOS:-} " in *" $name "*) ;; *) return 0 ;; esac
+  done
+  return 1
+}
+empty_repo_note() {  # empty_repo_note <name> <ready count>: remember it; no count forgets the repo
   local now tmp
   now="${KIPI_DISPATCH_NOW:-$(date +%s)}"
   tmp="$EMPTY_REPOS_FILE.$$"
@@ -927,7 +956,7 @@ empty_repo_note() {  # empty_repo_note <name> <ready count>: remember a 0, forge
   # `if`, not `[ ] && printf`: as the group's last command a false test made the
   # group fail, the mv never ran, and a repo that got tickets stayed skipped.
   { awk -F'\t' -v n="$1" '$1 != n' "$EMPTY_REPOS_FILE" 2>/dev/null
-    if [ "$2" = "0" ]; then printf '%s\t%s\n' "$1" "$now"; fi
+    if [ -n "$2" ]; then printf '%s\t%s\t%s\n' "$1" "$now" "$2"; fi
   } > "$tmp" 2>/dev/null && mv -f "$tmp" "$EMPTY_REPOS_FILE" 2>/dev/null \
     || { rm -f "$tmp" 2>/dev/null; say "empty-repo memory: could not write $EMPTY_REPOS_FILE; $1 will be asked again next pass"; }
   return 0
@@ -965,16 +994,20 @@ empty_repo_count_is_whole() {  # empty_repo_count_is_whole <target path> <exclud
 # A REFUSED REPO IS SKIPPED, NOT A WALL. It drops out of the list and the rotation
 # carries on past it; a repo that is permanently unsafe must not stall the repos
 # behind it forever.
+# pick_list [late]: the repos to ask, or with `late` only those that are asked last.
 pick_list() {
-  local name path remote out empty=""
+  local name path remote out memory empty="" listed="" late=""
   while IFS=$'\t' read -r name path remote; do
     [ -n "$name" ] || continue
     # Before the preflight on purpose: the preflight is part of what a known-empty
     # repo costs (EMPTY-REPO MEMORY above).
-    if empty_repo_recent "$name"; then
+    memory="$(repo_memory "$name")"
+    if [ "$memory" = "skip" ]; then
       empty="${empty:+$empty }$name"
       continue
     fi
+    [ "$memory" != "late" ] || late="${late:+$late }$name"
+    [ "$memory" = "${1:-}" ] || continue
     if [ "$path" = "$REPO" ]; then
       # The home repo skips repo-preflight (it is the checkout this runs from), but
       # NOT the kill switch. SCAR (ASK-5803): usage-pacer.py writes .kipi-no-dispatch
@@ -994,6 +1027,7 @@ pick_list() {
         fi
       fi
       printf '%s\t%s\n' "$name" "$path"
+      listed="${listed:+$listed }$name"
       continue
     fi
     # A pacer pause on a target repo is decided here, not in preflight: preflight
@@ -1015,13 +1049,21 @@ pick_list() {
     # gives is the only thing that makes the gate legible.
     if out="$(bash "$PREFLIGHT" "$path" "$remote" 2>&1)"; then
       printf '%s\t%s\n' "$name" "$path"
+      listed="${listed:+$listed }$name"
       refusal_note "$name" "$path" "" >/dev/null
     else
       say "preflight REFUSED $name ($path); not entering it -- $(printf '%s' "$out" | grep '^FAIL' | tr '\n' ';' | sed 's/;$//')"
       refusal_note "$name" "$path" "${out:-FAIL unnamed: preflight exited non-zero with no output}" >/dev/null
     fi
   done < <(rotation)
-  [ -z "$empty" ] || say "skip $empty: 0 ready at the last pass inside ${EMPTY_REPO_TTL_S}s, not asked this pass (ASK-7444)"
+  [ "${1:-}" != "late" ] || return 0
+  [ -z "$empty" ] || say "skip $empty: nothing to start at the last pass (0 ready inside ${EMPTY_REPO_TTL_S}s, or held inside ${HELD_REPO_TTL_S}s), not asked this pass (ASK-7444)"
+  # shellcheck disable=SC2086  # a space-joined list of registry names
+  if [ -n "$late" ] && repo_left_to_ask $listed; then
+    say "asked last: $late, 0 ready at the last pass and another repo has something left to start (ASK-7444)"
+  elif [ -n "$late" ]; then
+    pick_list late
+  fi
   # The counted "REFUSED as client engagement repos" line that used to follow is
   # gone with the refusal it counted (RULE-2026-10-30-A). A client repo that fails
   # a remaining check is named by the REFUSED line above, like any other repo.
@@ -1498,11 +1540,48 @@ say "dispatch: ${FLEET_OPTED:-0} of ${FLEET_TOTAL:-0} registered repo(s) opted i
 BRANCH_REFUSED_FILE="$HOME/.config/kipi/dispatch-branch-refused.tsv"
 BRANCH_REFUSED_TTL_S=86400
 branch_refused_active() {  # the held issues whose refusal still stands
-  local now held prs rc active repo issues kept
+  local now held prs rc active repo issues kept finishes frc cap_states tmp
   now="$(date +%s)"
   held="$(awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" \
     'NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl { print $1 "\t" $3 }' \
     "$BRANCH_REFUSED_FILE" 2>/dev/null | sort -u)"
+
+  # A FINISH TAKEN AFTER A REFUSAL ENDS THAT SET-ASIDE (ASK-7973). cap_states
+  # records finish's own at in the ladder state. ASK-7226 was refused at 17:31,
+  # took rung 4 finish at 17:57, and stayed unpickable for the rest of the day
+  # because the old refusal was never revisited. One finish-times read per call.
+  finishes=""; frc=0; cap_states=""
+  if [ -n "${REPO:-}" ]; then
+    cap_states="$REPO/q-system/.q-system/scripts/cap_states.py"
+    if [ -f "$cap_states" ]; then
+      finishes="$(python3 "$cap_states" finish-times 2>>"${LOG:-/dev/null}")"; frc=$?
+    else
+      cap_states=""
+    fi
+  fi
+  if [ -n "$held" ] && [ -n "$finishes" ] && [ "$frc" -eq 0 ]; then
+    tmp="$BRANCH_REFUSED_FILE.tmp.$$"
+    FINISHES="$finishes" awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" '
+      BEGIN {
+        times = ENVIRON["FINISHES"]
+        n = split(times, rows, "\n")
+        for (i = 1; i <= n; i++) {
+          if (split(rows[i], f, "\t") < 2 || f[2] !~ /^[0-9]+$/) continue
+          finish[f[1]] = f[2] + 0
+        }
+      }
+      {
+        live = NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl
+        if (live && ($1 in finish) && finish[$1] > $2 + 0) next
+        if (live) print
+      }
+    ' "$BRANCH_REFUSED_FILE" > "$tmp" 2>/dev/null
+    if [ $? -eq 0 ] && mv -f "$tmp" "$BRANCH_REFUSED_FILE" 2>/dev/null; then
+      held="$(awk -F'\t' '{ print $1 "\t" $3 }' "$BRANCH_REFUSED_FILE" 2>/dev/null | sort -u)"
+    else
+      rm -f "$tmp" 2>/dev/null || true
+    fi
+  fi
   [ -n "$held" ] || return 0
 
   # A hold names the repo whose open PRs can end it. The dispatcher cd's to the
@@ -1555,8 +1634,10 @@ $kept"
   done < <(printf '%s\n' "$held" | awk -F'\t' 'NF >= 2 && $2 != "" { print $2 }' | sort -u)
 
   active="$(printf '%s\n' "$active" | awk 'NF' | sort -u)"
-  awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" -v keep="$active" \
-    'BEGIN { n = split(keep, k, "\n"); for (i = 1; i <= n; i++) if (k[i] != "") keep_set[k[i]] = 1 }
+  # Through the environment, split on blanks too: macOS awk refuses a newline in
+  # -v, so with two holds this never pruned, and one repo's holds share a line.
+  KEEP="$active" awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" \
+    'BEGIN { n = split(ENVIRON["KEEP"], k, /[ \n]+/); for (i = 1; i <= n; i++) if (k[i] != "") keep_set[k[i]] = 1 }
      NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl && ($1 in keep_set) { print }' \
     "$BRANCH_REFUSED_FILE" > "$BRANCH_REFUSED_FILE.tmp.$$" 2>/dev/null \
     && mv -f "$BRANCH_REFUSED_FILE.tmp.$$" "$BRANCH_REFUSED_FILE"
@@ -2080,11 +2161,13 @@ if [ -z "$NEXT" ]; then
   # Only when the worker answered (rc 0) and printed a count: an infra failure or a
   # changed line is no evidence the repo is empty, so it is asked again next pass.
   READY_N="$(printf '%s' "$WORK_OUT" | grep -oE 'worker: [0-9]+ ready issue' | head -1 | grep -oE '[0-9]+')"
+  case "$WORK_OUT" in *"GitHub does not answer"*) READY_N="" ;; esac   # its count says nothing about the repo
   # shellcheck disable=SC2086  # PICK_EXCLUDE is one space-joined list of ids
   [ "$WORK_RC" != "0" ] || [ -z "$READY_N" ] || ! empty_repo_count_is_whole "$TARGET_PATH" $PICK_EXCLUDE \
     || empty_repo_note "$TARGET_NAME" "$READY_N"
   exit 0
 fi
+empty_repo_note "$TARGET_NAME" ""   # it has a ticket to start, so it is not asked last
 
 # Belt and braces against the race between dispatch and the In Progress
 # transition: two converge runs on one issue would fight over one worktree.
@@ -2110,6 +2193,7 @@ fi
 PS_SNAPSHOT="$(ps -Ao args= 2>/dev/null || true)"
 if [[ "$PS_SNAPSHOT" =~ converge\.sh\ --issue\ ${NEXT}([[:space:]]|$) ]]; then
   say "skip $NEXT: a converge run for it is already live"
+  ticket_not_started
   exit 0
 fi
 
@@ -2181,12 +2265,57 @@ fi
 # return sites each owning three obligations is how the log-only refusal survived
 # round 1 in the first place.
 branch_guard() {
-  local expect actual rc key msg
+  local expect actual rc key msg finish frc slug cap_states
   # The producer's rule, mirrored. Drift here is silent, so the anti-drift check
   # is the test asserting converge.sh still builds the branch this same way.
-  expect="sana/$(printf '%s' "$NEXT" | tr 'A-Z' 'a-z')"
-  key="branch-guard-$NEXT"
+  # THE FINISH LANE (ASK-3829): cap_states.py is the one reader of the ladder's
+  # finish branch. No REPO means a harness that only lifted the guard: there is
+  # no ladder to ask, so the ordinary lane rule stands.
+  BRANCH_GUARD_READ_FAILED=0
   msg=""
+  finish=""; frc=4; slug=""; cap_states=""
+  if [ -n "${REPO:-}" ]; then
+    cap_states="$REPO/q-system/.q-system/scripts/cap_states.py"
+    if [ -f "$cap_states" ]; then
+      if [ -f "$REPO/q-system/.q-system/scripts/repo-slug-lib.sh" ]; then
+        . "$REPO/q-system/.q-system/scripts/repo-slug-lib.sh"
+        slug="$(slug_for_repo "${TARGET_PATH:-$REPO}" "${KIPI_SLUG_REGISTRY:-$REPO/instance-registry.json}" 2>/dev/null)"
+      fi
+      finish="$(python3 "$cap_states" finish-branch --issue "$NEXT" --slug "$slug" 2>>"${LOG:-/dev/null}")"; frc=$?
+      if [ "$frc" = 0 ] && [ -z "$finish" ]; then frc=3; fi
+    fi
+  fi
+  expect="sana/$(printf '%s' "$NEXT" | tr 'A-Z' 'a-z')"
+  if [ "$frc" = 0 ]; then
+    expect="$finish"
+  fi
+  if [ -n "$cap_states" ] && [ -f "$cap_states" ]; then
+    # A finish read that never recovers must not hold one pick forever. The
+    # count lives beside the paged- marks; a good read clears it.
+    fails="$(dirname "${LOG:-${HOME:-/tmp}/kipi-dispatch.log}")/paged-branch-guard-$NEXT.read-failures"
+    if [ "$frc" = 0 ] || [ "$frc" = 4 ]; then
+      rm -f "$fails" 2>/dev/null || true
+    else
+      fail_n=0
+      [ -f "$fails" ] && fail_n="$(sed -n '1p' "$fails" 2>/dev/null)"
+      case "$fail_n" in ''|*[!0-9]*) fail_n=0 ;; esac
+      fail_n=$((fail_n + 1))
+      printf '%s\n' "$fail_n" > "$fails" 2>/dev/null || true
+      if [ "$fail_n" -ge 3 ]; then
+        rm -f "$fails" 2>/dev/null || true
+        BRANCH_GUARD_READ_FAILED=0
+        msg="skip $NEXT: the finish branch could not be read 3 times in a row; it is set aside for a day so other work starts"
+      else
+        BRANCH_GUARD_READ_FAILED=1
+        msg="skip $NEXT: could not read the finish branch from the ladder state; this tick is refused and nothing is set aside for a day"
+      fi
+    fi
+  elif [ "$frc" != 0 ] && [ "$frc" != 4 ]; then
+    BRANCH_GUARD_READ_FAILED=1
+    msg="skip $NEXT: could not read the finish branch from the ladder state; this tick is refused and nothing is set aside for a day"
+  fi
+  key="branch-guard-$NEXT"
+  if [ -z "$msg" ]; then
   if [ -n "$REDRIVE_NEXT" ] && [ "$NEXT" = "$REDRIVE_NEXT" ]; then
     # THE RED-CI LANE READS ITS OWN OBSERVATION TOO (PR #211 round 3, MAJOR 2).
     # Round 2 carried the branch for the reviewer redrive only. The red-CI
@@ -2218,11 +2347,15 @@ branch_guard() {
       *) ;;
     esac
   fi
+  fi
   if [ -z "$msg" ]; then
     page_clear "$key"
     return 0
   fi
   say "$msg"
+  if [ "${BRANCH_GUARD_READ_FAILED:-0}" = "1" ]; then
+    return 1
+  fi
   page_once "$key" "kipi dispatch: $msg"
   return 1
 }
@@ -2275,6 +2408,10 @@ parallel_lane_gate() {
 parallel_lane_gate || exit 0
 
 if ! branch_guard; then
+  if [ "${BRANCH_GUARD_READ_FAILED:-0}" = "1" ]; then
+    say "branch refusal: $NEXT was not set aside because the ladder finish branch could not be read; the next tick retries"
+    exit 0
+  fi
   if [ -n "$REDRIVE_NEXT" ] && [ "$NEXT" = "$REDRIVE_NEXT" ] && [ -n "$REDRIVE_SIG" ]; then
     python3 "$REDRIVE" mark-dispatched --issue "$NEXT" --signature "$REDRIVE_SIG" \
       --head-sha "$REDRIVE_SHA" 2>>"$LOG" \
@@ -2287,6 +2424,7 @@ if ! branch_guard; then
   branch_refused_record "$NEXT" "${TARGET_PATH:-${REPO:-}}" \
     && say "branch refusal: $NEXT is set aside for a day, so the next tick picks other work; after that the guard re-tests it" \
     || say "branch refusal: could not record $NEXT in $BRANCH_REFUSED_FILE; the next tick may pick it again"
+  ticket_not_started
   exit 0
 fi
 
@@ -2300,6 +2438,7 @@ if [ -n "$REDRIVE_SIG" ] && [ "$NEXT" = "$REDRIVE_NEXT" ]; then
   if ! python3 "$REDRIVE" mark-dispatched --issue "$NEXT" \
        --signature "$REDRIVE_SIG" --head-sha "$REDRIVE_SHA" 2>>"$LOG"; then
     say "red-CI redrive: the attempt for $NEXT is already claimed -- not dispatching"
+    ticket_not_started
     exit 0
   fi
 fi
@@ -2315,6 +2454,7 @@ if [ -n "$REVIEW_ACTION" ] && [ "$NEXT" = "$REVIEW_NEXT" ]; then
   if ! python3 "$REVIEW_REDRIVE" mark-dispatched --issue "$NEXT" \
        --action "$REVIEW_ACTION" --pr "$REVIEW_PR" --head-sha "$REVIEW_SHA" 2>>"$LOG"; then
     say "reviewer redrive: the $REVIEW_ACTION attempt for $NEXT PR #$REVIEW_PR is already claimed -- not dispatching"
+    ticket_not_started
     exit 0
   fi
 fi

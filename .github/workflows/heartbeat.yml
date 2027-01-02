@@ -41,6 +41,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
+        timeout-minutes: 3
 
       - name: Read every heartbeat and file or close heartbeat-red issues
         env:

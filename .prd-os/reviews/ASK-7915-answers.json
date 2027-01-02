@@ -1,0 +1,63 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "93fc6179c38244041212847a1a19f5bec1a734c0addcdc1e1dd325e9f6326b13",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: all three lane-record gates honor live, torn and unreadable markers in every Linear state",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1057",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: in_live_lane honors a claim in every Linear state; the no-record 24h guess stays gated on started",
+            "path": "q-system/.q-system/scripts/pr-owner.py:965",
+            "sha": "dd95a8fe76bceecea3c222d4142dcdb472f83e97",
+            "text": "ticket.get(\"claim\") or (ticket[\"state_type\"] == \"started\""
+          },
+          {
+            "answer": "fixed: read_ticket reads the live claim and lane marker regardless of Linear state",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1063",
+            "sha": "dd95a8fe76bceecea3c222d4142dcdb472f83e97",
+            "text": "claim = ls.live_claim(str(worker_state_dir() / \"worktrees\"), ticket_id) or ls.lane_marker(ticket_id)"
+          },
+          {
+            "answer": "fixed: decide waits on any claim before the close/rework table, including a Done ticket",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1579",
+            "sha": "dd95a8fe76bceecea3c222d4142dcdb472f83e97",
+            "text": "if ticket and ticket.get(\"claim\"):"
+          }
+        ],
+        "search": "(?:get\\(\"claim\"\\).*state_type|live_claim.*lane_marker|if ticket and ticket\\.get\\(\"claim\"\\)|st\\.get\\(\"type\"\\) == \"started\")"
+      },
+      "resolved_at": "2026-12-30T09:01:31Z",
+      "review": "ecfb3f7eb26d04b3e7b4e344ce3a1db7f307be58",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "0d0da3b264d7e424f2185a4d0d5bb65a8a98a1cca367137a67fdadbd58b966fd",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: reworded both new comments to remove the promise-shaped word 'only'; test-pr-owner-contract.py now exits 0 with PASS",
+            "path": "q-system/.q-system/scripts/pr-owner.py:963",
+            "sha": "",
+            "text": ""
+          }
+        ],
+        "search": "(?:Only the no-record 24h guess is specific to a started ticket|not only a started one)"
+      },
+      "resolved_at": "2026-12-30T09:11:23Z",
+      "review": "239afae0205e17d3546ac056922015f71c8bfb41",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-7915"
+}

@@ -25,7 +25,20 @@ Run the required reviews for the active DSSE issue. Execute in order:
    - The cap comes from the diff's size class (the ASK-1749 tier of the committed diff against `origin/main`, read by `check_budget.size_class`): S 1 standard and 0 adversarial, M 1 and 1, L 2 and 1. No classifier, an unreadable diff or uncommitted code counts as L. `record-review standard --dry` prints the class and both caps and claims nothing.
    - Exit 2: cap reached. The runner names the cap, or the rule that refused: a second round is allowed only when the previous round RECORDED a blocker or major (founder ruling 2026-11-14), so record the previous round's findings with `issue_findings.py add` first. Otherwise stop and triage and close with the existing review. Another round needs a grant from the decision run (`python3 q-system/.q-system/scripts/review-cap-decide.py --subject issue --id <id> --review-kind <kind> --why "..."`). It grants one round only when a blocker or major is still open or the content changed since the last round, and logs every grant and refusal. The refusal prints that command only when the run would grant it; otherwise it says why none can be earned. No env var raises the cap, and the asking agent never writes the grant.
 
-4. Invoke `codex:review` (Codex native review) against `origin/main`. Build the focus text with the scope filter and the five reviewer rules inline. Why the rules: a reviewer told to find something always found something; 0 of 101 kipi-system reviews returned zero findings, and PRs spent every round without landing (ASK-6627, 2026-12-09). Same five rules as `/prd-review`:
+4. Ask the reviewer for the standard review against `origin/main`.
+
+   **Who reviews: the first seat of this list that gives a complete review.** It is the list `pr-review-agent.sh` walks, from the same code:
+
+   ```bash
+   LIST="$(mktemp)"; git diff --name-only origin/main > "$LIST"
+   python3 q-system/.q-system/scripts/model_route.py pick --job review --files-from "$LIST"
+   ```
+
+   - `codex:*`: `codex:review`, and `codex:adversarial-review` in step 6.
+   - `bedrock:*`: `bash q-system/.q-system/scripts/fleet-run.sh review --model <seat> --prompt-file <focus text and what to read> --files-from "$LIST" --root "$PWD"`. A change with code gets a closed shell, a text gets none.
+   - `claude:seat`: the Claude senior-staff-engineer subagent, on Opus.
+
+   Build the focus text with the scope filter and the five reviewer rules inline. Why the rules: a reviewer told to find something always found something; 0 of 101 kipi-system reviews returned zero findings, and PRs spent every round without landing (ASK-6627, 2026-12-09). Same five rules as `/prd-review`:
 
    ```
    Scope filter: $ALLOWED
@@ -37,7 +50,7 @@ Run the required reviews for the active DSSE issue. Execute in order:
    Zero findings approves: no findings is the normal outcome. Return approve with an empty list.
    ```
 
-   Use `--base origin/main --background` unless the diff is trivially small (1-2 files). When the command returns, wait for completion via `codex:result` / `codex:status`. Paste the full verdict block to the founder verbatim.
+   For Codex, use `--base origin/main --background` unless the diff is trivially small (1-2 files). When the command returns, wait for completion via `codex:result` / `codex:status`. Paste the full verdict block to the founder verbatim.
 
    **`$REVIEW_SOURCE` / `$ADVERSARIAL_SOURCE` name the reviewer that actually ran. Never substitute one for another.**
 
@@ -45,9 +58,9 @@ Run the required reviews for the active DSSE issue. Execute in order:
    |---|---|---|
    | Codex | `codex-review` | `codex-adversarial` |
    | Claude senior-staff-engineer subagent | `claude-review` | `claude-adversarial` |
-   | Kimi on Bedrock (`fleet-run.sh review --model <link from routes.jobs.review.text_chain> --prompt-file <f> --files-from <changed paths, one a line>`; text only, a list with code is refused) | `kimi-review` | `kimi-adversarial` |
+   | Kimi on Bedrock | `kimi-review` | `kimi-adversarial` |
 
-   Pick the row for the reviewer that ACTUALLY ran. Stamping `codex-*` for a pass Codex did not run puts a false provenance record in the findings ledger — worse than being blocked, in a repo whose whole thesis is receipts. If one reviewer is unavailable (no credits, missing auth), use another row and stamp what ran. Do NOT hardcode an outage into this file: a stale availability note outlives the outage and sends every later session to the wrong reviewer. `manual` and `plan` are the author's own words and the writer refuses them here by design.
+   Pick the row for the reviewer that ACTUALLY ran. Stamping `codex-*` for a pass Codex did not run puts a false provenance record in the findings ledger — worse than being blocked, in a repo whose whole thesis is receipts. If a seat is unavailable (no credits, missing auth), ask the next one of the list and stamp what ran. Do NOT hardcode an outage into this file: a stale availability note outlives the outage and sends every later session to the wrong reviewer. `manual` and `plan` are the author's own words and the writer refuses them here by design.
 
    **Immediately pipe the standard-review findings to disk** (compaction hardening: if the conversation compacts after this point, the findings survive because they are on disk, not in narrative memory). Translate Codex's free-form verdict into `[{severity, body, affected_path}]`. The writer assigns sequential ids, stamps `created_at`, marks `out_of_scope=true` for paths outside `$ALLOWED`, and sets `disposition=pending`:
 
@@ -69,7 +82,7 @@ Run the required reviews for the active DSSE issue. Execute in order:
    - Exit 0: slot claimed, proceed to step 6.
    - Exit 2: cap reached (1 adversarial round for M and L; `0/0` is an S change). Stop and proceed straight to closeout. Another round needs a grant from the decision run (`python3 q-system/.q-system/scripts/review-cap-decide.py --subject issue --id <id> --review-kind <kind> --why "..."`). It grants one round only when a blocker or major is still open or the content changed since the last round, and logs every grant and refusal. The refusal prints that command only when the run would grant it; otherwise it says why none can be earned. No env var raises the cap, and the asking agent never writes the grant.
 
-6. Invoke `codex:adversarial-review` against `origin/main` with focus text built from `$ALLOWED` plus the contract directive:
+6. Ask the reviewer again, from the list of step 4 (`codex:adversarial-review` for Codex), against `origin/main` with focus text built from `$ALLOWED` plus the contract directive:
 
    ```
    Scope filter: $ALLOWED
@@ -130,4 +143,4 @@ Run the required reviews for the active DSSE issue. Execute in order:
    - Note: the slot was already claimed in step 3 / step 5, and a claimed round that no verdict closed is RETRIED, not recounted. Re-run `/issue-review` for the same kind: `record-review` hands back the open round (`reuse: true`) and the cap is not touched. Do not ask the decision run for this: its gate refuses a round that has no blocker, major or content change, which is exactly this state.
    - Report the failure mode. Stop.
 
-Do not fix findings in this command. Codex is the reviewer. Triage and disposition happen in `/issue-closeout`. Do not relaunch `/issue-review` for a round that already finished with a verdict; a repeat round past the cap needs a grant from the decision run (`review-cap-decide.py`), which the refusal names only when its gate would grant it.
+Do not fix findings in this command. The seat from step 4 is the reviewer. Triage and disposition happen in `/issue-closeout`. Do not relaunch `/issue-review` for a round that already finished with a verdict; a repeat round past the cap needs a grant from the decision run (`review-cap-decide.py`), which the refusal names only when its gate would grant it.

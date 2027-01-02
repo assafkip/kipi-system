@@ -160,6 +160,8 @@ table = json.loads(TABLE_PATH.read_text())
 exceptions = set(table.get("shared_exceptions") or {})
 COPIES_PATH = UNDER_REPO / "q-system" / ".q-system" / "deployed-copies.json"
 copies = frozenset(l for c in json.loads(COPIES_PATH.read_text())["copies"] for l in c["labels"])
+# A script that is in no repo is outside every checkout too, so the same checks hold it (ASK-7444).
+copies |= frozenset(table.get("machine_only") or {})
 
 print("-- every template renders, and only the named exceptions point at the shared checkout")
 check("every committed template renders", bad_renders, [])
@@ -245,6 +247,7 @@ scripts = skel / "q-system" / ".q-system" / "scripts"
 scripts.mkdir(parents=True)
 wrapper_src = (UNDER_REPO / WRAPPER_REL).read_text()
 (scripts / "kipi-job-pinned.sh").write_text(wrapper_src)
+shutil.copy2(UNDER_REPO / "q-system/.q-system/scripts/linear-identity-env.sh", scripts)
 (skel / "f.txt").write_text("one\n")
 git("add", "-A", cwd=skel)
 git("commit", "-qm", "c1", cwd=skel)
@@ -329,6 +332,18 @@ for _ in range(2):  # the 2nd tick files it; the 3rd proves the daily window sti
 check("dirty: filed once a day, not once a run",
       len(notes.read_text().splitlines()) if notes.exists() else 0, 1)
 check("no job command is refused with exit 2", run(["bash", str(tree / WRAPPER_REL)], env=env).returncode, 2)
+# ASK-8339: launchd reads no ~/.zshenv, so a job's commit in a project with a linear-identity check was refused.
+bare = {k: v for k, v in env.items() if not k.startswith("KIPI_LINEAR_")}
+who = ["bash", str(tree / WRAPPER_REL), "/bin/sh", "-c", 'echo "[${KIPI_LINEAR_API_KEY:-}]"']
+p = run(who, env=bare)
+check("no Sana token on the machine: the job still runs, with no identity", (p.returncode, p.stdout.strip()), (0, "[]"))
+token = fx / "home/.config/kipi/linear-sana-token"
+token.parent.mkdir(parents=True, exist_ok=True)
+token.write_text("fixture-sana\n")
+check("the job gets Sana's Linear identity", run(who, env=bare).stdout.strip(), "[fixture-sana]")
+check("the declared founder identity is left alone",
+      run(who, env=dict(bare, KIPI_LINEAR_IDENTITY="founder")).stdout.strip(), "[]")
+check("the token is never logged", "fixture-sana" in log.read_text(), False)
 
 # --- install, in the same fixture --------------------------------------------------------
 print("-- install creates the job tree locked, or installs nothing")

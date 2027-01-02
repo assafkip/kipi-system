@@ -97,6 +97,8 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# git grep without gigabytes of memory (ASK-7562). A missing wrapper leaves the plain git.
+[ ! -x "${HOME:-}/.local/state/kipi/shims/git" ] || export PATH="$HOME/.local/state/kipi/shims:$PATH"
 DISK_FLOOR_PY="$SCRIPT_DIR/worktree-disk-floor.py"   # ASK-3648, read by review_worktree
 # Review copies leave out pictures the repository says no build needs.
 LEAN_TREE_SH="$SCRIPT_DIR/lean-tree.sh"
@@ -207,7 +209,8 @@ CLAUDE_MODEL="${CLAUDE_MODEL:-opus}"
 # THE REVIEW CHAIN (RULE-2026-12-19-ROUTE, ASK-7393; the fork is ASK-7844). A change with
 # any code: Codex on the primary login, Codex on the second login, Kimi with a shell while its
 # test receipt passes the bar, then the Claude seat above.
-# A text-only change: the seat with no tools, then the Claude seat, stamped DEGRADED. Read
+# A text-only change: Kimi, then the Claude seat, which is a seat of that chain too: a text
+# that Kimi built or could not read was held by converge.sh as DEGRADED (ASK-7844). Read
 # from the routing table, one link per line, once pr.files is known; a call with no files
 # gets the code chain. A reply with no `provider:` link (KIPI_ROUTE_SEAT=claude, or a table
 # with no route) is the Claude seat alone: the pre-route reviewer, not degraded.
@@ -244,7 +247,8 @@ else
     FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"
   fi
 fi
-CODEX_MODEL="${KIPI_REVIEW_CODEX_MODEL:-gpt-5.6-sol}"
+# Since 2026-12-28 both ChatGPT logins refuse gpt-5.6-sol as not in their catalog; gpt-6-astra answers on both (ASK-3829).
+CODEX_MODEL="${KIPI_REVIEW_CODEX_MODEL:-gpt-6-astra}"
 # Verdict semantics live in ONE place, shared with the worker. Two scripts each
 # grepping the review prose with their own regex is two readers with different
 # semantics -- the defect class review round 2 flagged on this very PR line.
@@ -529,7 +533,15 @@ run_bounded() {
   # </dev/null: bash gives a background job that by itself, but not under `set -m`, and codex
   # exec would then wait on whatever input our caller holds open.
   set -m; "$@" </dev/null & local job=$!; set +m; RUN_PID="$job"
-  local t0="$SECONDS"
+  local t0="$SECONDS" cl=""
+  # No single command of the run may eat the read: four reads on 2026-12-24 gave no verdict after
+  # 22 to 31 of their 40 minutes went into their own commands (ASK-7973).
+  # Only in the default mode: with KIPI_REVIEW_LEAN=0 the reader starts plugin servers, which look
+  # like commands from outside (rca-ask7973-pr1735-three-rounds-2026-12-24.md).
+  if [ "${KIPI_REVIEW_LEAN:-1}" != "0" ] && [ -f "${SCRIPT_DIR:-}/review-command-limit.py" ]; then
+    python3 "$SCRIPT_DIR/review-command-limit.py" "$job" --seconds "${KIPI_REVIEW_COMMAND_SECONDS:-180}" </dev/null >/dev/null &
+    cl=$!
+  fi
   ( _s=""
     trap '[ -n "$_s" ] && kill "$_s" 2>/dev/null; exit 0' TERM
     sleep "$secs" >/dev/null 2>&1 & _s=$!
@@ -544,6 +556,7 @@ run_bounded() {
   # At the limit the wrapper dies first and `wait` returns while end_run is still ending the rest.
   [ "$SECONDS" -lt "$((t0 + secs))" ] && kill "$w" 2>/dev/null
   wait "$w" 2>/dev/null
+  [ -n "$cl" ] && { kill "$cl"; wait "$cl"; } 2>/dev/null
   end_run "$job"; RUN_PID=""   # what is left in its group; end_strays has the rest
   return "$rc"
 }
@@ -727,6 +740,28 @@ echo "  head sha under review: ${HEAD_SHA:-unknown}"
 # posts a recorded approval through this same writer (ASK-5605), and a bash
 # function must exist before the line that calls it. Moved, not copied: one
 # writer of the gate.
+# THE SECOND READER'S REFUSAL STARTS THE REPAIR (ASK-7973). The worker's run ends with the
+# first reader's approval, so no run is alive when the second one refuses minutes later, and
+# only the dispatcher's 15-minute clock saw it: 7 repairs of 2026-12-21 to 23 waited 274
+# minutes for it, 50 with this start. launchd drops a start of a running job, so it goes
+# through start_after_run.py, which waits for that run's end and never starts a live job from
+# a test. A session's lane repairs its own PR and needs no tick. KIPI_DISPATCH_KICK overrides
+# the command.
+kick_dispatcher() {
+  [ "$REPLAY" = "1" ] && return 0
+  [ -n "$ISSUE" ] || return 0
+  local lane
+  lane="$(python3 -c 'import importlib.util as u, sys
+s = u.spec_from_file_location("ls", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+print(m.lane_marker(sys.argv[2]))' "$SCRIPT_DIR/linear-sync.py" "$ISSUE" 2>/dev/null)"
+  if [ -n "$lane" ]; then echo "  no dispatcher start for PR #$PR: $lane"; return 0; fi
+  if [ -n "${KIPI_DISPATCH_KICK:-}" ]; then
+    $KIPI_DISPATCH_KICK >/dev/null 2>&1 || true
+  else
+    python3 "$SCRIPT_DIR/start_after_run.py" com.kipi.dispatch --why "PR #$PR was refused" || true
+  fi
+}
+
 # The verdict as a COMMIT STATUS on the sha the reviewer read (ASK-217).
 #
 # WHY THIS EXISTS: the verdict record above is a LOCAL file. GitHub cannot see
@@ -748,23 +783,40 @@ echo "  head sha under review: ${HEAD_SHA:-unknown}"
 # every 2h, so a capped PR waited for a clock that protected nothing. The 2h
 # schedule stays as the backstop. Never from a test: a run whose HOME is not the
 # account's home is a fixture world, and kicking the live job from it would run
-# the real ladder. KIPI_CAP_LADDER_KICK overrides the command (a test points it
-# at a stub). Best effort: a failed kick leaves the 2h run to take the cap.
+# the real ladder (start_after_run.py holds that rule). KIPI_CAP_LADDER_KICK overrides
+# the command (a test points it at a stub). Best effort: a failed kick leaves the 2h run
+# to take the cap.
 kick_cap_ladder() {
   [ "$REPLAY" = "1" ] && return 0   # a replay moves nothing
-  local acct_home
-  acct_home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
+  # The ladder's own review asks for no further ladder (2026-12-28: 6 runs in 92 minutes, each
+  # started by the reviews of the one before). The run that started it, or the 2h one, takes the cap.
+  if [ "${KIPI_CAP_LADDER_RUN:-}" = 1 ]; then
+    echo "  cap ladder not started: PR #$PR was reviewed by a run of it"
+    return 0
+  fi
   if [ -n "${KIPI_CAP_LADDER_KICK:-}" ]; then
     $KIPI_CAP_LADDER_KICK >/dev/null 2>&1 || true
-  elif ! command -v launchctl >/dev/null 2>&1; then  # portability-lint-skip: the guard itself
-    echo "  no launchd on this machine; the scheduled cap-ladder run takes PR #$PR"
-  elif [ -n "$acct_home" ] && [ "$HOME" = "$acct_home" ]; then
-    if launchctl kickstart "gui/$(id -u)/com.kipi.cap-ladder" >/dev/null 2>&1; then  # portability-lint-skip: guarded above
-      echo "  cap-ladder kickstarted for PR #$PR"
-    else
-      echo "  WARN: could not kickstart com.kipi.cap-ladder; its 2h run takes PR #$PR" >&2
-    fi
+  else
+    python3 "$SCRIPT_DIR/start_after_run.py" com.kipi.cap-ladder --why "PR #$PR is at its cap" || true
   fi
+}
+
+prior_status() {  # returns 1 when the history cannot be read, which is not "no link" (PR 1790)
+  local sha="$1" context="$2" rows path="repos/$STATUS_REPO_PATH/commits/$1/statuses?per_page=100"
+  rows="$(gh api "$path" 2>/dev/null)" || { sleep 3; rows="$(gh api "$path" 2>/dev/null)"; } || return 1
+  # PR 1781 / ASK-4617: a linkless repost hid a real approval; a refusal's link never belongs under
+  # an approval, nor the link of a hold the second seat refused after it (PR 1668: its refusal has no link).
+  printf '%s\n' "$rows" | python3 -c 'import json,sys
+try:
+    rows=json.load(sys.stdin)
+    if not isinstance(rows,list): raise ValueError("not a list")
+    mine=[r for r in rows if isinstance(r,dict) and r.get("context")==sys.argv[1]]
+    state=(mine[0].get("state") or "-") if mine else "-"
+    linked=next((r for r in mine if isinstance(r.get("target_url"),str) and r["target_url"].startswith("https://")),None)
+    no=("failure","error")
+    link=linked["target_url"] if linked is not None and linked.get("state") not in no and state not in no else "-"
+    print(state,link,sep="\t")
+except Exception: sys.exit(1)' "$context" 2>/dev/null
 }
 
 post_reviewer_status() {
@@ -813,6 +865,23 @@ post_reviewer_status() {
   [ -n "${LIGHT_NOTE:-}" ] && desc="light lane, ${LIGHT_NOTE}, no model review: $desc"
   [ -n "$RISK_HOLD" ] && desc="risk hold (${RISK_HOLD}): $desc"
   desc="$(printf '%.140s' "$desc")"
+  local prior prior_state prior_link
+  if [ -z "$target" ] && [ "$state" != failure ] && [ -z "${CARRY_FROM:-}" ] && [ -z "${LIGHT_NOTE:-}" ]; then
+    if ! prior="$(prior_status "$sha" "$context")"; then
+      echo "  WARN: could not read the statuses of ${sha:0:12}" >&2
+      if [ "$state" = success ]; then
+        echo "  $context is left as it is on ${sha:0:12}; the next review call posts the recorded verdict" >&2
+        return 0
+      fi
+      prior=$'-\t-'   # a hold opens no gate, so it is posted, without a link (test-review-chain.sh G9)
+    fi
+    IFS=$'\t' read -r prior_state prior_link <<<"$prior"
+    if [ "$state" = success ] && [ "$context" = "kipi/reviewer-approved" ] && [ "$prior_state" = success ]; then
+      echo "  gate already open on ${sha:0:12}: $context=success stands, the recorded verdict is not posted over it"
+      return 0
+    fi
+    [ "$prior_link" = "-" ] || target="$prior_link"
+  fi
   # STATUS_REPO_PATH, not {owner}/{repo}: `gh api` resolves those placeholders
   # from the CWD repo and accepts no -R, so an unattended run posted
   # kipi/reviewer-approved onto the home repo for a review of another one.
@@ -836,6 +905,10 @@ post_reviewer_status() {
   fi
   if [ "$rc" = 0 ]; then
     echo "  commit status posted: $context=$state on $sha"
+    # Only now: a carry that GitHub did not take is no approval of this head (ASK-3829).
+    if [ "$state" = success ] && [ -n "${CARRY_FROM:-}" ]; then
+      record_carried_head "$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "$sha" "$CARRY_FROM"
+    fi
     # ASK-7787: the advisory seat's approval may be the second signal a hold waits on.
     if [ "$state" = success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_promote >/dev/null; then
       risk_promote "$sha"
@@ -843,6 +916,7 @@ post_reviewer_status() {
     # ASK-7787: the advisory seat's refusal is the hold's other exit (review-risk-lib.sh).
     if [ "$state" != success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_demote >/dev/null; then
       risk_demote "$sha"
+      case "$verdict" in "REQUEST CHANGES"|BLOCK) kick_dispatcher ;; esac
     fi
   else
     # gh's own reason, already captured in $err: an expired reviewer token and a
@@ -866,13 +940,21 @@ post_reviewer_status() {
 # that review-rounds.py `allow` honours only when the ladder's own raises.jsonl holds the
 # same row. Extra rounds for a PRD or an issue go through review-cap-decide.py.
 MAX_ROUNDS=3
+REVIEW_REFUSED=14
 # Count only USABLE rounds. A provider blip or auth failure still leaves a
 # review .md on disk, and counting those would cap a PR nobody ever reviewed
 # (PR review round 1, major). review_is_usable is the same predicate that
 # decides whether a round may set the gate, so "a round" means one thing.
 PRIOR_ROUNDS=0
 for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
-  [ -f "$_f" ] && review_is_usable "$_f" && PRIOR_ROUNDS=$((PRIOR_ROUNDS + 1))
+  [ -f "$_f" ] || continue
+  review_is_usable "$_f" || continue
+  # Both this per-PR count and review-rounds.py count ask round_counts, and the
+  # larger wins. Fixing only one count leaves the other one capping a round that a
+  # dispute gave back, so both call the same verb. A failed python read prints no 0, so
+  # the round counts: unknown is not a free round.
+  _counts="$(python3 "$SCRIPT_DIR/review-rounds.py" counts --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --review "$_f" 2>/dev/null)"
+  [ "$_counts" = "0" ] || PRIOR_ROUNDS=$((PRIOR_ROUNDS + 1))
 done
 # THE COUNT IS KEYED BY THE WORK, NOT THE PR (ASK-6627). A successor PR for the same issue
 # or branch reset the per-PR count above to 0, and a renamed `.round-cap-*` marker hid the
@@ -1033,6 +1115,13 @@ for r in rows:
       # The legacy form must name THIS capped PR: a number-blind glob let "Resumes #11."
       # excuse a reopen of #1.
       case "$_bline" in "Ladder-successor: opened by cap-ladder.py"*|"Resumes #$_n"|"Resumes #$_n"[!0-9]*) continue ;; esac
+      # THE LADDER'S OWN UNSPENT RAISE IS NOT A REOPEN (ASK-3829). It is
+      # one-shot and tied to this PR by review-rounds.py, the rule `allow` reads too.
+      if python3 "$SCRIPT_DIR/review-rounds.py" raise-covers \
+           --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" \
+           --ladder-log "$HOME/.local/state/kipi/cap-ladder/raises.jsonl" 2>/dev/null; then
+        continue
+      fi
       REOPEN_OF="$_n"; break
     fi
   done 3<<EOF_CAPPED
@@ -1045,7 +1134,7 @@ fi
 # (#1065, #1073, #1074, 2026-12-09). ASK-6785 first carried any push that stayed inside the
 # PR's files; that posted success on fix commits no model read (#1101, #1102, #1103,
 # 2026-12-11). Now approval_carry_paths carries only when the PR's diff at the new head is
-# byte-identical to the approved one (a pure merge of the base, an empty commit), and GitHub
+# the approved one (a clean merge of the base, an empty commit, an order close), and GitHub
 # agrees on both heads (approval_carry_live). The verdict goes through post_reviewer_status,
 # the one writer. No model call, no review file, so no round is spent. Any edit to a PR line
 # falls through to the delta review below, which starts at the head a model read because the
@@ -1109,8 +1198,10 @@ except Exception: print("0")' "$_cr_rec" 2>/dev/null || echo 0)"
     fi
     _cr_why="$(approval_carry_paths "$REVIEW_REPO" "$_cr_base_ref" "$_cr_head" "$HEAD_SHA")"
     [ "$_cr_why" != "carry" ] || _cr_why="$(approval_carry_live "$STATUS_REPO_PATH" "$STATUS_CONTEXT" "$_cr_head" "$HEAD_SHA")"
+    [ "$_cr_why" != "carry" ] || ! command -v risk_carry_ok >/dev/null || risk_carry_ok "$HEAD_SHA" \
+      || _cr_why="no: a high-risk change, and not both readers have approved"
     if [ "$_cr_why" = "carry" ]; then
-      echo "  approval carried: ${_cr_head} -> ${HEAD_SHA} ($_cr_verdict); the PR's own diff is unchanged (base merge or empty commit). No model call, no round spent."
+      echo "  own change unchanged: approval carried: ${_cr_head} -> ${HEAD_SHA} ($_cr_verdict) (merge of the base, empty commit or order close). No model call, no round spent."
       if [ "$POST" = "1" ]; then
         DEGRADED="${_cr_degraded:-0}"; REVIEW_BASE=""; CARRY_FROM="$_cr_head"
         post_reviewer_status "$HEAD_SHA" "$_cr_verdict" ""
@@ -1159,7 +1250,21 @@ if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && [ -z "$REOPEN_OF" ] && [
     echo "  second seat not past the cap: ${_sp_why:-refused}"
   fi
 fi
-if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && [ "$SEAT_PASS" != "1" ] && { [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; }; then
+# AN EXACT COPY IS NOT HELD BY THE CAP (ASK-3829). The cap bounds model reads, and an exact sync
+# copy gets none. The ladder has no rung for a kipi-sync branch, so on 2026-12-31 an instance's
+# copy of 1845 files stood here for ever over three old reads of the skeleton's own files.
+# A BLOCK stays capped. No round is spent, and below a pass that is no longer exact buys no read.
+CARRY_PASS=""
+if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && [ "$SEAT_PASS" != "1" ] && [ -z "$REOPEN_OF" ] \
+   && [ "$ENGINE" = "claude" ] && [ "${KIPI_REVIEW_LIGHT:-1}" != "0" ] && [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ]; then
+  case "$(verdict_from_record "$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" 2>/dev/null || true)" in
+    "APPROVE"|"APPROVE WITH NITS"|"REQUEST CHANGES")
+      case "$(carry_lane_why)" in
+        LIGHT:*) CARRY_PASS=1; echo "  past the cap without a model: $PRIOR_ROUNDS rounds used, and this is an exact sync copy" ;;
+      esac ;;
+  esac
+fi
+if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && [ "$SEAT_PASS" != "1" ] && [ "$CARRY_PASS" != "1" ] && { [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; }; then
   CAP_MSG="review cap reached ($MAX_ROUNDS); cap-ladder.py takes this PR (woken when the cap is first hit, else its 2h run)"
   CAP_NOTE="$CAP_MSG"
   [ -z "$REOPEN_OF" ] || CAP_MSG="PR #$PR reopens capped #$REOPEN_OF (same branch or its commits); use cap-ladder.py"
@@ -1195,6 +1300,18 @@ except Exception: print("0")' "$_cap_rec" 2>/dev/null || echo 0)"
       fi
       exit 0
     fi
+  fi
+  # ONE WRITER, BOTH REFUSALS (ASK-3829): the cap and the reopen. The next
+  # actor is the ladder; a failed write is said but the refusal still exits 14.
+  if [ -n "$REOPEN_OF" ]; then
+    REFUSAL_REASON="reopen of #$REOPEN_OF"
+  else
+    REFUSAL_REASON="review cap reached ($MAX_ROUNDS)"
+  fi
+  if ! python3 "$SCRIPT_DIR/review-rounds.py" refuse --dir "$VERDICT_DIR" \
+       --slug "$REVIEW_SLUG" --pr "$PR" --head "${HEAD_SHA:-}" \
+       --reason "$REFUSAL_REASON" --next-actor cap-ladder.py; then
+    echo "  WARN: could not write the refusal record for PR #$PR; still refused" >&2
   fi
   echo "  REFUSING: PR #$PR already has $PRIOR_ROUNDS $ENGINE review round(s). $CAP_NOTE. No model call made."
   if [ "$POST" = "1" ]; then
@@ -1235,7 +1352,7 @@ except Exception: print("0")' "$_cap_rec" 2>/dev/null || echo 0)"
       risk_demote "$HEAD_SHA"
     fi
   fi
-  exit 0
+  exit "$REVIEW_REFUSED"
 fi
 
 # THE TREE MUST ACTUALLY CONTAIN THE PR (sp-a72a9567). $SKEL comes from this
@@ -1524,9 +1641,8 @@ review_worktree() {  # review_worktree <sha> -> prints path, or nothing
   # two repos' PR #42 shared a single detached worktree, re-checked out to
   # whichever repo asked last -- a review reading the wrong repository's files.
   local sha="$1" wt; wt="$(review_tree_path "$HOME/.config/kipi" "$REVIEW_SLUG" "$PR")"
-  # Refuse rather than share. A second run returning empty here degrades to the
-  # fallback search, which now demands a tree AT the sha and refuses if none --
-  # so a concurrent review says so instead of silently reading a moving tree.
+  # Refuse rather than share. A second run gets rc 2 here and its caller waits for
+  # the tree: the fallback search would hand it the builder's own checkout (ASK-7973).
   # A failure to materialise clears the stale ref -- EXCEPT when the reason is
   # that another run owns the tree.
   #
@@ -1545,8 +1661,8 @@ review_worktree() {  # review_worktree <sha> -> prints path, or nothing
   acquire_wt_lock "$wt" clear-stale-ref
   case "$?" in
     0) : ;;
-    2) echo "  WARN: another review holds $wt; leaving its ref alone and falling back." >&2
-       return 1 ;;
+    2) echo "  WARN: another review holds $wt; leaving its ref alone." >&2
+       return 2 ;;
     1) echo "  WARN: could not lock $wt, which nobody owns; its stale ref was cleared under the claim mutex." >&2
        return 1 ;;
     *) echo "  WARN: could not tell who owns $wt; leaving its ref alone and falling back." >&2
@@ -1651,7 +1767,20 @@ assert_pr_ref_not_stale() {  # assert_pr_ref_not_stale <dir> <sha>
 }
 
 if [ -n "$HEAD_SHA" ] && git -C "$REVIEW_REPO" cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
-  ISOLATED="$(review_worktree "$HEAD_SHA" || true)"
+  # A TREE IN USE IS WAITED FOR, NEVER REPLACED (ASK-7973). The search below takes any checkout
+  # at this commit, and that is the builder's own: on 2026-12-24 a second reader of PR 1648 read
+  # one there while deliberate breaks ran in it, for 47 seconds. A first reader that has just
+  # started this one ends within seconds; a whole second read running beside it does not.
+  _tree_waited=0
+  while :; do
+    ISOLATED="$(review_worktree "$HEAD_SHA")"; _tree_rc=$?
+    [ "$_tree_rc" = 2 ] || break
+    if ! [ "$_tree_waited" -lt "${KIPI_REVIEW_TREE_WAIT:-300}" ]; then
+      echo "  ENV: another review of PR #$PR still holds the review tree after ${_tree_waited}s, so no review this run (exit 9). Start it again when that one has ended." >&2
+      exit 9
+    fi
+    sleep 5; _tree_waited=$((_tree_waited + 5))
+  done
   assert_pr_ref_not_stale "${ISOLATED:-$REVIEW_REPO}" "$HEAD_SHA"
   if [ -n "$ISOLATED" ]; then
     REVIEW_ROOT="$ISOLATED"
@@ -2076,6 +2205,25 @@ produce_pr_diff() {
     exit 9
   fi
   [ -s "$PR_CONTEXT_DIR/local-diff.log" ] && { cat "$PR_CONTEXT_DIR/local-diff.log"; : > "$PR_CONTEXT_DIR/local-diff.log"; }
+  # Over 300 lines of data, texts and page look reach no reader: change-size.py puts their names and
+  # counts there (ASK-3829). When it fails the whole diff stays, which costs more and hides nothing.
+  # pr.diff.full stays for the later-round scope check. The list of a later round holds the files of
+  # the rounds before it too: this engine has not read those either.
+  UNREAD_FILES=0; UNREAD_LINES=0; local _seen="$ENGINE_DIR/.unread-${REVIEW_SLUG//\//_}-pr-$PR"
+  cp "$PR_CONTEXT_DIR/pr.diff" "$PR_CONTEXT_DIR/pr.diff.full"
+  if [ -f "$SCRIPT_DIR/change-size.py" ]; then
+    if python3 "$SCRIPT_DIR/change-size.py" --shorten "$PR_CONTEXT_DIR/pr.diff" --repo-root "$REVIEW_ROOT" > "$PR_CONTEXT_DIR/pr.unread"; then
+      if [ -n "$REVIEW_BASE" ] && [ -f "$_seen" ]; then
+        awk -F '\t' 'FILENAME == ARGV[1] { new[$2]; print; next } !($2 in new)' "$PR_CONTEXT_DIR/pr.unread" "$_seen" \
+          > "$PR_CONTEXT_DIR/pr.unread.all" && mv "$PR_CONTEXT_DIR/pr.unread.all" "$PR_CONTEXT_DIR/pr.unread"
+      fi
+      cp "$PR_CONTEXT_DIR/pr.unread" "$_seen" || echo "  WARN: could not keep the list of unread files" >&2
+      read -r UNREAD_FILES UNREAD_LINES < <(awk -F '\t' '{ n += $1 } END { print NR, n + 0 }' "$PR_CONTEXT_DIR/pr.unread")
+      [ "$UNREAD_FILES" = 0 ] || echo "  not read: $UNREAD_FILES data or text files ($UNREAD_LINES lines), names in pr.unread"
+    else
+      echo "  WARN: could not shorten pr.diff; the reader gets the whole diff" >&2
+    fi
+  fi
   return 0
 }
 if ! gh pr view "$PR" $KIPI_GH_REPO_ARGS > "$PR_CONTEXT_DIR/pr.txt" 2>"$PR_CONTEXT_DIR/err"; then
@@ -2118,6 +2266,13 @@ else
 fi
 _ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --seat claude --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --diff-from "$PR_CONTEXT_DIR/pr.diff" --tree "$REVIEW_REPO" 2>>"$PR_CONTEXT_DIR/err")"
 [ -n "$_ROUTED" ] && CLAUDE_MODEL="$_ROUTED"
+# Read once and dropped, so a ladder or seat this run starts does not inherit it.
+REVIEW_SEAT="${KIPI_REVIEW_SEAT:-}"; unset KIPI_REVIEW_SEAT
+# This script still reads it below; a program the reader starts must not. A test run by the
+# second seat took itself for a second read and blocked PR #1508 on a red GitHub never had.
+export -n KIPI_RISK_SEAT_SHA 2>/dev/null || true
+# The same for the ladder's mark (PR 1868); risk_kick_second_seat hands it to the second seat.
+export -n KIPI_CAP_LADDER_RUN 2>/dev/null || true
 cp "$PR_CONTEXT_DIR/pr.files" "$PR_CONTEXT_DIR/pr.fork"
 REVIEW_CHAIN="$(review_chain --files-from "$PR_CONTEXT_DIR/pr.fork" --diff-from "$PR_CONTEXT_DIR/pr.diff")"
 # --name-only prints the new name of a rename only, and a delta round's pr.diff holds just the
@@ -2143,8 +2298,10 @@ esac
 # counter both key on those). --post re-posts through post_reviewer_status, the
 # one writer of the gate, with the record's own provenance, as the cap block's
 # ASK-5605 reuse does.
-if [ -n "$SAME_HEAD_REC" ] && [ "$REPLAY" != "1" ]; then
-  _want_model="$CLAUDE_MODEL"; [ "$ENGINE" = "claude" ] || _want_model="$CODEX_MODEL"
+# A proven copy past the cap (CARRY_PASS) skips this: it came here to answer that very record,
+# and handing the refusal out again would hold it for good (PR 1985 round 1).
+if [ -n "$SAME_HEAD_REC" ] && [ "$REPLAY" != "1" ] && [ "${CARRY_PASS:-}" != 1 ]; then
+  _want_model="$CLAUDE_MODEL"; [ "$ENGINE" = "claude" ] || [ "$REVIEW_SEAT" = "claude" ] || _want_model="$CODEX_MODEL"
   _same_fields="$(python3 -c 'import json,sys
 try:
     d=json.load(open(sys.argv[1]))
@@ -2178,39 +2335,10 @@ except Exception: print("0")' "$SAME_HEAD_REC" 2>/dev/null || echo 0)"
 fi
 
 # LIGHT LANE (ASK-6245). Founder 2026-12-02: "File it, don't do a full review on a tiny
-# change." Consulting PR #742 (one function, one test, two config rows) waited ~10 min for
-# a full model review on top of a 9-min commit hook and 10-13 min of CI.
-# THE THRESHOLD IS NOT A NEW NUMBER. Light means BOTH, read from the whole PR (base...head),
-# never the delta: change-size.py says tier S (at most 20 changed lines of app code and no
-# escalator: the fleet's one definition of small, the same one that sizes CI), AND
-# review-tier.py finds no EXPLICIT trigger (a loop-critical script, settings wiring, a
-# required check, a data path, a single-writer chokepoint, a scar comment). Its "unknown is
-# not safe" catch-all is not a trigger here: it would make every code change full-review and
-# the lane would carry docs only. The light check is that size test plus CI green on the
-# head; the status says "light lane" so nobody reads it as a model's read.
-# KIPI_REVIEW_LIGHT=0 turns the lane off.
+# change." change-size.py --lane says from the whole PR, never the delta, if a model reads it: size,
+# risk and kind (work-rules.json). With CI green on the head that is the check; the status says
+# "light lane" so nobody reads it as a model's read. KIPI_REVIEW_LIGHT=0 turns the lane off.
 LIGHT_NOTE=""
-# THE CARRY LANE (ASK-7575). A kipi-sync/ PR copies files kipi-update.sh took from
-# kipi-system's main, where each one was already reviewed. A second review in the instance
-# cannot end well: consulting #1086 was 673 files, all identical to one kipi-system commit,
-# and the review asked for a change to skeleton code that a carry PR may not edit.
-# So the question for a carry is whether the bytes are the skeleton's, and skeleton_bytes.py
-# answers it from git: every changed file equal to ONE commit of kipi-system's origin/main,
-# and none of them put over an instance's own edit. Anything else gets the model review.
-# Same repo only, CI green, and an open REQUEST CHANGES still needs a review.
-carry_lane_why() {   # prints LIGHT:<note> when the carry is exact, else the reason
-  local meta base out
-  meta="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,isCrossRepository,baseRefName \
-          -q '.headRefName + " " + (.isCrossRepository|tostring) + " " + .baseRefName' 2>/dev/null || true)"
-  case "$meta" in kipi-sync/*" false "*) ;; *) echo "not a carry"; return ;; esac
-  base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${meta##* }^{commit}" 2>/dev/null || true)"
-  [ -n "$base" ] || { echo "a carry, but no origin/${meta##* } in the review tree"; return; }
-  if out="$(python3 "$SCRIPT_DIR/skeleton_bytes.py" carry-ok --repo "$REVIEW_ROOT" --base "$base" --head "$HEAD_SHA" 2>&1)"; then
-    echo "LIGHT:sync carry, $out"
-  else
-    echo "a carry, but ${out:-skeleton_bytes.py gave no answer}"
-  fi
-}
 light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it is (runs in $(), so it cannot set vars)
   [ "${KIPI_REVIEW_LIGHT:-1}" = "0" ] && { echo "KIPI_REVIEW_LIGHT=0"; return; }
   [ "$REPLAY" = "1" ] && { echo "a replay"; return; }
@@ -2218,8 +2346,19 @@ light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it 
   # AN OPEN REQUEST FOR CHANGES IS ANSWERED BY A REVIEW (PR #1175 round 1, major 2): a PR
   # whose last model verdict asked for changes could shrink to tier S and get a green no
   # model looked at. Only a PR with no verdict yet, or an approving one, can go light.
-  local prev
+  local prev cw
   prev="$(verdict_from_record "$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" 2>/dev/null || true)"
+  # AN EXACT COPY FIRST (ASK-7405). A refusal of one can only name kipi-system's own files, and
+  # a sync PR may not change those, so no answer to it can come. On 2026-12-24 four of the 12
+  # open sync PRs stood on such a refusal.
+  # A BLOCK STAYS: equal bytes do not show that a file belongs in this project.
+  cw="$(carry_lane_why)"
+  case "$cw|$prev" in
+    # In front: the posted status is cut at 140 characters (PR 1717 review).
+    LIGHT:*"|REQUEST CHANGES") echo "LIGHT:sync carry, over an earlier REQUEST CHANGES, ${cw#LIGHT:sync carry, }"; return ;;
+    LIGHT:*"|"|LIGHT:*"|APPROVE"|LIGHT:*"|APPROVE WITH NITS") echo "$cw"; return ;;
+    "a carry, but "*) echo "$cw"; return ;;
+  esac
   case "$prev" in
     ""|"APPROVE"|"APPROVE WITH NITS") ;;
     *) echo "the last review said $prev; a full review checks it was answered"; return ;;
@@ -2229,27 +2368,14 @@ light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it 
   # round spent, on every later push too. The count and not CAP_CONFIRM: a ladder raise passes
   # the cap too. And 3 and not MAX_ROUNDS: the raise lifts that one above the count.
   [ "$PRIOR_ROUNDS" -lt 3 ] || { echo "$PRIOR_ROUNDS model rounds already used; past the cap only a model read approves"; return; }
-  local bn base sz rt cw
-  cw="$(carry_lane_why)"
-  case "$cw" in LIGHT:*|"a carry, but "*) echo "$cw"; return ;; esac
+  local bn base sz
   bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
   base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${bn:-main}^{commit}" 2>/dev/null || true)"
   [ -n "$base" ] || { echo "no origin/${bn:-main} in the review tree to size the PR against"; return; }
-  sz="$(python3 "$SCRIPT_DIR/change-size.py" --base "$base" --repo-root "$REVIEW_ROOT" --json 2>/dev/null \
-        | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["tier"], d["app_lines"], "; ".join(d["reasons"])[:120])' 2>/dev/null || true)"
-  case "$sz" in
-    "S "*) ;;
-    "") echo "change-size.py could not size the PR"; return ;;
-    *) echo "size tier ${sz%% *} (${sz#* })"; return ;;
-  esac
-  git -C "$REVIEW_ROOT" diff "$base...HEAD" > "$PR_CONTEXT_DIR/light.diff" 2>/dev/null \
-    || { echo "could not read the PR diff for review-tier.py"; return; }
-  rt="$(python3 "$SCRIPT_DIR/review-tier.py" --diff-file "$PR_CONTEXT_DIR/light.diff" --root "$REVIEW_ROOT" --json 2>/dev/null \
-        | python3 -c 'import json,sys; d=json.load(sys.stdin); print("ok" if d.get("explicit") is False else "x " + (d["reasons"] or ["?"])[0][:120])' 2>/dev/null || true)"
-  [ "$rt" = "ok" ] || { echo "review-tier.py: ${rt#x }"; return; }
-  local rest="${sz#S }"; echo "LIGHT:size S (${rest%% *} app lines), no explicit review-tier trigger"
+  sz="$(python3 "$SCRIPT_DIR/change-size.py" --base "$base" --repo-root "$REVIEW_ROOT" --lane 2>/dev/null || true)"
+  echo "${sz:-change-size.py could not size the PR}"
 }
-# no_ci_here -> 0 when neither the base branch nor this head has a workflow file. Any git or gh
+# no_ci_here -> 0 when neither ref has a tests workflow (road.yml does not count). Any git or gh
 # failure is "not known", so the lane keeps waiting. Real scar (ASK-7945): a sync carry in an
 # instance with no workflows waited 30 minutes for a check that could never come, ended exit 9,
 # and com.kipi.pr-owner did that again every hour and exited 2 each time.
@@ -2258,45 +2384,85 @@ no_ci_here() {
   bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null)" && [ -n "$bn" ] || return 1
   for ref in "refs/remotes/origin/$bn" "$HEAD_SHA"; do
     out="$(git -C "$REVIEW_ROOT" ls-tree --name-only "$ref" .github/workflows/ 2>/dev/null)" || return 1
-    [ -z "$out" ] || return 1
+    out="$(printf '%s\n' "$out" | python3 "$SCRIPT_DIR/approved_waits.py" has-tests 2>/dev/null)" || return 1
+    [ "$out" = "no" ] || return 1
   done
 }
 # light_ci_state -> pass | pending | none | fail:<names>. "none" = GitHub answered that no check
-# is reported AND no_ci_here; a gh that failed is "pending". The reviewer's own contexts are left out:
+# is reported AND no_ci_here; a gh that failed is "pending". approved_waits leaves out non-tests:
 # the hosted reviewer runs THIS script inside CI, and waiting on itself would never end.
 # gh pr checks EXITS NON-ZERO while a check is pending (8) or failing (1), so its output is
 # taken first and its code ignored: under pipefail a `| python3 ... || echo pending` added a
 # second line and the lane never saw "pass" (PR #1175 round 1, major 1).
 light_ci_state() {
   local rows state
-  rows="$(gh pr checks "$PR" $KIPI_GH_REPO_ARGS --json name,bucket 2>/dev/null || true)"
+  rows="$(gh pr checks "$PR" $KIPI_GH_REPO_ARGS --json name,bucket,workflow 2>/dev/null || true)"
   # For a head with no check gh prints a sentence on stderr and no list, as it does for an
   # error, so the sentence is read to tell the two apart.
   if [ -z "$rows" ]; then
-    case "$(gh pr checks "$PR" $KIPI_GH_REPO_ARGS --json name,bucket 2>&1 >/dev/null || true)" in
+    case "$(gh pr checks "$PR" $KIPI_GH_REPO_ARGS --json name,bucket,workflow 2>&1 >/dev/null || true)" in
       *"no checks reported on the "*) rows="[]" ;;
     esac
   fi
-  state="$(printf '%s' "$rows" | python3 -c '
-import json, sys
-own = {"kipi/reviewer-approved", "kipi/codex-approved", "reviewer-floor", "reviewer-hosted"}
-try:
-    rows = [r for r in json.load(sys.stdin) if r.get("name") not in own]
-except Exception:
-    print("pending"); sys.exit()
-bad = sorted({r["name"] for r in rows if r.get("bucket") in ("fail", "cancel")})
-if bad:
-    print("fail:" + ",".join(bad))
-elif not rows:
-    print("empty")
-elif any(r.get("bucket") == "pending" for r in rows):
-    print("pending")
-else:
-    print("pass")' 2>/dev/null || echo pending)"
+  state="$(printf '%s' "$rows" | python3 "$SCRIPT_DIR/approved_waits.py" ci 2>/dev/null || echo pending)"
   if [ "$state" = "empty" ]; then no_ci_here && state="none" || state="pending"; fi
   echo "$state"
 }
 _light_why="$(light_lane_why)"
+if [ "${CARRY_PASS:-}" = 1 ] && [[ "$_light_why" != LIGHT:sync\ carry* ]]; then
+  echo "  REFUSING: past the cap only as an exact sync copy, and it is none now ($_light_why). No model call made."
+  exit "$REVIEW_REFUSED"
+fi
+# ASK-4617: every PR at every round is measured (founder 2026-12-26:
+# "We cannot have giant reviews anymore, anywhere"). A count that fails still warns and goes
+# on: the next part of ASK-4617 stops it, with the 15 test fixtures that ship no counter.
+size_comment_once() {  # size_comment_once <body>
+  [ "$POST" = "1" ] || return 0
+  [ ! -f "$SIZE_MARK" ] || return 0
+  : > "$SIZE_MARK" || true
+  gh pr comment "$PR" $KIPI_GH_REPO_ARGS --body "$1" >/dev/null 2>&1 \
+    || echo "  WARN: could not post the size comment on PR #$PR" >&2
+}
+size_door() {
+  [ "$REPLAY" = "1" ] && return 0
+  # These bytes are proven to be the skeleton's, and no model reads them.
+  [[ "$_light_why" == LIGHT:sync\ carry* ]] && return 0
+  local try bn base out answer lines why files why_sum
+  for try in 1 2 3; do
+    bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
+    [ -z "$bn" ] && [ "$try" -lt 3 ] || break
+    sleep 3
+  done
+  base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${bn}^{commit}" 2>/dev/null || true)"
+  out="$(python3 "$SCRIPT_DIR/change-size.py" --base "$base" --repo-root "$REVIEW_ROOT" \
+      --pr-door --ledger "$VERDICT_DIR/size-door.jsonl" \
+      --pr "$REVIEW_SLUG#$PR" --head "${HEAD_SHA:-}" || true)"
+  [ -n "$out" ] || out=$'unknown\t0\tchange-size.py gave no answer\t-'
+  IFS=$'\t' read -r answer lines why files <<<"$out"
+  # The answer, head and reason checksum are in the name: a new reason at the same head
+  # gets its own comment, and the same call twice does not.
+  why_sum="$(printf '%s' "$why" | cksum | cut -d' ' -f1)"
+  SIZE_MARK="$ENGINE_DIR/.size-door-${REVIEW_SLUG//\//_}-pr-$PR-$answer-${HEAD_SHA:0:12}-$why_sum"
+  case "$answer" in
+    fits) ;;
+    too-big)
+      if ! python3 "$SCRIPT_DIR/review-rounds.py" refuse --dir "$VERDICT_DIR" \
+           --slug "$REVIEW_SLUG" --pr "$PR" --head "${HEAD_SHA:-}" \
+           --reason "too big: $why" --next-actor "linear-worker.sh"; then
+        echo "  WARN: could not write the refusal record for PR #$PR; still refused" >&2
+      fi
+      echo "  REFUSING: PR #$PR is too big for a review: $why. Largest: $files. linear-worker.sh cuts its ticket into parts. No model call made."
+      size_comment_once "This PR is too big for a review at any round: $why. Largest files: $files. No review was spent and nothing is lost: ${HEAD_SHA:-} keeps the finished work.
+
+linear-worker.sh cuts its ticket at its next run. A PR with no ticket is cut by the agent that opened it. For each part: a new branch from main, \`git checkout ${HEAD_SHA:-} -- <the files of that part>\`, its tests in the same part, its own PR under the limit, and each part works when it lands alone. Close this PR when the last part is open; its branch stays.
+
+Not counted: data, texts and page look that steer nothing, .prd-os records, lock, generated and vendored files, deleted or moved files."
+      command rm -rf -- "$PR_CONTEXT_DIR"
+      exit "$REVIEW_REFUSED" ;;
+    *) echo "  WARN: size door: $why; the review goes on" ;;
+  esac
+}
+size_door
 case "$_light_why" in LIGHT:*) LIGHT_NOTE="${_light_why#LIGHT:}"; _light_why="" ;; esac
 if [ -z "$_light_why" ] && [ -n "$LIGHT_NOTE" ]; then
   echo "  light lane: $LIGHT_NOTE. Waiting for CI on ${HEAD_SHA:0:12}; no model review."
@@ -2374,10 +2540,7 @@ if [ "$ROUND" -gt 1 ]; then
     _EARLIER=""
     for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
       [ -f "$_f" ] && review_is_usable "$_f" || continue
-      if [ "$REPLAY" = "1" ]; then
-        _stamp="$(basename "$_f" .md)"; _stamp="${_stamp##*-pr-$PR-}"
-        [ -n "$REPLAY_BEFORE" ] && [[ "$_stamp" < "$REPLAY_BEFORE" ]] || continue
-      fi
+      [ "$REPLAY" != "1" ] || review_before "$_f" "$PR" "$REPLAY_BEFORE" || continue
       _EARLIER="$_EARLIER
 $(basename "$_f")
 $(findings_block "$_f")
@@ -2386,7 +2549,74 @@ $(findings_block "$_f")
     [ -z "$_EARLIER" ] || printf '\n\n--- Earlier rounds of this review, from the review files on this machine. The repository is public, so they are not in the PR comments above. ---\n%s' \
       "$_EARLIER" >> "$PR_CONTEXT_DIR/comments.txt"
   fi
+  # ASK-4617: a later round that reads the whole change again finds the same fault one function
+  # further, so it gets the author's own list of places. A list that is missing is said, here and
+  # in this log: in silence it looks like an author with nothing to say. The review goes on.
+  if [ "$REPLAY" != "1" ]; then
+    _AUTHOR_LIST="$(python3 "$SCRIPT_DIR/author-places.py" "$ISSUE" "$REVIEW_ROOT" "$REVIEW_REPO" "$HEAD_SHA" \
+      2>>"$PR_CONTEXT_DIR/err")" || _AUTHOR_LIST="NOTE: author-places.py failed, so the author's list was not looked up."
+    printf '\n%s\n' "$_AUTHOR_LIST" >> "$PR_CONTEXT_DIR/comments.txt"
+    echo "  author's list: $(printf '%s\n' "$_AUTHOR_LIST" | grep -c '^    searched: ') finding(s) with a search"
+    printf '%s\n' "$_AUTHOR_LIST" | sed -n 's/^NOTE: /  author list note: /p'
+  fi
 fi
+
+# Kimi named 8 of the 9 faults the paid reads found in five saved changes (ASK-3829); it never judges.
+EARLY_RULE=""; READ_SECONDS="$TIMEOUT_SECONDS"
+early_read() {
+  local first="${REVIEW_CHAIN%% *}" model out findings prompt n rc why="" started="$SECONDS"
+  if [ "${KIPI_REVIEW_EARLY:-1}" = 0 ]; then why="disabled"
+  elif [ "$ROUND" != 1 ]; then why="round $ROUND"
+  elif [ "$REPLAY" = 1 ]; then why="replay"
+  elif [ "$STATUS_CONTEXT" != "kipi/reviewer-approved" ]; then why="second reader"
+  elif [ "$GATE_ONLY" = 1 ]; then why="gate only"
+  # A reader is only told to stay out of case data. One more model with a shell over it is not worth a claim.
+  elif [ "${EXCLUDED_COUNT:-0}" != 0 ]; then why="the change touches case data"
+  else case "$first" in bedrock:*) why="Kimi is the reader already" ;; esac
+  fi
+  if [ -n "$why" ]; then echo "  early read: none ($why)"; return 0; fi
+  model="$(python3 "$SCRIPT_DIR/model_route.py" pick --job worker 2>/dev/null)" || model=""
+  case "$model" in
+    bedrock:*) ;;
+    *) echo "  early read: none (the worker route is not bedrock)"; return 0 ;;
+  esac
+  prompt="${REVIEW_SCRATCH:-$PR_CONTEXT_DIR}/early-prompt.txt"
+  cat > "$prompt" <<EOF || { echo "  early read: none (could not write its prompt)"; return 0; }
+Read pr.txt and pr.diff in $PR_CONTEXT_DIR. The diff is $PR_DIFF_LABEL
+Find what is wrong in this change: behaviour,
+data loss, security, a broken contract, or a fix that misses a place. Prove each finding
+with a command you run. The verdict is REQUEST CHANGES for a blocker or major, APPROVE WITH
+NITS for only minors, and APPROVE for no findings. Severity is blocker, major or minor.
+End with:
+VERDICT: <verdict>
+FINDINGS:
+severity|one sentence|path:line
+END FINDINGS
+EOF
+  # Into a file, not $(...): there a review that is stopped does not know this run, and Kimi reads on.
+  out="${prompt%.txt}.out"
+  run_bounded 900 bash "$SCRIPT_DIR/fleet-run.sh" review --early --model "$model" \
+    --prompt-file "$prompt" --context-dir "$PR_CONTEXT_DIR" --files-from "$PR_CONTEXT_DIR/pr.fork" \
+    --root "$REVIEW_ROOT" --branch "$WORK_BRANCH" </dev/null > "$out" 2>&1; rc=$?
+  # pr-owner stops the whole review at 2700s. Keep the early and paid reads inside the old 2400s
+  # model budget, leaving its 300s for setup and cleanup; a failed early read spends that time too.
+  # The cap itself is never set again (test-pr-review-cap-and-test-bound.sh); the paid read has a number of its own.
+  READ_SECONDS=$((TIMEOUT_SECONDS - (SECONDS - started)))
+  [ "$READ_SECONDS" -ge 300 ] || READ_SECONDS=300
+  [ "$rc" = 0 ] || { echo "  early read: none ($model exited $rc)"; return 0; }
+  findings="$(awk '
+    /^FINDINGS:[ \t]*\r?$/ { open=1; buf=""; n=0; next }
+    open && /^END FINDINGS[ \t]*\r?$/ { printf "%s", buf; seen+=n; open=0; next }
+    open && seen+n<12 && /^(blocker|major)\|/ { buf=buf $0 ORS; n++ }' "$out")"
+  n=0; [ -z "$findings" ] || n="$(printf '%s\n' "$findings" | wc -l | tr -d ' ')"
+  if [ -n "$findings" ]; then EARLY_RULE="
+
+## An early read of this change
+Another model read this change first and claims the following. Each is a claim: check it yourself, report what holds in your
+own words with your own severity, and leave out what does not. It is not a list of all there is: read the change as if it were not there.
+$findings"; fi
+  echo "  early read: $model, $n finding(s) for the reader, $((SECONDS - started)) seconds"
+}
 
 ROUND_RULE=""
 # Fresh eyes first on a FULL later round. On a DELTA round the earlier findings
@@ -2410,6 +2640,47 @@ Earlier rounds' findings are in $PR_CONTEXT_DIR/comments.txt. $_EARLIER_ORDER
   nobody had seen; name it.
 - A new finding in a later round belongs on lines changed since the last reviewed
   commit, or on code those lines change the behaviour of."
+fi
+
+# WHICH TESTS A READER RUNS (ASK-7973). The second reader gets GitHub's results for this commit
+# and runs only what GitHub cannot: on 2026-12-24 the second read of PR 1508 used up its 40 minutes
+# twice on tests that were green there and gave no verdict. The second time it ran one file eight
+# times, the PR's and main's in turn, to judge a time limit; another file took over 580 seconds here
+# and 38 there. The first reader keeps its text word for word, so each pair of reads shows whether
+# the new text finds less. With no answer from GitHub the second reader keeps it too.
+TEST_RULE="Run only the test files the PR adds or changes, plus the files that import a
+changed module (find them with grep), passed by path."
+DELTA_TESTS="Run only the test files the delta adds or changes, or that import a file it
+changes."
+if [ "$STATUS_CONTEXT" != "kipi/reviewer-approved" ]; then
+  CI_STATE_TEXT="$(python3 "$SCRIPT_DIR/review-ci-state.py" --repo "$REVIEW_SLUG" --sha "$HEAD_SHA" \
+    --files-from "$PR_CONTEXT_DIR/pr.files" --record-out "$PR_CONTEXT_DIR/ci-tests.txt" 2>>"$PR_CONTEXT_DIR/err")" || CI_STATE_TEXT=""
+  [ -n "$CI_STATE_TEXT" ] || CI_STATE_TEXT="State: not known."
+  echo "  tests on GitHub: ${CI_STATE_TEXT%%$'\n'*}"
+  if [ "${CI_STATE_TEXT#State: not known}" = "$CI_STATE_TEXT" ]; then
+    DELTA_TESTS="Which tests to run is said under Test runs."
+    CI_RECORD_TEXT=""   # a repo whose checks print no table leaves the record empty
+    [ -s "$PR_CONTEXT_DIR/ci-tests.txt" ] && CI_RECORD_TEXT="$PR_CONTEXT_DIR/ci-tests.txt has one line with result and seconds for each test
+file GitHub ran on this commit, merged with main. It is long: grep it by path.
+
+"
+    TEST_RULE="What GitHub said about the tests of this commit when this review started:
+
+$CI_STATE_TEXT
+
+$CI_RECORD_TEXT- A test file that passed there: do not run it again to see that it passes. Read
+  what it checks. A run here can take many times GitHub's seconds.
+- Judge a time limit, or a test that got slower, on GitHub's seconds only. Never
+  time a test here: this machine is shared and its load changes all the time.
+- Run only what GitHub cannot: your own reproducer, or one test file against your
+  copy of the tree with the change broken or taken out. A test that stays green
+  then is a finding.
+- A test file that is not in the record: the check named verify runs the changed
+  test files of its suites without naming them. Run it only to prove a finding.
+- State running: do not wait for GitHub and do not run its tests for it. The merge
+  waits for that result, not you.
+- State red: read whether this PR caused it, and report it if it did."
+  fi
 fi
 
 # The delta round's instructions. Empty on a full review, so the full-review
@@ -2441,20 +2712,24 @@ Two jobs, in this order, then the verdict:
 
 1. Earlier findings. comments.txt lists them. For each earlier blocker or major,
    say FIXED or STILL LIVE, settled by one check: the fix site at the head, or the
-   one test that covers it. One line each for earlier minors.
+   one test that covers it. One line each for earlier minors. When a finding or the
+   author's list names several places, check each of those places.
 2. New problems in the delta. Read every hunk of pr.diff. For each function the
    delta changes, grep once for its callers and read the ones whose behaviour the
    change alters. Code outside the delta is in scope only when a delta line
    changes how it behaves; cite that delta line.
 
-Run only the test files the delta adds or changes, or that import a file it
-changes."
+$DELTA_TESTS"
   # MEDIUM EFFORT ON A DELTA ROUND ONLY (ASK-6021). The scoped prompt alone did not
   # cut cost: replayed 2026-11-30 it moved PR #906 -17% and #908 +33%. With
   # --effort medium both fell below the old delta prompt, and a regression planted
-  # in the delta was still caught. Round 1 and --full keep the model default. The
+  # in the delta was still caught. Round 1 and --full run at high, below. The
   # model is unchanged; Part H showed a cheaper model drops breadth.
   REVIEW_LEAN_FLAGS="${REVIEW_LEAN_FLAGS:-} --effort medium"
+else
+  # HIGH IS WRITTEN OUT ON A FULL READ (ASK-3829). It was only the model's default, so a new
+  # model could change how deep a first read goes and nothing here would show it.
+  REVIEW_LEAN_FLAGS="${REVIEW_LEAN_FLAGS:-} --effort high"
 fi
 # Said to the engine on every round that left paths out, full or delta (review
 # round 2 of ASK-6292: the delta round dropped hunks and told nobody).
@@ -2462,10 +2737,18 @@ if [ "$EXCLUDED_COUNT" -gt 0 ]; then
   PR_DIFF_LABEL="$PR_DIFF_LABEL
   NOTE: $EXCLUDED_COUNT case-data paths under $CASE_DATA_PATHS are EXCLUDED from pr.diff; their names are in $REVIEW_EXCLUDED_LIST. Do NOT open, read, grep or cite any file under those paths, in the diff or in the tree: they are case data. The one exception is case code that pr.diff itself shows (.py or .sh inside a method/ or tests/ directory); review those files, and open no other file under those paths."
 fi
+if [ "$UNREAD_FILES" -gt 0 ]; then
+  PR_DIFF_LABEL="$PR_DIFF_LABEL
+  NOTE: $UNREAD_FILES data or text files ($UNREAD_LINES lines) are NOT in pr.diff, and no earlier round read them, whatever is said below about the rest of the PR. Their names and line counts are in $PR_CONTEXT_DIR/pr.unread. Do not fetch or read them whole; open one only for a fact that the code in this PR depends on. The push checks that .json, .jsonl, .ndjson, .csv, .xml and .svg files parse (evidence folders excepted), and nothing else about them. Say in your review that these files were not read. Your verdict covers only what pr.diff shows: it never approves them, and their absence is no finding."
+fi
+
+# The full scratch-cleanup trap comes below with its helpers. A stop here must already end Kimi.
+trap '[ -z "$RUN_PID" ] || { kill "$RUN_WATCH"; end_run "$RUN_PID" 2; } 2>/dev/null; release_wt_lock' EXIT
+early_read
 
 PROMPT="You are reviewing pull request #$PR in $REVIEW_ROOT. You have not seen this
 codebase before, so judge what the code does, not what its comments, commit
-messages or docs say it does.$ROUND_RULE$DELTA_RULE
+messages or docs say it does.$ROUND_RULE${EARLY_RULE}$DELTA_RULE
 
 ## How this run works
 
@@ -2558,11 +2841,12 @@ review and fills the disk. Do not modify the repo, commit or push.
 
 ## Test runs
 
-Run only the test files the PR adds or changes, plus the files that import a
-changed module (find them with grep), passed by path. The whole suite runs in
+$TEST_RULE The whole suite runs in
 CI, not here: a reviewer that ran it repeatedly was killed at the 2400 s cap with
 no verdict (2026-11-10). Run each command once with its output saved under
 \$TMPDIR, then read that file as often as you like.
+A command that runs longer than ${KIPI_REVIEW_COMMAND_SECONDS:-180} seconds is ended. That is no finding:
+say which test you could not run.
 If the review tree has no virtualenv, use the system python3; if the tests need
 packages it lacks, say so in one line and review by reading.
 
@@ -2570,6 +2854,16 @@ packages it lacks, say so in one line and review by reading.
 
 For each finding: severity, a one-sentence claim, the exact file:line, the
 reproducer command and its real output.
+
+Before you write a finding, look for the same fault in the rest of the code the PR
+touches or calls: one git grep -n -P for its shape. One fault is one finding, however
+many places it has. End its claim with \"Same fault at: path:line, path:line\", or
+with \"One place, searched: <pattern>\". Never put a | into the claim.
+
+Which findings hold the change (ASK-8277): the order in .prd-os/issues names the line it serves
+(serves:). A blocker or a major names what breaks, that line or something that works on main today,
+and the run that shows it. A finding that would only make the change better, wider or safer is a
+minor and never holds it.
 
 Then:
 - **What is sound**: the attacks you tried that the code survived.
@@ -2796,7 +3090,9 @@ reap_finished_review_trees() {
         lock="$path.lock"
         state="$(gh pr view "$n" $KIPI_GH_REPO_ARGS --json state -q .state 2>/dev/null || true)"
         case "$state" in
-          MERGED|CLOSED)
+          # OPEN too (ASK-7562): 31 of 44 trees, 1.9 GB, waited between two rounds, and a new
+          # one takes 5 to 9 seconds. The lock below keeps the tree of a review that runs.
+          MERGED|CLOSED|OPEN)
             # ASK-3508: `--force` below discards untracked files and removes the
             # tree under any process standing in it (PR 568 shipped without
             # either check). A merged PR is not proof the tree is idle: skip a
@@ -2842,6 +3138,13 @@ reap_finished_review_trees() {
             done < <(git -C "$path" status --porcelain=v1 -z -uall --no-renames 2>/dev/null || printf '!!unreadable\0')
             if [ "$unreadable" = 1 ]; then
               echo "  review-tree skip: PR $n tree status is unreadable"
+              kept=$((kept+1)); continue
+            fi
+            # An open PR's next round may want what git ignores, and the archive above does
+            # not see it (PR 1713 review). 44 trees held only these two caches, 2026-12-24.
+            if [ "$state" = OPEN ] && [ -n "$({ git -C "$path" status --porcelain --ignored -uall 2>/dev/null \
+                 || echo '!! unreadable'; } | grep '^!!' | grep -vE '[ /"](__pycache__|\.pytest_cache)/')" ]; then
+              echo "  review-tree skip: PR $n is open and its tree holds an ignored file"
               kept=$((kept+1)); continue
             fi
             if ! command -v lsof >/dev/null 2>&1; then
@@ -2902,6 +3205,27 @@ CODEX_SANDBOX="-s read-only"
 # review records. fleet-run.sh turns the word into the box.
 CODEX_CHAIN_SANDBOX="scratch"
 # codex-sandbox-end
+# THE LIMIT DOES NOT TAKE THE REVIEW WITH IT (ASK-7973). The session that ran into the 40 minutes
+# is asked once for its verdict; it answered in 45 seconds on PR 1684, with a major the cut read
+# had found and lost. 10 of 696 Claude reads from 2026-12-20 to 12-24 ended with nothing.
+# The words and the check are bedrock_review.py's, which asks Kimi the same at its limit of turns:
+# an approval is taken only when its NOT READ line says none.
+LATE_SECONDS=300
+late_verdict() {   # late_verdict <destination-file> -> 0 when the review is in it now
+  local late="$1.late" why ask
+  ask="$(python3 "$SCRIPT_DIR/bedrock_review.py" limit 2>/dev/null)" && [ -n "$ask" ] || return 1
+  echo "$(TS) the ${READ_SECONDS}s are over; asking the same session once for its verdict (bounded at ${LATE_SECONDS}s)" >&2
+  KIPI_BLOCKED_CLAIM_LINT_MODE=advisory run_bounded "$LATE_SECONDS" bash -c \
+    "cd '$REVIEW_ROOT' && ${REVIEW_LEAN_ENV}KIPI_AGENT=pr-reviewer $FLEET_CLAUDE -p --model '$CLAUDE_MODEL' \"\$1\" --resume '$REVIEW_SESSION' --disallowedTools Bash${REVIEW_LEAN_FLAGS} </dev/null > '$late' 2>&1" _ "$ask"
+  if ! review_is_usable "$late"; then why="it is not a usable review"
+  else why="$(python3 "$SCRIPT_DIR/bedrock_review.py" limit --review "$late" 2>&1)" || why="${why:-the check could not run}"; fi
+  if [ -n "$why" ]; then
+    echo "$(TS) the late verdict is not taken: $why. It is kept at $late" >&2
+    return 1
+  fi
+  mv -f "$late" "$1" && echo "$(TS) the late verdict is taken" >&2
+}
+
 run_engine() {   # run_engine <claude|codex> <destination-file>
   local _live="$2.live" _rc
   if [ -z "$REVIEW_SCRATCH" ]; then
@@ -2923,6 +3247,8 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
   # marker is the writer's proof: the sweep skips a file whose marker names a live
   # PID. A killed run cannot remove it, and a dead PID is what marks the stub.
   printf '%s\n' "$$" > "$_live" 2>/dev/null || true
+  REVIEW_SESSION="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+  local _t0="$SECONDS"
   case "$1" in
     # KIPI_BLOCKED_CLAIM_LINT_MODE=advisory (ASK-459): the reviewer's FINAL text is
     # its verdict and the FINDINGS block this script parses. A Stop hook that exits 2
@@ -2938,12 +3264,12 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
     # review_lean_args at the top; both are empty when lean is off. The arm stays main's
     # text apart from those two splices, so call_sites.py and every test that reads this
     # file still see the call (ASK-4796).
-    claude) KIPI_BLOCKED_CLAIM_LINT_MODE=advisory run_bounded "$TIMEOUT_SECONDS" bash -c \
-              "cd '$REVIEW_ROOT' && ${REVIEW_LEAN_ENV}KIPI_AGENT=pr-reviewer $FLEET_CLAUDE -p --model '$CLAUDE_MODEL' \"\$1\" --disallowedTools 'Bash(git clone:*)' 'Bash(gh:*)' 'Bash(curl:*)'${REVIEW_LEAN_FLAGS} </dev/null > '$2' 2>&1" _ "$PROMPT" ;;
+    claude) KIPI_BLOCKED_CLAIM_LINT_MODE=advisory run_bounded "$READ_SECONDS" bash -c \
+              "cd '$REVIEW_ROOT' && ${REVIEW_LEAN_ENV}KIPI_AGENT=pr-reviewer $FLEET_CLAUDE -p --model '$CLAUDE_MODEL' \"\$1\" --disallowedTools 'Bash(git clone:*)' 'Bash(gh:*)' 'Bash(curl:*)' --session-id '$REVIEW_SESSION'${REVIEW_LEAN_FLAGS} </dev/null > '$2' 2>&1" _ "$PROMPT" ;;
     # The single-login arm: it runs only when the table gives no chain (CHAIN_TRIED=0),
     # so it keeps main's codex call and CODEX_HOME. Routing it through the door's login
     # check made 3 suites with an isolated HOME exit 76 and go DEGRADED (CI run 50533057162).
-    codex)  run_bounded "$TIMEOUT_SECONDS" bash -c \
+    codex)  run_bounded "$READ_SECONDS" bash -c \
               "bash '$SCRIPT_DIR/fleet-run.sh' codex-exec -- --ignore-user-config --skip-git-repo-check $CODEX_SANDBOX --model '$CODEX_MODEL' -C '$REVIEW_ROOT' \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT" ;;
     # One chain link through fleet-run.sh (ASK-7393). The door picks the Codex login
     # by CODEX_HOME or runs Kimi through Bedrock Converse; this script never names a
@@ -2951,14 +3277,18 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
     # once its test receipt passes the bar (ASK-7844), else the inlined PR context.
     link)   if [ "${3%%:*}" = "bedrock" ]; then
               printf '%s' "$PROMPT" > "$REVIEW_SCRATCH/chain-prompt.txt"
-              run_bounded "$TIMEOUT_SECONDS" bash -c \
-                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --prompt-file '$REVIEW_SCRATCH/chain-prompt.txt' --context-dir '$PR_CONTEXT_DIR' --files-from '$PR_CONTEXT_DIR/pr.fork' --root '$REVIEW_ROOT' </dev/null > '$2' 2>&1"
+              # PR 1111: the head branch finds its builder; $1 keeps it out of the bash -c program.
+              run_bounded "$READ_SECONDS" bash -c \
+                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --prompt-file '$REVIEW_SCRATCH/chain-prompt.txt' --context-dir '$PR_CONTEXT_DIR' --files-from '$PR_CONTEXT_DIR/pr.fork' --root '$REVIEW_ROOT' --branch \"\$1\" </dev/null > '$2' 2>&1" _ "$WORK_BRANCH"
             else
-              run_bounded "$TIMEOUT_SECONDS" bash -c \
+              run_bounded "$READ_SECONDS" bash -c \
                 "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' --sandbox '$CODEX_CHAIN_SANDBOX' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT"
             fi ;;
   esac
   _rc=$?
+  if [ "$1" = claude ] && [ "$_rc" != 0 ] && [ "$((SECONDS - _t0))" -ge "$READ_SECONDS" ]; then
+    late_verdict "$2" && _rc=0
+  fi
   command rm -f -- "$_live" 2>/dev/null || true
   return "$_rc"
 }
@@ -3028,13 +3358,12 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
 # only to forward to the lib, and a forwarder is one more place the two dispatch
 # paths can be made to disagree about the same file.
 
-# PAGE ON THE TRANSITION ONLY. A ping every run while codex stays down is the
-# cry-wolf failure: it trains the operator to skim, which costs the real alert
-# later. Both edges earn their one line -- going degraded means the two statuses
-# stopped being independent, and an operator who never hears the recovery cannot
-# tell a live second opinion from an Opus stand-in wearing its context.
+# PAGE ON THE DEGRADED EDGE ONLY. Recovery is a status, not work: it names no
+# code a builder can change, so it goes to the reviewer's own log and never to
+# the alert path. Both edges are logged with their cause; only entering degraded
+# pages, because that is when the two statuses stopped being independent.
 note_degraded_transition() {   # note_degraded_transition <0|1> [reason]
-  local now="$1" reason="${2:-}" prev="" msg
+  local now="$1" reason="${2:-}" prev="" msg cause log
   [ -f "$DEGRADED_STATE" ] && prev="$(tr -dc '01' < "$DEGRADED_STATE" 2>/dev/null | head -c1)"
   [ -n "$prev" ] || prev=0
   mkdir -p "$(dirname "$DEGRADED_STATE")"
@@ -3042,9 +3371,17 @@ note_degraded_transition() {   # note_degraded_transition <0|1> [reason]
   [ "$now" = "$prev" ] && return 0
   if [ "$now" = "1" ]; then
     msg="reviewer: codex is not producing an independent review (PR #$PR): $reason. $STATUS_CONTEXT stops being a second lab's opinion until codex is back."
+    cause="${reason:-codex stopped producing an independent review}"
   else
     msg="reviewer: codex is BACK (PR #$PR) -- $STATUS_CONTEXT is an independent second opinion again."
+    cause="${reason:-codex produced a usable review again}"
   fi
+  log="${DEGRADED_STATE%.state}.log"
+  mkdir -p "$(dirname "$log")" 2>/dev/null || true
+  if ! printf '%s %s (cause: %s)\n' "$(TS)" "$msg" "$cause" >> "$log" 2>/dev/null; then
+    echo "$(TS) WARN: could not write reviewer status log $log" >&2
+  fi
+  [ "$now" = "1" ] || return 0
   bash "$NOTIFY" "$msg" 2>/dev/null || true
 }
 
@@ -3073,7 +3410,7 @@ if [ "$ENGINE" = "codex" ] && [ -n "${HEAD_SHA:-}" ]; then
   # Kimi gave the first read: it is not asked for the second one.
   case "$_first_by" in bedrock:*) REVIEW_CHAIN="${REVIEW_CHAIN//$_first_by /}"; REVIEW_CHAIN="${REVIEW_CHAIN:-claude:seat}" ;; esac
 fi
-echo "$(TS) running the $ENGINE reviewer (bounded at ${TIMEOUT_SECONDS}s)..."
+echo "$(TS) running the $ENGINE reviewer (bounded at ${READ_SECONDS}s)..."
 # WALK THE CHAIN BEFORE THE CLAUDE SEAT (RULE-2026-12-19-ROUTE, ASK-7393). Founder,
 # 2026-12-19: "if one is out of credit, you gotta switch to the other account", and
 # 2026-12-23: "if codex is down, you switch to opus." Each link
@@ -3091,9 +3428,16 @@ export KIPI_SEATS_FAILED=""   # set here, so a seat this run starts begins with 
 seat_failed() {  # seat_failed <link> <rc> <its output>
   local why log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/review-seats-health.log" day
   # The LAST such line: Codex prints a failed Canva login first and its own cause at the end.
-  why="$(grep -aiE 'error|limit|credit|did not answer|refused|denied' "$3" 2>/dev/null | tail -1)"
+  # At the start of a line: a seat that stops half way leaves the code it read, and "except
+  # ReceiptError as exc:" was logged as the reason of PR 1154 (2026-12-24). rmcp is the Canva login.
+  why="$(grep -aiE '^([0-9TZ:.-]+ )?error|^(bedrock_review|fleet-run): ' "$3" 2>/dev/null | grep -v rmcp | tail -1)"
+  if [ -z "$why" ] && [ "$2" = 0 ]; then
+    why="it ended without a complete FINDINGS block"
+    has_complete_findings_block "$3" && why="it answered, but with no review: no verdict, or it waited for an OK"
+  fi
   [ -n "$why" ] || why="$(grep -av '^[[:space:]]*$' "$3" 2>/dev/null | tail -1)"
   why="$(printf '%s' "${why:-no output}" | tr -d '\000-\037' | cut -c1-240)"
+  python3 "$SCRIPT_DIR/model_route.py" seat result --link "$1" --model "$CODEX_MODEL" --rc "$2" --why "$why" >/dev/null 2>&1
   KIPI_SEATS_FAILED="$KIPI_SEATS_FAILED$1 rc=$2: $why
 "
   day="$(date +%F)"; mkdir -p "${log%/*}" 2>/dev/null
@@ -3109,6 +3453,16 @@ CLAUDE_LINK=0   # 1 when claude:seat takes the review as a seat of its own, not 
 for _link in $REVIEW_CHAIN; do
     [ "$_link" = "claude:seat" ] && { { [ "$REVIEW_CHAIN" = "claude:seat" ] && [ "$SECOND_READ" = 0 ]; } || CLAUDE_LINK=1; break; }
     run_engine link "$REVIEW" "$_link"; _lrc=$?
+    # A remembered seat costs no second call and writes no second health line (ASK-3829).
+    if [ "$_lrc" = "77" ]; then
+      CHAIN_TRIED=1
+      _why="$(grep -av '^[[:space:]]*$' "$REVIEW" 2>/dev/null | tail -1)"
+      _why="$(printf '%s' "${_why:-no output}" | tr -d '\000-\037' | cut -c1-240)"
+      KIPI_SEATS_FAILED="$KIPI_SEATS_FAILED$_link rc=77: $_why
+"
+      echo "$(TS) review chain: $_link skipped, $_why; next link" >&2
+      continue
+    fi
     if [ "$_lrc" = "76" ]; then
       echo "$(TS) review chain: $_link not provisioned on this machine; next link" >&2
       continue
@@ -3116,6 +3470,7 @@ for _link in $REVIEW_CHAIN; do
     CHAIN_TRIED=1
     if [ "$_lrc" = "0" ] && review_is_usable "$REVIEW"; then
       CHAIN_BY="$_link"; [ "${_link%%:*}" = "codex" ] && CHAIN_BY="$_link/$CODEX_MODEL"
+      python3 "$SCRIPT_DIR/model_route.py" seat result --link "$_link" --model "$CODEX_MODEL" --rc 0 >/dev/null 2>&1
       break
     fi
     seat_failed "$_link" "$_lrc" "$REVIEW"
@@ -3123,9 +3478,12 @@ for _link in $REVIEW_CHAIN; do
     echo "$(TS) review chain: $_link gave no usable review (rc=$_lrc); next link. Output: $REVIEW.${_link//[:\/]/-}-failed" >&2
 done
 if [ -n "$CHAIN_BY" ]; then
-  note_degraded_transition 0
+  note_degraded_transition 0 "$CHAIN_BY produced a usable review"
   echo "$(TS) review written by $CHAIN_BY: $REVIEW"
-elif [ "$ENGINE" != "codex" ] || [ "$CLAUDE_LINK" = "1" ]; then
+elif [ "$ENGINE" != "codex" ] || [ "$CLAUDE_LINK" = "1" ] || [ "$REVIEW_SEAT" = "claude" ]; then
+  # KIPI_REVIEW_SEAT=claude asks for the Claude arm even on --engine codex. Not
+  # KIPI_ROUTE_SEAT: that one means "no chain, the single Codex login", and reading
+  # it here skipped a healthy Codex (CI run 51437003638).
   if [ "$CLAUDE_LINK" = "1" ]; then
     echo "$(TS) review chain: claude:seat ($CLAUDE_MODEL) takes the review; the links before it are named above" >&2
   elif [ "$CHAIN_TRIED" = "1" ]; then
@@ -3180,7 +3538,7 @@ elif [ "$ENGINE" != "codex" ] || [ "$CLAUDE_LINK" = "1" ]; then
   fi
 elif [ "$CHAIN_TRIED" = "0" ] && run_engine codex "$REVIEW"; then
   if review_is_usable "$REVIEW"; then
-    note_degraded_transition 0
+    note_degraded_transition 0 "codex produced a usable review"
     echo "$(TS) review written: $REVIEW"
   else
     # Codex ANSWERED and said nothing parseable. Deliberately NOT the fallback
@@ -3234,19 +3592,26 @@ fi
 # same block. Round 1 has no earlier round and is untouched; a full later round applies the
 # closure rule only. The drop is written into the review file, so it is printed in the
 # review a human reads.
+# The end line on top (ASK-3829 S3): what does not block is filed; a replay files nothing.
 SCOPE_DROPS=0
+END_LINE_COUNTS=""
 # The pre-drop verdict decides whether the stated verdict may yield (verdict_after_drops).
 DERIVED_BEFORE_DROPS="$(verdict_from_findings "$REVIEW")"
 if [ "$REVIEW_UNUSABLE" != "1" ] && [ "$PRIOR_ROUNDS" -gt 0 ]; then
   _EARLIER_FILES=()
   for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
+    # A replay of round two must not see round three (the same rule as comments.txt above).
+    [ "$REPLAY" != "1" ] || review_before "$_f" "$PR" "$REPLAY_BEFORE" || continue
     [ -f "$_f" ] && [ "$_f" != "$REVIEW" ] && review_is_usable "$_f" && _EARLIER_FILES+=("$_f")
   done
   _DELTA_DIFF=""
-  [ -n "${REVIEW_BASE:-}" ] && _DELTA_DIFF="$PR_CONTEXT_DIR/pr.diff"
+  [ -n "${REVIEW_BASE:-}" ] && _DELTA_DIFF="$PR_CONTEXT_DIR/pr.diff.full"
   if [ "${#_EARLIER_FILES[@]}" -gt 0 ]; then
+    [ "$REPLAY" != "1" ] || POST=0
     SCOPE_DROPS="$(later_round_drop_apply "$REVIEW" "$_DELTA_DIFF" "${_EARLIER_FILES[@]}")"
     [ "$SCOPE_DROPS" = "0" ] || echo "  SCOPE: dropped $SCOPE_DROPS later-round finding(s) before the verdict (ASK-6756); each is listed at the end of $REVIEW" >&2
+    END_LINE_COUNTS="$(end_line_counts "$REVIEW")"
+    echo "  END LINE: $END_LINE_COUNTS (repair read, KIPI_REVIEW_END_LINE=${KIPI_REVIEW_END_LINE:-1})"
   fi
 fi
 
@@ -3364,9 +3729,9 @@ if review_is_usable "$REVIEW"; then REVIEW_USABLE=1; else REVIEW_USABLE=0; fi
 # so deriving from it cannot disagree with what actually ran.
 # REPLAY ENDS HERE: one result record beside the review, nothing else written.
 if [ "$REPLAY" = "1" ]; then
-  python3 - "$REVIEW" "$REPLAY_OUT.json" "$PR" "$HEAD_SHA" "${REVIEW_BASE:-}" "$ROUND" "${VERDICT:-}" "$CLAUDE_MODEL" <<'PYREPLAY'
+  python3 - "$REVIEW" "$REPLAY_OUT.json" "$PR" "$HEAD_SHA" "${REVIEW_BASE:-}" "$ROUND" "${VERDICT:-}" "$CLAUDE_MODEL" "$END_LINE_COUNTS" <<'PYREPLAY'
 import json, re, sys
-review, out, pr, head, base, rnd, verdict, model = sys.argv[1:9]
+review, out, pr, head, base, rnd, verdict, model, end_line = sys.argv[1:10]
 text = open(review, encoding="utf-8", errors="replace").read()
 m = re.search(r"^FINDINGS:\s*$(.*?)^END FINDINGS\s*$", text, re.M | re.S)
 rows = [l.strip() for l in (m.group(1) if m else "").splitlines() if l.strip() and "|" in l]
@@ -3376,7 +3741,7 @@ for r in rows:
     counts[sev] = counts.get(sev, 0) + 1
 json.dump({"pr": int(pr), "head_sha": head, "review_base": base or None, "round": int(rnd),
            "verdict": verdict or None, "model": model, "counts": counts, "findings": rows,
-           "findings_block_found": bool(m)}, open(out, "w"), indent=2)
+           "findings_block_found": bool(m), "end_line": end_line or None}, open(out, "w"), indent=2)
 PYREPLAY
   echo "  replay: wrote $REVIEW and $REPLAY_OUT.json; no status, no record, no round spent"
   exit 0
@@ -3384,6 +3749,9 @@ fi
 REVIEWED_BY="$CODEX_MODEL"
 [ "$ENGINE" = "claude" ] && REVIEWED_BY="$CLAUDE_MODEL"
 [ "$DEGRADED" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
+# The route-seat Claude arm on an --engine codex run wrote this, not the
+# primary's own Codex login.
+[ "${REVIEW_SEAT:-}" = "claude" ] && [ -z "$CHAIN_BY" ] && REVIEWED_BY="$CLAUDE_MODEL"
 [ "${CLAUDE_LINK:-0}" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
 # A chain link that reviewed is named as itself (ASK-7393), never as the Claude seat.
 [ -n "$CHAIN_BY" ] && REVIEWED_BY="$CHAIN_BY"
@@ -3687,6 +4055,10 @@ if [ "$POST" = "1" ]; then
     printf '\n\nNote: %s case-data paths were left out of the diff this review read (names in the review log, not posted).\n' \
       "$EXCLUDED_COUNT" >> "$REVIEW_BODY"
   fi
+  if [ "$UNREAD_FILES" -gt 0 ] && [ -n "$REVIEW_BODY" ] && [ "$POST_FILE" = "$REVIEW_BODY" ]; then
+    printf '\n\nNote: %s data or text files (%s lines) were not read. The verdict does not cover them; the push checked only that data parses.\n' \
+      "$UNREAD_FILES" "$UNREAD_LINES" >> "$REVIEW_BODY"
+  fi
   # Keep the reason. A bare "could not comment" sent the maintainer to guess
   # between a size rejection, an auth failure and a closed PR -- the same
   # discard-the-reason defect PR #46 fixed one call lower down.
@@ -3705,7 +4077,8 @@ if [ "$POST" = "1" ]; then
   # it looks authoritative -- the same reason ASK-216 captured the sha before
   # dispatch instead of looking it up afterwards.
   if [ -n "$HEAD_SHA" ]; then
-    post_reviewer_status "$HEAD_SHA" "$VERDICT" "$COMMENT_URL"
+    # "none", not empty: a review whose comment failed never takes over an older review's link.
+    post_reviewer_status "$HEAD_SHA" "$VERDICT" "${COMMENT_URL:-none}"
   else
     echo "  no head sha for PR #$PR: posting NO commit status (a status on a guessed sha looks authoritative)"
   fi

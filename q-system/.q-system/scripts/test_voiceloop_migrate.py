@@ -120,6 +120,19 @@ class EngineTest(unittest.TestCase):
         self.assertNotIn(OLD, open(os.path.join(r, "q-consult/pipeline/voice.py")).read())
         self.assertFalse(mig.plan(r, skeleton=sk)["needs_work"])
 
+    def test_only_a_registry_that_git_tracks_makes_a_repo_the_skeleton(self):
+        """Scar (ASK-3829, 2026-12-26): a build left an ignored copy of the registry in one
+        project, and every sync there stopped at "that is the skeleton" for five days."""
+        r = build_instance(os.path.join(self.tmp, "p"), extra=[("instance-registry.json", "{}")])
+        subprocess.run(["git", "init", "-q", r], check=True)
+        ask = [sys.executable, MIGRATE, "--repo", r]
+        got = subprocess.run(ask, capture_output=True, text=True)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        subprocess.run(["git", "-C", r, "add", "instance-registry.json"], check=True)
+        got = subprocess.run(ask, capture_output=True, text=True)
+        self.assertEqual(got.returncode, 2)
+        self.assertIn("that is the skeleton", got.stderr)
+
     def test_without_the_skeleton_shipped_code_is_rewritten_and_prose_still_survives(self):
         """Negative self-test for the skeleton rule: an empty skeleton ships
         nothing, so the skeleton's CODE helper is rewritten like any instance

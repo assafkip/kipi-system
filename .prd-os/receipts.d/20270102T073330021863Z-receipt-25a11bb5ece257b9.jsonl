@@ -1,0 +1,1 @@
+{"closed_at": "2027-01-02T07:33:29Z", "commit_sha": "59f6bdc62eb438c77260686b4c8d84345d40c2a5", "finding_id": "linear-dor", "findings_triaged_at": "2027-01-02T07:33:24Z", "issue_id": "ASK-5526-p1", "prd_id": "linear:ASK-5526", "repeats": {"n": 5, "seconds": 8, "where": "mac", "why": "short"}, "reviewed_at": "2027-01-02T07:33:24Z", "verified_at": "2027-01-02T07:29:13Z"}

@@ -50,7 +50,7 @@ def _ledger(repo: Path) -> dict:
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     r = tmp_path / "repo"
-    (r / "issues" / "findings").mkdir(parents=True)
+    (r / ".prd-os" / "issues" / "findings").mkdir(parents=True)
     (r / ".git").mkdir()
     rec = {
         "id": "finding-9", "issue_id": ISSUE_ID, "source": "codex-adversarial",
@@ -60,7 +60,7 @@ def repo(tmp_path: Path) -> Path:
         "out_of_scope": False,
         "created_at": "2026-08-24T00:00:00Z",
     }
-    (r / "issues" / "findings" / f"{ISSUE_ID}-findings.jsonl").write_text(
+    (r / ".prd-os" / "issues" / "findings" / f"{ISSUE_ID}-findings.jsonl").write_text(
         json.dumps(rec) + "\n")
     return r
 

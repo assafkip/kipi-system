@@ -558,6 +558,8 @@ echo "worked" >> "$W2/worked.txt"
 if [ ! -s "$W2/tree-log.txt" ]; then
   git log --oneline -n 20 > "$W2/tree-log.txt" 2>&1
 fi
+# It settles a conflict by editing only, and leaves the commit to the worker (ASK-3829).
+if grep -qs '^<<<<<<<' f; then echo both > f; fi
 # THE PROMPT ITSELF, same first-writer-wins reasoning (PR #30 review, major 1).
 # WHICH prompt the worker hands the work-phase agent is the whole difference
 # between a drift round and a rework round, and it was previously unobservable
@@ -575,6 +577,9 @@ cat > "$W2/notify.sh" <<EOF
 printf '%s\n' "\$*" >> "$W2/pages.txt"
 EOF
 chmod +x "$STUB/python3" "$STUB/claude" "$W2/notify.sh"
+# pr-review-agent.sh waits 3 s between its two reads of the PR head. The stubbed head cannot
+# move, so only that wait returns at once here; both reads still run (ASK-7719).
+printf '#!/bin/sh\n[ "$*" = 3 ] || exec /bin/sleep "$@"\n' > "$STUB/sleep"; chmod +x "$STUB/sleep"
 export PATH="$STUB:$PATH"
 [ "$(command -v git)" = "$REAL_GIT" ] || fail "git was shadowed by a stub"
 
@@ -619,7 +624,8 @@ gh_says 777 DIRTY
 : > "$W2/worked.txt"; : > "$W2/pages.txt"
 run_worker "$S_DIRTY" "$W2/dirty.out"
 
-grep -q worked "$W2/worked.txt" 2>/dev/null \
+# Main goes in clean here, so there is no conflict for a builder (ASK-3829): the start line is the witness.
+grep -q "start ASK-AAA on" "$W2/dirty.out" \
   || fail "SKIPPED A BLOCKED PR: an approved PR that GitHub reports DIRTY was not
       dispatched. The worker said: $(grep -i skip "$W2/dirty.out" | head -1)"
 ok "approved + DIRTY reached the work phase (a rebase round was dispatched)"
@@ -710,14 +716,17 @@ make_repo() {
   mkdir -p "$d"
   git init -q --bare "$d/origin" && git -C "$d/origin" symbolic-ref HEAD refs/heads/main
   git init -q "$d/skel"
+  git -C "$d/skel" config user.email t@t.t; git -C "$d/skel" config user.name t   # the worker merges main here
   G -C "$d/skel" commit -q --allow-empty -m "base commit"
   git -C "$d/skel" branch -M main
   git -C "$d/skel" remote add origin "$d/origin"
   git -C "$d/skel" push -q -u origin main
   G -C "$d/skel" checkout -q -b sana/ask-aaa
+  echo ours > "$d/skel/f"; git -C "$d/skel" add f   # both sides write f, so a conflict round has work
   G -C "$d/skel" commit -q --allow-empty -m "the approved work (ASK-AAA)"
   git -C "$d/skel" push -q -u origin sana/ask-aaa
   G -C "$d/skel" checkout -q main
+  echo theirs > "$d/skel/f"; git -C "$d/skel" add f
   # Drop the LOCAL branch: the PR's head now exists only as origin/sana/ask-aaa,
   # which is exactly the state after a worktree is swept between rounds.
   git -C "$d/skel" update-ref -d refs/heads/sana/ask-aaa
@@ -1083,7 +1092,7 @@ ok "the pinned sha is the head the reviewer was pointed at"
 # up afterwards, a push landing mid-review makes the record claim a commit the
 # reviewer never saw -- worse than no sha, because it looks authoritative.
 SHA_LINE="$(grep -n 'headRefOid' "$REVIEWER" | head -1 | cut -d: -f1)"
-RUN_LINE="$(grep -n 'run_bounded "\$TIMEOUT_SECONDS"' "$REVIEWER" | head -1 | cut -d: -f1)"
+RUN_LINE="$(grep -n 'run_bounded "\$READ_SECONDS"' "$REVIEWER" | head -1 | cut -d: -f1)"
 [ -n "$SHA_LINE" ] || fail "pr-review-agent.sh never reads headRefOid; it cannot pin a sha"
 [ -n "$RUN_LINE" ] || fail "could not find the reviewer dispatch line to order against"
 [ "$SHA_LINE" -lt "$RUN_LINE" ] \
@@ -2348,7 +2357,10 @@ run_engine_reviewer "$Q3" --post --engine codex
 $(sed 's/^/        /' "$Q3/pages.txt")"
 ok "still-degraded runs do not re-page (one page for the whole streak)"
 
-# And the recovery edge: codex comes back, and the operator is told once.
+# And the recovery edge: codex comes back. ASK-7950: the recovery line names no
+# code a builder can change, so it is written to the reviewer's own status log
+# and pages nobody. The one page above is the DEGRADED edge, which is a failure
+# with a PR and a cause.
 cat > "$Q3/bin/codex" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$Q3/codex-calls.log"
@@ -2370,27 +2382,61 @@ _q3slug="$(printf '%s' "$_q3key" | sed 's#_#/#')"
 python3 "$ROOT/q-system/.q-system/scripts/review-rounds.py" raise --dir "$_q3dir" --slug "$_q3slug" --pr 901 \
   --at q3 --ladder-log "$Q3/home/.local/state/kipi/cap-ladder/raises.jsonl" >/dev/null
 run_engine_reviewer "$Q3" --post --engine codex
-[ "$(pages_in "$Q3")" = "2" ] \
-  || fail "codex recovered and the founder was never told independence was restored (pages:
-      $(pages_in "$Q3"), want 2). Without it the operator cannot tell a live second opinion from
-      an Opus stand-in. Pages were:
+[ "$(pages_in "$Q3")" = "1" ] \
+  || fail "codex recovery paged the founder. A recovery status names no code a builder can change,
+      so it belongs in the reviewer's own log, not in the alert path. Pages were:
 $(sed 's/^/        /' "$Q3/pages.txt")"
+RECOVERY_LOG="$_q3dir/degraded.log"
+[ -f "$RECOVERY_LOG" ] || fail "the recovery wrote no reviewer status log at $RECOVERY_LOG"
+grep -qF "reviewer: codex is BACK (PR #901) -- kipi/codex-approved is an independent second opinion again." "$RECOVERY_LOG" \
+  || fail "the status log does not carry the codex-approved recovery line: $(cat "$RECOVERY_LOG")"
+grep -q "cause:" "$RECOVERY_LOG" \
+  || fail "the status log names no cause: $(cat "$RECOVERY_LOG")"
 # One raise lifts ONE round, so the healthy second run needs its own token, and must prove it
 # reached codex: a run refused at the cap re-pages nothing, which made this check unable to fail
 # (PR #1225 round 2, minor).
 _before_calls="$(wc -l < "$Q3/codex-calls.log" | tr -d ' ')"
+_before_status_lines="$(wc -l < "$RECOVERY_LOG" | tr -d ' ')"
 python3 "$ROOT/q-system/.q-system/scripts/review-rounds.py" raise --dir "$_q3dir" --slug "$_q3slug" --pr 901 \
   --at q3b --ladder-log "$Q3/home/.local/state/kipi/cap-ladder/raises.jsonl" >/dev/null
 run_engine_reviewer "$Q3" --post --engine codex
 [ "$(wc -l < "$Q3/codex-calls.log" | tr -d ' ')" -gt "$_before_calls" ] \
   || fail "the healthy second run never reached codex, so the no-re-page check below is vacuous"
-[ "$(pages_in "$Q3")" = "2" ] \
+[ "$(pages_in "$Q3")" = "1" ] \
   || fail "a healthy run re-paged recovery: $(cat "$Q3/pages.txt")"
-ok "recovery pages once on the way out of degraded mode, then goes quiet"
-grep -q "independent" "$Q3/pages.txt" && ! grep -q "round cap" "$Q3/pages.txt" \
-  || fail "the second page is not the recovery page: $(cat "$Q3/pages.txt")"
-ok "the second page is the recovery page itself, not a cap ticket"
+[ "$(wc -l < "$RECOVERY_LOG" | tr -d ' ')" = "$_before_status_lines" ] \
+  || fail "a healthy run wrote a second recovery line: $(cat "$RECOVERY_LOG")"
+ok "recovery writes one status log line and pages nobody, then goes quiet"
 unset KIPI_REVIEW_MAX_ROUNDS
+
+# --- Q6B. the OTHER recovery status context is log-only too (ASK-7950) --------
+# kipi/reviewer-approved is the line the primary engine writes. Drive the shipped
+# function itself, so both ticket lines are pinned without a second full review.
+TRANS_FN="$W2/degraded-transition.sh"
+awk '/^note_degraded_transition\(\) \{/{on=1} on{print} on && /^\}/{exit}' "$REVIEWER" > "$TRANS_FN"
+grep -q '\.log' "$TRANS_FN" || fail "the transition function extraction does not carry the log path"
+for _ctx in kipi/codex-approved kipi/reviewer-approved; do
+  _d="$W2/transition-${_ctx##*/}"; mkdir -p "$_d"
+  printf '1\n' > "$_d/degraded.state"
+  cat > "$_d/notify" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$0.calls"
+EOF
+  chmod +x "$_d/notify"
+  ( set +u
+    TS() { echo "2026-12-25T00:00:00Z"; }
+    DEGRADED_STATE="$_d/degraded.state"; NOTIFY="$_d/notify"; PR=901
+    STATUS_CONTEXT="$_ctx"
+    . "$TRANS_FN"
+    note_degraded_transition 0 "codex produced a usable review"
+  )
+  grep -qF "reviewer: codex is BACK (PR #901) -- $_ctx is an independent second opinion again." \
+    "$_d/degraded.log" || fail "$_ctx recovery did not reach the status log: $(cat "$_d/degraded.log" 2>/dev/null)"
+  grep -qF "cause: codex produced a usable review" "$_d/degraded.log" \
+    || fail "$_ctx recovery log names no cause: $(cat "$_d/degraded.log")"
+  [ ! -e "$_d/notify.calls" ] || fail "$_ctx recovery called the alert path: $(cat "$_d/notify.calls")"
+done
+ok "both recovery status contexts write a cause to the log and call no alert"
 
 # --- Q7. the ADVISORY engine cannot answer for the gate -----------------------
 # The INVARIANT is direction-free and is the reason this case exists: whichever

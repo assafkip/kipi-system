@@ -46,7 +46,6 @@ Given your work on [their specific thing], thought worth flagging: [link]
 - Value drop: under 300 characters
 - Reference mutual connection count in connection requests
 - One credibility signal, not a resume list
-- "Would be good to connect" not "I'd love to connect"
 - Start DMs with "I" not their name
 - Reference something specific (their post, role, company challenge)
 - Ask a genuine question in first DM, no pitch, no product mention

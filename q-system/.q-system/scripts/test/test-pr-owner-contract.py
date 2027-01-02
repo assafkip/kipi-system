@@ -91,7 +91,8 @@ promise("P01", "dry by default: it prints and writes nothing, not even its state
         "writes nothing, not even its state", "--apply acts")
 promise("P02", "hourly, from its own pinned checkout; the job never sets the clock",
         "Hourly as com.kipi.pr-owner", "the job never does")
-promise("P03", "a .kipi-no-dispatch file skips the repo", "`.kipi-no-dispatch` file skips it", "(kill switch)")
+promise("P03", "a .kipi-no-dispatch file pauses the repo: one ready line per open PR, no write",
+        "a `.kipi-no-dispatch` in its path or its dispatch copy", "(kill switch)", 'one "ready" line per open PR')
 promise("P04", "the archive guard is asked before anything reads the repo",
         "before anything reads the repo", "the archive guard refuses it")
 promise("P05", "a missing archive hook refuses the run", "A missing hook refuses the", "REFUSED: the archive guard")
@@ -111,11 +112,9 @@ promise("P12", "at most one review per run, and one per head per 48h; a review t
         "`kipi review <n> --repo <path> --post`, at most one", "per run, at most one per head per 48 hours",
         "this run's one review is spent", "a review that crashes must not be", "EXIT 9 IS THE MACHINE, NOT THE PR",
         "and no verdict landed; asked again")
-promise("P13", "a rework leaves the PR open once; still red at that head 48h after its ticket note landed, it closes",
-        "open once. Still red at the same head one age", "It stays open once",
-        "THE 48 HOURS START WHEN THE NOTE LANDS", "so the note is asked again", "only the note is asked again")
-promise("P14", "the rework comment says the ticket goes back to Backlog only when it is requeued",
-        "so the worker reworks it on", "THE COMMENT SAYS WHAT ticket_note() DOES")
+promise("P13", "a red worker-branch PR waits for the mover linear-worker.sh names; no answer holds it",
+        "def worker_next_actor", "linear-worker.sh --next-actor gave no answer for", "next is {actor}: {said}",
+        "PR closes with its branch kept after", "read-only")
 promise("P15", "an open ticket on another branch: close, then a resume note",
         "open ticket on any other branch: close, then the same resume note")
 promise("P16", "no ticket, or a closed one: close with a comment", "no ticket, or a closed one: close with a comment")
@@ -158,24 +157,22 @@ promise("P33", "the floor description comes from reviewer-floor.sh, so never-rev
 promise("P34", "commits and files are read per aged PR, never in the list",
         "Read per aged PR, never in the list", "traverses the authors connection")
 promise("P35", "a pending kipi/reviewer-approved means the round cap", "posts pending for one thing only: its round cap")
-promise("P36", "a lane branch is never reworked: the worker commits only onto sana/<id>",
-        "the worker commits only onto sana/<id>")
+promise("P36", "a lane branch never asks the worker door: the worker commits only onto sana/<id>",
+        "the worker commits only onto sana/<id>", "lane branch never asks --next-actor")
 promise("P37", "a rework_gate that cannot answer holds the PR", "|| exit 99")
-promise("P38", "approved and green but BLOCKED waits, never reworked or closed for it",
-        "so it is never reworked or closed for it")
+promise("P38", "approved and green but BLOCKED waits, never closed for it",
+        "so it is never closed for it")
 promise("P39", "review findings are read only, and land in the close comment", "Read only. The worker's review record")
 promise("P40", "a failed requeue still posts the resume note and exits 2",
-        "so the resume line lands, and the run counts a failure and exits 2")
+        "still post that line as a progress note", "close-requeue needs the note even when its run must fail")
 promise("P41", "an aged fork's commits are its only per-PR read", "A fork's commits and nothing else")
 promise("P42", "the review runs to a file, never a pipe", "A FILE, NEVER A PIPE")
 promise("P43", "only ASK-n names a ticket", "The board's only team")
 promise("P44", "kipi-dispatch.sh is read, never edited", "this reads those files and never edits them")
 promise("P45", "--skip leaves one PR alone for this run only", "leave one PR alone this run")
 promise("P46", "client repos are in: the dispatcher's overlay rows are owned", "Client repos are in")
-# ASK-4099: the three round-7 minors of PR #659 and the two follow-ups the round-7 contract test found.
-promise("P47", "a ticket linear-worker.sh does not pick (Triage) gets no rework round and no 'worker reworks it'",
-        "A REWORK IS PROMISED ONLY TO A TICKET THE WORKER PICKS", "which linear-worker.sh does not pick",
-        "no QUEUE_STATES in linear-worker.sh")
+promise("P47", "a ticket the worker leaves alone is closed after 96 quiet hours, and never promised a rework",
+        "the worker leaves", "the PR closes with its branch kept after", "waits 96 quiet hours")
 promise("P48", "the state file stays bounded: a PR gone from a fully listed repo for 30 days loses its entries",
         "THE STATE FILE STAYS BOUNDED", "never pruned", "Reopen this PR within 30 days to undo")
 promise("P49", "no check reported is not CI green: no workflow merges on the review and says so, workflows is red, unread holds",
@@ -191,9 +188,6 @@ promise("P52", "a write of pr-owner's own that fails or does not take never clos
         "never closes a PR because its own write failed",
         "one alert per PR, head and failed write", "HELD IS NOT RED", "the run exits 2, and main() files the PR's one alert",
         "it is recorded only when the sink's line names a ticket", "ONE ALERT PER FAILED WRITE")
-promise("P53", "a rework's requeue and its note are two results: the 48h start once the note lands, and a requeue "
-        "that failed while its note landed is surfaced once by the alert and never asked again",
-        "TWO WRITES, TWO RESULTS", "each ask would post the note again")
 promise("P54", "the note after a close is never asked again, since a closed PR leaves the open list; its alert names "
         "the ticket, carries the resume line, and names the write that did not take",
         "a closed PR leaves the open list", "carries the resume line")
@@ -204,8 +198,8 @@ promise("P51", "the merge is asked of merge-bypass-gate.py first, re-read as the
 promise("P55", "after merge-bypass-gate.py, the merge is asked of spec-merge-gate.py; a refusal or no answer is no merge",
         "refused by /issue-start until a closeout PR landed")
 
-promise("P56", "a registry repo outside the dispatch set is read; only the fleet's kipi-sync PRs there are owned, every other PR is printed unowned and gets no write",
-        "owns ONLY their kipi-sync PRs", "printed as unowned, never acted on", "pr-owner owns only the ")
+promise("P56", "a registry repo outside the dispatch set is read; only the fleet's kipi-sync and sana/ PRs there are owned, every other PR is printed unowned and gets no write",
+        "owns ONLY their kipi-sync and sana/ PRs", "printed as unowned, never acted on", "pr-owner owns only the ")
 
 promise("P57", "an approved, armed, CONFLICTING PR on a branch the fleet opened gets pr-restack.py; never a fork, "
         "never a human's branch; the run pushes only a clean merge",
@@ -226,9 +220,11 @@ promise("P59", "no day wait on a moved head: whatever the outcome, only the same
         '"refused" if outcome == "refused"', "was refused (", '{nxt}"), "refused"',
         "a PR head is restacked once per")
 
-promise("P60", "a same-repo kipi-sync/ carry waits for no 48h and no 12h, and a red one is never closed or reworked: one alert per head",
-        "no 48h age and no 12h quiet", "Red files one alert per head", "IS NEVER CLOSED HERE",
-        "plus one alert per head when", "Same repo only: a fork can name", "never closed here", "so the wait was a wait on nobody")
+promise("P60", "a same-repo kipi-sync/ carry waits for no 48h and no 12h, and a red one is never reworked: one alert per head, "
+        "and one close per head, branch kept, when the PR is open for 48h and its head did not move for 48h",
+        "no 48h age and no 12h quiet", "Red files one alert per head", "HAS ITS OWN CLOSE", "ONCE PER HEAD",
+        "its head did not move for 48h, once per head", "a second close would only open a third",
+        "plus one alert per head when", "Same repo only: a fork can name", "so the wait was a wait on nobody")
 
 promise("P61", "a fleet PR whose restack already answered at the same two heads, or whose push was refused twice, "
         "leaves the restack gate for the red table and the age gate, whatever its branch; a moved base is a different "
@@ -237,11 +233,28 @@ promise("P61", "a fleet PR whose restack already answered at the same two heads,
         'outcome == "refused" and int(prior.get("refusals") or 0) >= RESTACK_MAX_REFUSED',
         "restacks a moved PR head or main", "the same two heads go to the 48h",
         "which closes the PR, and lessons-daily.sh")
+promise("P63", "the reviewer's exit 14 is a refusal (cap, reopen or size), not a failed review: no alert, not asked again at that "
+        "head; the refusal record names the next actor, and an unreadable record says so",
+        "REVIEW_REFUSED_RC", "the reviewer refused this head (", "its refusal record could not be read",
+        "review-rounds.py")
 
 promise("P62", "the live record is read and written only by the job's own run: a program that loads pr-owner.py is refused "
         "until it names a file in KIPI_PR_OWNER_STATE",
         "THE LIVE RECORD IS ONLY FOR THE JOB'S OWN RUN", "was loaded by another program, so it does not touch",
         "refuses a loaded copy here, before a comment or a requeue")
+
+promise("P64", "a handoff that writes nothing is reported once per PR head, so a handoff that never moves "
+        "ages out of stall-check's ledger and can be flagged again",
+        "recorded once per PR head", "handoff that never moves")
+
+promise("P65", "the weekly cloud run's own upkeep/ PR is finished in a paused repo too; one that changes more "
+        "than pages, tests and its order's records is never merged, and closes like any red PR, approved or not",
+        "opens at most one small PR on such a branch", "alone is finished, pause or not", "a weekly upkeep PR may not change")
+
+promise("P66", "an approved PR whose order somebody else opened is closed here as our own is; one the judge does not name is nobody's",
+        "this file closed only what it had opened", "WHOEVER OPENED IT")
+promise("P67", "a closed order the judge still says no to is told once per head, and the PR closes 48 hours later; the judge's yes merges it",
+        "is refused before the close", "the PR is told once, in the judge's words")
 
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
@@ -249,6 +262,8 @@ EXEMPT = [
     ("counts only `sana/` heads", "history: the audit"),
     ("human-shaped PR was never selected", "history: the audit"),
     ("wip_release moves a PR only when", "history: the audit"),
+    ("spec-merge-gate: REFUSED PR #\\d+", "the gate's own text, matched by a regex"),
+    ('"--name-only", "--diff-filter=d"', "a flag of git diff, not a promise"),
     ("in front of closes only", "history: the first design, replaced by 'it gates every write' (P08)"),
 ]
 
@@ -329,6 +344,7 @@ MERGED_DONE: set = set()
 CWD_ENVS: list = []
 WRITE_ENVS: list = []
 CWD_MARK = "(cwd "
+NEXT_ACTOR: dict = {}
 
 
 def repo(slug, name, path=None, **kw):
@@ -378,9 +394,14 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
     SENT.append(argv + ([f"{CWD_MARK}{cwd})"] if cwd is not None else []))
     if cwd is not None:
         CWD_ENVS.append(env)
+    if "--next-actor" in argv:
+        return 0, NEXT_ACTOR.get(argv[-1], "worker|a rework") + "\n", ""
     # spec-merge-gate.py (ASK-4947) has its own suite; here it allows unless SPEC_RC says otherwise.
     if len(argv) > 2 and argv[1].endswith("spec-merge-gate.py"):
         return SPEC_RC[0], ("spec-merge-gate: REFUSED PR #" + argv[2] + " at x: stand-in") if SPEC_RC[0] else "", ""
+    # The refusal reader is real: it runs on this test's worker state dir.
+    if len(argv) > 1 and argv[1].endswith("review-rounds.py"):
+        return REAL_RUN(argv, timeout, env, cwd)
     if argv[:2] == ["gh", "pr"] and len(argv) > 2 and argv[2] in WRITE_VERBS:
         WRITE_ENVS.append(env)
     ok = lambda obj: (0, json.dumps(obj), "")  # noqa: E731
@@ -392,7 +413,7 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
         n, R = int(argv[3]), REPOS[slug]
         r = R["prs"][n]
         done = (slug, n) in MERGED_DONE
-        full = {"commits": [{"committedDate": R["pushed"][n]}], "files": [{"path": p} for p in R["files"][n]],
+        full = {"commits": [{"committedDate": R["pushed"][n]}], "files": [{"path": p, "changeType": "MODIFIED"} for p in R["files"][n]],
                 "mergeable": r["mergeable"], "mergeStateStatus": r["mergeStateStatus"],
                 "url": VIEW_URL.get((slug, n), r["url"]), "headRefOid": VIEW_HEAD.get((slug, n), r["headRefOid"]),
                 "state": "MERGED" if done and (slug, n) not in ARMED | NEITHER else "OPEN",
@@ -436,6 +457,7 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
         return 1, "", "test: only the temp copy of slack-notify.sh may run"
     if argv[:2] == ["bash", "-c"] and ALLOW_BASH_C[0]:
         return REAL_RUN(argv, timeout, env, cwd)
+    if argv[-1] == "close-overdue": return 0, "", ""   # no hatch is open
     return 1, "", "unfaked: " + " ".join(argv)
 
 
@@ -745,13 +767,10 @@ holds("P12", "one review this run, on the first never-reviewed PR, shaped `kipi 
       reviews(A), [["bash", str(po.ROOT / "kipi"), "review", "4", "--repo", REPOS[FX]["path"], "--post"]])
 holds("P33", "the never-reviewed #4 (floor status) is reviewed, not closed as rejected",
       (len(reviews(A, 4)), gh_writes(A, FX, 4, "close")), (1, []))
-holds("P13", "#2 (worker branch, red) gets one rework comment and stays open",
-      (len(gh_writes(A, FX, 2, "comment")), gh_writes(A, FX, 2, "close")), (1, []))
-for n, ident in ((2, "ASK-3036"), (24, "ASK-4102"), (25, "ASK-4103")):
-    c = gh_writes(A, FX, n, "comment")
-    requeued = bool(ls_calls(A, "requeue", ident))
-    holds("P14", f"#{n}: the comment says 'goes back to Backlog' exactly when {ident} is requeued",
-          ("goes back to Backlog" in body_of(c[0]) if c else None), requeued)
+holds("P13", "#2 (worker branch, red) waits for the worker its door names, with no pr-owner write",
+      (writes_for(A, FX, 2, "ASK-3036"),
+       ["next is worker: a rework" in ln for ln in OUT["A"].splitlines() if ln.startswith("wait o/fx#2 ")]),
+      ([], [True]))
 note1 = ls_calls(A, ident="ASK-2540")
 holds("P15", "#1 (fix/ branch, ticket in Backlog) is closed, and its ticket gets one resume note",
       (len(gh_writes(A, FX, 1, "close")), [a[2] for a in note1],
@@ -772,14 +791,16 @@ holds("P36", "#21 (a lane branch, its ticket open) is closed, never given a rewo
       (len(gh_writes(A, FX, 21, "close")), gh_writes(A, FX, 21, "comment")), (1, []))
 holds("P29", "#22 (ticket started 2h ago) and #23 (a live worker claim) get no write",
       writes_for(A, FX, 22, "ASK-4100") + writes_for(A, FX, 23, "ASK-4101"), [])
-holds("P29", "#24, the same shape with a dead claim, is reworked (so the check can fail)",
-      (len(gh_writes(A, FX, 24, "comment")), len(ls_calls(A, "requeue", "ASK-4102"))), (1, 1))
+holds("P29", "#24's dead claim does not hold it before the worker door (so the check can fail)",
+      (writes_for(A, FX, 24, "ASK-4102"),
+       ["next is worker: a rework" in ln for ln in OUT["A"].splitlines() if ln.startswith("wait o/fx#24 ")]),
+      ([], [True]))
 holds("P07", "a PR open under 48h (1h, and 30h past the quiet gate) gets no write, whatever its shape",
       [w for n in YOUNG for w in writes_for(A, FX, n)], [])
 holds("P08", "a PR pushed an hour ago gets no write: merge-ready, superseded, red, worker branch",
       [w for n in QUIET for w in writes_for(A, FX, n, "ASK-3037" if n == 34 else None)], [])
-holds("P08", "... while each one's aged, quiet twin did get its write (so the check can fail)",
-      [n for n in QUIET.values() if not (gh_writes(A, FX, n) or reviews(A, n))], [])
+holds("P08", "... while each merge/close shape's aged, quiet twin did get its write (so the check can fail)",
+      [n for n in (3, 7, 16) if not (gh_writes(A, FX, n) or reviews(A, n))], [])
 c7 = gh_writes(A, FX, 7, "close")
 holds("P09", "#7 (feat/ branch, its ledger batch all on main) is closed as superseded",
       ["already on main" in body_of(a) for a in c7], [True])
@@ -806,8 +827,8 @@ holds("P21", "fork #12 (opened an hour ago) and fork #14 (pushed an hour ago) ge
       ([], []))
 holds("P26", "#10, owned by the cap ladder (ASK-777 capout), gets no write", writes_for(A, FX, 10, "ASK-777"), [])
 holds("P31", "every Linear call pr-owner makes itself is a read", [q[:40] for q, _v in GRAPHQL if "mutation" in q], [])
-holds("P31", "its Linear writes are linear-sync.py requeue and progress only",
-      sorted({a[2] for a in ls_calls(A)}), ["progress", "requeue"])
+holds("P31", "its Linear writes in this fleet are linear-sync.py progress only",
+      sorted({a[2] for a in ls_calls(A)}), ["progress"])
 lst = [a for a in A if a[:3] == ["gh", "pr", "list"]]
 holds("P34", "the list asks for no commits and no files",
       [f for a in lst for f in a[a.index("--json") + 1].split(",") if f in ("commits", "files")], [])
@@ -823,24 +844,25 @@ REOPENED = {1: "ASK-2540", 7: None, 16: None}  # closed by pr-owner in A, reopen
 REVIEW_RC[0] = 1
 rc, B1 = run_main("B1", ["--apply"], NOW + H)
 REVIEW_RC[0] = 0
+c45 = gh_writes(B1, FX, 45, "close")
 holds("P12", "an hour later the run's one review goes to #5, and the reviewer crashes", [a[3] for a in reviews(B1)], ["5"])
 holds("P32", "a crashed review is a failed action: exit 2", rc, 2)
-holds("P45", "#45, not skipped this run, is closed (--skip was for one run)", len(gh_writes(B1, FX, 45, "close")), 1)
+holds("P45", "#45, not skipped this run, is closed (--skip was for one run)", len(c45), 1)
 rc, B2 = run_main("B2", ["--apply"], NOW + 2 * H)
 holds("P12", "the next run does not ask the crashed review again; its one review goes to #8",
       [a[3] for a in reviews(B2)], ["8"])
-holds("P13", "#2 is not commented on again while its strike is under 48h",
+holds("P13", "#2 still waits for its named mover one and two hours later",
       gh_writes(B1, FX, 2) + gh_writes(B2, FX, 2), [])
 rc, B49 = run_main("B49", ["--apply"], NOW + 49 * H)
-c2 = gh_writes(B49, FX, 2, "close")
-holds("P13", "49h after the rework, still red at the same head, #2 is closed", len(c2), 1)
+holds("P13", "49h later, #2 still waits for its named mover, never a strike-clock close",
+      gh_writes(B49, FX, 2), [])
 # PR #693 round 4: #4's review in A exited 0 and no verdict ever landed. That is a
 # write of ours that did not take, not a verdict on #4, so it is asked again.
 holds("P12", "49h after #4's review, with no verdict landed: #4 is reviewed again, never closed for it, exit 2",
       ([a[3] for a in reviews(B49)], gh_writes(B49, FX, 4, "close"), rc), (["4"], [], 2))
 holds("P19", "the close comment says the branch is kept and how to undo",
-      bool(c2) and f"Branch sana/ask-3036 is kept at {head_of(FX, 2)[:8]}" in body_of(c2[0])
-      and "Reopen this PR within 30 days to undo" in body_of(c2[0]), True)
+      bool(c45) and f"Branch feat/red-skip is kept at {head_of(FX, 45)[:8]}" in body_of(c45[0])
+      and "Reopen this PR within 30 days to undo" in body_of(c45[0]), True)
 holds("P22", "no fork alert is filed a second time", sink_calls(B1, 9) + sink_calls(B1, 11) + sink_calls(B2, 9)
       + sink_calls(B2, 11) + sink_calls(B49, 9) + sink_calls(B49, 11), [])
 # ASK-7790: kipi-system #1090's alert was closed as Duplicate and the fork read
@@ -973,7 +995,7 @@ holds("P30", "a second --apply while the lock is held does nothing and exits 0",
 REPOS.clear()
 fresh_state("C12")
 OB = repo("o/b", "b")
-add(OB, 3, "sana/ask-6100", verdict=CHANGES, statusCheckRollup=RED)
+add(OB, 3, "fix/x-ask-6100", verdict=CHANGES, statusCheckRollup=RED)
 TICKETS["ASK-6100"] = tk("ASK-6100", "started", "In Progress", 400)
 LS_RC["requeue"] = (2, "", "BLOCK: HTTP 500 from Linear")
 rc, C12 = run_main("C12", ["--apply"], NOW)
@@ -1005,6 +1027,9 @@ add(OB, 5, "kipi-sync/main", title="chore: carry skeleton sync", verdict=CHANGES
 rc, C60 = run_main("C60", ["--apply"], NOW)
 holds("P60", "a 1h old red carry gets no GitHub write and one alert",
       (gh_writes(C60, OB, 5), "SYNC-RED o/b#5" in OUT["C60"], "alert filed on" in OUT["C60"]), ([], True, True))
+rc, C60b = run_main("C60b", ["--apply"], NOW + 48 * H)
+holds("P60", "48h later at the same head it is closed, branch kept",
+      ([a[2] for a in gh_writes(C60b, OB, 5)], "closed, branch kept" in OUT["C60b"]), (["close"], True))
 
 REPOS.clear()
 fresh_state("C13")
@@ -1043,14 +1068,27 @@ SLUG_ASKED.clear()
 HOOK.write_text(DENY_STAND_IN)
 rc, D = run_main("D", ["--apply"], NOW)
 HOOK.write_text(HOOK_TEXT)
-holds("P03", "the kill-switched repo: no gh call names it, its slug is never looked up, the log says why",
-      ([a for a in D if KS in " ".join(a)], REPOS[KS]["path"] in SLUG_ASKED, "is present (kill switch)" in OUT["D"]),
-      ([], False, True))
+holds("P03", "the kill-switched repo: its open PRs are listed and nothing else is asked, the log says why",
+      ([a[:3] for a in D if KS in " ".join(a)], "is present (kill switch)" in OUT["D"], OUT["D"].count(f"ready {KS}#1 ")),
+      ([["gh", "pr", "list"]], True, 1))
 holds("P04", "the archived repo: no gh call names it, and the guard is asked before its slug is looked up",
       ([a for a in D if PS in " ".join(a)], REPOS[PS]["path"] in SLUG_ASKED), ([], False))
 holds("P04", "the guard's refusal is in the log, and the third repo is still owned",
       ("the archive guard refuses it" in OUT["D"], len(gh_writes(D, OK_, 1, "close"))), (True, 1))
 holds("P32", "excluded repos are not a failure: exit 0", rc, 0)
+Path(REPOS[KS]["path"], ".github/workflows").mkdir(parents=True)
+Path(REPOS[KS]["path"], ".github/workflows/road.yml").write_text("")
+add(KS, 2, "upkeep/2026-11-08-x", verdict=APPROVE, files=("README.md", ".github/workflows/road.yml"))
+add(KS, 3, "upkeep/2026-11-08-y", files=("README.md", ".github/workflows/road.yml"), isCrossRepository=True)
+rc, D2 = run_main("D2", ["--apply"], NOW)
+holds("P65", "paused: the approved upkeep PR that changes a workflow is closed with the reason, and no other PR is written to",
+      (len(gh_writes(D2, KS, 2, "close")), gh_writes(D2, KS, 2, "merge"), gh_writes(D2, KS, 1), gh_writes(D2, KS, 3),
+       "a weekly upkeep PR may not change .github/workflows/road.yml" in OUT["D2"]), (1, [], [], [], True))
+
+_o, _ours = {"slug": "o/r", "number": 1}, {"orders": {"o/r#1": {"order": "ASK-1-pr1", "ticket": "ASK-1", "head": "a"}}}
+holds("P66", "the judge's open order is taken over without our head, our own record stays, and no order is none",
+      [po.order_of({**_o, "open_order": n}, s) for n, s in (("ASK-2-x", {}), ("ASK-2-x", _ours), ("ASK-1-pr1", _ours), ("", _ours), ("", {}))],
+      [{"order": "ASK-2-x", "ticket": "ASK-2"}] * 2 + [_ours["orders"]["o/r#1"]] * 2 + [{}])
 
 # ================================================================ scenario E: one function at a time
 print("-- scenario E: the readers, the sink line, the ref, the render")
@@ -1153,34 +1191,40 @@ holds("P44", "reading the dispatcher leaves kipi-dispatch.sh byte for byte as it
 print("-- scenario F: ASK-4099 (a ticket the worker does not pick, the bound, no checks, BEHIND, the merge)")
 DAY = 86400
 
-# F1: a Triage ticket is never promised a worker rework.
+# F1: the worker names a mover, holds a ticket, or gives no answer.
 REPOS.clear()
 fresh_state("F1")
 TR = repo("o/tri", "tri")
-add(TR, 1, "sana/ask-7001", verdict=CHANGES, statusCheckRollup=RED)
+add(TR, 1, "sana/ask-7001", verdict=CHANGES, statusCheckRollup=RED, pushed=po.iso(NOW - 60 * H))
 add(TR, 2, "sana/ask-7002", verdict=CHANGES, statusCheckRollup=RED)
 TICKETS.update({"ASK-7001": tk("ASK-7001", "triage", "Triage"), "ASK-7002": tk("ASK-7002", "backlog")})
+NEXT_ACTOR["ASK-7001"] = "held|this ticket is held"
 rc, F1 = run_main("F1", ["--apply"], NOW)
-c1 = gh_writes(F1, TR, 1)
-holds("P47", "a red worker-branch PR whose ticket is in Triage: no 'worker reworks it' text in any write",
-      [a for a in c1 if "worker reworks it" in body_of(a)], [])
-holds("P47", "... it is closed (branch kept) saying why, and its ticket gets a resume note, not a requeue",
-      ([a[2] for a in c1], [a[2] for a in ls_calls(F1, ident="ASK-7001")],
-       bool(c1) and "which linear-worker.sh does not pick" in body_of(c1[0])), (["close"], ["progress"], True))
-holds("P47", "the same PR with its ticket in Backlog does get 'so the worker reworks it' (so the check can fail)",
-      ["so the worker reworks it" in body_of(a) for a in gh_writes(F1, TR, 2)], [True])
-holds("P47", "the queue states are read from linear-worker.sh itself",
-      tuple((getattr(po, "worker_queue_states", None) or (lambda: ("missing",)))()), ("backlog", "unstarted"))
+held60 = [ln for ln in OUT["F1"].splitlines() if ln.startswith("wait o/tri#1 ")]
+holds("P47", "a held ticket at 60 quiet hours waits, with its reason and the 96h close",
+      (writes_for(F1, TR, 1, "ASK-7001"), rc,
+       ["this ticket is held" in ln and "96.0h" in ln for ln in held60]), ([], 0, [True]))
+holds("P13", "a named mover waits with no comment, close or Linear write",
+      (writes_for(F1, TR, 2, "ASK-7002"),
+       ["next is worker: a rework" in ln for ln in OUT["F1"].splitlines() if ln.startswith("wait o/tri#2 ")]),
+      ([], [True]))
+rc, F1late = run_main("F1-97h", ["--apply"], NOW + 37 * H)
+c1 = gh_writes(F1late, TR, 1, "close")
+holds("P47", "the same held ticket at 97 quiet hours closes with its branch kept and a note, never a rework",
+      ([a[2] for a in c1], [a[2] for a in ls_calls(F1late, ident="ASK-7001")], rc,
+       bool(c1) and "the worker leaves ASK-7001 alone: this ticket is held" in body_of(c1[0])
+       and "96.0h without a push" in body_of(c1[0]) and "rework" not in body_of(c1[0])),
+      (["close"], ["progress"], 0, True))
+holds("P13", "the named mover still waits at 97 hours, not on the held ticket's clock",
+      writes_for(F1late, TR, 2, "ASK-7002"), [])
 fresh_state("F1b")
-no_queue = TMP / "no-queue" / "linear-worker.sh"
-no_queue.parent.mkdir()
-no_queue.write_text("#!/bin/bash\necho no queue states here\n")
-_wsh = getattr(po, "WORKER_SH", None)
-po.WORKER_SH = no_queue
+NEXT_ACTOR["ASK-7001"] = ""
 rc, F1b = run_main("F1b", ["--apply"], NOW)
-po.WORKER_SH = _wsh
-holds("P47", "a linear-worker.sh with no QUEUE_STATES holds each worker-branch red PR: no write, exit 2",
-      (writes_for(F1b, TR, 1, "ASK-7001") + writes_for(F1b, TR, 2, "ASK-7002"), rc), ([], 2))
+NEXT_ACTOR.pop("ASK-7001")
+holds("P13", "no answer from --next-actor holds the ticket: no write, exit 2, and the ticket is named",
+      (writes_for(F1b, TR, 1, "ASK-7001"), rc,
+       "hold o/tri#1" in OUT["F1b"] and "--next-actor gave no answer for ASK-7001" in OUT["F1b"]),
+      ([], 2, True))
 
 # F2: 1,000 old closed entries are pruned on the next run; nothing a reopen or an unread repo needs is.
 REPOS.clear()
@@ -1196,25 +1240,25 @@ old = lambda h="f" * 40: {"head": h, "at": OLD_AT, "action": "close-comment"}  #
 st0 = {"closed": {f"{PRN}#{n}": old() for n in range(1000, 2000)}}
 st0["closed"].update({f"{PRN}#3": old(head_of(PRN, 3)), f"{PRN}#4000": {**old(), "at": NOW - 5 * DAY},
                       f"{BIG}#9999": old(), **{f"{DOWN}#{n}": old() for n in range(1, 11)}})
-st0.update({"strikes": {f"{PRN}#5001": old()}, "reviews": {f"{PRN}#5002": old()},
-            "outside": {f"{PRN}#5003": {**old(), "ticket": "ASK-1"}}, "updates": {f"{PRN}#5004": old()},
+st0.update({"reviews": {f"{PRN}#5002": old()}, "outside": {f"{PRN}#5003": {**old(), "ticket": "ASK-1"}},
+            "updates": {f"{PRN}#5004": old()},
             "held": {f"{PRN}#5005": {**old(), "ticket": "ASK-2"}}})
 sp.parent.mkdir(parents=True)
 sp.write_text(json.dumps(st0))
 before = sp.read_bytes()
 rc, _ = run_main("F2-dry", [], NOW)
 holds("P48", "a dry run leaves the state file byte for byte and says what it would prune",
-      (sp.read_bytes() == before, "would prune 1005 state entr" in OUT["F2-dry"]), (True, True))
+      (sp.read_bytes() == before, "would prune 1004 state entr" in OUT["F2-dry"]), (True, True))
 rc, F2 = run_main("F2", ["--apply"], NOW)
 st = json.loads(sp.read_text())
 holds("P48", "1,000 closed entries 40 days old for PRs gone from a listed repo are pruned; the rest stay",
       sorted(st.get("closed") or {}),
       sorted([f"{PRN}#3", f"{PRN}#4000", f"{BIG}#9999"] + [f"{DOWN}#{n}" for n in range(1, 11)]))
-holds("P48", "... and the same rule prunes strikes, reviews, fork alerts, updates and held alerts",
-      [st.get(m) or {} for m in ("strikes", "reviews", "outside", "updates", "held")], [{}, {}, {}, {}, {}])
+holds("P48", "... and the same rule prunes reviews, fork alerts, updates and held alerts",
+      [st.get(m) or {} for m in ("reviews", "outside", "updates", "held")], [{}, {}, {}, {}])
 holds("P48", "#3, reopened at the head pr-owner closed it at 40 days ago, keeps its undo: no write",
       (writes_for(F2, PRN, 3), f"reopened {PRN}#3" in OUT["F2"]), ([], True))
-holds("P48", "the run says how many it pruned", "pruned 1005 state entr" in OUT["F2"], True)
+holds("P48", "the run says how many it pruned", "pruned 1004 state entr" in OUT["F2"], True)
 
 # F3: no check reported is not CI green.
 REPOS.clear()
@@ -1426,44 +1470,6 @@ holds("P51", "GH_REPO and GH_HOST reach no gh write, the close included",
        [e for e in WRITE_ENVS if e is None or {"GH_REPO", "GH_HOST"} & set(e)]), (["close"], []))
 
 REPOS.clear()
-sp = fresh_state("G3")
-GW = repo("o/grework", "grework")
-add(GW, 1, "sana/ask-7201", verdict=CHANGES, statusCheckRollup=RED)
-TICKETS["ASK-7201"] = tk("ASK-7201", "backlog")
-WRITE_RC[("comment", GW, 1)] = (1, "HTTP 502: Bad Gateway")
-rc0, G3a = run_main("G3a", ["--apply"], NOW)
-strikes0 = dict(json.loads(sp.read_text()).get("strikes") or {})
-WRITE_RC.clear()
-rc1, G3b = run_main("G3b", ["--apply"], NOW + H)
-strike3 = (json.loads(sp.read_text()).get("strikes") or {}).get(f"{GW}#1") or {}
-holds("P52", "a rework comment GitHub refuses: no strike, no Linear write, exit 2; the next hour asks again, "
-             "and the strike starts when it lands",
-      ([a[2] for a in gh_writes(G3a, GW, 1)], ls_calls(G3a, ident="ASK-7201"), rc0, strikes0,
-       [a[2] for a in gh_writes(G3b, GW, 1)], rc1, strike3.get("at")),
-      (["comment"], [], 2, {}, ["comment"], 0, NOW + H))
-
-REPOS.clear()
-fresh_state("G4")
-GN = repo("o/gnote", "gnote")
-add(GN, 1, "sana/ask-7202", verdict=CHANGES, statusCheckRollup=RED)
-TICKETS["ASK-7202"] = tk("ASK-7202", "started", "In Progress", 400)
-LS_RC.update({"requeue": (2, "", "BLOCK: HTTP 500 from Linear"), "progress": (2, "", "BLOCK: HTTP 500 from Linear")})
-tries = [run_main(f"G4-{h}", ["--apply"], NOW + h * H) for h in (0, 1, 2, 49)]
-LS_RC.clear()
-holds("P13", "a rework whose ticket note never lands: one PR comment, the note asked again every run, "
-             "no close at hour 49, exit 2",
-      (sum(len(gh_writes(run, GN, 1, "comment")) for _rc, run in tries),
-       sum(len(gh_writes(run, GN, 1, "close")) for _rc, run in tries),
-       [len(ls_calls(run, "requeue", "ASK-7202")) for _rc, run in tries], [r for r, _run in tries]),
-      (1, 0, [1, 1, 1, 1], [2, 2, 2, 2]))
-holds("P52", "... and one alert for it", sum(len(sink_calls(run, 1)) for _rc, run in tries), 1)
-tries = [run_main(f"G4-{h}", ["--apply"], NOW + h * H) for h in (50, 97, 99)]
-holds("P13", "once the note lands (hour 50) the 48 hours start there: no second comment, open at hour 97, "
-             "closed at hour 99",
-      ([[a[2] for a in gh_writes(run, GN, 1)] for _rc, run in tries], [r for r, _run in tries]),
-      ([[], [], ["close"]], [0, 0, 0]))
-
-REPOS.clear()
 fresh_state("G5")
 GL = repo("o/glost", "glost")
 add(GL, 1, "fix/x-ask-7203", statusCheckRollup=RED)
@@ -1490,6 +1496,47 @@ holds("P12", "the reviewer's exit 9 (no review ran, a machine condition): exit 2
 holds("P12", "... and 9 is the code pr-review-agent.sh itself names as the machine's, not the PR's",
       (po.REVIEW_ENV_RC, "A condition of the machine (exit 9), not of the PR" in (SCRIPTS / "pr-review-agent.sh").read_text()),
       (9, True))
+
+REPOS.clear()
+sp = fresh_state("G6r")
+GRF = repo("o/grefused", "grefused")
+add(GRF, 1, "feat/a")
+REVIEW_RC[0] = 14
+rc0, G6c = run_main("G6c", ["--apply"], NOW)
+rec14 = (json.loads(sp.read_text()).get("reviews") or {}).get(f"{GRF}#1")
+rc1, G6d = run_main("G6d", ["--apply"], NOW + H)
+REVIEW_RC[0] = 0
+holds("P63", "the reviewer's exit 14: recorded as asked, no alert, exit 0, and not asked again an hour later",
+      ([a[3] for a in reviews(G6c)], rc0, bool(rec14), len(sink_calls(G6c, 1)), [a[3] for a in reviews(G6d)], rc1),
+      (["1"], 0, True, 0, [], 0))
+holds("P63", "... and 14 is the code pr-review-agent.sh itself exits with on a refusal",
+      (po.REVIEW_REFUSED_RC, "REVIEW_REFUSED=14" in (SCRIPTS / "pr-review-agent.sh").read_text()), (14, True))
+holds("P63", "no refusal record: the line says its next step is in the log",
+      "its refusal record could not be read" in OUT["G6c"], True)
+
+
+def _write_refusal(slug, n, head, actor):
+    key = re.sub(r"[^A-Za-z0-9._-]", "_", slug.replace("/", "_"))
+    (REVIEWS_DIR / f"{key}__pr-{n}.refused.json").write_text(json.dumps({
+        "pr": n, "slug": slug, "head_sha": head,
+        "reason": "too big: 400 changed lines", "next_actor": actor,
+        "at": po.iso(NOW)}))
+
+
+for _tag, _slug, _actor in (
+        ("G6ra", "o/grefusedcap", "cap-ladder.py"),
+        ("G6rb", "o/grefusedagent", "the agent that opened PR #1")):
+    REPOS.clear()
+    fresh_state(_tag)
+    _gr = repo(_slug, _slug.rsplit("/", 1)[1])
+    add(_gr, 1, "feat/a")
+    _write_refusal(_slug, 1, head_of(_slug, 1), _actor)
+    REVIEW_RC[0] = 14
+    _rc, _sent = run_main(_tag, ["--apply"], NOW)
+    REVIEW_RC[0] = 0
+    holds("P63", "the refusal's actor is read from the record: " + _actor,
+          (_rc, "the reviewer refused this head (refused: too big: 400 changed lines; "
+                f"next step: {_actor})" in OUT[_tag]), (0, True))
 
 REPOS.clear()
 fresh_state("G7")
@@ -1524,12 +1571,8 @@ holds("P52", "a sink that takes the alert and names no ticket (its capture hatch
        len(sink_calls(G8b, 1)), bool(re.fullmatch(r"ASK-\d+", held8b.get("ticket") or ""))),
       (1, True, None, 1, True))
 
-# ================================================================ scenario H: PR #693 round 5
-# Round 4's tests failed the requeue and the note together (G4), so the case of one
-# half failing was never run, and a requeue that failed while its note posted
-# re-posted that note every hour (round 4, major). The input class here is every
-# outcome of each Linear half, plus two different failed writes at one head.
-print("-- scenario H: a rework's requeue and its note are two writes with two results")
+# ================================================================ scenario H: distinct failed writes
+print("-- scenario H: different failed writes at one head file different alerts")
 REQ_FAIL = (2, "", "BLOCK: HTTP 422 from Linear")
 NOTE_FAIL = (2, "", "BLOCK: HTTP 500 from Linear")
 
@@ -1538,106 +1581,36 @@ def per_hour(tries, fn):
     return [fn(run) for _rc, run in tries]
 
 
-REPOS.clear()
-sp = fresh_state("H1")
-HA = repo("o/hreq", "hreq")
-add(HA, 1, "sana/ask-7301", verdict=CHANGES, statusCheckRollup=RED)
-TICKETS["ASK-7301"] = tk("ASK-7301", "started", "In Progress", 400)
-LS_RC["requeue"] = REQ_FAIL
-tries = [run_main(f"H1-{h}", ["--apply"], NOW + h * H) for h in range(6)]
-strikeH1 = (json.loads(sp.read_text()).get("strikes") or {}).get(f"{HA}#1") or {}
-holds("P53", "a requeue that fails while its note posts: one PR comment, one note, one requeue in 6 hours, "
-             "exit 2 once, one alert, and the 48h start at that note",
-      (sum(len(gh_writes(run, HA, 1, "comment")) for _rc, run in tries),
-       sum(len(ls_calls(run, "progress", "ASK-7301")) for _rc, run in tries),
-       sum(len(ls_calls(run, "requeue", "ASK-7301")) for _rc, run in tries),
-       [r for r, _run in tries], sum(len(sink_calls(run, 1)) for _rc, run in tries),
-       (strikeH1.get("noted"), strikeH1.get("at"))),
-      (1, 1, 1, [2, 0, 0, 0, 0, 0], 1, (True, NOW)))
-rc47, H1_47 = run_main("H1-47", ["--apply"], NOW + 47 * H)
-rc49, H1_49 = run_main("H1-49", ["--apply"], NOW + 49 * H)
-LS_RC.clear()
-holds("P53", "... so the close ladder is reachable: open at hour 47, closed at hour 49",
-      ([a[2] for a in gh_writes(H1_47, HA, 1)], [a[2] for a in gh_writes(H1_49, HA, 1)]), ([], ["close"]))
-
-REPOS.clear()
-sp = fresh_state("H2")
-HB = repo("o/hboth", "hboth")
-add(HB, 1, "sana/ask-7302", verdict=CHANGES, statusCheckRollup=RED)
-TICKETS["ASK-7302"] = tk("ASK-7302", "started", "In Progress", 400)
-LS_RC.update({"requeue": REQ_FAIL, "progress": NOTE_FAIL})
-tries = [run_main("H2-0", ["--apply"], NOW)]
-LS_RC.pop("progress")
-tries += [run_main("H2-1", ["--apply"], NOW + H)]
-LS_RC.clear()
-tries += [run_main(f"H2-{h}", ["--apply"], NOW + h * H) for h in (2, 48, 49)]
-# Every Linear write per hour, not only progress: a requeue that moves posts the
-# resume line too, so a re-asked requeue is a re-posted note.
-holds("P53", "both halves fail, then the note posts while the requeue still fails, then Linear recovers: the note "
-             "is asked until it lands and never after, the 48h start at hour 1, closed at hour 49",
-      (per_hour(tries, lambda run: [a[2] for a in ls_calls(run, ident="ASK-7302")]),
-       per_hour(tries, lambda run: [a[2] for a in gh_writes(run, HB, 1)]), [r for r, _run in tries]),
-      ([["requeue", "progress"], ["requeue", "progress"], [], [], ["requeue"]],
-       [["comment"], [], [], [], ["close"]], [2, 2, 0, 0, 0]))
-holds("P52", "... one alert per failed write: the two halves at hour 0, the requeue alone at hour 1",
-      per_hour(tries, lambda run: len(sink_calls(run, 1))), [1, 1, 0, 0, 0])
-
-REPOS.clear()
-fresh_state("H3")
-HC = repo("o/hnote", "hnote")
-add(HC, 1, "sana/ask-7303", verdict=CHANGES, statusCheckRollup=RED)
-TICKETS["ASK-7303"] = tk("ASK-7303", "backlog")
-LS_RC["progress"] = NOTE_FAIL
-tries = [run_main("H3-0", ["--apply"], NOW)]
-LS_RC.clear()
-tries += [run_main(f"H3-{h}", ["--apply"], NOW + h * H) for h in (1, 2)]
-holds("P53", "a ticket in Backlog has no requeue: a note that fails is asked again next hour, and once it lands "
-             "it is not asked again",
-      (per_hour(tries, lambda run: len(ls_calls(run, "progress", "ASK-7303"))),
-       sum(len(ls_calls(run, "requeue")) for _rc, run in tries), [r for r, _run in tries]),
-      ([1, 1, 0], 0, [2, 0, 0]))
-
-REPOS.clear()
-fresh_state("H4")
-HD = repo("o/hmoved", "hmoved")
-add(HD, 1, "sana/ask-7304", verdict=CHANGES, statusCheckRollup=RED)
-TICKETS["ASK-7304"] = tk("ASK-7304", "started", "In Progress", 400)
-tries = [run_main(f"H4-{h}", ["--apply"], NOW + h * H) for h in (0, 1)]
-holds("P53", "a requeue that moves the ticket posts the resume line itself: no second note, no alert, exit 0",
-      (per_hour(tries, lambda run: [a[2] for a in ls_calls(run, ident="ASK-7304")]),
-       sum(len(sink_calls(run, 1)) for _rc, run in tries), [r for r, _run in tries]),
-      ([["requeue"], []], 0, [0, 0]))
-
 # Round 4, minor: the held alert was keyed on PR and head only, so a second,
 # different write failing at that head filed nothing.
 REPOS.clear()
 fresh_state("H5")
 HE = repo("o/htwo", "htwo")
-add(HE, 1, "sana/ask-7305")
+add(HE, 1, "fix/x-ask-7305")
 TICKETS["ASK-7305"] = tk("ASK-7305", "backlog")
 REVIEW_RC[0] = 1
 tries = [run_main("H5-0", ["--apply"], NOW)]
 REVIEW_RC[0] = 0
 REPOS[HE]["verdict"][1] = CHANGES
-WRITE_RC[("comment", HE, 1)] = (1, "HTTP 502: Bad Gateway")
+WRITE_RC[("close", HE, 1)] = (1, "HTTP 502: Bad Gateway")
 tries += [run_main(f"H5-{h}", ["--apply"], NOW + h * H) for h in (1, 2)]
 WRITE_RC.clear()
-holds("P52", "a review that crashes, then a rework comment GitHub refuses, at one head: two alerts, "
-             "and the comment's retry files no third",
+holds("P52", "a review that crashes, then a close GitHub refuses, at one head: two alerts, "
+             "and the close's retry files no third",
       (per_hour(tries, lambda run: len(sink_calls(run, 1))), [r for r, _run in tries]), ([1, 1, 0], [2, 2, 2]))
 
 REPOS.clear()
 fresh_state("H6")
 HF = repo("o/hsame", "hsame")
-add(HF, 1, "sana/ask-7306", verdict=CHANGES, statusCheckRollup=RED)
+add(HF, 1, "fix/x-ask-7306", verdict=CHANGES, statusCheckRollup=RED)
 TICKETS["ASK-7306"] = tk("ASK-7306", "started", "In Progress", 400)
-WRITE_RC[("comment", HF, 1)] = (1, "HTTP 502: Bad Gateway")
+WRITE_RC[("close", HF, 1)] = (1, "HTTP 502: Bad Gateway")
 tries = [run_main("H6-0", ["--apply"], NOW)]
 WRITE_RC.clear()
 LS_RC["requeue"] = REQ_FAIL
 tries += [run_main(f"H6-{h}", ["--apply"], NOW + h * H) for h in (1, 2)]
 LS_RC.clear()
-holds("P52", "one rework at one head: the comment fails, then the requeue fails: an alert for each, none at hour 2",
+holds("P52", "one close-requeue at one head: the close fails, then the requeue fails: an alert for each, none at hour 2",
       (per_hour(tries, lambda run: len(sink_calls(run, 1))), [r for r, _run in tries]), ([1, 1, 0], [2, 2, 0]))
 
 # Round 4, minor: the docstring said a note Linear does not take is asked again;
@@ -1689,6 +1662,13 @@ _rs = {"slug": "o/fx", "repo": "fx", "path": "/fx", "number": 1306, "title": "x"
        "ci": "green", "ci_names": [], "touches_ledger": False, "provenance": "same-repo",
        "reviewer": ("approved", "APPROVE")}
 _dec = lambda p, st=None: po.decide(p, NOW, st or {}, lambda i: None, 1, set())["action"]
+_no = {**_rs, "number": 1307, "armed": False, "mergeable": "MERGEABLE", "merge_state": "BLOCKED", "created": NOW - 72 * 3600,
+       "pushed": NOW - 72 * 3600, "no_order": False, "open_order": "", "judge_no": "x.py changed after the review"}
+_told = lambda h, head=_no["head"]: {"orders": {"o/fx#1307": {"order": "O-1", "ticket": "O-1", "head": head, "sealed": head, "error": "x", "at": NOW - h * 3600}}}
+holds("P67", "not told, told 47 and 49 hours ago, told at another head, and let through 49 hours after it was told",
+      [_dec(_no), _dec(_no, _told(47)), _dec(_no, _told(49)), _dec(_no, _told(49, "0" * 40)),
+       _dec({k: v for k, v in _no.items() if k not in ("no_order", "judge_no")} | {"merge_state": "CLEAN"}, _told(49))],
+      ["take-in", "wait", "close-comment", "take-in", "merge"])
 holds("P57", "approved at head, armed, CONFLICTING, opened an hour ago -> restack", _dec(_rs), "restack")
 holds("P59", "restacked 1h ago by a run that kept no outcome -> restacked now, no day wait",
       _dec(_rs, {"restacks": {"o/fx#1306": {"at": NOW - 3600}}}), "restack")
@@ -1761,6 +1741,35 @@ holds("P59", "a refused push is recorded failed, tried on a new head, then held 
       ("refused", "refused", 4, "refused", True))
 holds("P59", "the next-step line gives pr-owner's next run as a PT time",
       re.search(r"looks again at \d{4}-\d\d-\d\d \d\d:\d\d PT", _r1[1]) is not None, True)
+
+print("-- a handoff with no write is recorded once per PR head (ASK-8116)")
+_h_pr = {"slug": "o/handoff", "number": 64, "head": "a" * 40,
+         "branch": "sana/ask-64", "base": "main"}
+_h_calls = []
+_save_record, _save_state = po.record_stall_action, po.save_state
+po.save_state = lambda path, state: None
+
+
+def _h_record(pr, action):
+    _h_calls.append((pr["head"], action))
+    return 0, "recorded", ""
+
+
+po.record_stall_action = _h_record
+for _action in ("ladder", "outside-filed"):
+    _h_calls.clear()
+    _h_pr["head"] = "a" * 40
+    _h_state = {}
+    for _at in (NOW, NOW + H):
+        _h_ok, _h_what, _h_write = po.act(_h_pr, {"action": _action, "reason": "handoff"}, _h_state, _at)
+        assert _h_ok, _h_what
+    _h_pr["head"] = "b" * 40
+    po.act(_h_pr, {"action": _action, "reason": "handoff"}, _h_state, NOW + 2 * H)
+    holds("P64", f"{_action}: two hourly passes at one head record once; a moved head records once more",
+          ([action for _head, action in _h_calls], [head for head, _action in _h_calls],
+           (_h_state.get("stall_handoffs") or {}).get("o/handoff#64", {}).get("mark")),
+          ([_action, _action], ["a" * 40, "b" * 40], f"{_action}:{'b' * 40}"))
+po.record_stall_action, po.save_state = _save_record, _save_state
 
 # ================================================================ coverage
 print("-- coverage: every promise-shaped line of pr-owner.py has a row")

@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'bash q-system/.q-system/scripts/test/test-kipi-update-instance-ahead.sh'",
+  "output": "PASS: the sync is carried to origin as one kipi-sync/main branch plus one PR, main untouched, founder, system-state and session commits left out, a moved skeleton fast-forwards the same PR\nPASS: the dry run names the four ahead files with defs or hunks, stays quiet on the older shipped version, and repeats them in the summary\nPASS: --refuse-instance-ahead abandons the instance before the pre-sync commit: nothing staged, nothing written, report still printed\nPASS: without the flag the sync lands, the report still names every ahead file, and the summary repeats it\nPASS: forcing every blob to read as shipped silences the report (the shipped-blob check is load-bearing)\nPASS: an engine file ahead of the skeleton abandons the instance with no flag, nothing written\nPASS: an engine file at an older skeleton version (behind, not ahead) still syncs\nPASS: a tracked instance-only engine file refuses the sync instead of being deleted\nPASS: a skeleton-shipped, later-removed engine file is deleted by the sync, not refused\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-31T07:09:49+00:00"
+}

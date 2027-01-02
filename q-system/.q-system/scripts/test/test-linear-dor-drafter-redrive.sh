@@ -878,7 +878,7 @@ real = ("## Definition of Ready\n\n"
 json.dump([{
     "id": "u-930", "identifier": "ASK-930", "title": "ASK-930",
     "description": quoted + "\n\n" + real,
-    "project": {"name": "kipi-system"},
+    "project": {"name": "elsewhere"},  # prd_split.py reads the quoted section, so it refuses this one
     "state": {"name": "Todo", "type": "unstarted"},
     "labels": {"nodes": [{"id": "L-needs", "name": "needs-scope"}]},
 }], open(sys.argv[1], "w"))

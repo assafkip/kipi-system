@@ -301,6 +301,64 @@ def test_guard_loop_shape_table(cmd, want):
     assert guard(cmd).returncode == want
 
 
+# --- no wait over 240 seconds in a model's own command (ASK-3829, step S7) ---
+LOG = "/tmp/x.output"
+LONG_WAITS = [
+    ("sleep-600", "sleep 600", {}, 2),
+    ("sleep-120", "sleep 120", {}, 0),
+    ("sleep-240-is-the-limit", "sleep 240; tail -3 " + LOG, {}, 0),
+    ("sleep-in-minutes", "sleep 10m && gh pr checks 9", {}, 2),
+    ("two-sleeps-add-up", "sleep 150; uptime; sleep 150", {}, 2),
+    ("after-a-comment-line", "# don't look before CI is done\nsleep 600", {}, 2),
+    ("in-a-shell-string", "bash -lc 'sleep 600; echo done'", {}, 2),
+    ("full-path-and-wrapper", "cd /x && nohup /bin/sleep 900", {}, 2),
+    ("quoted-in-echo", "echo 'then sleep 600; done'", {}, 0),
+    ("quoted-in-commit", 'git commit -m "refuse sleep 600 in a command"', {}, 0),
+    ("only-an-argument", "grep -n sleep 600 notes.md", {}, 0),
+    ("heredoc-text", "cat > note.md <<'EOF'\nsleep 600\nEOF\necho ok", {}, 0),
+    ("after-a-heredoc", "cat > note.md <<'EOF'\ntext\nEOF\nsleep 600", {}, 2),
+    ("a-dummy-process-is-no-wait", "sleep 600 & echo $!", {}, 0),
+    # real commands of the last three days
+    ("for-seq-20-minutes", "for i in $(seq 1 80); do grep -q rc $F && break; sleep 15; done; echo DEADLINE", {}, 2),
+    ("for-seq-under-3-minutes", "for i in $(seq 1 17); do grep -q rc $F && break; sleep 10; done; cat $F", {}, 0),
+    ("for-braces", "for i in {1..40}; do sleep 30; done", {}, 2),
+    ("for-words", "for i in 1 2 3; do sleep 60; done", {}, 0),
+    ("deadline-1500", "end=$((SECONDS+1500)); until grep -q rc $F || [ $SECONDS -ge $end ]; do sleep 30; done", {}, 2),
+    ("deadline-170", "end=$((SECONDS+170)); until grep -q rc $F || [ $SECONDS -ge $end ]; do sleep 30; done", {}, 0),
+    ("counter-under-3-minutes", "until grep -q rc $F; do sleep 5; [ $((n+=1)) -gt 33 ] && break; done", {}, 0),
+    ("counter-15-minutes", "until grep -q rc $F; do sleep 30; [ $((n+=1)) -gt 30 ] && break; done", {}, 2),
+    # no bound: the Bash tool ends a foreground call at its own timeout, nothing ends a background one
+    ("no-bound-default-timeout", "until [ -e $D/rc ]; do sleep 5; done", {}, 0),
+    ("no-bound-long-timeout", "until [ -e $D/rc ]; do sleep 5; done", {"timeout": 600000}, 2),
+    ("no-bound-background", "until [ -e $D/rc ]; do sleep 5; done", {"run_in_background": True}, 2),
+    ("unreadable-quote-allows", "echo 'open; sleep 600", {}, 0),
+    # review round 1 of PR 1967: words read wrong, in both directions
+    ("short-with-a-comment", "sleep 5 # let it settle\ntail -n 300 " + LOG, {}, 0),
+    ("long-after-a-comment", "echo hi # it's a note\nsleep 600", {}, 2),
+    ("hash-inside-a-word", "echo ${F#/tmp/}; sleep 600", {}, 2),
+    ("under-timeout", "timeout 1500 bash -c 'until grep -q rc $F; do sleep 30; done'", {}, 2),
+    ("sleep-is-the-condition", "while sleep 60; do grep -q rc $F && break; done", {"run_in_background": True}, 2),
+    ("watchdog-group", "python3 job.py & P=$!; (sleep 600; kill $P) & wait $P", {}, 0),
+    ("watchdog-braces", "{ sleep 300; kill $P; } & wait $P", {}, 0),
+    ("group-in-front", "(cd /x; sleep 600); echo done", {}, 2),
+    ("loop-put-behind", "for i in $(seq 1 80); do sleep 15; done & echo $!", {}, 0),
+    ("seq-to-a-variable", "N=80; for i in $(seq 1 $N); do sleep 15; done", {"run_in_background": True}, 2),
+    ("seq-with-a-step", "for i in $(seq 0 5 300); do sleep 30; done", {}, 2),
+    ("the-counters-own-limit", "until [ $(grep -c rc $F) -ge 1 ]; do n=$((n+1)); [ $n -gt 60 ] && break; sleep 30; done", {}, 2),
+    ("c-style-50-seconds", "for ((i=0;i<10;i++)); do sleep 5; done", {"run_in_background": True}, 0),
+    ("bypass", "sleep 600 # pr-watch-skip: a test of the clock itself", {}, 0),
+]
+
+
+@pytest.mark.parametrize("cmd,more,want", [r[1:] for r in LONG_WAITS], ids=[r[0] for r in LONG_WAITS])
+def test_guard_long_wait_table(cmd, more, want):
+    r = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True, timeout=30, input=json.dumps(
+        {"tool_name": "Bash", "tool_input": {"command": cmd, **more}}))
+    assert r.returncode == want, r.stderr
+    if want:
+        assert "wait-guard.sh" in r.stderr and "240" in r.stderr
+
+
 def test_guard_malformed_stdin_allows():
     r = subprocess.run([sys.executable, str(GUARD)], input="{not json", capture_output=True, text=True)
     assert r.returncode == 0

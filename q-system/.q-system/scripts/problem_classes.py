@@ -62,6 +62,9 @@ REPOS = {"kipi-system": "assafkip/kipi-system", "chief": "assafkip/chief",
          "ASK_AI_consultant": "assafkip/ASK_AI_consultant"}
 TS_RE = re.compile(r"(20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d:\d\d)?")
 ASK_RE = re.compile(r"(?<![A-Za-z0-9])ASK-(\d+)", re.I)
+# An order id, whole. 2026-12-29 (PR #1907): an entry written for one message named the ticket
+# ASK-3829, which carries a whole program, and switched C11 off for every later commit of it.
+ORDER_RE = re.compile(r"(?<![A-Za-z0-9])ASK-\d+-[^/\s]+", re.I)
 # The worker's own PR titles say who typed the code, never what it fixes.
 BOILERPLATE_RE = re.compile(r"^.*committed by the worker", re.I)
 # An RCA states these two lines; a class seeded before this file carries them in the ledger.
@@ -120,6 +123,13 @@ def load_state(path: Path | None = None) -> dict | None:
 
 # ---- matching ----------------------------------------------------------------
 
+def _work_ids(title: str, tickets: list[str]) -> set[str]:
+    """Tickets from the title and from `tickets` (ids or branch names); an order id only from
+    `tickets`: a message can cite another order, the branch says whose work it is."""
+    ids = {f"ASK-{n}" for text in (title, *tickets) for n in ASK_RE.findall(text or "")}
+    return ids | {o.upper() for t in tickets for o in ORDER_RE.findall(t or "")}
+
+
 def place(classes: list[dict], title: str = "", body: str = "", files: list[str] = (),
           tickets: list[str] = ()) -> dict:
     """Which class a piece of work belongs to: {"cls": id or None, "why", "scores"}.
@@ -128,7 +138,7 @@ def place(classes: list[dict], title: str = "", body: str = "", files: list[str]
     symptom in the body 1 each (2 at most), one of its files 1, a ticket already on exactly
     one class 2. Under PLACE_MIN, or a tie, is UNPLACED and said so, never guessed."""
     title = BOILERPLATE_RE.sub("", title or "")
-    ids = {f"ASK-{n}" for n in ASK_RE.findall(title)} | {t.upper() for t in tickets if t}
+    ids = _work_ids(title, tickets)
     body = (body or "")[:4000]
     owners: dict[str, set[str]] = {}
     for c in classes:
@@ -137,7 +147,7 @@ def place(classes: list[dict], title: str = "", body: str = "", files: list[str]
     scores: dict[str, int] = {}
     for c in classes:
         m = c["match"]
-        if ids & set(m.get("not_tickets", {})):
+        if ids & {t.upper() for t in m.get("not_tickets", {})}:
             continue
         words = [re.compile(w, re.I) for w in m.get("words", [])]
         printed = [re.compile(s["re"]) for s in c["symptom"]]
@@ -363,8 +373,8 @@ def place_prs(classes: list[dict], prs: list[dict]) -> tuple[dict[str, list[dict
     unplaced = []
     for p in sorted(prs, key=lambda x: x["mergedAt"]):
         ref = f"{p['repo']}#{p['number']}"
-        ids = [f"ASK-{n}" for n in ASK_RE.findall(p.get("headRefName") or "")]
-        hit = place(classes, p["title"], p.get("body") or "", p.get("files") or [], ids)
+        hit = place(classes, p["title"], p.get("body") or "", p.get("files") or [],
+                    [p.get("headRefName") or ""])
         if hit["cls"]:
             fixes[hit["cls"]].append({"pr": ref, "at": p["mergedAt"]})
         else:
@@ -493,8 +503,9 @@ def commit_msg(msg_file: str) -> int:
         text = "\n".join(l for l in Path(msg_file).read_text(errors="replace").splitlines() if not l.startswith("#"))
         title, _, body = text.strip().partition("\n")
         first = _git("log", "--format=%cI", "--reverse", "origin/main..HEAD").splitlines()
-        branch = [f"ASK-{n}" for n in ASK_RE.findall(_git("symbolic-ref", "--short", "-q", "HEAD"))]
-        ans = stop_answer(title, body, _git("diff", "--cached", "--name-only").splitlines(), branch,
+        branch = _git("symbolic-ref", "--short", "-q", "HEAD")
+        ans = stop_answer(title, body, _git("diff", "--cached", "--name-only").splitlines(),
+                          [branch] if branch else [],
                           parse_ts(first[0]) if first else None)
     except (SourceError, OSError, ValueError) as exc:
         # Said, not refused: a gate that cannot measure must not lock the repo (class C12).
@@ -502,8 +513,9 @@ def commit_msg(msg_file: str) -> int:
         return 0
     if not ans["stop"]:
         return 0
-    print(f"problem-class: {ans['why']}\n  Wrong class? Add the ticket to match.not_tickets of {ans['cls']} in "
-          f"q-system/.q-system/problem-classes.json with the reason; the reviewer reads it.", file=sys.stderr)
+    print(f"problem-class: {ans['why']}\n  Wrong class? Add the order id of this branch to match.not_tickets of {ans['cls']} in "
+          f"q-system/.q-system/problem-classes.json with the reason; the ticket id only when no order of it can be this class. "
+          "The reviewer reads it.", file=sys.stderr)
     return 1
 
 

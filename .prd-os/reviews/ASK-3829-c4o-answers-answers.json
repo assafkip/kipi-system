@@ -1,0 +1,197 @@
+{
+  "answers": [
+    {
+      "affected_path": "plugins/kipi-dsse/scripts/issue_findings.py",
+      "disposition": "accepted",
+      "finding": "11f5bbe59238034fd81c95fb33ef77a855601374f2c3ba1646d4c954cda1475c",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: the close asks unready too, so an answer to an earlier review that is not committed is named in any tree",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:499",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: this is the line that takes or refuses, and a test closes in the tree of the repair",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:502",
+            "sha": "5561a046896a767e5ddee3caadcc15164a89135b",
+            "text": "if entry is None or entry.get(\"disposition\") == \"pending\":"
+          },
+          {
+            "answer": "fixed: this is the line that takes or refuses, and a test closes in the tree of the repair",
+            "path": "plugins/kipi-dsse/scripts/prd_road.py:285",
+            "sha": "592832533cda52864a33dc892ed7adcf6ff18246",
+            "text": "bad = [f for f in rows if f[\"id\"] in why and (f.get(\"severity\") not in (\"minor\", \"nit\")"
+          }
+        ],
+        "search": "entry is None or entry\\.get\\(\"disposition\"\\)|f\\[\"id\"\\] in why"
+      },
+      "resolved_at": "2026-12-29T13:45:34Z",
+      "review": "f77ab21e4f1b2cb2f5bc52da244272b47b526d6f",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "plugins/kipi-dsse/scripts/issue_findings.py",
+      "disposition": "accepted",
+      "finding": "0ac23e5d3ded4aecf3ab5d7be4f794322099f6bec15029f947d596b32a673ff6",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: the closeout document says --after-approval, and such an answer stays out of the record",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:847",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the writer leaves out every answer given after the approval",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:839",
+            "sha": "5561a046896a767e5ddee3caadcc15164a89135b",
+            "text": "_write_answers(repo_root, args.issue_id, records)"
+          }
+        ],
+        "search": "_write_answers\\(repo_root, args\\.issue_id"
+      },
+      "resolved_at": "2026-12-29T13:45:36Z",
+      "review": "f77ab21e4f1b2cb2f5bc52da244272b47b526d6f",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/prepush-approved-head.py",
+      "disposition": "accepted",
+      "finding": "425ac54cfd5749e5692b107c080bcadd80810218499181085f12c3ce7a2dc936",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: the pattern of the close records leaves the answers file out",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:200",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the pattern it asks no longer matches the answers file",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:138",
+            "sha": "9e41ff4c82831da75fb4ed8b629512e083e3fd92",
+            "text": "if all(ORDER_RE.match(p) for p in changed):"
+          },
+          {
+            "answer": "fixed: the pattern it asks no longer matches the answers file",
+            "path": "q-system/.q-system/scripts/prepush-approved-head.py:196",
+            "sha": "9e41ff4c82831da75fb4ed8b629512e083e3fd92",
+            "text": "if changed is not None and all(ORDER_RE.match(p) or VERSION_RE.match(p) for p in changed):"
+          }
+        ],
+        "search": "ORDER_RE\\.match\\(p\\)"
+      },
+      "resolved_at": "2026-12-29T13:45:37Z",
+      "review": "f77ab21e4f1b2cb2f5bc52da244272b47b526d6f",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "plugins/kipi-dsse/scripts/issue_findings.py",
+      "disposition": "accepted",
+      "finding": "6100cce64fc45fd930384d231b2973b16a1e4ef5accb05dd2b624ae1cd633264",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: unready asks for a committed answer only when the finding came from a review of the pull request",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:180",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the writer and the question use the same rule now",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:177",
+            "sha": "5561a046896a767e5ddee3caadcc15164a89135b",
+            "text": "if rec.get(\"disposition\") != \"pending\" and rec.get(\"review\") and not rec.get(\"after_approval\")]"
+          },
+          {
+            "answer": "fixed: the writer and the question use the same rule now",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:856",
+            "sha": "5561a046896a767e5ddee3caadcc15164a89135b",
+            "text": "if not why and rec.get(\"review\") and any(rec.get(k) != entry.get(k) for k in (\"disposition\", \"rationale\", \"places\")):"
+          },
+          {
+            "answer": "fixed: the writer and the question use the same rule now",
+            "path": "q-system/.q-system/scripts/stall-sweep.py:1307",
+            "sha": "d022357c90cc565765a7475e41cea7fd65f38abb",
+            "text": "if isinstance(rec, dict) and rec.get(\"review\") and \\"
+          }
+        ],
+        "search": "rec\\.get\\(\"review\"\\) and"
+      },
+      "resolved_at": "2026-12-29T13:45:38Z",
+      "review": "f77ab21e4f1b2cb2f5bc52da244272b47b526d6f",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "plugins/kipi-dsse/.claude-plugin/plugin.json",
+      "disposition": "accepted",
+      "finding": "5b0fa5da2f8605e04c879c99ab17387ea1017e1194ef1ebdf298264864efaec5",
+      "id": "finding-5",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: raised above the version on main by plugin-bump-at-merge.py",
+            "path": "plugins/kipi-dsse/.claude-plugin/plugin.json:3",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: this is the raised version",
+            "path": "plugins/kipi-dsse/.claude-plugin/plugin.json:3",
+            "sha": "e838e623dc7af98a28c436c04f87bab7d2155971",
+            "text": "\"version\": \"0.24.21\","
+          }
+        ],
+        "search": "\"version\": \"0\\.24\\.2\\d\""
+      },
+      "resolved_at": "2026-12-29T13:45:39Z",
+      "review": "f77ab21e4f1b2cb2f5bc52da244272b47b526d6f",
+      "severity": "major"
+    },
+    {
+      "affected_path": "plugins/kipi-dsse/scripts/issue_findings.py",
+      "disposition": "accepted",
+      "finding": "9bb55a39e0dddad79b6fe141c5ff1695a4cfbd12a05dd7fbfd661bf4cafa0d05",
+      "id": "finding-6",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: unready asks for a committed answer only when the finding came from a review of the pull request, and a refusal that is read marks older rows",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:180",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the writer and the question use the same rule now",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:177",
+            "sha": "5561a046896a767e5ddee3caadcc15164a89135b",
+            "text": "if rec.get(\"disposition\") != \"pending\" and rec.get(\"review\") and not rec.get(\"after_approval\")]"
+          },
+          {
+            "answer": "fixed: the writer and the question use the same rule now",
+            "path": "plugins/kipi-dsse/scripts/issue_findings.py:856",
+            "sha": "5561a046896a767e5ddee3caadcc15164a89135b",
+            "text": "if not why and rec.get(\"review\") and any(rec.get(k) != entry.get(k) for k in (\"disposition\", \"rationale\", \"places\")):"
+          },
+          {
+            "answer": "fixed: the writer and the question use the same rule now",
+            "path": "q-system/.q-system/scripts/stall-sweep.py:1307",
+            "sha": "d022357c90cc565765a7475e41cea7fd65f38abb",
+            "text": "if isinstance(rec, dict) and rec.get(\"review\") and \\"
+          }
+        ],
+        "search": "rec\\.get\\(\"review\"\\) and"
+      },
+      "resolved_at": "2026-12-29T13:45:40Z",
+      "review": "f77ab21e4f1b2cb2f5bc52da244272b47b526d6f",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3829-c4o-answers"
+}

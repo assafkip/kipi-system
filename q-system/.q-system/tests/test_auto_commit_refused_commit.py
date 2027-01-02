@@ -234,13 +234,16 @@ def test_a_session_exit_does_not_leave_the_group_staged(tmp_path, pager):
     Stop hook as it exits and SIGKILLs it about 2s later. Replayed here on the
     hook's process group, while the pre-commit is still running."""
     root, run, hooks = _repo(tmp_path)
-    _gate(hooks, "#!/bin/sh\nsleep 2\nexit 0\n")
+    started = tmp_path / "pre-commit.started"
+    _gate(hooks, f"#!/bin/sh\n: > '{started}'\nsleep 2\nexit 0\n")
     (root / "memory" / "MEMORY.md").write_text("- written just before exit\n")
     p = subprocess.Popen([sys.executable, HOOK, "--detach"], cwd=root,
                          env=dict(os.environ, CLAUDE_PROJECT_DIR=str(root)),
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)   # its own group, so pytest survives
-    time.sleep(1.0)                                 # inside the 2s pre-commit
+    end = time.time() + 60
+    while not started.exists() and time.time() < end:   # its start, not a set time: a slow start
+        time.sleep(0.05)                                # was killed before it had made the commit
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(p.pid, sig)

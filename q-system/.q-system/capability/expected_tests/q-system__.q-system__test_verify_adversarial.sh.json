@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/test_verify_adversarial.sh",
+ "runner": "bash",
+ "timeout_s": 180
+}

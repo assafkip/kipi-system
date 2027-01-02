@@ -18,7 +18,7 @@ These connect with a single OAuth click. No tokens, no npm, no terminal. This is
 **Custom MCP servers (.mcp.json):**
 - claude.ai/code runs in a sandboxed environment connected to the user's GitHub repo
 - It CAN read .mcp.json from the repo
-- Servers that use `npx` (Apify, Reddit, Playwright) SHOULD work because the environment has Node.js
+- Servers that use `npx` (Apify, Playwright) SHOULD work because the environment has Node.js
 - BUT: tokens in .mcp.json get committed to the repo (privacy concern)
 - Environment variable references (`${VAR}`) need the variable set somewhere the sandbox can read it
 
@@ -159,7 +159,7 @@ Same as CLI - full local access. Friendlier UI than terminal.
 | Notion | Built-in or .mcp.json | .mcp.json | .mcp.json | Token paste | `npx @notionhq/notion-mcp-server` |
 | Apify | .mcp.json | .mcp.json | .mcp.json | Token paste | `npx @apify/actors-mcp-server` |
 | Chrome/LinkedIn | NOT AVAILABLE | Works | Works | Extension install | Claude-in-Chrome extension |
-| Reddit | NOT an MCP | script | script | Canonical tooling (no MCP) | reddit-build-radar (arctic-shift/pullpush/RSS) |
+| Reddit | NOT an MCP | module | module | Shared Arctic Shift tool (no MCP) | `plugins/kipi-core/reddit_arctic` |
 | Telegram | NOT AVAILABLE | .mcp.json | .mcp.json | API credentials from my.telegram.org | `npm i -g telegram-mcp` |
 | Playwright | Maybe (sandbox) | Works | Works | No token needed | `npx @playwright/mcp@latest` |
 | Perplexity | .mcp.json | .mcp.json | .mcp.json | `PERPLEXITY_API_KEY` env var (required by research-mode skill) | `npx -y server-perplexity-ask` |

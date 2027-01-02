@@ -774,6 +774,7 @@ def _red_ticket(body):
 _real_find_gh, fh._find_gh = fh._find_gh, lambda *_a: "gh"
 try:
     _t, _sweep, _odd = _red_ticket(_RED_TEST), _red_ticket(_RED_SWEEP), _red_ticket("no marker")
+    _lost = _red_ticket(_RED_SWEEP.replace("Skeleton separation, phase 1", "nightly run"))
 finally:
     fh._find_gh = _real_find_gh
 check("a red nightly ticket is filed Urgent", _t.get("priority"), 1)
@@ -783,6 +784,8 @@ check("it carries the readiness section the worker asks for",
       [d["description"].count("\n## Definition of Ready\n") for d in (_t, _sweep, _odd)], [1, 1, 1])
 check("a red test names its file and the command that re-runs only it",
       "`pytest q-system/.q-system/tests/test_lean_call.py -q` exits 0" in _t["description"], True)
+check("a night that lost a part sends nobody to a red step (ASK-3829)",
+      "failing lines" in _lost["description"], False)
 check("a red sweep names its script and command",
       "**Files:** `validate-separation.py`" in _sweep["description"]
       and "`python3 validate-separation.py 1 --verbose` exits 0" in _sweep["description"], True)
@@ -1007,6 +1010,24 @@ _crashed = _with_sweeper(payload={**_OK, "commits": [], "recorded": 0,
 check("a sha ledgered by a run that died is still surfaced", len(_crashed), 1)
 check("with the sha itself",
       _crashed[0]["body"].count("c0ffee123") if _crashed else "no finding", 1)
+
+# --- a ledger row is not proof that the board was told ----------------------
+# The sweeper writes its row before anything is filed, on a dry run too. A detector
+# that subtracts ledgered shas turns one failed filing into a permanent silence, and
+# it rewrites the one standing issue without the shas nobody has triaged yet.
+_told = Path(_ledgers.name) / "already-ledgered.jsonl"
+_told.write_text('{"commit": "a11ce0001", "source": "sweep"}\n'
+                 '{"commit": "b0b000002", "source": "sweep"}\n')
+_unfiled = _with_sweeper(payload={**_OK, "ledger": str(_told), "commits": [], "recorded": 0,
+                                  "unaccounted_commits": ["a11ce0001"]})
+check("a ledgered sha whose filing failed is still reported",
+      "a11ce0001" in _unfiled[0]["body"] if _unfiled else False, True)
+_second = _with_sweeper(payload={**_OK, "ledger": str(_told), "commits": ["b0b000002"],
+                                 "unaccounted_commits": ["a11ce0001", "b0b000002"],
+                                 "unaccounted": 2})
+check("a new bypass keeps the earlier sha in the one standing issue",
+      [sha in _second[0]["body"] for sha in ("a11ce0001", "b0b000002")] if _second else [],
+      [True, True])
 
 # --- the detector writes nothing durable, so no crash can spend a finding ---
 # Seven rounds of "remember what was already reported" each left a window where
@@ -1470,15 +1491,21 @@ try:
     _bb = _BundleBoard()
     _bout = fh.file_findings(_burst, apply=True, linear=_bb)
     _titles = [v["input"]["title"] for q, v in _bb.sent if q == _FakeLinear.ISSUE_CREATE]
-    # Red on main: 20 creates, one per job.
-    check("bundle: 19 jobs with one cause file ONE ticket, the odd one its own",
-          sorted(_titles), sorted(["launchd job failing: 19 at once (exit 2)",
-                                   "launchd job failing: com.kipi.other (exit 1)"]))
-    check("bundle: outcome counts 2 created", _bout["created"], 2)
-    _bdesc = [v["input"]["description"] for q, v in _bb.sent
-              if q == _FakeLinear.ISSUE_CREATE and "19 at once" in v["input"]["title"]][0]
-    check("bundle: the ticket lists every job",
-          fh.bundle_members(_bdesc), sorted(f"com.kipi.job{i:02d}" for i in range(19)))
+    # ASK-7895: launchd is per-job in BOTH filers. The 08:15 scan must not make
+    # a cause bundle for the 09:30 watchdog to retire the same morning.
+    check("launchd: 19 jobs with one cause file 20 per-job tickets",
+          sorted(_titles),
+          sorted([f"launchd job failing: com.kipi.job{i:02d} (exit 2)"
+                  for i in range(19)]
+                 + ["launchd job failing: com.kipi.other (exit 1)"]))
+    check("launchd: outcome counts 20 created", _bout["created"], 20)
+    check("launchd: no cause bundle is filed", any("at once" in t for t in _titles), False)
+    _bdesc = {v["input"]["title"]: v["input"]["description"]
+              for q, v in _bb.sent if q == _FakeLinear.ISSUE_CREATE}
+    _missing = [f"com.kipi.job{i:02d}" for i in range(19)
+                if f"`com.kipi.job{i:02d}`" not in _bdesc.get(
+                    f"launchd job failing: com.kipi.job{i:02d} (exit 2)", "")]
+    check("launchd: every per-job ticket names its own job", _missing, [])
     # Kills the mutant that bundles at 2: two findings with one cause stay two tickets.
     _two = fh.bundle_findings([_lf("com.kipi.a"), _lf("com.kipi.b")])
     check("bundle: 2 findings with one cause stay per-job", [f["subject"] for f in _two],

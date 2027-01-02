@@ -82,6 +82,7 @@ TICKETS.append(issue("ASK-911", "started", 1))       # THE LANE RACE: an hour ol
 TICKETS.append(issue("ASK-921", "started", 1))       # a lane on a slug branch
 TICKETS.append(issue("ASK-942", "started", MONTH, labels=("owner:sana", "needs-scope")))
 TICKETS.append(issue("ASK-922", "started", MONTH))     # a STALE lane: a month old, no ledger row
+TICKETS.append(issue("ASK-926", "started", MONTH, ("owner:sana", "owner:assaf")))   # the same, and hands off
 # ASK-4111, 2026-11-09T01:07:45Z: 12 open sana/ PRs, every one lane work. Six on
 # sana/<id> branches whose tickets a lane started 2h ago (no attempts-ledger row:
 # the fleet never ran them), five lanes started 2h ago, and one lane started a
@@ -99,6 +100,9 @@ BOARD = {i["identifier"]: i for i in TICKETS}
 # while this flag file exists, so no other case sees them in its pool.
 ARMED = os.environ["ARMED_FLAG"]
 ARMED_TICKETS = [issue("ASK-%d" % n, "backlog") for n in (1301, 1302, 1303, 1304)]
+# Case 14: two tickets on another project. #1401 has its open PR in this repo.
+for n in (1401, 1402):
+    ARMED_TICKETS.append(dict(issue("ASK-%d" % n, "backlog"), project={"name": "brag"}))
 ATTACH = {"uuid-ASK-%d" % n: [pr("sana/ask-%d" % n, n)]
           for n in (901, 902, 903, 904, 905, 911, 931, 932, 933, 941, 942, 951, 952)}
 ATTACH["uuid-ASK-921"] = [pr("sana/ask-921-lane-slug", 921)]
@@ -137,6 +141,8 @@ class H(BaseHTTPRequestHandler):
                 nodes += ARMED_TICKETS
             return self.reply({"data": {"issues": {"nodes": nodes,
                                "pageInfo": {"hasNextPage": False, "endCursor": None}}}})
+        if "updatedAt" in q and os.path.exists(ARMED + ".quiet"):   # cases 4d and 4e: quiet for a month
+            return self.reply({"data": {"issue": {"updatedAt": ago(MONTH)}}})
         return self.reply({"errors": [{"message": "fixture: unknown query"}]})
 
 
@@ -240,6 +246,10 @@ cat > "$STUBS/gh" <<'GH'
 printf '%s\n' "$*" >> "$WIP_GH_DIR/calls.log"
 A="$*"
 case "$A" in
+  *"pr list"*headRefOid*) [ ! -s "$WIP_GH_DIR/heads" ] || { cat "$WIP_GH_DIR/heads"; exit 0; }; printf '[{"number":922,"headRefName":"sana/ask-922-lane-slug","headRefOid":"%040d"}]' 922; exit 0 ;;
+  *"pr list"*"--head sana/ask-922-lane-slug "*) echo 922; exit 0 ;;
+  *"pr list"*"--head sana/ask-952 "*) echo 952; exit 0 ;;
+  *"pr checks"*) cat "$WIP_GH_DIR/checks" 2>/dev/null; exit 0 ;;
   *"pr list"*"--state open"*)
     if [ "${WIP_GH_FAIL:-0}" = "1" ]; then echo "gh: HTTP 502: Bad Gateway" >&2; exit 1; fi
     cat "$WIP_PRS_FILE" 2>/dev/null; exit 0 ;;
@@ -472,6 +482,44 @@ grep -q '\[dry\] would work ASK-902 .*-- rework PR #902' "$WORK/s4b.out" && ! gr
   && ok "case 4c: a stale sana/ lane PR is never the rework pick and is not closed" \
   || bad "case 4c: a stale lane PR" "picks: $(picks "$WORK/s4b.out"). Output: $(flat "$WORK/s4b.out")"
 
+# Chief PR 1054: at the review cap too, and still the one PR only a worker can cut.
+review 922 "REQUEST CHANGES" 3; cp -R "$STATE" "$WORK/state4d"   # its own state: the later cases have no refusal
+git -C "$SKEL" push -q origin HEAD:refs/heads/sana/ask-922-lane-slug
+python3 "$REPO_SCRIPTS/review-rounds.py" refuse --dir "$WORK/state4d/pr-reviews" --slug "$SLUG" --pr 922 --head "$(printf '%040d' 922)" \
+  --reason "too big: 2375 changed lines, the limit is 300 (tests count)" --next-actor linear-worker.sh
+: > "$ARMED_FLAG_FILE.quiet"
+WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4b.prs" "$WORK/s4d.out" --limit 1
+grep -q 'next actor ASK-922: cut -- PR #922 .* is too big: this run cuts the ticket' "$WORK/s4d.out" \
+  && [ "$(picks "$WORK/s4d.out")" = "ASK-922 " ] \
+  && ok "case 4d: a lane PR refused as too big is offered for its cut" \
+  || bad "case 4d: a too big lane PR has no mover" "picks: $(picks "$WORK/s4d.out"). $(grep 'ASK-922\|#922' "$WORK/s4d.out")"
+python3 "$REPO_SCRIPTS/review-rounds.py" refuse --dir "$WORK/state4d/pr-reviews" --slug "$SLUG" --pr 926 --head "$(printf '%040d' 926)" \
+  --reason "too big: 2375 changed lines, the limit is 300 (tests count)" --next-actor linear-worker.sh
+prs "$WORK/s4e.prs" "926:sana/ask-926-lane-slug:01"; printf '%040d\n' 926 > "$GHDIR/head-926"
+WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4e.prs" "$WORK/s4e.out" --limit 1
+# PR 1975 review: with a PR on sana/<id> too, the ticket's next step is that one, so the one offer is not spent here.
+printf '[{"number":922,"headRefName":"sana/ask-922-lane-slug","headRefOid":"%040d"},{"number":923,"headRefName":"sana/ask-922","headRefOid":"1"}]' 922 > "$GHDIR/heads"
+WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4b.prs" "$WORK/s4f.out" --limit 1
+: > "$GHDIR/heads"; mv "$ARMED_FLAG_FILE.quiet" "$WORK/quiet-was"
+[ "$(picks "$WORK/s4f.out")" = "ASK-902 " ] && ok "case 4f: a too big lane PR beside sana/<id> does not use up the offer" \
+  || bad "case 4f: the offer goes to a PR the run skips" "picks: $(picks "$WORK/s4f.out"). $(grep '922' "$WORK/s4f.out")"
+# PR 1975 review: the walk passed a red head nobody read over as unreviewed, so worker-red was never asked (chief PR 1202).
+git -C "$SKEL" push -q origin HEAD:refs/heads/sana/ask-952; prs "$WORK/s4g.prs" "952:sana/ask-952:01"
+echo '[{"name":"validate","bucket":"fail"}]' > "$GHDIR/checks"
+python3 "$REPO_SCRIPTS/attempts-ledger.py" "$WORK/state4d/linear-worker-attempts.json" claim-flag ASK-952 "gate20_review_pr952_$(printf '%040d' 952 | cut -c1-12)" >/dev/null
+WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4g.prs" "$WORK/s4g.out" --limit 1
+python3 "$REPO_SCRIPTS/attempts-ledger.py" "$WORK/state4d/linear-worker-attempts.json" claim-flag ASK-952 ladder_hold >/dev/null
+WIP_STATE="$WORK/state4d" run_worker "$WORKER" "$WORK/s4g.prs" "$WORK/s4h.out" --limit 1; : > "$GHDIR/checks"
+! grep -q 'offers a rework of PR #952' "$WORK/s4h.out" && grep -q '#952.*held by cap-ladder.py' "$WORK/s4h.out" \
+  && ok "case 4h: a ticket the ladder holds does not use up the offer" \
+  || bad "case 4h: the offer goes to a held ticket" "$(grep '952' "$WORK/s4h.out")"
+grep -q 'next actor ASK-952: worker-red' "$WORK/s4g.out" && [ "$(picks "$WORK/s4g.out")" = "ASK-952 " ] \
+  && ok "case 4g: a red head nobody read is offered for its repair" \
+  || bad "case 4g: a red unread PR has no mover" "picks: $(picks "$WORK/s4g.out"). $(grep '952' "$WORK/s4g.out")"
+! grep -q 'rework PR #926' "$WORK/s4e.out" && grep -q '#926.*lane branch' "$WORK/s4e.out" \
+  && ok "case 4e: the same PR of a ticket no worker may take stays where it is" \
+  || bad "case 4e: a hands-off ticket is cut" "picks: $(picks "$WORK/s4e.out"). $(grep '926' "$WORK/s4e.out")"
+
 # ============================================================================
 # 5. GitHub does not answer: an outage, not a count
 # ============================================================================
@@ -639,6 +687,23 @@ if [ "$P13" = "ASK-1303 ASK-1302 ASK-1304 " ] && grep -q 'pick: skip ASK-1301: P
 else
   bad "13: approved and armed -> no run" "picks: '$P13'; $(grep -E 'pick: skip|open PRs' "$WORK/s13.out" | head -3 | cut -c1-300 | tr '\n' '|')"
 fi
+
+# ============================================================================
+# 14. A PR IS REPAIRED IN THE REPO IT LIVES IN (ASK-7974)
+# ============================================================================
+# ASK-1401 is on another project and its red PR is here: this worker takes it, or no
+# worker does. ASK-1402 is on that project too, with no PR here: never picked.
+prs "$WORK/s14.prs" "1401:sana/ask-1401:01"
+review 1401 "REQUEST CHANGES" 1
+: > "$ARMED_FLAG_FILE"; : > "$NO_FRESH"
+run_worker "$WORKER" "$WORK/s14.prs" "$WORK/s14.out" --limit 8
+rm -f "$ARMED_FLAG_FILE" "$NO_FRESH"
+P14="$(picks "$WORK/s14.out")"
+case " $P14" in
+  *" ASK-1402 "*) bad "14: a ticket of another project without a PR here" "picks: '$P14'" ;;
+  " ASK-1401 "*) ok "14: the PR in this repo leads though its ticket is on another project, and that project's fresh ticket is not picked" ;;
+  *) bad "14: the PR in this repo is repaired here" "picks: '$P14'; $(grep 'open PRs' "$WORK/s14.out" | head -3 | cut -c1-400 | tr '\n' '|')" ;;
+esac
 
 # ============================================================================
 # 9. NEGATIVE SELF-TESTS: each rule above can fail

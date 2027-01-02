@@ -218,9 +218,19 @@ cp "$SCRIPT_DIR/.gitignore" .gitignore 2>/dev/null || true
 
 echo "  .claude/ configured with rules, agents, and plugins"
 
+# The ticket setup kipi-system works with: the commit check, the test list, PRD OS (ASK-7405).
+# A project made without them worked tickets the old way until a person noticed.
+SETUP_PARTS="$SCRIPT_DIR/q-system/.q-system/scripts/setup_parts.py"
+python3 "$SETUP_PARTS" seed . || echo "  WARNING: the ticket setup is not complete; the daily new-setup-check names the part." >&2
+
 # Commit only instance files (never skeleton root files like validate-separation.py, instance-registry.json, kipi-*.sh)
-git add "$PREFIX/" .claude/ plugins/ .gitignore CLAUDE.md .mcp.json 2>/dev/null || true
+for f in "$PREFIX/" .claude/ plugins/ .gitignore CLAUDE.md .mcp.json lefthook.yml .verify-suites .prd-os/config.json; do
+  if [ -e "$f" ]; then git add "$f"; fi
+done
 git commit -m "Seed kipi-system q-system content with .claude config"
+# After the seed commit, which holds only files kipi-system has already checked.
+python3 "$SETUP_PARTS" install . && echo "  Commit check is on (lefthook)" \
+  || echo "  WARNING: the commit check is not on. Turn it on with: python3 $SETUP_PARTS install $INST_PATH" >&2
 
 # Register in instance-registry.json
 echo "  Registering in instance-registry.json..."

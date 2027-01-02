@@ -71,12 +71,14 @@ Exit codes: 0 all lanes active or recently moving (heartbeat or --once ok),
 import argparse
 import datetime as dt
 import glob
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import time
 
+_CI_REDRIVE = None
 REPO = os.environ.get("WATCHDOG_REPO", "assafkip/kipi-system")
 REVIEWS = os.environ.get("WATCHDOG_REVIEWS") or os.path.expanduser("~/.config/kipi/pr-reviews")
 SKIP_DIRS = {"node_modules", "__pycache__", ".venv", ".pytest_cache", ".git"}
@@ -196,6 +198,15 @@ def in_flight_procs(pr, wt):
     return sorted(set(hits))
 
 
+def _ci_redrive():
+    global _CI_REDRIVE
+    if _CI_REDRIVE is None:
+        spec = importlib.util.spec_from_file_location("ci_redrive", os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-redrive.py"))
+        _CI_REDRIVE = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_CI_REDRIVE)
+    return _CI_REDRIVE
+
+
 def pr_signals(pr):
     """(state, pending_count, newest_ts); state UNKNOWN when the read failed."""
     repo, num = split_pr(pr)
@@ -210,14 +221,14 @@ def pr_signals(pr):
     # gh exits 1 for red checks and for a read GitHub refused; gh_read.py exits 75 for the second
     # (ASK-7444). Zero pending checks from a refused read made a waiting lane look stalled.
     rc, out = run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gh_read.py"),
-                   "pr", "checks", num, "-R", repo, "--required", "--json", "bucket,completedAt"])
+                   "pr", "checks", num, "-R", repo, "--required", "--json", "name,bucket,completedAt,workflow"])
     if rc == 75:
         return "UNKNOWN", 0, 0.0
     pending = 0
     if out.strip():
         try:
             for c in json.loads(out):
-                if c.get("bucket") == "pending":
+                if c.get("bucket") == "pending" and not _ci_redrive().is_road_check(c.get("name"), c.get("workflow")):
                     pending += 1
                 newest = max(newest, ts(c.get("completedAt")))
         except json.JSONDecodeError:

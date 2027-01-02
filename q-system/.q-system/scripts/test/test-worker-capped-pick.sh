@@ -61,7 +61,7 @@ TARGET_SLUG="assafkip/kipi-system"; TARGET_REPO="$WORK/repo"
 git init -q "$TARGET_REPO"; git -C "$TARGET_REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 git -C "$TARGET_REPO" update-ref refs/remotes/origin/sana/ask-7701 HEAD
 REVIEW_MAX_ROUNDS=3; MAX_ATTEMPTS=3; MAX_CONFLICT_ROUNDS=2; MAX_DRIFT_ROUNDS=2
-CODEX_OUTAGE_MAX_AGE=86400; KIPI_GH_REPO_ARGS=""
+KIPI_GH_REPO_ARGS=""
 say() { echo "$*"; }
 
 STUBS="$WORK/bin"; mkdir -p "$STUBS"

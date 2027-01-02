@@ -13,16 +13,17 @@ one day. A written rule about this is one people drift from, so this is a script
 WHAT IT DECIDES, from the diff alone. Never from a description, a commit body or
 an agent's opinion of its own change:
 
+  size  one PR stays under PR_MAX_LINES (RULE-2026-12-25-SMALL)
   tier  S   at most 20 changed lines of app code
         M   at most 150
         L   anything larger, or ANY escalator below
         The tier is the HUMAN ceremony: how much review the change earns.
-  tests every declared test that SCANS the tree (72 of 236 today: it reads files
-        nobody named, so no selection can be trusted to include it); plus the
-        declared test artifacts that name a changed file, or name a script
-        that uses it, one step out (an edge is a mention on a line that executes;
-        a comment that talks about a script does not run it); for a fixture, the
-        tests that name its directory; plus any changed or newly declared test.
+  tests every declared test that SCANS the tree OR works out the repository root
+        (750 of 965 on 2026-12-29: it reads files nobody named, so no selection
+        can be trusted to include it); plus declared test artifacts that name a
+        changed file, or a script that uses it, one step out (an edge is a mention
+        on a line that executes; a comment does not run it); for a fixture, tests
+        naming its directory; plus any changed or newly declared test.
 
 ESCALATORS force the FULL SUITE (and tier L) whatever the line count says. Line
 count alone never does: a large diff names more files, so it selects more tests,
@@ -57,8 +58,8 @@ THE ASYMMETRY. Everything uncertain resolves UPWARD. An unreadable diff, a
 missing base ref, a crash in here: the caller runs the FULL suite. This script can
 make a run cheaper only when it can name exactly why that is safe. Since
 2026-09-30 a push to main is scoped too, so the full suite runs only in the
-nightly gates.yml. That workflow is disabled as of 2026-09-30, and while it is
-off a selection that was too narrow is caught by no scheduled job at all.
+nightly gates.yml. It runs every night again and files its red as a GitHub issue
+labelled gates-red.
 
 It prints and exits 0 (2 on an unreadable diff). It enforces nothing by itself:
 capability-gate.py --diff-base is the caller that acts on it, and validate.yml
@@ -75,17 +76,28 @@ Usage:  change-size.py --base origin/main [--repo-root .] [--json]
 from __future__ import annotations
 
 import argparse
+import csv
 import functools
+import importlib.util
+import io
 import json
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import capability_manifest  # noqa: E402
 
 S_MAX_LINES = 20
 M_MAX_LINES = 150
+PR_MAX_LINES = 300      # the one PR limit (founder 2026-12-25, ASK-4617). Tests count.
 CAPABILITY_DIR = "q-system/.q-system/capability/"
 EXPECTED_TESTS_DIR = CAPABILITY_DIR + "expected_tests/"
+WORK_RULES = Path(__file__).resolve().parent.parent / "work-rules.json"
 
 # The machinery that decides what runs. A change here can make every OTHER
 # selection wrong, so it never gets to vouch for itself with a narrow run.
@@ -293,13 +305,32 @@ _GENERIC_DIRS = frozenset({"test", "tests", "fixtures", "fixture", "scripts", "d
 # count that says so.
 _SCAN_RE = re.compile(
     r"\b(?:r?glob|iterdir|listdir|scandir|walk|fnmatch)\b"
-    r"|\bfind\s+[\"\'$./]|\bls\s+[-\"\'$./]|git\s+ls-files"
+    r"|\bfind\s+[\"\'$./]|\bls\s+[-\"\'$./]|\bls-(?:files|tree)\b|\bgit[\"',\s]+grep\b"
     r"|\bgrep\s+(?:-\w+\s+)*-[A-Za-z]*r"
     r"|\bfor\s+\w+\s+in\s+[^\n]*\*")
 
+# PR 1870 merged green while test_lean_tree.py was red: it calls git with a list.
+# Many tests hand the root to a script that walks it, so the question is whether
+# the test knows the root. When it does nobody can tell what it reads and it is
+# picked; `covers` takes it off again. The steps up are counted, not spelled
+# (review of PR 1880); too many counted is the safe side. Not seen: a root from
+# an imported helper under another name.
+_ROOT_RE = re.compile(r"\bparents\[\d\]|show-toplevel|\bREPO_ROOT\b")
+_STEP_UP_RE = re.compile(r"\.parent\b|\bdirname\b|\bpardir\b|(?<![.\w])\.\.(?![.\w])")
 
-def scans_the_tree(text: str) -> bool:
-    return _SCAN_RE.search(text) is not None
+
+def knows_the_root(text: str, path: str) -> bool:
+    """Return whether the test knows the repository root."""
+    if _ROOT_RE.search(text) or "/" not in path:
+        return True
+    lines = executable_text(text).splitlines()
+    return (any(len(_STEP_UP_RE.findall(line)) >= 2 for line in lines)
+            or sum(len(_STEP_UP_RE.findall(line)) for line in lines) > path.count("/"))
+
+
+def scans_the_tree(text: str, path: str = "?/" * 9 + "test") -> bool:
+    # no path given means a test far from the root.
+    return _SCAN_RE.search(text) is not None or knows_the_root(text, path)
 
 
 def _segment_re(seg: str) -> str:
@@ -452,8 +483,8 @@ def dependents(path: str, index: tuple[dict, dict]) -> list[str]:
     and are used by almost everything, so the transitive walk reaches the width cap
     on most changes and IS the full suite. One step closes the case the review
     named, a lib with its own test plus a caller whose test breaks with it. A break
-    two steps out is caught only by the nightly full run (disabled as of
-    2026-09-30), never at merge."""
+    two steps out is caught only by the nightly full run (which files its red as a
+    GitHub issue labelled gates-red), never at merge."""
     return sorted(c for c in files_naming(path, index) if c != path)
 
 
@@ -526,7 +557,7 @@ def plan(changed: list[tuple[str, int]], declared: dict[str, str], code_texts: d
     # fragment at a time. They are excluded from the width cap below -- a fixed
     # floor is not evidence that THIS diff is suite-wide.
     declared_covers = {t: pats for t, pats in (covers or {}).items() if pats}
-    scanners = {t for t, text in declared.items() if scans_the_tree(text)}
+    scanners = {t for t, text in declared.items() if scans_the_tree(text, t)}
     always = {t for t in scanners if t not in declared_covers}
     live = name_index({c: executable_text(text) for c, text in code_texts.items()}) if code_texts else ({}, {})
     test_index = name_index(declared) if declared else ({}, {})
@@ -638,6 +669,338 @@ def _git(root: Path, *args: str) -> str:
     return r.stdout
 
 
+PR_LOCKS = frozenset(
+    "package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb "
+    "poetry.lock uv.lock Pipfile.lock Cargo.lock Gemfile.lock composer.lock go.sum".split())
+LIGHT_KINDS = (".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".xml", ".svg", ".md", ".txt", ".css", ".html")
+STEERS = frozenset("""agent allow allowlist bot brain canonical capability charter claude command conf config
+configuration constraint contract deny denied firebase fixture gate gemini hook instruction launchd learned llm
+manifest mcp migration netlify package permission persona pipeline plugin policy playbook prompt railway registry
+requirement robot route routing rule schema script setting skill switch template test tool tsconfig vercel voice
+workflow wrangler""".split())
+
+
+def is_light(path: str, text: str | None = None) -> bool:
+    """Data, texts and page look: not read as code, so not counted (founder 2026-12-29, ASK-3829).
+    A word of STEERS in the path, a dot folder, a .json near the root, or an own script: it counts."""
+    lower = path.lower()
+    if not lower.endswith(LIGHT_KINDS):
+        return False
+    parts = lower.split("/")
+    if any(part.startswith(".") for part in parts) or parts[0] in ("plugins", "q-system"):
+        return False
+    if len(parts) < 3 and lower.endswith((".json", ".xml", ".txt")) and parts[0] != "data":
+        return False
+    if _steering_word(lower):
+        return False
+    if text is None or not lower.endswith((".html", ".svg")):
+        return not lower.endswith((".html", ".svg"))
+    return sum(map(len, _own_scripts(text))) <= 400
+
+
+def _steering_word(text: str) -> bool:
+    return any({w, w.removesuffix("s"), w.removesuffix("es"), re.sub("ies$", "y", w)} & STEERS
+               for w in re.split(r"[^a-z0-9]+", text.lower()))
+
+
+def _own_scripts(text: str, whole: bool = False) -> list[str]:
+    """What a page runs itself. whole: with the tags and names, to see if any of it changed."""
+    flags = re.IGNORECASE | re.DOTALL
+    out = [m[0] if whole else m[1] for m in re.finditer(r"<script\b[^>]*>(.*?)</script\s*>", text, flags)]
+    out += [m[0] if whole else m[1] or m[2] or m[3] or "" for m in re.finditer(
+        r"(?<![\w:-])on[\w:-]*\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", text, flags)]
+    return out + re.findall(r"javascript:[^\s\"'<>]*", text, flags)
+
+
+def _old_uncounted(path: str, skeleton: bool) -> bool:
+    p = Path(path)
+    return (path.startswith((".prd-os/", "lesson-candidates/", "q-system/lessons/"))
+            or p.name in PR_LOCKS
+            or p.name.endswith((".min.js", ".min.css", ".map"))
+            or path == "q-system/.q-system/test-seconds.json"
+            or any(part in {"node_modules", "vendor", "vendored", "third_party"}
+                   for part in p.parts[:-1])
+            or (not skeleton and is_synced(path)))
+
+
+def pr_uncounted(path: str, skeleton: bool, text: str | None = None) -> bool:
+    return _old_uncounted(path, skeleton) or is_light(path, text)
+
+
+def _head_blobs(root: Path, head: str, paths: list[str]) -> dict[str, bytes | None]:
+    if not paths: return {}
+    request = "".join(f"{head}:{path}\n" for path in paths).encode()
+    r = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"], input=request, capture_output=True)
+    if r.returncode: raise RuntimeError(f"git cat-file: {r.stderr.decode(errors='replace')[:300]}")
+    out, pos, blobs = r.stdout, 0, {}
+    for path in paths:
+        end = out.index(b"\n", pos)
+        header = out[pos:end]
+        if header.endswith(b" missing"):
+            blobs[path], pos = None, end + 1
+            continue
+        size = int(header.rsplit(b" ", 1)[1])
+        blobs[path] = out[end + 1:end + 1 + size]
+        pos = end + 1 + size + 1
+    return blobs
+
+
+def _broken_data(path: str, raw: bytes, text: str) -> bool:
+    # Evidence stays as it was captured, broken or not: a repair would falsify it.
+    kind = Path(path.lower()).suffix
+    if (kind in (".md", ".txt", ".css", ".html") or "evidence" in Path(path).parts
+            or text.startswith("version https://git-lfs")):
+        return False
+    try:
+        strict = raw.decode("utf-8-sig")
+        if kind in (".json", ".jsonl", ".ndjson"):
+            for part in [strict] if kind == ".json" else filter(str.strip, strict.split("\n")):
+                json.loads(part)
+        elif kind == ".csv":
+            csv.field_size_limit(sys.maxsize)
+            list(csv.reader(io.StringIO(strict, newline=""), strict=True))
+        elif kind in (".xml", ".svg"):
+            ET.fromstring(raw)
+    except (ValueError, csv.Error, ET.ParseError):
+        return True
+    return False
+
+
+# The records of an order. Next to other files they do not raise the kind of a change.
+PAPERS = ("receipts.jsonl", "issues", "prds", "reviews", "receipts.d", "findings")
+PLAIN = ("100644", "100755")
+
+
+@functools.lru_cache(maxsize=1)
+def _review_tier():
+    spec = importlib.util.spec_from_file_location("kipi_review_tier", Path(__file__).resolve().with_name("review-tier.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _work_rules() -> dict:
+    rules = json.loads(WORK_RULES.read_text())
+    for kind in ("steer", "code", "copy", "page", "data", "notes", "papers"):
+        rules["kinds"][kind]["test"], rules["kinds"][kind]["reads"]
+    rules["page_files"], rules["page_not_under"], rules["notes_under"]
+    return rules
+
+
+def _file_kind(rules, path, status, modes, before, raw, skeleton) -> str:
+    """The kind of one changed file. Every doubt ends at code, which gets what it always got."""
+    old, text = (b.decode("utf-8-sig", errors="replace") if b is not None else None for b in (before, raw))
+    parts, low = path.split("/"), path.lower()
+    if parts[0] == ".prd-os" and len(parts) > 1 and parts[1] in PAPERS:
+        # A model reads an order that registers a command for CI, and any change to what is there
+        # already: it can be another change's record (review of PR 1951).
+        rows = iter((raw or b"").splitlines())   # git puts this branch's row before the new ones of main
+        added = status == "A" or parts[1] == "receipts.jsonl" and all(r in rows for r in (before or b"").splitlines())
+        gates = re.findall(r"(?m)^[ \t]*bypass_check[ \t]*:(.*)$", text or "")
+        return "papers" if added and all(g.strip() in ("", "~", "null", "''", '""') for g in gates) else "code"
+    if not skeleton and is_synced(path):
+        return "copy"
+    ours = path.startswith("q-system/.q-system/")
+    if (machinery_reason(path) or parts[0] == "plugins" or _review_tier().risk_classes([path])
+            or any(p.startswith(".") for p in parts[2 if ours else 0:])):
+        return "steer"
+    if ours or status not in "AM" or any(m not in PLAIN for m in modes[status == "A":]) or is_test_path(path):
+        return "code"
+    folder = "/" + "/".join(parts[:-1]).lower() + "/"
+    if (low.endswith((".md", ".txt", ".rst")) and any(f"/{n}/" in folder for n in rules["notes_under"])
+            and not _steering_word(folder)):
+        return "notes"
+    if (low.endswith(tuple(rules["page_files"])) and parts[0] != "q-system"
+            and not set(folder.split("/")) & set(rules["page_not_under"])):
+        if not low.endswith((".html", ".htm", ".svg")):
+            return "page"
+        if old is not None:
+            return "page" if _own_scripts(old, True) == _own_scripts(text, True) else "code"
+        foreign = re.search(r"<script\b[^>]*\bsrc\s*=\s*[\"']?\s*(?:https?:|//)", text, re.IGNORECASE)
+        return "page" if not foreign and sum(map(len, _own_scripts(text))) <= 400 else "code"
+    if is_light(path, text) and not _broken_data(path, raw, text):
+        return "page" if low.endswith((".md", ".txt")) else "data"
+    return "code"
+
+
+def _kind_answer(classify) -> dict:
+    try:
+        rules = _work_rules()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return {"kind": "steer", "test": True, "reads": None, "why": f"work-rules.json cannot be read: {exc!r}"}
+    order = list(rules["kinds"])
+    found = [(order.index(kind), path) for path, kind in classify(rules)]
+    rank, path = min(found, default=(order.index("code"), "no changed file"))
+    row = rules["kinds"][order[rank]]
+    return {"kind": order[rank], "test": row["test"], "reads": row["reads"], "why": path}
+
+
+def paths_kind(root: Path, paths) -> dict:
+    """The kind of a ticket's files, before the change is there. A file that does not exist yet is
+    judged by its name; a page is a page as long as nothing changed its script."""
+    root, paths = Path(root), list(paths or [])
+    skeleton = (root / "instance-registry.json").is_file()
+    def classify(rules):
+        for path in paths:
+            file = root / path
+            bad = not path or Path(path).is_absolute() or re.search(r"[*?\[]", path) or file.is_dir()
+            raw = b"" if bad or not file.exists() else file.read_bytes()
+            kind = "code" if bad else _file_kind(rules, path, "A" if path.startswith(".prd-os/") else "M",
+                                                  ("100644", "100644"), raw, raw, skeleton)
+            if not bad and not raw and kind == "code" and is_light(path, ""):
+                kind = "page" if path.lower().endswith((".md", ".txt")) else "data"
+            yield path, kind
+    return _kind_answer(classify)
+
+
+class _Page(HTMLParser):
+    skip, show = 0, False
+
+    def handle_starttag(self, tag, attrs):
+        self.skip += tag in ("script", "style", "title")
+        self.show |= tag in ("img", "svg", "video", "canvas")
+
+    def handle_endtag(self, tag):
+        self.skip = max(0, self.skip - (tag in ("script", "style", "title")))
+
+    def handle_data(self, data):
+        self.show |= not self.skip and bool(data.strip())
+
+
+def _changed_code(root: Path) -> str:
+    """The file that makes the branch's own change need a test, "" when none does or git cannot say."""
+    for ref in ("origin/HEAD", "origin/main", "origin/master"):
+        try:
+            verdict = change_kind(root, ref, records=False)
+        except (RuntimeError, OSError, ValueError):
+            continue
+        return verdict["why"] if verdict["test"] and verdict["why"] != "no changed file" else ""
+    return ""
+
+
+def opens(root: Path, paths) -> tuple[bool, str]:
+    """The one check of a ticket without a test. The order was made from the names of the files, so
+    this asks the kind again: a script that came into the page later needs its test after all."""
+    root, paths = Path(root), list(paths or [])
+    existing = [path for path in paths if (root / path).is_file()]
+    contents = {path: (root / path).read_bytes() for path in existing}
+    for path, raw in contents.items():
+        if path.lower().endswith(LIGHT_KINDS) and _broken_data(path, raw, raw.decode("utf-8-sig", errors="replace")):
+            return False, f"{path} does not parse"
+    verdict = paths_kind(root, paths)
+    if verdict["test"]:
+        return False, f"{verdict['why']} needs a test: name one in the ticket"
+    if not existing:
+        return False, "none of them exists"
+    if changed := _changed_code(root):
+        return False, f"{changed} needs a test: name one in the ticket"
+    for path in [p for p in existing if p.lower().endswith((".html", ".htm"))]:
+        page = _Page()
+        page.feed(contents[path].decode("utf-8-sig", errors="replace"))
+        if not page.show:
+            return False, f"{path} shows nothing"
+    return True, f"{len(existing)} of {len(paths)} files"
+
+
+def change_kind(root: Path, base: str, head: str = "HEAD", records: bool = True) -> dict:
+    """Which kind of change this is, and with it: does it need a test, how many models read it (ASK-3829)."""
+    def classify(rules):
+        rows = _git(root, "diff", "--raw", "-z", "--no-renames", f"{base}...{head}").split("\0")
+        changed = {path: row.lstrip(":").split() for row, path in zip(rows[::2], rows[1::2])
+                   if records or not path.startswith(".prd-os/")}
+        before = _head_blobs(root, _git(root, "merge-base", base, head).strip(), list(changed))
+        after = _head_blobs(root, head, list(changed))
+        skeleton = (root / "instance-registry.json").is_file()
+        return [(p, _file_kind(rules, p, row[4], row[:2], before[p], after[p], skeleton))
+                for p, row in changed.items()]
+    return _kind_answer(classify)
+
+
+def lane(root: Path, base: str) -> str:
+    """"LIGHT:<note>" when no model reads this change, else why one does (ASK-6245, ASK-3829).
+
+    Light is size S and no explicit trigger of review-tier.py, for every kind. Its "unknown is not
+    safe" is no trigger here: every code change would get a full review. For a kind without a read the
+    order's records are left out: they alone were a trigger, so a page with its order was read in full."""
+    sized, kind, diff = plan_for_repo(root, base), change_kind(root, base), ["diff", f"{base}...HEAD"]
+    if sized["tier"] != "S":
+        return f"size tier {sized['tier']} ({sized['app_lines']} {'; '.join(sized['reasons'])[:120]})"
+    if kind["reads"] == 0:
+        diff += ["--", ".", *(f":!.prd-os/{name}" for name in PAPERS)]
+    rt = _review_tier()
+    tier, reasons = rt.classify(rt.parse_diff(_git(root, *diff)), root, "")
+    if tier == rt.TIER_ESCALATE and not all(r.endswith(rt.UNKNOWN_NOT_SAFE) for r in reasons):
+        return f"review-tier.py: {(reasons or ['?'])[0][:120]}"
+    if kind["reads"] == 0:
+        return f"LIGHT:kind {kind['kind']}, no model read"
+    return f"LIGHT:size S ({sized['app_lines']} app lines), no explicit review-tier trigger"
+
+
+def pr_size(root: Path, base: str, head: str = "HEAD") -> dict:
+    if not base:
+        raise ValueError("no base revision")
+    rows = re.findall(r"(\d+|-)\t(\d+|-)\t(?:([^\0]+)\0|\0[^\0]*\0([^\0]+)\0)",
+                      _git(Path(root), "diff", "--numstat", "-z", "-M",
+                           "--diff-filter=d", f"{base}...{head}"))
+    skeleton = (Path(root) / "instance-registry.json").exists()
+    changed = []
+    for a, d, path, moved in rows:
+        path, n = path or moved, (0 if a == "-" else int(a)) + (0 if d == "-" else int(d))
+        if n and not _old_uncounted(path, skeleton):
+            changed.append((path, n))
+    paths = [path for path, _ in changed if path.lower().endswith(LIGHT_KINDS)]
+    blobs = _head_blobs(Path(root), head, paths)
+    files, unread, texts = [], [], {}
+    for path, n in sorted(changed, key=lambda row: row[1], reverse=True):
+        raw = blobs.get(path)
+        text = raw.decode("utf-8-sig", errors="replace") if raw is not None else None
+        if raw is not None and is_light(path, text):
+            unread.append([path, n])
+            texts[path] = text
+        else:
+            files.append([path, n])
+    broken = [path for path, _ in unread if _broken_data(path, blobs[path], texts[path])]
+    return {"lines": sum(n for _, n in files), "limit": PR_MAX_LINES, "files": files,
+            "unread": unread, "broken": broken}
+
+
+def pr_rule_start(script=None) -> int | None:
+    # A PR opened before the rule reached main is let through. Git keeps that
+    # time. First-parent: on a real merge the branch commit is not on main's
+    # own line, and the merge commit is when the constant arrived.
+    here = Path(__file__ if script is None else script).resolve()
+    refs = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main",
+            "refs/remotes/origin/master")
+    try:
+        if _git(here.parent, "rev-parse", "--is-shallow-repository").strip() == "true":
+            return None
+        have = set(_git(here.parent, "for-each-ref", "--format=%(refname)", *refs).split())
+        ref = next((r for r in refs if r in have), None)
+        if ref is None:
+            return None
+        out = _git(here.parent, "log", "--first-parent", "-SPR_MAX_LINES = ",
+                   "--reverse", "--format=%ct", ref, "--", here.name).split()
+        return int(out[0]) if out else None
+    except (RuntimeError, OSError, ValueError, IndexError):
+        return None
+
+
+def pr_door(root: Path, base: str, head: str = "HEAD") -> dict:
+    try:
+        size = pr_size(root, base, head)
+    except (RuntimeError, ValueError, OSError) as exc:
+        return {"answer": "unknown", "why": f"could not count the PR ({exc})",
+                "lines": 0, "files": []}
+    lines, files = size["lines"], size["files"]
+    def result(answer, why):
+        return {"answer": answer, "why": why, "lines": lines, "files": files}
+
+    if lines > size["limit"]:
+        return result("too-big", f"{lines} changed lines, the limit is {size['limit']} (tests count)")
+    if size["broken"]:
+        return result("broken-data", ", ".join(size["broken"][:3]) + " does not parse as data")
+    return result("fits", "")
+
 def read_changed(root: Path, base: str, head: str) -> tuple[list[tuple[str, int]], str]:
     """Three-dot: what the branch changed since it left base, which is what a PR
     is. --no-renames so a rename is a delete plus an add and BOTH names are
@@ -680,6 +1043,8 @@ def read_declared(root: Path) -> tuple[dict[str, str], dict[str, str], dict[str,
             pats = entry.get("covers")
             if isinstance(pats, list) and pats and all(isinstance(p, str) and p for p in pats):
                 covers[path] = list(pats)
+    for entry in capability_manifest.undeclared_tests(root, set(out)):
+        out[entry["path"]] = (root / entry["path"]).read_text(errors="ignore")
     return out, fragments, covers
 
 
@@ -708,12 +1073,83 @@ def plan_for_repo(root: Path, base: str, head: str = "HEAD") -> dict:
     return plan(changed, declared, code_texts, diff_text, stems, fragments, covers, skeleton)
 
 
+def shorten(diff_text: str, root: Path) -> tuple[str, list[tuple[int, str]]]:
+    """Over the limit a reader gets the names of data and texts, not their lines (ASK-3829)."""
+    blocks, light = re.split(r"(?m)^(?=diff --git )", diff_text), {}
+    for i, block in enumerate(blocks):
+        header, (meta, _, body) = block.partition("\n")[0], block.partition("\n@@ ")
+        if not header.startswith("diff --git ") or " b/" not in header:
+            continue
+        path = header.rsplit(" b/", 1)[1]
+        moved = re.search(r"(?m)^rename from (.+)$", meta)
+        try:
+            # Of a deleted page the diff holds the whole text, its script too.
+            text = body if "\ndeleted file mode" in meta else (Path(root) / path).read_text("utf-8-sig", "replace")
+        except OSError:
+            text = None
+        # A renamed file has to be light under both names: a rule moved to a text is still shown.
+        if is_light(path, text) and (not moved or is_light(moved[1], text)):
+            light[i] = (len(re.findall(r"\n[+-]", body)), path)
+    if sum(n for n, _ in light.values()) <= PR_MAX_LINES:
+        return diff_text, []
+    for i, (n, path) in light.items():
+        blocks[i] = f"{blocks[i].partition(chr(10))[0]}\n({path}: {n} changed lines, NOT READ: data, text or page look)\n"
+    return "".join(blocks), sorted(light.values(), reverse=True)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--base", required=True)
+    ap.add_argument("--base")
+    ap.add_argument("--opens", nargs="+", metavar="FILE")
     ap.add_argument("--repo-root", default=".")
+    ap.add_argument("--shorten", metavar="FILE")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--kind", action="store_true")
+    ap.add_argument("--lane", action="store_true")
+    ap.add_argument("--pr-door", action="store_true")
+    ap.add_argument("--ledger", metavar="FILE")
+    ap.add_argument("--pr", metavar="SLUG#N")
+    ap.add_argument("--head", metavar="SHA")
     args = ap.parse_args(argv)
+    if args.opens:
+        opened, said = opens(Path(args.repo_root).resolve(), args.opens)
+        print(("opens: " if opened else "does not open: ") + said)
+        return 0 if opened else 1
+    if args.shorten:
+        target = Path(args.shorten)
+        with target.open(encoding="utf-8", errors="surrogateescape", newline="") as fh:
+            before = fh.read()
+        after, named = shorten(before, Path(args.repo_root).resolve())
+        if after != before:
+            with target.open("w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+                fh.write(after)
+        for n, path in named:
+            print(f"{n}\t{path}")
+        return 0
+    if args.base is None:   # an empty base goes on: the door answers "unknown" and records it
+        ap.error("--base is required")
+    if args.kind or args.lane:
+        root = Path(args.repo_root).resolve()
+        print(json.dumps(change_kind(root, args.base)) if args.kind else lane(root, args.base))
+        return 0
+    if args.pr_door:
+        root = Path(args.repo_root).resolve()
+        verdict = pr_door(root, args.base, args.head or "HEAD")
+        if args.ledger and verdict["answer"] != "fits":
+            # No duplicate check: the size report counts a head once.
+            row = {"ts": datetime.now(timezone.utc).isoformat(), "pr": args.pr or "",
+                   "head": args.head or "", "answer": verdict["answer"],
+                   "lines": verdict["lines"], "why": verdict["why"]}
+            try:
+                with open(args.ledger, "a") as fh:
+                    fh.write(json.dumps(row) + "\n")
+            except OSError as exc:
+                print(f"  WARN: could not write the size-door record: {exc}", file=sys.stderr)
+        files = ", ".join(f"{p} ({n})" for p, n in (verdict.get("files") or [])[:5])
+        print("\t".join(" ".join(str(v).split()) for v in (
+            verdict.get("answer", "unknown"), verdict.get("lines", 0),
+            verdict.get("why") or "-", files or "-")))
+        return 0
     try:
         verdict = plan_for_repo(Path(args.repo_root).resolve(), args.base)
     except (RuntimeError, ValueError, OSError) as exc:

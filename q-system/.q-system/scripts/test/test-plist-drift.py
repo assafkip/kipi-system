@@ -14,6 +14,7 @@ job installed some other way or edited in place. This detector is what notices.
 Run: python3 test-plist-drift.py   (exit 0 = pass)
 """
 
+import os
 import importlib.util
 import plistlib
 import shutil
@@ -169,20 +170,56 @@ _clamp = _drift({"com.kipi.dispatch": _old})
 check("an installed job without ProcessType is reported, and the key is named",
       [("ProcessType" in f["body"], f["subject"]) for f in _clamp], [(True, "com.kipi.dispatch")])
 
-# A job with no template is outside that compare; both disk-janitor jobs were.
-_t, _a = _dirs({"com.kipi.dispatch": _old, "com.kipi.handmade": _old,
-                "com.kipi.typed": dict(_old, ProcessType="Background"), "com.google.updater": _old})
-(_a / "com.kipi.broken.plist").write_bytes(b"\xff\xfe not a plist")
-_found = fh.clamped_job_findings(launch_agents=_a, templates=_t.glob("*.plist"))
-check("template-less jobs are ONE finding", [f["subject"] for f in _found], ["jobs-without-process-type"])
+# The live type is read from launchd, for every loaded job in the home folder, any repo.
+# The two outputs below have the shape `launchctl list` and `launchctl print` gave on 2026-12-23.
+_bin = Path(tempfile.mkdtemp(prefix="ask7444-bin-", dir=WORK))
+_jobs = {  # label: (plist path, live type)
+    "com.chief.example": (f"{Path.home()}/Library/LaunchAgents/com.chief.example.plist", "daemon (3)"),
+    "io.example.engine": (f"{Path.home()}/Library/LaunchAgents/io.example.engine.plist", "background (5)"),
+    "com.kipi.good": (f"{Path.home()}/Library/LaunchAgents/com.kipi.good.plist", "interactive (4)"),
+    "com.kipi.typeless": (f"{Path.home()}/Library/LaunchAgents/com.kipi.typeless.plist", None),
+    "com.google.GoogleUpdater.wake": (f"{Path.home()}/Library/LaunchAgents/g.plist", "daemon (3)"),
+    "com.vendor.helper": ("/Library/LaunchAgents/com.vendor.helper.plist", "daemon (3)"),
+}
+(_bin / "list").write_text("PID\tStatus\tLabel\n" + "".join(f"-\t0\t{l}\n" for l in [*_jobs, "com.kipi.reloading", "com.apple.x"]))
+for _l, (_p, _k) in _jobs.items():
+    (_bin / _l).write_text(f"gui/501/{_l} = {{\n\tpath = {_p}\n\tstate = not running\n"
+                           + (f"\tspawn type = {_k}\n" if _k else "") + "}\n")
+(_bin / "launchctl").write_text(f'#!/bin/bash\n[ "$1" = list ] && exec cat "{_bin}/list"\nexec cat "{_bin}/${{2##*/}}"\n')
+(_bin / "launchctl").chmod(0o755)
+_quiet_jobs = "PID\tStatus\tLabel\n-\t0\tcom.kipi.good\n"
+_stub = ('#!/bin/bash\nn=$(cat "{b}/n" 2>/dev/null || echo 0)\nif [ "$1" = list ]; then echo $((n+1)) > "{b}/n"; [ "$n" != {deaf} ] || exit 1; '
+         'printf "{l}"; [ "$n" -ge {gone} ] || printf -- "-\\t0\\tcom.kipi.silent\\n"; exit 0; fi\n'
+         '[ "${{2##*/}}" = com.kipi.good ] || exit 113\nexec cat "{b}/com.kipi.good"\n')
+_path_saved = os.environ["PATH"]
+os.environ["PATH"] = f"{_bin}:{_path_saved}"
+try:
+    _found = fh.clamped_job_findings()  # com.kipi.reloading: listed, and print fails
+    _silent = {}
+    # com.kipi.silent never answers: still loaded, unloaded meanwhile, or the second list fails.
+    for _case, _gone, _deaf in (("loaded", 9, 9), ("unloaded", 1, 9), ("deaf", 9, 1)):
+        (_bin / "n").unlink(missing_ok=True)
+        (_bin / "launchctl").write_text(_stub.format(b=_bin, l=_quiet_jobs.encode("unicode_escape").decode(), gone=_gone, deaf=_deaf))
+        _silent[_case] = [l for f in fh.clamped_job_findings() for l in f["body"].splitlines() if l.startswith("- ")]
+    (_bin / "launchctl").write_text(f'#!/bin/bash\n[ "$1" = list ] && exec cat "{_bin}/list"\nexit 113\n')
+    _mute = fh.clamped_job_findings()
+    (_bin / "launchctl").write_text("#!/bin/bash\nexit 1\n")
+    _blind = fh.clamped_job_findings()
+finally:
+    os.environ["PATH"] = _path_saved
 _names = [l for l in _found[0]["body"].splitlines() if l.startswith("- ")] if _found else []
-check("it names the hand-made job and the unreadable one, not the templated, typed or foreign ones",
-      _names, ["- `com.kipi.broken (plist unreadable, so not checked)`", "- `com.kipi.handmade`"])
-check("no throttled job, no finding", fh.clamped_job_findings(
-    launch_agents=_dirs({"com.kipi.dispatch": BASE})[1], templates=[Path("com.kipi.x.plist")]), [])
-_blind = fh.clamped_job_findings(launch_agents=_a, templates=[])
-check("no template list is UNKNOWN, not every job named",
-      (len(_blind), _blind[0]["title"][:7], "com.kipi.handmade" in _blind[0]["body"]), (1, "UNKNOWN", False))
+check("every throttled job of ours is named with its live type, in ONE finding, whatever repo owns it",
+      (len(_found), _names), (1, ["- `com.chief.example (daemon (3))`",
+                                  "- `com.kipi.reloading (not checked, launchd gave no answer)`",
+                                  "- `com.kipi.typeless (launchd gives no type)`",
+                                  "- `io.example.engine (background (5))`"]))
+check("a loaded job that gives no answer is named as not checked, one unloaded meanwhile is not",
+      (_silent["loaded"], _silent["unloaded"], _silent["deaf"]),
+      (["- `com.kipi.silent (not checked, launchd gave no answer)`"], [],
+       ["- `com.kipi.silent (not checked, launchd gave no answer)`"]))
+check("all interactive, no finding", fh.clamped_job_findings({"com.kipi.good": "interactive (4)"}), [])
+check("launchd that cannot be asked is UNKNOWN, not clean",
+      [f["title"].startswith("UNKNOWN") for f in _blind + _mute], [True, True])
 
 # === A JOB WITH NO INSTALLED COPY IS NOT DRIFT =============================
 # `detect_dark_jobs` already owns "a job that should be running is not". A
@@ -369,10 +406,11 @@ check("a checkout whose fetch fails is never treated as current", _cur, False)
 # ASK-4055 (PR #667 round 2, major): the deferred reinstall writes its result and
 # pages on failure. A fake installer exits 3; the wait is on a pid that exits now.
 _sh_dir = WORK / "selfheal"; _pages = WORK / "selfheal-pages.log"
+_paged = WORK / "selfheal-paged"
 _fake_inst = WORK / "fake-install.sh"
 _fake_inst.write_text("#!/bin/bash\necho bootstrap failed for $1 >&2\nexit 3\n")
 _fake_notify = WORK / "fake-notify.sh"
-_fake_notify.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> "{_pages}"\n')
+_fake_notify.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> "{_pages}"\n: > "{_paged}"\n')
 _saved = (fh.SELF_HEAL_DIR, fh.PLIST_INSTALLER, fh.NOTIFY)
 fh.SELF_HEAL_DIR, fh.PLIST_INSTALLER, fh.NOTIFY = _sh_dir, _fake_inst, _fake_notify
 try:
@@ -381,8 +419,10 @@ try:
     _short.wait()
     import time as _time
     _res = _sh_dir / "com.kipi.fleet-health.result"
-    for _ in range(100):
-        if _res.exists() and _pages.exists():
+    # THE MARK COMES AFTER THE TEXT. This asked if the page log existed, and `>>` makes it
+    # empty first, so a busy runner read no page (ASK-7854, GitHub run 51597410007).
+    for _ in range(600):
+        if _paged.exists():
             break
         _time.sleep(0.1)
     _text = _res.read_text() if _res.exists() else ""

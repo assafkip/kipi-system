@@ -408,6 +408,9 @@ Parent PRD: `.prd-os/prds/prd-legacy.md`
 
 <!-- fill in -->
 
+The PR stays under 300 changed lines, tests counted. When a review names a fault, look for the same fault
+everywhere and answer each place.
+
 ## Deliverables
 
 <!-- Check each box when it ships; close refuses until checked count equals \
@@ -455,6 +458,9 @@ if __name__ == "__main__":
 # the work order, and a ticket built from its diff (ASK-3829)
 # ---------------------------------------------------------------------------
 
+ONE_LINE = "Why.\n\n* **Done when:** answer() returns 42\n"
+THREE = ("## The work is finished when\n\n1. The answer is 42\u2014always.\n2. The door is shut. Seen 2026-12-30: it was\n"
+         "3. ~~A dashboard.~~\n4. 24 reports print it.\n")
 ORDER = {
     "outcome": "answer() returns 42",
     "files": ["scripts/tool.py", "tests/test_tool.py"],
@@ -503,7 +509,7 @@ def test_a_work_order_becomes_the_spec(fake_repo, write_config, run_prd_split):
     (fake_repo / "scripts").mkdir()
     (fake_repo / "scripts/tool.py").write_text("x = 0\n")
     result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json",
-                           _payload(fake_repo, description="prose only"),
+                           _payload(fake_repo, description=ONE_LINE),
                            "--work-order", _order(fake_repo))
     assert result.returncode == 0, result.stderr
     spec = (fake_repo / ".prd-os/issues/ASK-999.md").read_text()
@@ -529,7 +535,7 @@ def test_a_work_order_missing_a_field_is_refused_by_its_name(
 ):
     _bootstrap(fake_repo, write_config)
     result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json",
-                           _payload(fake_repo, description="prose only"),
+                           _payload(fake_repo, description=ONE_LINE),
                            "--work-order", _order(fake_repo, **{field: None}))
     assert result.returncode == 2
     assert f"missing field: {field}" in result.stderr
@@ -541,10 +547,65 @@ def test_a_work_order_naming_a_file_that_is_not_there_is_refused(
 ):
     _bootstrap(fake_repo, write_config)
     result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json",
-                           _payload(fake_repo, description="prose only"),
+                           _payload(fake_repo, description=ONE_LINE),
                            "--work-order", _order(fake_repo))
     assert result.returncode == 2
     assert "scripts/tool.py" in result.stderr and "new_files" in result.stderr
+
+
+def _open(repo, run, description, name="ASK-999", **order):
+    return run(repo, "--from-linear", "ASK-999", "--order", name, "--linear-json",
+               _payload(repo, description=description), "--work-order", _order(repo, **order))
+
+
+def test_no_order_without_a_line_it_serves(fake_repo, write_config, run_prd_split):
+    _bootstrap(fake_repo, write_config)
+    (fake_repo / "scripts").mkdir()
+    (fake_repo / "scripts/tool.py").write_text("x = 0\n")
+    spec = fake_repo / ".prd-os/issues/ASK-999.md"
+    refused = _open(fake_repo, run_prd_split, "prose only")
+    assert refused.returncode == 2 and "The work is finished when" in refused.stderr and not spec.exists()
+    # No line named, one that is not on the list, one that is proven, one he dropped.
+    for serves in (None, "A dashboard for all", 9, 2, 3):
+        refused = _open(fake_repo, run_prd_split, THREE, serves=serves)
+        assert refused.returncode == 2 and "1. The answer is 42" in refused.stderr, serves
+        assert "4. 24 reports print it." in refused.stderr and "The door is shut" not in refused.stderr
+    assert _open(fake_repo, run_prd_split, THREE, serves=4).returncode == 0
+    assert 'serves: "24 reports print it."' in spec.read_text().split("\n---\n", 1)[0]
+    assert _run_issue_runner(fake_repo, "load", "ASK-999").returncode == 0
+
+
+def test_a_second_order_for_a_line_says_what_is_still_not_true(fake_repo, write_config, run_prd_split):
+    """PR 1808 repaired two remarks after its line was built; PR 1935 a fault that had stopped two
+    tickets. The first has nothing to write here, the second names the run."""
+    _bootstrap(fake_repo, write_config)
+    (fake_repo / "scripts").mkdir()
+    (fake_repo / "scripts/tool.py").write_text("x = 0\n")
+    assert _open(fake_repo, run_prd_split, THREE, serves="the answer is 42").returncode == 0
+    again = _open(fake_repo, run_prd_split, THREE, "ASK-999-minors", serves=1)
+    assert again.returncode == 2 and "still_open" in again.stderr and "ASK-999" in again.stderr
+    ran = "tool.py printed 41 on 2026-12-30, so the report stopped"
+    assert _open(fake_repo, run_prd_split, THREE, "ASK-999-repair", serves=1, still_open=ran).returncode == 0
+    assert f"still_open: {json.dumps(ran)}" in (fake_repo / ".prd-os/issues/ASK-999-repair.md").read_text()
+    assert _open(fake_repo, run_prd_split, THREE, "ASK-999-report", serves=4).returncode == 0
+
+
+def test_an_order_from_a_diff_names_the_list_and_needs_one_on_an_open_ticket(
+        fake_repo, write_config, run_prd_split):
+    _bootstrap(fake_repo, write_config)
+    _git_repo(fake_repo)
+
+    def split(description, name, state):
+        path = Path(_payload(fake_repo, description=description))
+        path.write_text(json.dumps({**json.loads(path.read_text()), "state": {"type": state}}))
+        return run_prd_split(fake_repo, "--from-linear", "ASK-999", "--order", name, "--linear-json", str(path))
+    assert split("prose only", "ASK-999-a", "started").returncode == 2
+    # A job that runs on a closed ticket (the daily lessons, ASK-2736) goes on.
+    assert split("prose only", "ASK-999-b", "completed").returncode == 0
+    assert split(THREE, "ASK-999-c", "started").returncode == 0
+    assert 'serves: "the whole list"' in (fake_repo / ".prd-os/issues/ASK-999-c.md").read_text()
+    assert split(ONE_LINE, "ASK-999-d", "started").returncode == 0
+    assert 'serves: "answer() returns 42"' in (fake_repo / ".prd-os/issues/ASK-999-d.md").read_text()
 
 
 def test_a_ticket_with_no_order_is_built_from_its_diff(fake_repo, write_config, run_prd_split):
@@ -571,3 +632,240 @@ def test_a_folder_in_files_covers_what_is_under_it(fake_repo, write_config, run_
                                     "* **Check:** `python3 -m pytest -q tests/test_tool.py`\n"))
     assert result.returncode == 0, result.stderr
     assert "  - scripts/tool/**\n" in (fake_repo / ".prd-os/issues/ASK-999.md").read_text()
+
+
+# ---------------------------------------------------------------------------
+# the forms ready tickets really have (ASK-3829 R3b, spillover sp-18b63b35)
+# ---------------------------------------------------------------------------
+
+# Measured 2026-12-28 on the 245 ready kipi-system tickets. Every text below is one of their
+# shapes with made-up names: the repository is public.
+RUN = "python3 -m pytest -q tests/test_widget.py"
+BOTH = ["src/widget.py", "tests/test_widget.py"]
+FILES = "* **Files:** `src/widget.py`, `tests/test_widget.py`\n"
+CHECK = f"* **Check:** `{RUN}`\n"
+
+
+def _open_ticket(repo, write_config, run_prd_split, body):
+    _bootstrap(repo, write_config)
+    for name in ("src/widget.py", "src/_store.py", "tests/test_widget.py", "a/dup.py", "b/dup.py",
+                 "src/deep/er.py", "flat/one.py"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("x = 1\n")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    result = run_prd_split(repo, "--from-linear", "ASK-999", "--linear-json",
+                           _payload(repo, description="Words.\n\n## Definition of Ready\n\n" + body))
+    spec = repo / ".prd-os/issues/ASK-999.md"
+    return result, spec.read_text().split("\n---\n", 1)[0] if spec.exists() else None
+
+
+def _listed(front, key):
+    lines = front.split(f"\n{key}:", 1)[1].splitlines()[1:]
+    out = []
+    for line in lines:
+        if not line.startswith("  - "):
+            break
+        out.append(line[4:])
+    return out
+
+
+@pytest.mark.parametrize("body,files,checks", [
+    ("* **Files:** [widget.py](<http://widget.py>), `tests/test_widget.py`\n" + CHECK, BOTH, [RUN]),
+    ("**Files.** src/widget.py (`resize`), tests/test_widget.py\n\n**Check.** `" + RUN + "`\n", BOTH, [RUN]),
+    ("**Files**\n\n* src/\\_store.py\n* tests/test_widget.py\n\n" + CHECK,
+     ["src/_store.py", "tests/test_widget.py"], [RUN]),
+    ("* Files: src/widget.py, tests/test_widget.py\n* Check: `" + RUN + "`\n"
+     "* Done when: `bash tests/other.sh` is green\n", BOTH, [RUN]),
+    (FILES + "* **Check (red first):** `" + RUN + "`, one row per rule.\n", BOTH, [RUN]),
+    ("**Allowed files:** src/widget.py, tests/test_widget.py\n\n**Acceptance:**\n\n"
+     "- [ ] `" + RUN + "` passes, red first.\n- [ ] The numbers are kept.\n", BOTH, [RUN]),
+    ("* **Files:**\n  * `src/widget.py`: a new row beside `flat/one.py`.\n"
+     "  * `tests/test_widget.py`: new, on the harness of `dup.py`.\n" + CHECK, BOTH, [RUN]),
+    (FILES + "* **Check:** `--apply`, `grep`, `bash -n`, `src/widget.py`, then `"
+     + RUN.replace("python3", "python") + "`\n", BOTH, [RUN]),
+    (FILES + "* **Check:**\n```bash\n" + RUN + "\n```\n", BOTH, [RUN]),
+    (FILES + "* **Check:** " + RUN + "\n", BOTH, [RUN]),
+    (FILES + "* **Check:** `python3 src/widget.py --root .` exits 0\n", BOTH, ["python3 src/widget.py --root ."]),
+    # The check's own test file belongs to the order, or the builder cannot write it.
+    ("* **Files:** `src/widget.py`\n" + CHECK, BOTH, [RUN]),
+    ("* **Files:** `src/widget.py` and its test `tests/test_widget.py`\n" + CHECK, BOTH, [RUN]),
+    ("* **Files:** `flat/`, `src/widget.py`\n" + CHECK, ["flat/**", *BOTH], [RUN]),
+    ("* **Files:** `src/widget.py`, `tests/test_widget.py` (its test)\n" + CHECK, BOTH, [RUN]),
+    ("* **Files:**\n  * Change: src/widget.py\n  * read only: `flat/one.py`\n" + CHECK, BOTH, [RUN]),
+    ("* **Files:** `src/widget.py`\n" + CHECK + "* **Not doing:** `tests/test_widget.py` stays.\n",
+     ["src/widget.py"], [RUN]),
+], ids=["link", "period", "list-under-a-label", "no-bold", "words-after-the-label",
+        "allowed-files-and-acceptance", "a-list-that-explains", "words-are-no-checks", "fence",
+        "no-backticks", "a-script", "the-test-of-the-check", "its-test-with-a-path",
+        "flat-folder", "its-test-after-the-path", "a-label-in-a-list", "a-protected-test"])
+def test_a_clear_form_becomes_an_order(fake_repo, write_config, run_prd_split, body, files, checks):
+    result, front = _open_ticket(fake_repo, write_config, run_prd_split, body)
+    assert result.returncode == 0, result.stderr
+    assert _listed(front, "allowed_files") == files
+    assert _listed(front, "required_checks") == checks
+
+
+@pytest.mark.parametrize("body,reason", [
+    (FILES + "* **Check:** `--apply`, `grep`, `src/widget.py`\n", "names no command"),
+    (FILES + "* **Check:** `python3 src/widget.py --help`\n", "names no command"),
+    (FILES + "* **Check:** `bash -n src/widget.sh`\n", "names no command"),
+    (FILES + "* **Check:** `grep -n widget src/widget.py`\n", "names no command"),
+    (FILES + "* **Check:** a test that fails today and passes after\n", "names no command"),
+    (FILES + "* **Check:** " + RUN + " fails today\n", "names no command"),
+    (FILES + "\nRun `" + RUN + "` some day.\n", "no '**Check:**' line"),
+    ("The fault is in `src/widget.py`.\n\n" + CHECK, "no '**Files:**' line"),
+    ("**Files:**\n\nThe fault is in `src/widget.py`.\n\n" + CHECK, "no '**Files:**' line"),
+    ("* **Files:** `src/widget.py`, its two new tests\n" + CHECK, "without its path"),
+    ("* **Files:** `dup.py`\n" + CHECK, "a/dup.py, b/dup.py"),
+    ("* **Files:** `nowhere.py`\n" + CHECK, "nowhere.py"),
+    ("* **Files:** `src/`\n" + CHECK, "too wide"),
+], ids=["words", "help", "syntax-only", "grep", "prose", "a-sentence", "check-outside-the-line",
+        "no-files-line", "empty-files-line", "its-test", "two-places", "no-place", "wide-folder"])
+def test_a_ticket_that_is_not_clear_stays_refused(fake_repo, write_config, run_prd_split, body, reason):
+    result, front = _open_ticket(fake_repo, write_config, run_prd_split, body)
+    assert result.returncode == 2 and front is None
+    assert reason in result.stderr
+    assert len(result.stderr.strip().splitlines()) == 1
+
+
+def test_a_command_that_proves_nothing_is_no_check_on_a_changed_branch_either(
+    fake_repo, write_config, run_prd_split
+):
+    # The diff path had its own collector and kept them (PR 1834, first read).
+    _bootstrap(fake_repo, write_config)
+    _git_repo(fake_repo)
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json", _payload(
+        fake_repo, description="## Definition of Ready\n\n* **Files:** `scripts/tool.py`\n"
+                               "* **Check:** `python3 scripts/tool.py --help`, `bash -n scripts/a.sh`\n"))
+    assert result.returncode == 0, result.stderr
+    front = (fake_repo / ".prd-os/issues/ASK-999.md").read_text().split("\n---\n", 1)[0]
+    assert _listed(front, "required_checks") == ["python3 -m pytest -q tests/test_tool.py"]
+
+
+def test_a_changed_branch_takes_no_wide_folder_and_no_explaining_file(fake_repo, write_config, run_prd_split):
+    # PR 1837, first read: the order from a diff read the Files line on its own.
+    _bootstrap(fake_repo, write_config)
+    for name in ("wide/deep/a.py", "flat/one.py"):
+        (fake_repo / name).parent.mkdir(parents=True)
+        (fake_repo / name).write_text("x = 1\n")
+    _git_repo(fake_repo)
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json", _payload(
+        fake_repo, description="## Definition of Ready\n\n* **Files:**\n  * `wide/`\n"
+                               "  * `scripts/tool.py`: like `flat/one.py`\n"))
+    assert result.returncode == 0, result.stderr
+    front = (fake_repo / ".prd-os/issues/ASK-999.md").read_text().split("\n---\n", 1)[0]
+    assert _listed(front, "allowed_files") == ["scripts/tool.py", "tests/test_tool.py"]
+
+
+PARTS = """## Definition of Ready
+
+- **Outcome:** `scripts/tool.py` reports all three, in three parts.
+- **Files:** `scripts/tool.py`, `docs/notes.md`, tests/test_a.py, tests/test_tool.py, tests/test_c.py
+- **Check:** `python3 -m pytest -q tests/test_a.py`
+- **Not doing:** Deleting any file.
+- **Parts:**
+{pad}- [x] Part 1: the text output{a}
+{pad}- [{two}] Part 2: the same output lists big files, and `python3 -c 'import json'` reads it{b}
+{pad}- [ ] Part 3: one JSON object, parsed with `python3 -m json.tool`{c}
+
+**Energy:** Deep Focus
+"""
+# The two forms the drafter wrote on 2026-12-30 (ASK-3829), and a part that names no test.
+FORMS = {
+    "own": ("", ". Files: scripts/tool.py, tests/test_{}.py. Check: `python3 -m pytest -q tests/test_{}.py`"),
+    "prose": ("  ", "; its files are scripts/tool.py and tests/test_{}.py; its check is `python3 -m pytest -q "
+              "tests/test_{}.py`, with cases for a big file (code may be taken from `git show abc:scripts/tool.py`)."),
+    "none": ("  ", ""),
+}
+
+
+def _parts(form, two=" "):
+    pad, tail = FORMS[form]
+    return PARTS.format(pad=pad, two=two, **{k: tail.format(n, n) for k, n in (("a", "a"), ("b", "tool"), ("c", "c"))})
+
+
+@pytest.mark.parametrize("built", [False, True], ids=["before the build", "from its diff"])
+@pytest.mark.parametrize("form,check", [("own", "tool"), ("prose", "tool"), ("none", "a")])
+def test_the_order_is_made_from_the_open_part(fake_repo, write_config, run_prd_split, form, check, built):
+    """Part 2 got part 1's test, which "stays green with the change undone", or part 3's, which was not there."""
+    _bootstrap(fake_repo, write_config)
+    (fake_repo / "docs").mkdir()
+    (fake_repo / "docs/notes.md").write_text("notes\n")
+    _git_repo(fake_repo)
+    more = [] if built else ["--from-diff", "HEAD"]
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", *more, "--linear-json",
+                           _payload(fake_repo, description=_parts(form)))
+    assert result.returncode == 0, result.stderr
+    spec = (fake_repo / ".prd-os/issues/ASK-999.md").read_text()
+    front, body = spec.split("\n---\n", 1)
+    wanted = [f"python3 -m pytest -q tests/test_{check}.py"]
+    if built and form == "none":
+        wanted.append("python3 -m pytest -q tests/test_tool.py")   # the diff brings its own test, as before
+    assert _listed(front, "required_checks") == wanted
+    assert {"scripts/tool.py", "docs/notes.md", "tests/test_tool.py"} <= set(_listed(front, "allowed_files"))
+    assert "Part 2: the same output" in body and "all three" not in body
+
+
+@pytest.mark.parametrize("files,part,check", [
+    ("`scripts/tool.py`, tests/test_tool.py", "`tool.py` also lists big files. Check: `{b}`", "tool"),
+    ("`scripts/tool.py`, tests/test_tool.py", "the same output lists big files. Check: `{b}`", "tool"),
+    ("\n  * Change: scripts/tool.py\n  * Test: tests/test_tool.py", "scripts/tool.py lists files. Check: `{b}`", "tool"),
+    ("`scripts/tool.py`", "scripts/tool.py lists files. Check: `{b}` (that check is red today)", "tool"),
+], ids=["a bare name", "no file named", "a label in the list", "the word check twice"])
+def test_a_part_that_says_less_keeps_its_files_and_its_test(fake_repo, write_config, run_prd_split, files, part, check):
+    _bootstrap(fake_repo, write_config)
+    _git_repo(fake_repo)
+    run = "python3 -m pytest -q tests/test_{}.py"
+    text = (f"## Definition of Ready\n\n- **Files:** {files}\n- **Check:** `{run.format('a')}`\n- **Parts:**\n"
+            f"- [x] Part 1: scripts/tool.py prints text. Check: `{run.format('a')}`\n"
+            f"- [ ] Part 2: {part.format(b=run.format('tool'))}\n")
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--from-diff", "HEAD", "--linear-json",
+                           _payload(fake_repo, description=text))
+    assert result.returncode == 0, result.stderr
+    front = (fake_repo / ".prd-os/issues/ASK-999.md").read_text().split("\n---\n", 1)[0]
+    assert _listed(front, "allowed_files") == ["scripts/tool.py", "tests/test_tool.py"]
+    assert _listed(front, "required_checks") == [run.format(check)]
+
+
+# ASK-3829: a ticket for page look, content, data or notes asks for no test.
+PAGE_DOR = """## Definition of Ready
+- **Outcome:** the page says what it is about.
+- **Files:** `site/a.html`, `site/a.css`{more}
+- **Check:** {check}
+"""
+
+
+@pytest.mark.parametrize("built", [False, True], ids=["before the build", "from the diff"])
+@pytest.mark.parametrize("more, check, fresh, code", [
+    ("", "it opens, no test", True, 0),
+    ("", "it opens, no test", False, 2),
+    ("", "`python3 -m pytest -q site/tests/test_a.py`", True, 0),       # the kind decides, not a test that a model added
+    (", `site/js/steps.js`", "it opens, no test", True, 2),        # a script beside the page needs its test
+    ("", "`python3 -m pytest -q tests/test_tool.py`", True, "kept"),    # a test that is there guards the page (review of PR 1955)
+])
+def test_a_page_ticket_gets_no_test(fake_repo, write_config, run_prd_split, monkeypatch, built, more, check, fresh, code):
+    script = "q-system/.q-system/scripts/change-size.py"
+    monkeypatch.setenv("KIPI_SIZE_CLASSIFIER", str(REPO_ROOT / script))
+    (fake_repo / "tests").mkdir(exist_ok=True); (fake_repo / "tests/test_tool.py").write_text("")
+    (fake_repo / script).parent.mkdir(parents=True)
+    (fake_repo / script).write_text("--opens" if fresh else "an older copy, that cannot run the check")
+    _bootstrap(fake_repo, write_config)
+    git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=fake_repo, check=True)
+    git("init", "-q"); git("add", "-A"); git("commit", "-qm", "base")
+    args = ["--from-linear", "ASK-999"]
+    if built:
+        for rel in ["site/a.html", "site/a.css"] + ["site/js/steps.js"] * bool(more):
+            (fake_repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (fake_repo / rel).write_text("<h1>a</h1>\n")
+        git("add", "-A"); git("commit", "-qm", "page")
+        args += ["--from-diff", "HEAD~1"]
+    r = run_prd_split(fake_repo, *args, "--linear-json",
+                      _payload(fake_repo, description=PAGE_DOR.format(more=more, check=check)))
+    if code == "kept":
+        assert _listed((fake_repo / ".prd-os/issues/ASK-999.md").read_text(), "required_checks") == [check.strip("`")]
+        return
+    assert r.returncode == code, r.stdout + r.stderr
+    if code == 0:
+        text = (fake_repo / ".prd-os/issues/ASK-999.md").read_text()
+        assert "change-size.py --opens site/a.html site/a.css\n" in text and "pytest" not in text, text

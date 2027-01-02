@@ -12,6 +12,9 @@ Materialize the PRD's `## Issues` fenced JSON manifest into issue specs under
 - No existing issue file is clobbered. Re-runs are idempotent only when
   byte-identical.
 
+One entry is one PR under 300 changed lines, tests counted. Before step 1, cut a bigger entry into more entries that each work alone; a Linear ticket that is too big gets `- [ ] Part 1: <outcome; its files; its check>` lines under `**Parts:**` in its Definition of Ready, never under "Not doing".
+An entry that repairs a fault covers the same fault everywhere.
+
 Two-step flow — dry-run first so the author can see planned writes before any
 file lands on disk:
 

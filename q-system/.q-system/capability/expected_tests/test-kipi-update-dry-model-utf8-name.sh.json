@@ -1,0 +1,7 @@
+{
+ "os": "mac",
+ "os_reason": "its mutants are caught only by the BSD awk of macOS",
+ "path": "test-kipi-update-dry-model-utf8-name.sh",
+ "runner": "bash",
+ "timeout_s": 300
+}

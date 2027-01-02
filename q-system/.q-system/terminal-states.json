@@ -72,10 +72,12 @@
       "class": "durable-queue",
       "marker": [
         "\"needs-scope\" in labels",
-        "REFUSE_LABEL=\"needs-scope\""
+        "REFUSE_LABEL=\"needs-scope\"",
+        "cut_refused_pr \"$ISSUE\" \"$BRANCH\" \"$EXISTING_PR\"; then continue",
+        "it does not say when its work is finished"
       ],
-      "sites": 2,
-      "what": "Sana refused the spec as unexecutable. The worker writes .sana-needs-scope, labels the issue needs-scope, and the picker stops offering it.",
+      "sites": 6,
+      "what": "Sana refused the spec as unexecutable. The worker writes .sana-needs-scope, labels the issue needs-scope, and the picker stops offering it. The second runner's scope refusal takes the same road (ASK-3829). A change built over the PR limit takes the same road (cut_too_big, ASK-4617), and so does a ticket without a finish list (ASK-8277).",
       "consumer": "linear-dor-drafter.py -- selects on the needs-scope label, rewrites the DoR, drops the label so the picker offers it again",
       "consumer_test": "q-system/.q-system/scripts/test/test-linear-dor-drafter-redrive.sh",
       "liveness_check": {
@@ -116,8 +118,8 @@
       "source": "linear-worker",
       "class": "transient",
       "marker": "arm_automerge",
-      "sites": 1,
-      "what": "rework_gate returned 10: approved, clean, pinned to its own head. Nothing to rework. The branch arms auto-merge and skips.",
+      "sites": 2,
+      "what": "rework_gate returned 10: approved, clean, pinned to its own head. Nothing to rework. The branch arms auto-merge and skips. In the road mode on, an order that did not close skips without the arm.",
       "consumer": "com.kipi.dispatch -- the next worker run re-evaluates this PR and re-arms; GitHub merges once required checks are green",
       "liveness_check": {
         "kind": "launchd",
@@ -129,6 +131,26 @@
         "path": "kipi-dispatch.sh",
         "marker": "DISPATCH_ARGV=(./kipi converge --issue",
         "why": "The dispatcher's launch line re-runs converge on the issue, which re-runs the worker and re-evaluates this PR."
+      }
+    },
+    {
+      "id": "approval-not-carried",
+      "source": "linear-worker",
+      "class": "transient",
+      "marker": "road_only_closed",
+      "sites": 1,
+      "what": "The order of an approved PR closed, and the approval did not reach the new head. No build and no attempt: only the carry is missing.",
+      "consumer": "com.kipi.dispatch -- the next worker run asks the reviewer for the carry again",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher's launch line re-runs converge on the issue, which re-runs the worker and its carry."
       }
     },
     {
@@ -169,6 +191,26 @@
         "path": "kipi-dispatch.sh",
         "marker": "DISPATCH_ARGV=(./kipi converge --issue",
         "why": "The issue stays backlog/unstarted and ready, so the next dispatch launch re-selects it."
+      }
+    },
+    {
+      "id": "second-runners-all-down",
+      "source": "linear-worker",
+      "class": "infra-retry",
+      "marker": "second_seats_down \"$ISSUE\"",
+      "sites": 1,
+      "what": "The second runner was asked for (after a missing-capability refusal, or by cap-ladder rung 2) and no runner on the chain answered: Codex on both logins, then Ergo, Kimi and Opus. No attempt is charged and nothing is filed. Other tickets go first for an hour; this one stays in the pool (ASK-3817).",
+      "consumer": "com.kipi.dispatch -- the next run offers the ticket again, behind the others for the first hour",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The ticket keeps no label and no attempt charge, so the dispatcher re-selects it."
       }
     },
     {
@@ -316,7 +358,7 @@
       "marker": "stuck_paged",
       "sites": 1,
       "what": "MAX_ATTEMPTS spent. One Linear comment (stuck_paged keeps it to one) names cap-ladder.py as the next step; no page.",
-      "consumer": "cap-ladder.py -- reads the attempt count this branch tests and climbs one rung: RCA and continue, other runner, re-scope, a recorded decision",
+      "consumer": "cap-ladder.py -- reads the attempt count this branch tests and climbs one rung: RCA and continue, other runner, re-scope, finish on the same PR, then a recorded decide",
       "consumer_test": "q-system/.q-system/scripts/test/test_cap_ladder.py",
       "liveness_check": {
         "kind": "launchd",
@@ -327,7 +369,7 @@
       "reentry": {
         "path": "q-system/.q-system/scripts/cap-ladder.py",
         "marker": "f\"attempts:{e.get(",
-        "why": "cap-ladder.py (ASK-3824) is the re-entrant driver this row lacked. Nightly it reads the persisted cap, has Fable write an RCA of the full packet, closes the capped PR with its branch kept, opens a new PR on the same branch, clears the record and requeues the ticket. Rung 2 runs the next attempt on the other runner, rung 3 re-scopes the DoR through linear-dor-drafter.py --issue, and rung 4 on is then a recorded decision: SPLIT into owned sub-tickets, CLOSE as Canceled with the RCA, or BLOCKED-ON an owned ticket, a fleet PR or a FOUNDER-DECISION. A BLOCKED-ON ticket re-enters only on an event (its blocker closed, a touched file changed on main, its description changed, the model config changed), never on a timer. Founder 2026-11-08: 'What is gonna change in seven, fourteen or 28 days?'. The ladder's own per-issue rung count is the bound the ASK-830 scar asked for: the redrives still skip a capout until the ladder consumes it, and they never re-enter on their own. Founder 2026-11-08: a cap that ends in a park 'just hangs and goes nowhere'."
+        "why": "cap-ladder.py (ASK-3824) is the re-entrant driver this row lacked. Nightly it reads the persisted cap, has Opus write an RCA of the full packet, and keeps the PR open. It first gives an unread head one review, then climbs rungs rca, runner, rescope and finish on the same PR, and finally one recorded decide: CLOSE with evidence or BLOCKED-ON an owned ticket, a fleet PR or a FOUNDER-DECISION. The worker requeues on the PR's own branch. A BLOCKED-ON ticket re-enters only on an event (its blocker closed, a touched file changed on main, its description changed, the model config changed), never on a timer. Founder 2026-11-08: 'What is gonna change in seven, fourteen or 28 days?'. The ladder's own per-issue rung count is the bound the ASK-830 scar asked for: the redrives still skip a capout until the ladder consumes it, and they never re-enter on their own. Founder 2026-11-08: a cap that ends in a park 'just hangs and goes nowhere'."
       }
     },
     {
@@ -412,26 +454,6 @@
       }
     },
     {
-      "id": "codex-outage-hold",
-      "source": "linear-worker",
-      "class": "infra-retry",
-      "marker": "held while the second runner (Codex) is unavailable",
-      "sites": 1,
-      "what": "Sana refused this issue on capability and Codex, the second runner, was out of credits or at its usage limit. The issue is held unlabelled and uncharged while the Codex outage claim is live, so no tick spends a paid Sana run on it only to reach the same dead Codex (PR #421 round 9). It records env_halt so converge charges and pages nothing.",
-      "consumer": "com.kipi.dispatch -- the hold lifts when Codex answers for any issue (the outage claim is released) or the claim is older than CODEX_OUTAGE_MAX_AGE, and the next run dispatches the issue again",
-      "liveness_check": {
-        "kind": "launchd",
-        "label": "com.kipi.dispatch",
-        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
-        "max_age_s": 3600
-      },
-      "reentry": {
-        "path": "kipi-dispatch.sh",
-        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
-        "why": "The issue keeps no label and no attempt charge, so the dispatcher re-selects it every tick; the worker releases the hold on its own once the claim is released or expired."
-      }
-    },
-    {
       "id": "drift-cap",
       "source": "linear-worker",
       "class": "exhausted-counter",
@@ -458,7 +480,7 @@
       "marker": "conflict_paged",
       "sites": 1,
       "what": "MAX_CONFLICT_ROUNDS spent: the PR is approved but still does not merge. One comment names cap-ladder.py; no page.",
-      "consumer": "cap-ladder.py -- reads conflict_paged and moves the work to a new PR on the same branch after a fresh RCA",
+      "consumer": "cap-ladder.py -- reads conflict_paged, reviews an unread head first, then finishes on the PR's own branch after a fresh RCA",
       "consumer_test": "q-system/.q-system/scripts/test/test_cap_ladder.py",
       "liveness_check": {
         "kind": "launchd",
@@ -469,7 +491,60 @@
       "reentry": {
         "path": "q-system/.q-system/scripts/cap-ladder.py",
         "marker": "f\"conflict:{e.get(",
-        "why": "cap-ladder.py (ASK-3824) is the re-entrant driver this row lacked. Nightly it reads the persisted cap, has Fable write an RCA of the full packet, closes the capped PR with its branch kept, opens a new PR on the same branch, clears the record and requeues the ticket. Rung 2 runs the next attempt on the other runner, rung 3 re-scopes the DoR through linear-dor-drafter.py --issue, and rung 4 on is then a recorded decision: SPLIT into owned sub-tickets, CLOSE as Canceled with the RCA, or BLOCKED-ON an owned ticket, a fleet PR or a FOUNDER-DECISION. A BLOCKED-ON ticket re-enters only on an event (its blocker closed, a touched file changed on main, its description changed, the model config changed), never on a timer. Founder 2026-11-08: 'What is gonna change in seven, fourteen or 28 days?'. The ladder's own per-issue rung count is the bound the ASK-830 scar asked for: the redrives still skip a capout until the ladder consumes it, and they never re-enter on their own. Founder 2026-11-08: a cap that ends in a park 'just hangs and goes nowhere'."
+        "why": "cap-ladder.py (ASK-3824) is the re-entrant driver this row lacked. Nightly it reads the persisted cap, has Opus write an RCA of the full packet, and keeps the PR open. It first gives an unread head one review, then climbs rungs rca, runner, rescope and finish on the same PR, and finally one recorded decide: CLOSE with evidence or BLOCKED-ON an owned ticket, a fleet PR or a FOUNDER-DECISION. The worker requeues on the PR's own branch. A BLOCKED-ON ticket re-enters only on an event (its blocker closed, a touched file changed on main, its description changed, the model config changed), never on a timer. Founder 2026-11-08: 'What is gonna change in seven, fourteen or 28 days?'. The ladder's own per-issue rung count is the bound the ASK-830 scar asked for: the redrives still skip a capout until the ladder consumes it, and they never re-enter on their own. Founder 2026-11-08: a cap that ends in a park 'just hangs and goes nowhere'."
+      }
+    },
+    {
+      "id": "road-not-opened",
+      "source": "linear-worker",
+      "class": "infra-retry",
+      "marker": "the road did not open",
+      "sites": 1,
+      "what": "KIPI_ROAD=on and prd_road.py open did not pass. Exit 3: the ticket is labelled needs-scope and linear-dor-drafter.py starts for it. Exit 75 or 2: it goes back to Backlog. No model is called, no attempt is charged, the claim is released.",
+      "consumer": "com.kipi.dispatch -- the next worker run asks again; a needs-scope ticket comes back once linear-dor-drafter.py wrote its plan.",
+      "liveness_check": {"kind": "launchd", "label": "com.kipi.dispatch", "run_evidence": "~/.config/kipi/dispatch-lastbeat", "max_age_s": 3600},
+      "reentry": {"path": "kipi-dispatch.sh", "marker": "DISPATCH_ARGV=(./kipi converge --issue", "why": "The ticket is in Backlog, so the next dispatch launch selects it again."}
+    },
+    {
+      "id": "road-refusal-unread",
+      "source": "linear-worker",
+      "class": "infra-retry",
+      "marker": "could not be read into the order",
+      "sites": 1,
+      "what": "A repair run could not read the refusing review of its PR into the order (prd_road.py findings gave no valid answer). No model is called, no attempt is charged, the claim is released and the ticket goes back to Backlog with the reason.",
+      "consumer": "com.kipi.dispatch -- the next worker run reads the review again. converge.sh ends that round with exit 9 and names the reason, because the worker sets env_halt.",
+      "liveness_check": {"kind": "launchd", "label": "com.kipi.dispatch", "run_evidence": "~/.config/kipi/dispatch-lastbeat", "max_age_s": 3600},
+      "reentry": {"path": "kipi-dispatch.sh", "marker": "DISPATCH_ARGV=(./kipi converge --issue", "why": "The ticket is in Backlog, so the next dispatch launch selects it again."}
+    },
+    {
+      "id": "last-verdict-open",
+      "source": "linear-worker",
+      "class": "infra-retry",
+      "marker": "last_verdict_held \"$EXISTING_PR\"",
+      "sites": 1,
+      "what": "The first reader approved the PR and the second reader gave no verdict before the deadline of wait_last_verdict, or none is running after its restarts. No build, no close, no attempt charged.",
+      "consumer": "com.kipi.dispatch -- the next worker run waits for the verdict again and then closes or repairs; the pass offers an approved PR whose order is open once an hour (road_due).",
+      "liveness_check": {"kind": "launchd", "label": "com.kipi.dispatch", "run_evidence": "~/.config/kipi/dispatch-lastbeat", "max_age_s": 3600},
+      "reentry": {"path": "kipi-dispatch.sh", "marker": "DISPATCH_ARGV=(./kipi converge --issue", "why": "road_due keeps the PR in the offer, so a later dispatch launch selects its ticket again."}
+    },
+    {
+      "id": "next-part-not-started",
+      "source": "linear-worker",
+      "class": "infra-retry",
+      "marker": "the next part cannot start",
+      "sites": 1,
+      "what": "A part of the ticket has merged, but the tree could not be cut again from main: gh or git gave no readable answer, or uncommitted work could not be kept on a ref. No model is called, no attempt is charged, the claim is released and the ticket goes back to Backlog with the reason.",
+      "consumer": "com.kipi.dispatch -- the next worker run tries the same start again. converge.sh ends that round with exit 9 and names the reason, because the worker sets env_halt.",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The part line is still open and the ticket is in Backlog, so the next dispatch launch selects it again."
       }
     },
     {
@@ -488,6 +563,26 @@
       }
     },
     {
+      "id": "finish-paused",
+      "source": "linear-worker",
+      "class": "transient",
+      "marker": "finish waits on .kipi-no-dispatch",
+      "sites": 1,
+      "what": "The ladder's finish run (rung 4) is due and the usage pause file is present. No attempt is charged and nothing is built; the finish row stays in the ladder's state.",
+      "consumer": "com.kipi.dispatch -- the next worker run finds the same finish row through ladder_finish_branch and takes it once the pause file is gone",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher's launch line re-runs the worker on the issue, and the finish row it reads was not consumed by the wait."
+      }
+    },
+    {
       "id": "dry-run",
       "source": "linear-worker",
       "class": "transient",
@@ -496,6 +591,46 @@
       "what": "APPLY=0. The run reports what it would have done and counts the issue against LIMIT without touching it.",
       "terminal": true,
       "rationale": "Not an issue state at all -- it is the caller's own --apply flag, and a live run never takes this branch. Registered rather than exempted because the enumerator finds every continue in the loop, and an exit that is genuinely not a dead end still has to be examined once and said out loud. Silence here would be indistinguishable from an unregistered exit."
+    },
+    {
+      "id": "finish-unreadable",
+      "source": "linear-worker",
+      "class": "transient",
+      "marker": "the ladder finish row could not be read (cap_states.py exit $FINISH_RC)",
+      "sites": 1,
+      "what": "cap_states.py could not read the ladder's finish row, so the worker does not know which branch this ticket builds on. No attempt is charged and nothing is built.",
+      "consumer": "com.kipi.dispatch -- the next worker run reads the row again; the read has no state of its own to clear",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher's launch line re-runs the loop on the issue, and nothing was written that would keep the next run out."
+      }
+    },
+    {
+      "id": "finish-branch-held",
+      "source": "linear-worker",
+      "class": "transient",
+      "marker": "finish branch $BRANCH is already checked out in worktree",
+      "sites": 1,
+      "what": "The finish branch is checked out in another live worktree, and git refuses one branch in two trees. No attempt is charged and that tree is left alone.",
+      "consumer": "com.kipi.dispatch -- the next worker run tries the same finish row again, and it passes once the other tree is gone (its lane closes it), or the ladder ends the finish at its try limit",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher's launch line re-runs the loop on the issue, and nothing was written that would keep the next run out."
+      }
     },
     {
       "id": "converge-bad-invocation",
@@ -553,6 +688,26 @@
       "rationale": "environmental-trigger (self-healing-retry rule 5), and deliberately silent HERE because the worker already paged this outage once under its shared claim (env_alert_claim) and posted one Linear note on the halted issue. The exit-7 page this replaced filed one 'Sana could not open a PR' ticket per issue per tick for a single dead account (PR #421 round 1). The issue is not parked and nothing is charged, so the next dispatch after the runner recovers re-selects it; the consumer of the page is the worker's own emitter, not this exit."
     },
     {
+      "id": "converge-unread-pr",
+      "source": "converge",
+      "class": "infra-retry",
+      "marker": "say_unread_pr; exit 9",
+      "sites": 3,
+      "what": "exit 9. GitHub refused the list of open or merged PRs, so converge cannot tell whether the branch has one. No attempt is charged and nobody is paged; before ASK-7444 this read as no PR: exit 7, one attempt and a page.",
+      "consumer": "com.kipi.dispatch -- the ticket keeps no label and no charge, so the next run selects it again and asks GitHub again",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher starts converge for any ready ticket that has no label and no spent attempts."
+      }
+    },
+    {
       "id": "converge-usage-braked",
       "source": "converge",
       "class": "transient",
@@ -598,12 +753,27 @@
       }
     },
     {
+      "id": "converge-step0-stopped",
+      "source": "converge",
+      "class": "done",
+      "marker": "DONE exit-0: $ISSUE stopped at step 0",
+      "sites": 1,
+      "what": "exit 0. No PR: step 0 found in this round that existing code already does the ticket, and labelled it step0:already-built with one comment (ASK-3829). No attempt is charged and nothing pages.",
+      "terminal": true,
+      "rationale": "converge has nothing left to drive. The label holds the ticket, and its own row step0-already-built names who reads the label and how it comes off. Only a flag written in this round counts, so a ticket whose label was taken off is still charged for a failed build.",
+      "evidence": {
+        "path": "q-system/.q-system/scripts/ticket_step0.py",
+        "marker": "LABELLED_FLAG = \"step0_labelled\"",
+        "why": "label_stop() claims the flag only after the comment and the label landed; test-converge.sh runs the stop and the old-flag control."
+      }
+    },
+    {
       "id": "converge-no-pr-opened",
       "source": "converge",
       "class": "counted-retry",
       "marker": "stopped, no PR after round",
       "sites": 1,
-      "what": "exit 7. Sana ran and opened no PR on the branch. The attempt IS recorded, so this round is counted against the 3-attempt cap.",
+      "what": "exit 7. Sana ran and opened no PR on the branch. The attempt IS recorded, so this round is counted against the 3-attempt cap. One exception (ASK-7814): a commit refused by a test that is red on clean main gives the attempt back, and base_red.py holds the ticket until that test is green.",
       "consumer": "com.kipi.dispatch -- the issue is still backlog/unstarted and still ready, so the next dispatch cycle re-selects it and launches converge again, bounded by the attempts cap that the bump above just wrote",
       "liveness_check": {
         "kind": "launchd",
@@ -616,16 +786,6 @@
         "marker": "DISPATCH_ARGV=(./kipi converge --issue",
         "why": "The dispatcher's launch line. Re-entry is bounded, not endless: the attempt was persisted before this exit, so the cap can trip, and when it does the issue lands in attempts-cap-stuck, which is registered terminal."
       }
-    },
-    {
-      "id": "converge-degraded-approval-held",
-      "source": "converge",
-      "class": "infra-failure",
-      "marker": "but that verdict came from the DEGRADED Opus fallback",
-      "sites": 1,
-      "what": "UNREACHABLE since ASK-3832. This was exit 7 on rework_gate returning 50 (a degraded approval). rework_gate no longer returns 50 for any input (test-degraded-approval-gate.sh case 5 sweeps all 525 combinations), so this branch cannot fire; a degraded approval now reaches converge-verdict-terminal like any approval.",
-      "terminal": true,
-      "rationale": "Registered only because the dead branch is still in converge.sh source, and the validator enumerates exits from source. RULE-2026-11-06-C ruled that a degraded (Opus) approval is an approval and removed gate 50; ASK-3832 removed it from the lib and the worker. converge.sh was outside that PR's file list, so its branch stays until a converge.sh change deletes it together with this row. terminal:true is honest here: a branch no input reaches strands nothing."
     },
     {
       "id": "converge-verdict-terminal",
@@ -685,7 +845,7 @@
       "marker": "record-capout",
       "sites": 1,
       "what": "exit 2. MAX_ROUNDS spent without a terminal verdict. The cap-out is written to the attempts ledger; the redrives skip it and cap-ladder.py consumes it.",
-      "consumer": "cap-ladder.py -- reads the capout record, writes an RCA, opens a new PR on the same branch and clears the record",
+      "consumer": "cap-ladder.py -- reads the capout record, reviews an unread head first, writes an RCA and keeps the work on the same PR",
       "consumer_test": "q-system/.q-system/scripts/test/test_cap_ladder.py",
       "liveness_check": {
         "kind": "launchd",
@@ -696,7 +856,7 @@
       "reentry": {
         "path": "q-system/.q-system/scripts/cap-ladder.py",
         "marker": "f\"capout:{e.get(",
-        "why": "cap-ladder.py (ASK-3824) is the re-entrant driver this row lacked. Nightly it reads the persisted cap, has Fable write an RCA of the full packet, closes the capped PR with its branch kept, opens a new PR on the same branch, clears the record and requeues the ticket. Rung 2 runs the next attempt on the other runner, rung 3 re-scopes the DoR through linear-dor-drafter.py --issue, and rung 4 on is then a recorded decision: SPLIT into owned sub-tickets, CLOSE as Canceled with the RCA, or BLOCKED-ON an owned ticket, a fleet PR or a FOUNDER-DECISION. A BLOCKED-ON ticket re-enters only on an event (its blocker closed, a touched file changed on main, its description changed, the model config changed), never on a timer. Founder 2026-11-08: 'What is gonna change in seven, fourteen or 28 days?'. The ladder's own per-issue rung count is the bound the ASK-830 scar asked for: the redrives still skip a capout until the ladder consumes it, and they never re-enter on their own. Founder 2026-11-08: a cap that ends in a park 'just hangs and goes nowhere'."
+        "why": "cap-ladder.py (ASK-3824) is the re-entrant driver this row lacked. Nightly it reads the persisted cap, has Opus write an RCA of the full packet, and keeps the PR open. It first gives an unread head one review, then climbs rungs rca, runner, rescope and finish on the same PR, and finally one recorded decide: CLOSE with evidence or BLOCKED-ON an owned ticket, a fleet PR or a FOUNDER-DECISION. The worker requeues on the PR's own branch. A BLOCKED-ON ticket re-enters only on an event (its blocker closed, a touched file changed on main, its description changed, the model config changed), never on a timer. Founder 2026-11-08: 'What is gonna change in seven, fourteen or 28 days?'. The ladder's own per-issue rung count is the bound the ASK-830 scar asked for: the redrives still skip a capout until the ladder consumes it, and they never re-enter on their own. Founder 2026-11-08: a cap that ends in a park 'just hangs and goes nowhere'."
       }
     },
     {
@@ -717,6 +877,26 @@
         "path": "kipi-dispatch.sh",
         "marker": "DISPATCH_ARGV=(./kipi converge --issue",
         "why": "The dispatcher's launch line -- the same re-entry converge-no-pr-opened names, and it is reached here for the same reason: a released claim puts the issue back in the ready pool. UNLIKE that row, re-entry here is NOT bounded by the attempts cap. The signal arrives before the ledger bump, so no attempt is recorded and the round is free. That is right for an operator pressing Ctrl-C and wrong if something starts killing converge on a clock: nothing in this tree does today (no timeout wraps the launch in kipi-dispatch.sh), and the residual is captured in the spillover ledger rather than dressed up as bounded here."
+      }
+    },
+    {
+      "id": "converge-finish-unreadable",
+      "source": "converge",
+      "class": "transient",
+      "marker": "could not read the ladder finish branch for $ISSUE",
+      "sites": 1,
+      "what": "converge could not read the ladder's finish branch, so it stops before a round. No attempt is charged.",
+      "consumer": "com.kipi.dispatch -- the next tick starts converge on the issue again and the read is repeated",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher's launch line re-runs the loop on the issue, and nothing was written that would keep the next run out."
       }
     },
     {
@@ -1038,7 +1218,7 @@
       "id": "dispatch-branch-target-refused",
       "source": "kipi-dispatch",
       "class": "durable-queue",
-      "marker": "if ! branch_guard; then",
+      "marker": "could not record $NEXT in $BRANCH_REFUSED_FILE",
       "sites": 1,
       "what": "branch_guard (ASK-358) refused this dispatch: the issue's open PR is on a branch converge would not commit into, or the issue maps to more than one live branch. The refusing tick spends a redrive's attempt at that head (mark-dispatched) and sets the issue aside for a day in ~/.config/kipi/dispatch-branch-refused.tsv, then exits 0 (ASK-3993).",
       "consumer": "com.kipi.dispatch -- the next tick passes the set-aside list to the worker as KIPI_PICK_EXCLUDE and the spent attempt keeps the redrive selector off that PR head, so the queue moves past the issue; after a day the list drops it and the guard re-tests it, where a closed or renamed PR passes and page_clear turns the recovery into silence. This replaces the OPERATOR-BLOCKED reading of PR #266 round 1: the condition still needs the branch owner, but the queue no longer waits on it, and the PR itself is carried by the open-pr board state (wip_release, ASK-3962).",
@@ -1113,6 +1293,26 @@
       "what": "The tail of the dispatch confirmation block, both arms: exit 1 when the launched converge is gone after 10s, and the final exit 0 when it is confirmed running. Registered as one row because the two arms sit inside one if/else with nothing between them a marker could anchor to -- claiming otherwise would be a marker inventing a boundary the source does not have.",
       "terminal": true,
       "rationale": "The failing arm is environmental-trigger: the process launched and died immediately, which is a broken interpreter or a crashing ./kipi, and the budget slot is already spent -- so a retry tier would burn the daily cap on a process that cannot stay up. It pages with the log path. The succeeding arm is not a dead end at all: the converge run IS the consumer and its own exits are registered under the converge source above. Both are honest ends of this driver's cycle, which is why one rationale covers the pair."
+    },
+    {
+      "id": "dispatch-finish-unreadable",
+      "source": "kipi-dispatch",
+      "class": "transient",
+      "marker": "was not set aside because the ladder finish branch could not be read",
+      "sites": 1,
+      "what": "branch_guard could not read the ladder's finish branch. This tick starts nothing and does not set the issue aside.",
+      "consumer": "com.kipi.dispatch -- the next tick asks again; at the third failure in a row the issue is set aside for a day, so other work starts",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher's launch line re-runs the loop on the issue, and nothing was written that would keep the next run out."
+      }
     }
   ],
   "wip_release": {
@@ -1136,8 +1336,8 @@
     "kinds": {
       "cap": {
         "exit": "wait",
-        "what": "At the reviewer round cap: a push gets no new review.",
-        "consumer": "cap-ladder.py (com.kipi.cap-ladder, woken by the reviewer at the cap, else every 2h)."
+        "what": "At the reviewer round cap: a push gets no new review. cap-ladder.py owns the next move, and its close_pr rule is the only door that may close this PR. The worker neither closes it nor sends the ticket back to the queue.",
+        "consumer": "cap-ladder.py: its close_pr rule is the only door that may close this PR, and its rungs keep the work moving. The worker leaves the ticket where it is."
       },
       "attempts": {
         "exit": "wait",
@@ -1176,8 +1376,8 @@
       },
       "off-repo": {
         "exit": "wait",
-        "what": "The ticket is on another project, so this repo worker never picks it.",
-        "consumer": "pr-owner.py, hourly, at 48h old and 12h quiet. That project's worker owns the ticket."
+        "what": "The ticket is on another project. Since ASK-7974 an open PR is judged in the repo it lives in, so only a caller that asks without a PR reads this row.",
+        "consumer": "linear-worker.sh rework_hold offers the PR in its own repo; else pr-owner.py, hourly, at 48h old and 12h quiet."
       },
       "ticket-closed": {
         "exit": "close-comment",
@@ -1198,11 +1398,6 @@
         "exit": "wait",
         "what": "No recorded review verdict.",
         "consumer": "linear-worker.sh review_unreviewed_pr starts the reviewer at gate 20, once per PR head (ASK-5846); review-redrive.py runs it for the PRs the worker does not reach."
-      },
-      "codex": {
-        "exit": "wait",
-        "what": "Held while the second runner (Codex) is unavailable.",
-        "consumer": "The Codex outage claim, released when Codex answers or at CODEX_OUTAGE_MAX_AGE (a day)."
       },
       "ticket-held": {
         "exit": "wait",
@@ -1367,7 +1562,7 @@
             "path": "q-system/.q-system/scripts/cap-ladder.py",
             "marker": "def climb",
             "test": "q-system/.q-system/scripts/test/test_cap_ladder.py",
-            "what": "Nightly, one rung per cap: RCA and continue, other runner, re-scope, then one recorded decision (SPLIT, CLOSE or BLOCKED-ON an owned blocker). A held ticket re-enters on an event, never a timer (ASK-3824)."
+            "what": "Nightly, one rung per cap: RCA and continue, other runner, re-scope, finish on the same PR, then a recorded decide (CLOSE with evidence or BLOCKED-ON an owned blocker). A held ticket re-enters on an event, never a timer (ASK-3824)."
           }
         ]
       },
@@ -1472,7 +1667,7 @@
             "path": "q-system/.q-system/scripts/pr-owner.py",
             "marker": "def decide(",
             "test": "q-system/.q-system/scripts/test/test-pr-owner.py",
-            "what": "com.kipi.pr-owner, hourly: every open PR in a dispatch repo, any branch. At 48h old and 12h quiet it merges, reviews, reworks once, or closes with the branch kept (ASK-3962)."
+            "what": "com.kipi.pr-owner, hourly: every open PR in a dispatch repo, any branch. At 48h old and 12h quiet it merges, reviews, waits for the mover linear-worker.sh names, or closes with the branch kept (ASK-3962)."
           }
         ]
       },

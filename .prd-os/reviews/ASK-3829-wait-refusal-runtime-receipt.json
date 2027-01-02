@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest q-system/.q-system/scripts/test_pr_progress_watch.py -q'",
+  "output": "........................................................................ [ 81%]\n................                                                         [100%]\n88 passed in 44.75s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-31T02:08:25+00:00"
+}

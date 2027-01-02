@@ -162,7 +162,7 @@ out="$(scenario 6)"
 # Since ASK-7444 part c a refusal leaves its REPO out for the tick, so with one repo
 # nothing more starts there (case 11 shows the fill moving on to the next repo).
 out="$(REFUSE="ASK-2" scenario 7.2)"
-[ -z "$out" ] && grep -q '1 parallel-gate refusal(s) not counted' "$WORK/dispatch.log" \
+[ -z "$out" ] && grep -q '1 refused ticket(s) not counted' "$WORK/dispatch.log" \
   && ok "3 a repo whose ticket the parallel gate refused gets nothing more this tick" \
   || bad "3 a refused ticket's repo is left out" "started: [$out]; log: $(tr '\n' '|' < "$WORK/dispatch.log")"
 
@@ -225,7 +225,7 @@ picklist() {  # picklist <dispatch file> <now>; prints the rotation names pick_l
   local f="$1"
   cut_block "$f" '^# --- EMPTY-REPO MEMORY:BEGIN' '^# --- EMPTY-REPO MEMORY:END ---$' "$WORK/empty.sh"
   sed -n '/^pick_list() {$/,/^}$/p' "$f" > "$WORK/picklist.sh"
-  grep -q 'empty_repo_recent' "$WORK/picklist.sh" || { echo "FATAL: pick_list no longer reads the empty-repo memory"; exit 1; }
+  grep -q 'repo_memory "$name"' "$WORK/picklist.sh" || { echo "FATAL: pick_list no longer reads the empty-repo memory"; exit 1; }
   grep -q 'empty_repo_note "$TARGET_NAME" "$READY_N"' "$f" || { echo "FATAL: the nothing-ready exit no longer writes the empty-repo memory"; exit 1; }
   grep -q 'empty_repo_count_is_whole "$TARGET_PATH" $PICK_EXCLUDE' "$f" || { echo "FATAL: the writer no longer checks the exclusion list"; exit 1; }
   KIPI_DISPATCH_NOW="$2" bash -c '
@@ -245,23 +245,32 @@ note() {  # note <dispatch file> <name> <count> <now>: the real writer
     HOME="$1"; KIPI_DISPATCH_EMPTY_FILE="$1/empty.tsv"; say() { :; }
     . "$2"; empty_repo_note "$3" "$4"' _ "$WORK" "$WORK/empty.sh" "$2" "$3"
 }
-empty_cases() {  # empty_cases <dispatch file>; prints the three rotations, |-joined
-  rm -f "$WORK/empty.tsv"; local a b c
+empty_cases() {  # empty_cases <dispatch file>; prints the rotations, |-joined
+  rm -f "$WORK/empty.tsv"; local out t
   picklist "$1" 1000 >/dev/null                      # cuts the blocks
-  note "$1" alpha 0 1000; note "$1" beta 3 1000
-  a="$(picklist "$1" 1600)"                           # 10 min later
-  b="$(picklist "$1" 4700)"                           # past the hour
-  note "$1" alpha 2 4700; note "$1" alpha 0 4700; note "$1" alpha 5 4800
-  c="$(picklist "$1" 4900)"                           # alpha has tickets again
-  printf '%s|%s|%s' "$a" "$b" "$c"
+  note "$1" alpha 0 1000; note "$1" beta 3 1000      # alpha is empty, beta's tickets are held
+  out=""
+  for t in 1600 2000 4700 15400; do out="$out$(picklist "$1" "$t")|"; done   # 10 and 17 min, 1 h, 4 h
+  out="$out$(CAPACITY_LANE=1 KIPI_DISPATCH_LANE_SKIP_REPOS="home beta" picklist "$1" 4700)|"
+  out="$out$(CAPACITY_LANE=1 KIPI_DISPATCH_LANE_SKIP_REPOS="home beta" KIPI_DISPATCH_LANE_TURN_REPOS=home picklist "$1" 4700)|"
+  note "$1" alpha "" 1500
+  printf '%s%s' "$out" "$(picklist "$1" 1600)"
 }
+WANT_MEM="home|home beta|home beta|home alpha beta|home beta alpha|home beta|home alpha"
 out="$(empty_cases "$DISPATCH")"
-[ "${out%%|*}" = "home beta" ] \
-  && ok "9 a repo that answered 0 ready is left out for the hour; one that answered 3 is not" \
-  || bad "9 the empty-repo skip" "rotations: [$out]; log: $(tr '\n' '|' < "$WORK/dispatch.log" | tail -c 300)"
-[ "$out" = "home beta|home alpha beta|home alpha beta" ] \
-  && ok "10 past the hour, or once it answers a count above 0, the repo is asked again" \
-  || bad "10 the empty-repo memory expires and is cleared" "rotations: [$out]"
+IFS='|' read -r m10 m17 h1 h4 done_ turn_ forgot <<<"$out"
+memory_case() { [ "$3" = "$4" ] && ok "$1 $2" || bad "$1 $2" "rotation: [$3] want [$4]; all: [$out]"; }
+memory_case 9a "a repo with 0 ready, and one whose tickets are held, are left out" "$m10" "home"
+memory_case 9b "after 15 minutes the held one is asked again, the empty one is not" "$m17" "home beta"
+memory_case 10a "after the hour the empty one waits while another repo may start something" "$h1" "home beta"
+memory_case 10b "at 4 hours it has its old place again" "$h4" "home alpha beta"
+memory_case 10c "after the hour it is asked last when the others have nothing left" "$done_" "home beta alpha"
+memory_case 10d "a repo that had its turn in this round is not done" "$turn_" "home beta"
+memory_case 10e "a repo that starts something is forgotten" "$forgot" "home alpha"
+printf 'alpha\t1000\n' > "$WORK/empty.tsv"
+memory_case 10f "a row without a count, written before this change, is a 0" "$(picklist "$DISPATCH" 2000)" "home beta"
+grep -q '^empty_repo_note "$TARGET_NAME" ""' "$DISPATCH" && ok "10g a pass with a ticket to start forgets the repo" \
+  || bad "10g the forget call" "not in $DISPATCH"
 
 # Case 12 (PR #1361 r1 major): a 0 counted with this repo's own tickets excluded is
 # not "empty". The REAL empty_repo_count_is_whole, with a hold file of two rows.
@@ -391,21 +400,32 @@ else
     && ok "N3 a selection that enters only busy repos starts nothing in a free repo, so case 6 is load-bearing" \
     || bad "N3 the busy-only mutant behaves like the fix" "started: [$out]"
 fi
-# N4: a memory that never expires. N5: a memory that also remembers a count above 0.
-sed 's/\[ \$((now - at)) -lt "\$EMPTY_REPO_TTL_S" \]/true/' "$DISPATCH" > "$WORK/mut-ttl.sh"
-sed 's/if \[ "\$2" = "0" \]; then printf/if true; then printf/' "$DISPATCH" > "$WORK/mut-any.sh"
-if cmp -s "$DISPATCH" "$WORK/mut-ttl.sh" || cmp -s "$DISPATCH" "$WORK/mut-any.sh"; then
-  bad "N4/N5 the empty-repo mutants could not be made (the lines moved)"
-else
-  out="$(empty_cases "$WORK/mut-ttl.sh")"
-  [ "$out" != "home beta|home alpha beta|home alpha beta" ] \
-    && ok "N4 a memory with no expiry keeps alpha out past the hour ($out), so case 10 is load-bearing" \
-    || bad "N4 the no-expiry mutant behaves like the fix" "rotations: [$out]"
-  out="$(empty_cases "$WORK/mut-any.sh")"
-  [ "${out%%|*}" != "home beta" ] \
-    && ok "N5 a memory that keeps any count skips beta, which has 3 ready ($out), so case 9 is load-bearing" \
-    || bad "N5 the any-count mutant behaves like the fix" "rotations: [$out]"
-fi
+# N4, N5: the memory broken in one place at a time. Each must change what case 9 or 10 sees.
+mem_break() {  # mem_break <name> <sed program>
+  local m="$WORK/mut-mem.sh" got
+  sed "$2" "$DISPATCH" > "$m"
+  if cmp -s "$DISPATCH" "$m"; then bad "N4 $1" "the line moved, so the break could not be made"; return; fi
+  got="$(empty_cases "$m")"
+  case "$got" in *"|"*"|"*"|"*"|"*"|"*"|"*) ;; *) bad "N4 $1" "no full answer, so it proves nothing: [$got]"; return ;; esac
+  [ "$got" != "$WANT_MEM" ] && ok "N4 $1 turns case 9 or 10 red ($got)" || bad "N4 $1" "behaves like the fix"
+}
+mem_break "an empty repo is never asked again" 's/"\$age" -lt "\$EMPTY_REPO_LATE_S"/1 = 1/'
+mem_break "an empty repo is asked first after its hour" 's/then echo late$/then :/'
+mem_break "a held repo is not remembered" 's/"\$age" -ge "\$HELD_REPO_TTL_S"/1 = 1/'
+mem_break "a held repo is remembered like an empty one" 's/if \[ "\$count" != "0" \]; then/if false; then/'
+mem_break "an empty repo is not asked last in the tick" 's/^    pick_list late$/    :/'
+mem_break "a repo that had its turn counts as done" 's/\${KIPI_DISPATCH_LANE_TURN_REPOS:-}//'
+mem_break "no count is remembered too" 's/if \[ -n "\$2" \]; then printf/if true; then printf/'
+# N5: the wrapper names the repos that had a turn, through the real run_capacity_pass.
+turn_env() {  # turn_env <pinned wrapper>
+  mkdir -p "$WORK/env"; echo 'echo "skip=$KIPI_DISPATCH_LANE_SKIP_REPOS turn=$KIPI_DISPATCH_LANE_TURN_REPOS"' > "$WORK/env/kipi-dispatch.sh"
+  sed -n '/^run_capacity_pass() {/,/^}/p' "$1" > "$WORK/rcp.sh"
+  bash -c 'PINNED="$1/env"; PASS_FILE=/dev/null; started=0; started_pids=""; lane=1
+    stale_retry_left() { echo 0; }; turn_log() { :; }; . "$1/rcp.sh"
+    fill() { local had_turn=home; run_capacity_pass "alpha home" ""; }; fill' _ "$WORK"
+}
+[ "$(turn_env "$PINNED_SH")" = "skip=alpha home turn=home" ] && ok "N5 the wrapper tells the pass who had a turn" \
+  || bad "N5 the turn list" "$(turn_env "$PINNED_SH")"
 
 # N8: the live-ledger lookup dropped. N9: the own-repo arm dropped.
 sed 's/"\${LIVE_LEDGER:-\/dev\/null}"/\/dev\/null/' "$DISPATCH" > "$WORK/mut-cap.sh"
@@ -637,10 +657,10 @@ out="$(rotation_gate 0)/$(rotation_gate 2)"
 
 # 19. PR #1547 round 1, major: one tick, 12 GB of disk, 5 GB of memory free. Every start puts its
 # 0.4 GB tree on the disk at once and takes 0.1 GB of memory so far, so the memory reading stands still.
-burst() {  # burst <dispatch file> -> runs started in one tick
+burst() {  # burst <dispatch file> [free GB] [memory GB, empty = read it] -> runs started in one tick
   cut_block "$1" '^# --- CAPACITY-LANE:BEGIN' '^# --- CAPACITY-LANE:END ---$' "$WORK/cap.sh"
   (
-    export KIPI_LANE_FLOOR_GB=5 KIPI_LANE_RAM_GB=5 KIPI_LANE_PS_TABLE="$WORK/burst.ps"
+    export KIPI_LANE_FLOOR_GB=5 KIPI_LANE_RAM_GB="${3-5}" KIPI_LANE_PS_TABLE="$WORK/burst.ps"
     REPO="$ROOT"; KIPI_DISPATCH_CAPACITY_LANE=1; KIPI_DISPATCH_TREES="$WORK/burst"; LIVE_LEDGER="$WORK/burst.tsv"
     say() { :; }; memory_cause() { :; }
     # shellcheck disable=SC1091
@@ -649,7 +669,7 @@ burst() {  # burst <dispatch file> -> runs started in one tick
     n=0; KIPI_DISPATCH_RESERVED_PIDS=""
     while [ "$n" -lt 40 ]; do
       LIVE=$n; RESERVED_RUNS=$n
-      KIPI_LANE_FREE_GB="$(awk -v n="$n" 'BEGIN { print 12 - 0.4 * n }')"; export KIPI_LANE_FREE_GB
+      KIPI_LANE_FREE_GB="$(awk -v n="$n" -v f="${2:-12}" 'BEGIN { print f - 0.4 * n }')"; export KIPI_LANE_FREE_GB
       capacity_lane_gate || break
       n=$((n + 1)); pid=$((500 + n))
       mkdir -p "$KIPI_DISPATCH_TREES/ask-$pid/.git"
@@ -665,6 +685,15 @@ out="$(burst "$DISPATCH")"
 sed 's/KIPI_LANE_STARTED_PIDS="$seen" //' "$DISPATCH" > "$WORK/mut-owed.sh"
 out="$(burst "$WORK/mut-owed.sh")"
 [ "$out" = "17" ] && ok "N20 a count that forgets the memory of started runs starts $out, so case 19 is load-bearing" || bad "N20 the burst behaves like the fix" "[$out]"
+
+# 19b. ASK-7562, the reading of 2026-12-24 12:15:57 PT: 6.45 GB of disk, 0.51 GB of memory really free,
+# 4.95 GB of disk eight minutes later. memory_pressure said 44%, and a tick on that number starts 3.
+mkdir -p "$WORK/mem"
+printf '#!/bin/sh\necho "System-wide memory free percentage: 44%%"\n' > "$WORK/mem/memory_pressure"
+printf '#!/bin/sh\ncase "$*" in *filecache_min*) printf "16384\\n31041\\n128\\n142276\\n164352\\n" ;; *) echo 17179869184 ;; esac\n' > "$WORK/mem/sysctl"
+chmod +x "$WORK/mem/memory_pressure" "$WORK/mem/sysctl"
+out="$(PATH="$WORK/mem:$PATH" burst "$DISPATCH" 6.45 "")/$(burst "$DISPATCH" 6.45 7.56)"
+[ "$out" = "1/3" ] && ok "19b a tick on the recorded dip starts 1 run; memory_pressure's 7.56 GB starts 3" || bad "19b the recorded dip" "[$out], want 1/3"
 
 # 20 to 22. A run that dies at launch (ASK-7759, 2026-12-23) ended the tick with lanes free.
 make_blocks "$DISPATCH" "$PINNED_SH"

@@ -29,15 +29,12 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 VOICE_LINT = SCRIPTS / "voice-lint.py"
-SUBSTANCE = SCRIPTS / "voice-substance-lint.py"
 READER = SCRIPTS / "voice_suppressions.py"
 
 TODAY = datetime.now(timezone.utc).date()
 DRAFT = "drafts/x-launch.md"  # inside is_published_path (`.*/x[-_][^/]*\.md$`)
 # Blocks today: a banned word and an emdash, both BLOCK-class in voice-lint.
 BLOCKING_BODY = "We leverage the queue — every night.\n"
-# Warns today in voice-substance-lint: 100 words, zero anchors.
-NO_ANCHOR_BODY = ("this is a plain sentence with nothing in it at all and it goes on. " * 7) + "\n"
 
 
 def _d(days):
@@ -293,35 +290,6 @@ def test_an_ambiguous_instance_with_the_file_suppresses_nothing_and_says_so(tmp_
     assert "NOT READ" in r.stderr and "q-other" in r.stderr, r.stderr
 
 
-# -------------------------------------------------------- voice-substance-lint
-
-def test_substance_lint_skips_a_listed_path_and_prints_the_row(tmp_path):
-    bare = _hook(SUBSTANCE, tmp_path / "a", _instance(tmp_path / "a"), NO_ANCHOR_BODY)
-    assert "no-substance-anchor" in bare.stderr, "control: this draft must warn without a row"
-    root = _instance(tmp_path / "b", rows=[_row()])
-    r = _hook(SUBSTANCE, tmp_path / "b", root, NO_ANCHOR_BODY)
-    assert r.returncode == 0
-    assert "no-substance-anchor" not in _said(r), _said(r)
-    assert "sana" in _ctx(r) and _d(5) in _ctx(r), r.stdout
-
-
-def test_substance_lint_reports_a_bad_row_and_still_warns(tmp_path):
-    root = _instance(tmp_path, rows=[_row(owner=_DROP)])
-    r = _hook(SUBSTANCE, tmp_path, root, NO_ANCHOR_BODY)
-    assert r.returncode == 0
-    assert "no-substance-anchor" in r.stderr
-    assert sum("voice-suppressions.json" in l for l in r.stderr.splitlines()) == 1, r.stderr
-
-
-def test_substance_lint_ignores_the_marker_where_the_file_exists(tmp_path):
-    body = NO_ANCHOR_BODY + "<!-- voice-lint-skip -->\n"
-    plain = _hook(SUBSTANCE, tmp_path / "a", _instance(tmp_path / "a"), body)
-    assert (plain.returncode, plain.stdout, plain.stderr) == (0, "", "")
-    root = _instance(tmp_path / "b", rows=[_row(path="drafts/other.md")])
-    r = _hook(SUBSTANCE, tmp_path / "b", root, body)
-    assert "no-substance-anchor" in r.stderr and "ignored" in r.stderr, r.stderr
-
-
 # --------------------------------------------------------------- the reader
 
 def _reader():
@@ -424,7 +392,7 @@ def _loads_the_reader(text):
 def test_every_script_that_names_a_voice_skip_marker_loads_the_reader():
     definers, missing = _marker_readers_missing_the_reader(SCRIPTS)
     # Non-empty floor: a census that finds nothing passes by finding nothing.
-    for name in ("voice-lint.py", "voice-substance-lint.py", "voiceloop-band-lint.py"):
+    for name in ("voice-lint.py", "voiceloop-band-lint.py"):
         assert name in definers, definers
     assert missing == [], f"marker readers that bypass voice_suppressions.py: {missing}"
 
@@ -469,7 +437,7 @@ def _stop_gate(tmp_path, root, draft):
         shutil.copytree(SCRIPTS, scripts, ignore=shutil.ignore_patterns("test", "__pycache__"))
     transcript = tmp_path / "t.jsonl"
     msg = {"role": "assistant", "content": [{"type": "text", "text":
-           "Here's the post:\n\n" + draft}]}
+           "Here's the post:\n\n```\n" + draft + "\n```\n"}]}
     transcript.write_text(json.dumps({"type": "assistant", "message": msg}) + "\n")
     payload = {"transcript_path": str(transcript), "session_id": "s"}
     return subprocess.run([sys.executable, str(scripts / "voice-stop-gate.py")],

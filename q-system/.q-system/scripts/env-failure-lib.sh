@@ -201,8 +201,8 @@ environmental_reason() {  # environmental_reason <runner-output> -> one line, <=
 #   linear-dor-drafter.py   rc 0 only; a failed exit keeps the CLI line (ASK-3980)
 #   linear-worker.sh        both exits: a timeout kill is non-zero too (ASK-3981)
 #   open-loops-heartbeat.sh failed exits, the only ones it reads (ASK-3981)
-#   linear-worker.sh Codex  codex_env_marker on the page and the ticket note; the
-#                           whole line goes to the worker log (ASK-3988)
+#   linear-worker.sh Codex  files nothing since ASK-3817; the line goes to the worker
+#                           log and, once a day, fleet-run.log
 #   pr-review-agent.sh      prints to its own stderr only, never to a ticket, so
 #                           it keeps the whole line. The `-hour` alternative is bounded to 1 to 3 digits
 # (the real shape is "5-hour"): unbounded, it let a model answer put a long digit
@@ -269,18 +269,6 @@ codex_outage_reason() {  # codex_outage_reason <codex-output> <rc> -> the line; 
     }'
 }
 
-# THE MARKER ALONE, FOR CODEX TOO (ASK-3988, sp-762d494b). codex_outage_reason
-# prints Codex's own last ERROR line, and the text after the marker on that line
-# is whatever the run printed there (a token, a path). What reaches a page or a
-# ticket is the closed vocabulary only, as environmental_marker does for the
-# first runner.
-codex_outage_marker() {  # codex_outage_marker <codex-output> <rc> -> the marker only; 0 when the MACHINE refused
-  local line
-  line="$(codex_outage_reason "${1:-}" "${2:-0}")" || return 1
-  printf '%s' "$line" | grep -oiE "$CODEX_OUTAGE_MARKERS" | head -1 | tr -d '\n' | cut -c1-120
-  return 0
-}
-
 # THE ONE DECISION the Codex branch calls, so a replay of the fixture and the
 # worker cannot disagree. A runner that prints a bare limit line (the shape
 # the other runner uses) still reads as an outage through the first half.
@@ -290,15 +278,6 @@ codex_env_reason() {  # codex_env_reason <codex-output> <rc> -> the line; 0 when
     return 0
   fi
   codex_outage_reason "${1:-}" "${2:-0}"
-}
-
-# The same decision, answered with the marker only: what the Codex branch files.
-codex_env_marker() {  # codex_env_marker <codex-output> <rc> -> the marker only; 0 when the MACHINE refused
-  if is_environmental "${1:-}"; then
-    environmental_marker "${1:-}"
-    return 0
-  fi
-  codex_outage_marker "${1:-}" "${2:-0}"
 }
 
 # ---------------------------------------------------------------------------
@@ -411,8 +390,6 @@ env_alert_claim() {  # env_alert_claim <state-dir> [max-age-seconds] -> 0 when T
   [ -n "$state" ] || return 0
   mkdir -p "$state" 2>/dev/null || return 0
   claim="$state/$ENV_ALERT_CLAIM_NAME"
-  # Which ticket asked, won or lost: env_alert_held below holds that ticket and no other.
-  [ -z "${ISSUE:-}" ] || { mkdir -p "$state/asked-by" && : > "$state/asked-by/$ISSUE"; } 2>/dev/null || true
   if ! mkdir "$claim" 2>/dev/null; then
     [ -n "$max_age" ] || return 1
     _env_claim_older_than "$claim" "$max_age" || return 1
@@ -420,7 +397,7 @@ env_alert_claim() {  # env_alert_claim <state-dir> [max-age-seconds] -> 0 when T
   fi
   # For the human reading $STATE_DIR later. The directory's existence is still
   # the protocol; only a caller that passed a max age reads the epoch back
-  # (env_alert_claim above, env_alert_held below).
+  # (env_alert_claim above).
   # THE HOLDER IS ALSO THE TIE-BREAK (ASK-3968). It was a clobbering `>`, so
   # when uutils mkdir told two racers they had both made the claim, both wrote
   # a holder and both paged: H in test-worker-env-halt.sh went red on 7 of
@@ -467,29 +444,6 @@ env_alert_claim() {  # env_alert_claim <state-dir> [max-age-seconds] -> 0 when T
 # halt, because kipi-dispatch.sh detaches converge and exits 0, so no launchd
 # label ever carries the halt's exit 9 (PR #421 round 12). That is why the worker
 # passes env_alert_claim a max age: past a day the claim is taken over and pages.
-# IS THE CONDITION STILL ANNOUNCED? (PR #421 round 9, major) The Codex branch
-# returns a capability-refused issue to the pool unlabelled during an outage,
-# so every tick re-ran a paid Sana session on it only to reach the same dead
-# Codex. The worker holds such an issue while this answers yes. Same epoch rule
-# as env_alert_claim: past the max age the claim no longer counts as held, so
-# the issue runs once more and the takeover there pages again.
-#
-# ONE TICKET'S FAILURE HOLDS THAT TICKET ONLY, FOR AN HOUR (ASK-3817). The claim is for the
-# machine, so one ticket's failed run held every ticket that carried an old outage note: on
-# 2026-12-23 one run at 4:08 PM PT put three critical tickets back on hold, twelve minutes
-# after a hand release. The hour keeps the failed ticket from being picked on every tick.
-# The ticket is the caller's: `issue` inside wip_move_why, ISSUE in the worker's loop. With
-# neither set there is no ticket to tell apart and the claim alone answers.
-env_alert_held() {  # env_alert_held <state-dir> [max-age-seconds] -> 0 while a live claim stands
-  local claim="${1:-}/$ENV_ALERT_CLAIM_NAME" max_age="${2:-}"
-  [ -n "${1:-}" ] && [ -d "$claim" ] || return 1
-  if [ -n "${issue:-${ISSUE:-}}" ]; then
-    [ -n "$(find "$1/asked-by/${issue:-$ISSUE}" -mmin -60 2>/dev/null)" ] || return 1
-  fi
-  [ -n "$max_age" ] || return 0
-  ! _env_claim_older_than "$claim" "$max_age"
-}
-
 env_alert_release() {  # env_alert_release <state-dir>
   local state="${1:-}"
   [ -n "$state" ] || return 0

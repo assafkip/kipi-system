@@ -286,7 +286,7 @@ def _read_for_write(path):
     `except Exception: d = {}` plus `if not isinstance(d, dict): d = {}`. The
     caller then applied ONE change and os.replace'd the result over the file, so a
     single failed read replaced every row with one row: each issue's attempt
-    count, codex_outage_noted, wip_released_pr* and why. MAX_ATTEMPTS restarted
+    count, halted_pickup_noted, wip_released_pr* and why. MAX_ATTEMPTS restarted
     at 0 for the whole fleet, and linear-sync.py worker_history read every
     fleet-run ticket as "no worker history". Measured on main with a 3-row
     fixture: one bump-attempt over `{not json` exited 0 and left 1 row.
@@ -550,13 +550,29 @@ def _mutate(path, fn):
         _drop_lock(fh)
 
 
-def op_bump(d, issue, counter, ts_key, ts, why=None):
+def op_bump(d, issue, counter, ts_key, ts, why=None, run=None):
     e = d.setdefault(issue, {})
+    if run is not None and e.get("charged_run") == run:
+        e["why"] = why
+        return True
     e[counter] = e.get(counter, 0) + 1
     if ts_key:
         e[ts_key] = ts
     if why is not None:
         e["why"] = why
+    if run is not None:
+        e["charged_run"] = run
+    return True
+
+
+def op_refund(d, issue, before):
+    e = d.get(issue)
+    if not e or not isinstance(e.get("count"), int) or e["count"] <= before:
+        return False
+    if before > 0:
+        e["count"] = before
+    else:
+        e.pop("count")
     return True
 
 
@@ -786,9 +802,12 @@ def _run(path, op, rest, ts):
                 print(issue)
         return 0
 
-    if op == "bump-attempt":              # bump-attempt <issue> <why>
-        issue, why = _args(op, rest, 2)
-        _mutate(path, lambda d: op_bump(d, issue, "count", "last", ts, why))
+    if op == "bump-attempt":              # bump-attempt <issue> <why> [run]
+        if len(rest) not in (2, 3):
+            raise Usage("`bump-attempt` takes <issue> <why> [run], got %r" % (rest,))
+        issue, why = rest[:2]
+        run = rest[2] if len(rest) == 3 else None
+        _mutate(path, lambda d: op_bump(d, issue, "count", "last", ts, why, run))
         return 0
     if op == "bump-conflict":             # bump-conflict <issue>
         (issue,) = _args(op, rest, 1)
@@ -817,6 +836,16 @@ def _run(path, op, rest, ts):
     if op == "clear-drift":               # clear-drift <issue>
         (issue,) = _args(op, rest, 1)
         _mutate(path, lambda d: op_clear(d, issue, ("drift_rounds", "drift_paged", "last_drift")))
+        return 0
+    if op == "refund-attempt":            # refund-attempt <issue> <count-before-the-round>
+        # A commit refused by a test that is red on clean main is not the ticket's failure
+        # (ASK-7814). Down only: a caller can give a charge back, never add one here.
+        issue, before = _args(op, rest, 2)
+        # A directory is the empty-ledger fixture (ASK-7908): there is no file to read
+        # or refund, and no write is possible. A real caller always names a file.
+        if os.path.isdir(path):
+            return 0
+        _mutate(path, lambda d: op_refund(d, issue, int(before)))
         return 0
     if op == "clear-flag":                # clear-flag <issue> <flag>
         # THE UNDO FOR A FLAG CLAIMED BY MISTAKE, and it exists because one was

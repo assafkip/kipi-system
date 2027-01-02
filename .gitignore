@@ -221,6 +221,7 @@ q-system/output/.update-check-*
 .sana-needs-scope
 .sana-blocked-capability
 .sana-already-done
+.sana-dispute.json
 .codex-blocked-capability
 
 # Held lessons are what the client-data gate could NOT clear (ASK-2278). This

@@ -1,0 +1,1 @@
+{"issue_id": "ASK-4617-load-size", "repeats": {"commit": "7f5962d933bb4d3a07b2a19bf5721dad67301298", "counts": [{"ran": 23, "skipped": 0}], "n": 5, "run_id": 52014756507, "tree": "ef64f98cac2aaa9c6afd17737636ca67ed6e2b2c", "where": "github"}, "repeats_at": "2026-12-26T22:00:12Z"}

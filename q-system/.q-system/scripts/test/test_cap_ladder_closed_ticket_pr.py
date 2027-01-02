@@ -81,7 +81,7 @@ def case_dry_and_gh_fault(c) -> None:
 
 
 def case_live_lane_and_close_failure(c) -> None:
-    """PR #1230 round 1: a live lane keeps its PR; a failed close is neither a climb nor a 20h stamp."""
+    """PR #1230 round 1: a live lane keeps its PR; a failed close is neither a climb nor a handled stamp."""
     with tempfile.TemporaryDirectory() as td:
         env = world(c, td, "completed", same_on_main=True)
         c.lane(env, "ASK-1", "2026-11-10T04:40:00Z")
@@ -93,7 +93,7 @@ def case_live_lane_and_close_failure(c) -> None:
         c.world(env, close_fails=True)
         out = c.ladder(env, "--apply")
         st = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()) if Path(env["CAP_LADDER_STATE"]).exists() else {}
-        c.check("close fails: no rung, no RCA, no successor, no 20h handled stamp, a RED retry line",
+        c.check("close fails: no rung, no RCA, no successor, no handled stamp, a RED retry line",
                 not c.log(env, "fable") and not any(x[:2] == ["pr", "create"] for x in c.log(env, "gh"))
                 and not (st.get("ASK-1") or {}).get("handled") and "next run retries" in out, (out, st))
         c.world(env, close_fails=False)
@@ -104,26 +104,51 @@ def case_live_lane_and_close_failure(c) -> None:
 
 
 def case_killed_or_exhausted(c) -> None:
-    """PR #1230 round 2: rung 4 on a dead ticket files sub-tickets, flips state, records a founder ask."""
-    for st in ("canceled", "duplicate"):
-        with tempfile.TemporaryDirectory() as td:
-            env = world(c, td, st, same_on_main=False)
-            out = c.ladder(env, "--apply")
-            gh = c.log(env, "gh")
-            c.check(f"{st} ticket, work NOT on main: PR closed with the reason, no RCA, no successor, no Linear write",
-                    any(x[:3] == ["pr", "close", "10"] for x in gh) and "does not resume" in " ".join(
-                        [y for x in gh if x[:2] == ["pr", "close"] for y in x])
-                    and not c.log(env, "fable") and not any(x[:2] == ["pr", "create"] for x in gh)
-                    and not c.writes(env) and not c.log(env, "sync"), (out, gh, c.writes(env)))
+    """PR #1230 round 2: a canceled ticket closes; done_not_landed reopens and finishes on its PR."""
+    with tempfile.TemporaryDirectory() as td:
+        env = world(c, td, "canceled", same_on_main=False)
+        out = c.ladder(env, "--apply")
+        gh = c.log(env, "gh")
+        c.check("canceled ticket, work NOT on main: PR closed with branch and head, no RCA, no successor",
+                any(x[:3] == ["pr", "close", "10"] for x in gh) and "does not resume" in " ".join(
+                    [y for x in gh if x[:2] == ["pr", "close"] for y in x])
+                and "sana/ask-1" in " ".join([y for x in gh if x[:2] == ["pr", "close"] for y in x])
+                and ("a" * 40) in " ".join([y for x in gh if x[:2] == ["pr", "close"] for y in x])
+                and not c.log(env, "fable") and not any(x[:2] == ["pr", "create"] for x in gh)
+                and not c.writes(env) and not c.log(env, "sync"), (out, gh, c.writes(env)))
+    with tempfile.TemporaryDirectory() as td:
+        env = world(c, td, "duplicate", same_on_main=False)
+        out = c.ladder(env, "--apply")
+        c.check("duplicate ticket with no readable survivor: the PR stays open",
+                not any(x[:2] == ["pr", "close"] for x in c.log(env, "gh")), (out, c.log(env, "gh")))
     with tempfile.TemporaryDirectory() as td:
         env = world(c, td, "completed", same_on_main=False)
         Path(env["CAP_LADDER_STATE"]).parent.mkdir(parents=True, exist_ok=True)
         Path(env["CAP_LADDER_STATE"]).write_text(json.dumps({"ASK-1": {"rung": 3}}))
         out = c.ladder(env, "--apply")
-        c.check("completed ticket, work not on main, 3 rungs spent: closed, rung 4 never runs (no RCA, no Linear write, no founder ask)",
-                any(x[:3] == ["pr", "close", "10"] for x in c.log(env, "gh")) and not c.log(env, "fable")
-                and not c.writes(env) and "rung 4 assumes" in " ".join(
-                    y for x in c.log(env, "gh") if x[:2] == ["pr", "close"] for y in x), (out, c.writes(env)))
+        st = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
+        c.check("completed ticket, work not on main, 3 rungs spent: reopened, then rung 4 on its own PR",
+                not any(x[:2] == ["pr", "close"] for x in c.log(env, "gh"))
+                and "the PR stays open" in out
+                and any(k.endswith(":done_not_landed") for k in (st["ASK-1"].get("states") or {}))
+                and st["ASK-1"].get("rung") == 4 and c.log(env, "fable")
+                and {"op": "state", "issue": "ASK-1", "type": "backlog"} in c.writes(env),
+                (out, st, c.writes(env)))
+
+
+def case_remote_head_required(c) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        env = world(c, td, "canceled", same_on_main=False)
+        c.world(env, ref_read_fails=True)
+        out = c.ladder(env, "--apply")
+        c.check("branch ref unreadable right before close: the PR stays open",
+                not any(x[:2] == ["pr", "close"] for x in c.log(env, "gh")), (out, c.log(env, "gh")))
+    with tempfile.TemporaryDirectory() as td:
+        env = world(c, td, "canceled", same_on_main=False)
+        c.world(env, branch_heads={"sana/ask-1": "b" * 40})
+        out = c.ladder(env, "--apply")
+        c.check("branch moved off the read head right before close: the PR stays open",
+                not any(x[:2] == ["pr", "close"] for x in c.log(env, "gh")), (out, c.log(env, "gh")))
 
 
 def case_no_pr_unchanged(c) -> None:
@@ -147,6 +172,7 @@ def main() -> int:
     case_dry_and_gh_fault(c)
     case_live_lane_and_close_failure(c)
     case_killed_or_exhausted(c)
+    case_remote_head_required(c)
     case_no_pr_unchanged(c)
     print(f"\n{'FAIL' if c.FAILS else 'PASS'}: {len(c.FAILS)} failed")
     return 1 if c.FAILS else 0

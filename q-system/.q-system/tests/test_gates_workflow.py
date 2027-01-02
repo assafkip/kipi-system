@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ROOT / ".github" / "workflows" / "gates.yml"
@@ -75,7 +76,7 @@ def test_failing_suites_are_the_full_push_suites():
     sep = _step(text, "validate-separation.py")
     assert re.search(r"validate-separation\.py 1\b", sep)
     assert "continue-on-error" not in sep
-    prd = _step(text, "pytest plugins/prd-os/tests")
+    prd = _step(text, "plugins/prd-os/tests/")
     assert "continue-on-error" not in prd
 
 
@@ -83,9 +84,34 @@ def test_the_whole_q_system_test_tree_runs():
     """ASK-6811: two tests sat red on main for days under a green nightly,
     because the full suite runs only DECLARED tests and this directory is
     scope-exempt. The whole directory runs, unfiltered."""
-    tree = _step(_text(), "pytest q-system/.q-system/tests/")
-    assert re.search(r"pytest q-system/\.q-system/tests/ -q\s*$", tree, re.M), \
-        "the whole directory, no -k, no --deselect, no file list"
+    trees = yaml.safe_load(_text())["jobs"]["trees"]
+    parts = trees["strategy"]["matrix"]["part"]
+    assert parts == list(range(1, len(parts) + 1)), "a number left out is a part of the tests left out"
+    runs = [s["run"] for s in trees["steps"] if "gate_parts.py" in s.get("run", "")]
+    assert runs == [f"python3 q-system/.q-system/scripts/gate_parts.py tree {d} --part ${{{{ matrix.part }}}} --of {len(parts)}"
+                    for d in ("q-system/.q-system/tests/", "plugins/prd-os/tests/")]
+
+
+def test_the_declared_tests_run_in_the_parts_of_one_plan():
+    """ASK-3829: 58 of 90 minutes were one step on one machine. The plan picks once, a part runs
+    what the plan gave it, and the join in `gates` is red for a part that left nothing."""
+    jobs = yaml.safe_load(_text())["jobs"]
+    runs = {j: "\n".join(s.get("run", "") for s in jobs[j]["steps"]) for j in GRADED}
+    assert "capability-gate.py --repo-root . --plan-out" in runs["plan"]
+    assert "gate_parts.py run --plan" in runs["tests"] and "gate_parts.py join --plan" in runs["gates"]
+    assert jobs["tests"]["strategy"]["matrix"]["part"] == "${{ fromJSON(needs.plan.outputs.parts) }}"
+    # A structure finding makes `plan` red; its tests still run (ASK-7886).
+    assert jobs["tests"]["if"] == "${{ !cancelled() && needs.plan.outputs.parts }}"
+    assert jobs["gates"]["if"] == "always()" and jobs["gates"]["needs"] == ["plan", "tests"]
+    assert "if" not in jobs["plan"] and "if" not in jobs["trees"] and "needs" not in jobs["trees"]
+    for j in ("tests", "trees"):
+        assert jobs[j]["strategy"]["fail-fast"] is False, "one red part must not stop the others"
+        assert jobs[j]["name"].startswith(f"{j} ${{{{ matrix.part"), "the filer reads the job's name"
+    uploads = [s for j in ("plan", "tests") for s in jobs[j]["steps"] if "upload-artifact" in s.get("uses", "")]
+    assert [u.get("if") for u in uploads] == ["${{ !cancelled() }}"] * 2, "a red plan or part still hands over"
+
+
+GRADED = ("plan", "tests", "trees", "gates")
 
 
 # The one step-level `if:` a check may carry, spelled exactly (ASK-7886).
@@ -96,18 +122,26 @@ def test_a_red_check_never_hides_the_next_one():
     """ASK-7886: a failed step skipped every step after it, so prd-os tests did not
     run in the 7 scheduled nights to 2026-12-23. Every check step runs unless setup
     failed, and `setup` is the last step before the first check."""
-    gates = _jobs(_code_lines(_text()))["gates"]
-    steps = [(b.split("\n", 1)[0].strip(), b) for b in _steps(gates)]
-    names = [n for n, _ in steps]
-    f = _filer()
-    checks = [f.CAPABILITY_STEP, *f.STEP_PROBES]
-    first = min(names.index(n) for n in checks)
-    assert sorted(names[first:]) == sorted(checks), "a check the filer does not know, or setup after a check"
-    for name, block in steps:
-        ifs = [i.strip() for i in re.findall(r"(?m)^\s+if:(.*)$", block)]
-        assert ifs == ([RUN_ANYWAY] if name in checks else []), f"{name!r}: {ifs}"
-    assert re.search(r"(?m)^\s+id: setup\s*$", steps[first - 1][1]), "setup must end right before the checks"
-    assert len(re.findall(r"(?m)^\s+id: setup\s*$", gates)) == 1
+    f, seen = _filer(), set()
+    jobs = yaml.safe_load(_text())["jobs"]
+    known = {f.CAPABILITY_STEP, *f.STEP_PROBES}
+    for job in ("trees", "gates"):
+        steps = jobs[job]["steps"]
+        first = next(i for i, s in enumerate(steps) if s.get("name") in known)
+        assert steps[first - 1].get("id") == "setup", "setup must end right before the checks"
+        assert not [s for s in steps[:first] if "if" in s], job
+        assert all(s["name"] in known and s["if"] == RUN_ANYWAY for s in steps[first:]), job
+        seen |= {s["name"] for s in steps[first:]}
+    assert seen == known, "a check the filer does not know, or one that no job runs"
+    assert f.CAPABILITY_STEP in [s.get("name") for s in jobs["plan"]["steps"]]
+
+
+def test_full_suite_reads_the_times_file_and_only_times_has_the_token():
+    gates = _jobs(_code_lines(_text()))["plan"]
+    times, gate = _step(gates, "Times of the last runs on main"), _step(gates, "capability-gate.py")
+    assert '--records 30 --out "$RUNNER_TEMP/seconds.json"' in times
+    assert "KIPI_TEST_SECONDS: ${{ runner.temp }}/seconds.json" in gate
+    assert "GH_TOKEN: ${{ github.token }}" in times and gates.count("github.token") == 1
 
 
 def test_no_step_reads_an_untracked_ledger():
@@ -120,7 +154,7 @@ def test_design_chain_tests_cannot_skip_to_green():
     # dc-25: without a browser every design-chain test skips and the gate reads green.
     text = _text()
     assert "playwright install" in text, "no browser for the design-chain producers"
-    cap = _step(text, "capability-gate.py")
+    cap = _step(text, "gate_parts.py run")
     assert re.search(r'DC_REQUIRE_REAL_PRODUCERS:\s*"1"', cap), "a skip would read as green"
 
 
@@ -140,11 +174,10 @@ def _job_keys(block: str) -> dict[str, str]:
 # ASK-2262 (#478 reviewer): per-step checks miss the job-level ways to silence the
 # nightly. Each of these keeps every step "running" in the text while the job can
 # no longer fail, or never starts.
-def test_the_gates_job_cannot_be_silenced_at_job_level():
-    gates = _jobs(_code_lines(_text()))["gates"]
-    keys = _job_keys(gates)
-    assert "continue-on-error" not in keys, "job-level continue-on-error: red reads green"
-    assert "if" not in keys, "job-level if: the job can be skipped, and skipped is not red"
+@pytest.mark.parametrize("job", ("plan", "tests", "trees", "gates"))
+def test_the_gates_jobs_cannot_be_silenced_at_job_level(job):
+    gates = _jobs(_code_lines(_text()))[job]
+    # Job-level `if:` is held by test_the_declared_tests_run_in_the_parts_of_one_plan.
     assert "continue-on-error" not in gates, "no step in the gates job may swallow a failure"
     # Step-level `if:` is held to one exact spelling by
     # test_a_red_check_never_hides_the_next_one.
@@ -203,13 +236,15 @@ def test_a_red_run_files_through_the_filer():
     proven end to end in test_gates_red_filer.py; this pins the wiring."""
     text = _text()
     jobs = _jobs(_code_lines(text))
-    reporters = sorted(j for j in jobs if j != "gates")
+    reporters = sorted(j for j in jobs if j not in GRADED)
     assert reporters == ["report-green", "report-red"], f"unexpected reporter jobs {reporters}"
     rep = jobs["report-red"]
     keys = _job_keys(rep)
-    assert keys.get("needs") == "gates", "the reporter must follow the gates job"
-    assert keys.get("if") == MAIN_ONLY.format("failure()"), \
-        "the reporter runs only when gates failed, and only for main"
+    assert keys.get("needs") == "[plan, tests, trees, gates]", "the reporter must follow every job"
+    # 2026-12-29: a night over its limit ends "cancelled", failure() is false for it and
+    # nobody was told (ASK-3829). always() also runs after a cancelled run.
+    assert keys.get("if") == "${{ always() && github.ref == 'refs/heads/main' && " \
+        "(contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) }}"
     assert re.search(r"(?m)^\s+issues:\s*write\s*$", rep), "needs issues: write"
     assert re.search(r"(?m)^\s+actions:\s*read\s*$", rep), "the filer reads the gates job's log"
     assert "github.token" in rep, "the built-in token, never a stored secret"
@@ -236,18 +271,12 @@ def test_the_filer_knows_every_check_step_by_its_real_name():
     drifted would make it file "step failed" with no bisect, so each name and
     each argv is pinned to the step that really runs it."""
     f = _filer()
-    gates = _jobs(_code_lines(_text()))["gates"]
-    named = {b.split("\n", 1)[0].strip(): b for b in _steps(gates)}
-    assert f.CAPABILITY_STEP in named and "capability-gate.py" in named[f.CAPABILITY_STEP]
+    jobs = yaml.safe_load(_text())["jobs"]
+    named = {s["name"]: s for j in ("trees", "gates") for s in jobs[j]["steps"] if "name" in s}
     for name, (argv, env) in f.STEP_PROBES.items():
-        assert name in named, f"STEP_PROBES names a step gates.yml does not have: {name!r}"
-        assert " ".join(argv) in named[name], f"{name!r} no longer runs {' '.join(argv)!r}"
-        for k, v in env.items():
-            assert re.search(rf'{k}:\s*"?{v}"?', named[name]), f"{name!r} lost {k}={v}"
-    checks = {n for n, b in named.items()
-              if re.search(r"(?m)^\s*run:\s*(python3|pytest)\b", b) and "pip install" not in b}
-    unknown = checks - {f.CAPABILITY_STEP} - set(f.STEP_PROBES)
-    assert not unknown, f"check step(s) the filer cannot re-run: {sorted(unknown)}"
+        command = argv[1] if argv[0] == "pytest" else " ".join(argv)   # a tree part runs that directory
+        assert command in named[name]["run"], f"{name!r} no longer runs {command!r}"
+        assert env.items() <= {k: str(v).lower() if v is True else v for k, v in named[name].get("env", {}).items()}.items()
 
 
 def test_a_green_run_closes_the_issue():
@@ -255,15 +284,20 @@ def test_a_green_run_closes_the_issue():
     detector refiles (reopens) a Linear issue every morning over a green nightly."""
     grn = _jobs(_code_lines(_text()))["report-green"]
     keys = _job_keys(grn)
-    assert keys.get("needs") == "gates"
+    assert keys.get("needs") == "[plan, tests, trees, gates]"
     assert keys.get("if") == MAIN_ONLY.format("success()"), \
         "the closer runs only on a green gates job, and only for main"
-    assert re.search(r"(?m)^\s+issues:\s*write\s*$", grn)
-    assert "github.token" in grn and "gh issue close" in grn and "--label gates-red" in grn
-    # #484 round 2: `for n in $(gh ...)` hides gh's exit from set -e, so a failed
-    # list closed nothing, exited 0, and the detector reopened Linear next morning.
-    assert not re.search(r"\bfor\s+\w+\s+in\s+\$\(", grn), \
-        "list the issues in an assignment, where set -e sees gh fail"
+    assert re.search(r"(?m)^\s+issues:\s*write\s*$", grn) and re.search(r"(?m)^\s+actions:\s*read\s*$", grn)
+    # The filer closes, so a green night near its limit says so instead of only closing (ASK-3829).
+    assert "github.token" in grn and "gates-red-filer.py" in grn
+
+
+def test_both_reporters_know_the_real_limit():
+    """The filer warns at 75 percent of the limit it is told, so that number is the job's own."""
+    jobs = _jobs(_code_lines(_text()))
+    limit, = {_job_keys(jobs[j])["timeout-minutes"] for j in GRADED}
+    for name in ("report-red", "report-green"):
+        assert re.findall(r"--limit-minutes (\d+)", jobs[name]) == [limit], name
 
 
 def test_two_runs_cannot_race_to_two_issues():

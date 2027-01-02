@@ -11,10 +11,9 @@ What it proves, all on fixtures, never on live data (the state file, the fleet a
 every gh and Linear call are faked; the state path is asserted to be under a temp
 dir before anything runs):
   * decide() on the three real shapes and on every rule of the design on ASK-3962.
-  * --apply sends a close with the branch kept, a merge pinned to the head, a review,
-    a rework comment and the ticket writes through linear-sync.py; a dry run sends
-    no write at all and leaves no state file; a reworked PR still red at the same
-    head one age later closes.
+  * --apply sends a close with the branch kept, a merge pinned to the head and a
+    review; a dry run sends no write and leaves no state file. A worker-branch PR
+    waits for the mover linear-worker.sh names; a held one closes after 96 quiet hours.
   * a fork alert runs through the REAL slack-notify.sh and alert-to-linear.py main()
     (only the Linear transport is fake), so each fork PR must get its own ticket
     and pr-owner records the ticket the sink named, never a bare exit 0 (PR #659
@@ -83,10 +82,17 @@ BLOCKED: list[list[str]] = []
 # The real run(), kept for ONE caller: the sink harness below, which runs a temp
 # copy of slack-notify.sh. fake_run refuses any other path to it.
 REAL_RUN = po.run
+REAL_READ_TICKET = po.read_ticket
+NEXT_ACTOR = [(0, "worker|a rework\n", "")]  # what linear-worker.sh --next-actor prints
 
 
 def blocked_run(argv, timeout=120, env=None, cwd=None):
-    BLOCKED.append([str(a) for a in argv])
+    argv = [str(a) for a in argv]
+    if len(argv) > 2 and argv[1].endswith("stall-check.py") and argv[2] == "record":
+        return 0, "recorded", ""
+    if "--next-actor" in argv:
+        return NEXT_ACTOR[0]
+    BLOCKED.append(argv)
     return 1, "", "test: real subprocess blocked"
 
 
@@ -145,8 +151,8 @@ brag = pr(slug="assafkip/brag", repo="brag", number=2, branch="sana/ask-3036", h
           created=NOW - 15 * 24 * H, pushed=NOW - 15 * 24 * H, title="brag: pace gates",
           reviewer=("rejected", "unstated: no verdict parsed from the review"))
 t3036 = {"ASK-3036": ticket("ASK-3036", "started", started_h=15 * 24)}
-check("brag #2: no verdict, worker branch, ticket started 15 days ago -> rework",
-      act_of(brag, t3036)["action"], "rework")
+check("brag #2: no verdict, worker branch, ticket started 15 days ago -> wait for its named mover",
+      act_of(brag, t3036)["action"], "wait")
 k8 = pr(slug="assafkip/acme-saas-product", repo="acme", number=8, branch="sana/ask-142",
         created=NOW - 7 * 24 * H, pushed=NOW - 0.1 * H, reviewer=("unreviewed", FLOOR))
 check("acme #8: pushed 6 minutes ago -> wait, even with a review owed", act_of(k8, review_left=1)["action"], "wait")
@@ -164,15 +170,21 @@ check("chief dev/some-change, 3 days old, green, no verdict -> review",
 check("... and a later APPROVE on it -> merge (automerge armed like every chief PR)",
       act_of(dict(dev, reviewer=("approved", "APPROVE"), merge_state="CLEAN"), review_left=1)["action"], "merge")
 
-# ---------------------------------------------------------------- the rework strike
-print("-- rework once, then close at the same head one age later")
-key = "assafkip/brag#2"
-s_same = {"strikes": {key: {"head": brag["head"], "at": NOW - 10 * H}}}
-check("strike 10h ago, same head -> wait", act_of(brag, t3036, s_same)["action"], "wait")
-s_old = {"strikes": {key: {"head": brag["head"], "at": NOW - 49 * H}}}
-check("strike 49h ago, same head -> close-requeue", act_of(brag, t3036, s_old)["action"], "close-requeue")
-s_moved = {"strikes": {key: {"head": "f" * 40, "at": NOW - 49 * H}}}
-check("strike on an older head (the worker pushed) -> rework again", act_of(brag, t3036, s_moved)["action"], "rework")
+# ---------------------------------------------------------------- the worker's next actor
+print("-- linear-worker.sh names who goes next")
+# Chief #1118 was closed on a clock of our own with no worker ever offered it (2026-12-30).
+for said, want, tell in (
+        ((0, "held|a lane has it\n", ""), "close-requeue", "a lane has it"),
+        ((0, "worker-red|PR #2 has a required check red\n", ""), "wait", "next is worker-red: PR #2 has"),
+        ((0, "noise\ncut|over the size limit\n", ""), "wait", "next is cut: over the size"),
+        ((0, "unknown|gh gave no head\n", ""), "hold", "gave no answer for ASK-3036"),
+        ((0, "", ""), "hold", "gave no answer"), ((9, "worker|x\n", ""), "hold", "gave no answer")):
+    was, NEXT_ACTOR[0] = NEXT_ACTOR[0], said
+    d = act_of(dict(brag, pushed=NOW - 97 * H), t3036)
+    check(f"quiet 97h, the worker says {said[:2]} -> {want}", (d["action"], tell in d["reason"], "mover" in d), (want, True, want == "wait"))
+    if want == "close-requeue":
+        check("... and at 95h it waits", act_of(dict(brag, pushed=NOW - 95 * H), t3036)["action"], "wait")
+    NEXT_ACTOR[0] = was
 
 # ---------------------------------------------------------------- every other rule
 print("-- the rest of the rules")
@@ -253,10 +265,10 @@ sup_aw = verdict_file(pr(number=1307, branch="lessons/weekly-2026-12-21", title=
 check("approved at head, CI running, lessons all on base -> wait, not close-superseded", act_of(sup_aw)["action"], "wait")
 check("control: approved at an OLDER head, cap -> red as today (a rework round)",
       act_of(verdict_file(pr(number=1308, branch="sana/ask-7323", title="x", reviewer=capped), head="f" * 40),
-             {"ASK-7323": ticket("ASK-7323")})["action"], "rework")
-check("control: approved at head but CI red -> red as today (ci-redrive.py and the rework round own it)",
+             {"ASK-7323": ticket("ASK-7323")})["action"], "wait")
+check("control: approved at head but CI red -> red as today (the worker is next)",
       act_of(verdict_file(pr(number=1309, branch="sana/ask-7323", title="x", reviewer=capped, ci="red",
-                             ci_names=["validate=FAILURE"])), {"ASK-7323": ticket("ASK-7323")})["action"], "rework")
+                             ci_names=["validate=FAILURE"])), {"ASK-7323": ticket("ASK-7323")})["action"], "wait")
 d = act_of(verdict_file(pr(number=1310, mergeable="CONFLICTING", reviewer=capped)),
            {"ASK-2540": ticket("ASK-2540", "completed")})
 check("control: approved at head but CONFLICTING -> close-comment as today", d["action"], "close-comment")
@@ -391,8 +403,8 @@ def came_back(p, outcome="conflicted", **kw):
 for outcome in ("conflicted", "refused", "ran"):
     check(f"young worker PR, its restack {outcome} at the same two heads -> young, its worker's rebase round",
           act_of(done_w, {"ASK-7444": ticket("ASK-7444")}, state=came_back(done_w, outcome))["action"], "young")
-check("the same PR after 48h, its ticket open -> rework, which the worker reads",
-      act_of(dict(done_w, **OLD), {"ASK-7444": ticket("ASK-7444")}, state=came_back(done_w))["action"], "rework")
+check("the same PR after 48h, its ticket open -> wait for the worker's answer",
+      act_of(dict(done_w, **OLD), {"ASK-7444": ticket("ASK-7444")}, state=came_back(done_w))["action"], "wait")
 check("the same PR after 48h, its ticket done -> close-comment",
       act_of(dict(done_w, **OLD), {"ASK-7444": ticket("ASK-7444", "completed")}, state=came_back(done_w))["action"],
       "close-comment")
@@ -412,9 +424,8 @@ check("control: refused once, then the head moved -> restack",
 
 print("-- the live record is only for the job's own run (2026-12-24)")
 # At 02:28 PT a hand-made stand-in called act() with a record of its own and no
-# KIPI_PR_OWNER_STATE. save_state() put it over the live one: every strike and alert was gone,
-# three rework notes went out again and their 48 hours started over.
-LIVE = json.dumps({"last_run": {"at": "x"}, "strikes": {"o/r#1": {"head": "a" * 40, "at": 1}}})
+# KIPI_PR_OWNER_STATE. save_state() put it over the live one and lost its records.
+LIVE = json.dumps({"last_run": {"at": "x"}, "reviews": {"o/r#1": {"head": "a" * 40, "at": 1}}})
 PROBE = """import importlib.util, json, pathlib, sys
 spec = importlib.util.spec_from_file_location("probe", sys.argv[1])
 po = importlib.util.module_from_spec(spec); spec.loader.exec_module(po)
@@ -430,8 +441,6 @@ def ran(argv, *a, **k):
 
 
 po.run = po.run_logged = ran
-if sys.argv[2] == "note asked again":
-    state = {"strikes": {"o/fx#1306": {"head": pr["head"], "at": 1, "noted": False}}}
 po.act(pr, {"action": sys.argv[3], "reason": "x", "ticket": {"id": "ASK-1", "state_type": "started", "state_name": "x"}}, state, 1)
 """
 
@@ -449,10 +458,10 @@ def in_home(argv, live=LIVE):
         return p.returncode != 0, "KIPI_PR_OWNER_STATE" in p.stderr, f.read_text() == live, p.stdout, p.stderr
 
 
-# "rework" comments on GitHub or requeues in Linear before its first save, so a refusal at the
-# save came after the write (PR #1655 round 1). Nothing at all may run.
+# A close or requeue before its first save made a refusal come after the write
+# (PR #1655 round 1). Nothing at all may run.
 for how, action in (("bare", "restack"), ("loads", "restack"), ("reads the file itself", "restack"),
-                    ("bare", "rework"), ("note asked again", "rework"), ("bare", "outside")):
+                    ("bare", "close-requeue"), ("bare", "outside")):
     check(f"a stand-in that calls act() ({how}, {action}): refused, told what to set, live record untouched, nothing ran",
           in_home([sys.executable, "-c", PROBE, str(SUBJECT), how, action])[:4], (True, True, True, ""))
 check("control: the job's own run reads the live record",
@@ -932,6 +941,7 @@ TICKETS = {"ASK-2540": ticket("ASK-2540", "backlog"), "ASK-3036": ticket("ASK-30
            "ASK-142": ticket("ASK-142", "started", started_h=200), "ASK-777": ticket("ASK-777", "backlog")}
 SENT: list[list[str]] = []
 MERGED: set = set()
+FILES: dict = {}   # what a PR changes, when a test names it
 
 
 SPEC_REFUSE: set = set()
@@ -940,12 +950,14 @@ SPEC_REFUSE: set = set()
 def fake_run(argv, timeout=120, env=None, cwd=None):
     argv = [str(a) for a in argv]
     SENT.append(argv)
+    if "--next-actor" in argv:
+        return NEXT_ACTOR[0]
     ok = lambda obj: (0, json.dumps(obj), "")
     if argv[:3] == ["gh", "pr", "list"]:
         return ok(PRS)
     if argv[:3] == ["gh", "pr", "view"]:
         n = int(argv[3])
-        files = [{"path": "lesson-candidates/.processed.json"}] if n == 7 else [{"path": "x.py"}]
+        files = [{"path": "lesson-candidates/.processed.json"}] if n == 7 else [{"changeType": "MODIFIED", **f} for f in FILES.get(n, [{"path": "x.py"}])]
         return ok({"commits": [{"committedDate": PUSHED[n]}], "files": files,
                    "url": f"https://github.com/{SLUG}/pull/{n}", "headRefOid": SHA[n],
                    "state": "MERGED" if n in MERGED else "OPEN", "autoMergeRequest": None})
@@ -978,6 +990,7 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
         return REAL_RUN(argv, timeout=60)
     if len(argv) > 1 and argv[1].endswith("slack-notify.sh"):
         return 1, "", "test: refused, only the temp copy of slack-notify.sh may run"
+    if argv[-1] == "close-overdue": return 0, "", ""   # no hatch is open
     return 1, "", "unfaked: " + " ".join(argv)
 
 
@@ -1033,12 +1046,10 @@ check("#1 (fix/, ticket in Backlog) is closed", len(close1), 1)
 check("#1's close keeps the branch", "--delete-branch" in (close1[0] if close1 else []), False)
 check("#1's ticket gets a progress note, not a requeue (it is in Backlog)",
       [a[2] for a in writes() if a[1].endswith("linear-sync.py") and a[3] == "ASK-2540"], ["progress"])
-check("#2 (worker branch) gets a rework comment, not a close",
-      (len(sent_for(2, "comment")), len(sent_for(2, "close"))), (1, 0))
+check("#2 (worker branch) waits for its named mover: no comment or close",
+      (len(sent_for(2, "comment")), len(sent_for(2, "close"))), (0, 0))
 req = [a for a in writes() if a[1].endswith("linear-sync.py") and a[3] == "ASK-3036"]
-check("#2's started ticket is requeued with the pr-owner exit and a resume line",
-      bool(req) and req[0][2] == "requeue" and req[0][5] == "pr-owner" and req[0][7].startswith("Resume from branch sana/ask-3036 at"),
-      True)
+check("#2's started ticket is left to the worker, not requeued", req, [])
 # The gate's shape puts the PR number last, not at argv[3] where sent_for() looks.
 merge3 = [a for a in writes() if a[:3] == ["gh", "pr", "merge"] and a[-1] == "3"]
 check("#3 is merged with the gate's one shape (PR #659 round 7, minor 3)",
@@ -1068,7 +1079,7 @@ check("#14, an old fork pushed an hour ago, gets no alert (the quiet gate reads 
       ("o/fx#14" in (st.get("outside") or {}), [i for i in issues if "PR #14 (" in i["description"]]), (False, []))
 check("#10 (cap-ladder owns ASK-777) gets no write at all",
       [a for a in writes() if "10" in a[3:4] or "ASK-777" in a], [])
-check("the strike on #2 is recorded at its head", st["strikes"]["o/fx#2"]["head"], SHA[2])
+check("no strike is recorded for #2", st.get("strikes") or {}, {})
 check("the review on #4 is recorded at its head", st["reviews"]["o/fx#4"]["head"], SHA[4])
 
 SENT.clear()
@@ -1078,7 +1089,7 @@ PRS[:] = [p for p in PRS if p["number"] in (1, 2, 4, 9, 11)]
 TICKETS.update({i["identifier"]: ticket(i["identifier"], "backlog") for i in issues})
 os.environ["KIPI_PR_OWNER_NOW"] = str(NOW + 49 * H)
 po.main(["--apply"])
-check("49h later, #2 still red at the same head is closed", len(sent_for(2, "close")), 1)
+check("49h later, #2 still waits for its named mover, not a strike-clock close", len(sent_for(2, "close")), 0)
 check("49h later, #1, reopened at the head pr-owner closed, gets no second close or comment",
       sent_for(1, "close") + sent_for(1, "comment"), [])
 fork_alert = lambda a: a[1].endswith("slack-notify.sh") and ("PR #9 (" in a[2] or "PR #11 (" in a[2])  # noqa: E731
@@ -1087,7 +1098,8 @@ check("49h later, neither fork's alert is filed a second time",
        linear_db()["comments"]), ([], 2, []))
 check("49h later, #4's review that never landed files its one held alert (PR #693 round 4)",
       len([a for a in writes() if a[1].endswith("slack-notify.sh") and "PR #4 (" in a[2]]), 1)
-check("... and its ticket gets the resume note", any(a[3] == "ASK-3036" for a in writes() if a[1].endswith("linear-sync.py")), True)
+check("... and #2's ticket still gets no pr-owner write",
+      [a for a in writes() if a[1].endswith("linear-sync.py") and a[3] == "ASK-3036"], [])
 check("49h later, #4 reviewed at this head with no verdict is reviewed again, never closed (PR #693 round 4)",
       (len(sent_for(4, "close")), len([a for a in writes() if len(a) > 2 and a[2] == "review"])), (0, 1))
 
@@ -1107,9 +1119,6 @@ def requeue_fails(argv, timeout=120, env=None, cwd=None):
 po.run = requeue_fails
 rq_state: dict = {}
 rq_pr = pr(slug="o/fx", number=2, branch="sana/ask-3036", head=SHA[2])
-got = try_call(po.act, rq_pr, {"action": "rework", "ticket": TICKETS["ASK-3036"], "reason": "CI red"}, rq_state, NOW)
-check("rework whose requeue fails -> not ok, and the failure is named",
-      (got[0], "requeue failed" in got[1]) if isinstance(got, tuple) else got, (False, True))
 got = try_call(po.act, rq_pr, {"action": "close-requeue", "ticket": TICKETS["ASK-3036"], "reason": "CI red"}, rq_state, NOW)
 check("close-requeue whose requeue fails -> not ok, and the failure is named",
       (got[0], "requeue failed" in got[1]) if isinstance(got, tuple) else got, (False, True))
@@ -1140,11 +1149,120 @@ with contextlib.redirect_stdout(io.StringIO()) as buf:
 PRS[:], po.read_ticket = keep
 check("Linear down, every red PR held -> exit 2, not a healthy 0 (round 5 minor)",
       (rc_down, "hold o/fx#1" in buf.getvalue()), (2, True))
+print("-- an unreadable lane record is a live lane after the 24h window (ASK-7915)")
+# Exercise pr-owner's real ticket reader and linear-sync's real file readers. The
+# ticket is beyond STARTED_STALE_HOURS, so only a claim or marker can hold it.
+_lane_scratch = Path(tempfile.mkdtemp(prefix="pr-owner-lane-records-"))
+_lane_dirs = _lane_scratch / "lanes"
+_lane_worktrees = _lane_scratch / "worker" / "worktrees"
+_lane_dirs.mkdir()
+_lane_worktrees.mkdir(parents=True)
+_lane_env = {k: os.environ.get(k) for k in ("KIPI_LANES_DIR", "KIPI_STATE_DIR")}
+os.environ["KIPI_LANES_DIR"] = str(_lane_dirs)
+os.environ["KIPI_STATE_DIR"] = str(_lane_scratch / "worker")
+_saved_ticket_reader = po.read_ticket
+po.read_ticket = REAL_READ_TICKET
+_ls = po.linear_sync()
+_saved_graphql, _saved_live_claim = _ls.graphql, _ls.live_claim
+_lane_started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 60 * H))
+
+
+_lane_state = ("In Progress", "started")
+
+
+def _lane_ticket(query, variables=None):
+    ident = variables["id"]
+    return {"issue": {"id": "uuid-" + ident, "identifier": ident, "startedAt": _lane_started,
+                      "state": {"name": _lane_state[0], "type": _lane_state[1]}}}
+
+
+def _lane_pr():
+    return pr(number=7915, branch="sana/ask-7444", title="x (ASK-7444)",
+              ci="red", ci_names=["validate=FAILURE"], reviewer=("unreviewed", FLOOR))
+
+
+def _old_lane_decision():
+    return act_of(_lane_pr(), {"ASK-7444": REAL_READ_TICKET("ASK-7444")})
+
+
+_ls.graphql = _lane_ticket
+_marker = _lane_dirs / "ASK-7444.json"
+_claim = _lane_worktrees / "ask-7444" / ".linear-claims.json"
+_marker.write_text("{torn")
+d = _old_lane_decision()
+check("a torn lane marker holds the PR and its reason names the unreadable marker",
+      (d["action"], "lane marker" in d["reason"], "unreadable" in d["reason"]), ("wait", True, True))
+# PRs #1635 and #1706 had live markers but non-started Linear states. Exercise
+# each gate independently: a synthetic claim reaches decide() even if the real
+# reader is broken, and the real reader is asserted before decide() can hide it.
+for _state_name, _state_type in (("Backlog", "backlog"), ("Todo", "unstarted"),
+                                 ("Triage", "triage"), ("Done", "completed")):
+    _lane_state = (_state_name, _state_type)
+    _claim_text = REAL_READ_TICKET("ASK-7444")["claim"]
+    check(f"read_ticket reads an unreadable lane marker on a {_state_name} ticket",
+          ("lane marker" in _claim_text, "unreadable" in _claim_text), (True, True))
+    _claimed = ticket("ASK-7444", _state_type, started_h=60, claim="its lane marker is unreadable")
+    d = act_of(_lane_pr(), {"ASK-7444": _claimed})
+    check(f"a lane claim holds the red decision on a {_state_name} ticket",
+          (d["action"], "lane marker" in d["reason"]), ("wait", True))
+    check(f"in_live_lane sees a claim on a {_state_name} ticket",
+          po.in_live_lane(_lane_pr(), _claimed, NOW), True)
+_lane_state = ("In Progress", "started")
+check("the 24h no-record window remains started-only",
+      [po.in_live_lane(_lane_pr(), ticket("ASK-7444", state, started_h=2), NOW)
+       for state in ("started", "backlog", "unstarted", "triage", "completed")],
+      [True, False, False, False, False])
+_marker.write_text(json.dumps({"agent": "session", "until": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + H))}))
+check("a lane marker with a future expiry holds the PR", _old_lane_decision()["action"], "wait")
+_marker.write_text("{}")
+d = _old_lane_decision()
+check("a lane marker without an expiry fails closed", (d["action"], "names no expiry" in d["reason"]), ("wait", True))
+_marker.write_text(json.dumps({"agent": "session", "until": "2000-01-01T00:00:00Z"}))
+check("an ended lane marker leaves the old ticket to the worker's answer", _old_lane_decision()["action"], "wait")
+_marker.unlink()
+_claim.parent.mkdir(parents=True)
+_claim.write_text("{torn")
+check("a torn claim file holds the PR (existing fail-closed behavior)", _old_lane_decision()["action"], "wait")
+_claim.unlink()
+
+# The reader exception is a hold, not a free lane and not the end of the fleet run.
+_keep_prs = PRS[:]
+PRS[:] = [raw(1, "sana/ask-2540"), raw(13, "sana/ask-3036")]
+REVIEWER[13] = ("failure", "delta old..new: REQUEST CHANGES")
+
+
+def _claim_reader_raises(worktrees, ident):
+    if ident == "ASK-2540":
+        raise OSError("disk")
+    return _saved_live_claim(worktrees, ident)
+
+
+_ls.live_claim = _claim_reader_raises
+with contextlib.redirect_stdout(io.StringIO()) as buf:
+    rc_lane_reader = po.main([])
+out_lane_reader = buf.getvalue()
+check("a raising claim reader holds its PR and the run decides the next PR",
+      (rc_lane_reader, "hold o/fx#1" in out_lane_reader, "wait o/fx#13" in out_lane_reader),
+      (2, True, True))
+PRS[:] = _keep_prs
+REVIEWER.pop(13)
+_ls.graphql, _ls.live_claim = _saved_graphql, _saved_live_claim
+po.read_ticket = _saved_ticket_reader
+for _k, _v in _lane_env.items():
+    os.environ.pop(_k) if _v is None else os.environ.__setitem__(_k, _v)
+shutil.rmtree(_lane_scratch)
+# A PR was told to name an open ticket in its title, and its branch's closed one won for ever (ASK-8339).
+_pick = lambda title, **t: (po.resolve_ticket(pr(branch="sana/ask-2540-own", title=title), lambda i: {k.replace("_", "-"): ticket(k.replace("_", "-"), v) for k, v in t.items()}.get(i))[0] or {}).get("id")
+check("an open ticket in the title wins over the branch's closed one; else the branch's stands",
+      (_pick("x (ASK-9)", ASK_2540="canceled", ASK_9="backlog"), _pick("x (ASK-9)", ASK_2540="backlog", ASK_9="backlog"),
+       _pick("x (ASK-9)", ASK_2540="canceled", ASK_9="completed"), _pick("x (ASK-9)")), ("ASK-9", "ASK-2540", "ASK-2540", None))
+check("... but a closed one that a lane still holds stands, so its claim is seen (PR 2007 round 1)",
+      po.resolve_ticket(pr(branch="sana/ask-2540-own", title="x (ASK-9)"), lambda i: ticket(i, "completed", claim="lane marker") if i == "ASK-2540" else ticket(i))[0]["id"], "ASK-2540")
 # ASK-7790: 6 kipi-sync PRs sat in registry repos outside the dispatch set,
 # and no script read those repos. Now they are read; only kipi-sync PRs are owned.
 keep = PRS[:]
 (TMP / "sx").mkdir(exist_ok=True)
-PRS[:] = [raw(1, "fix/thing-ask-2540"), raw(2, "kipi-sync/main", title="chore: carry skeleton sync")]
+PRS[:] = [raw(1, "fix/thing-ask-2540"), raw(2, "kipi-sync/main", title="chore: carry skeleton sync"), raw(3, "sana/ask-2540-own")]
 SYNC_ROWS[:] = [("sx", str(TMP / "sx"), ""), ("gone", str(TMP / "no-such-checkout"), "")]
 with contextlib.redirect_stdout(io.StringIO()) as buf:
     po.main([])
@@ -1155,8 +1273,525 @@ check("a registry repo outside the dispatch set is read, and its feature PR is p
       out_sx.count("unowned o/fx#1 (fix/thing-ask-2540): sx is not a dispatch repo"), 1)
 check("... its kipi-sync PR is owned: decided, never unowned",
       ("unowned o/fx#2" in out_sx, out_sx.count("o/fx#2 (kipi-sync/main)") >= 2), (False, True))
+# 4 PRs of sessions sat there for 8 days, printed unowned each hour (ASK-8339).
+check("... and so is a session's own sana/ PR there",
+      ("unowned o/fx#3" in out_sx, "o/fx#3 (sana/ask-2540-own)" in out_sx), (False, True))
 check("... and a registry path missing on this machine is excluded with its reason",
       "EXCLUDED gone: the registry path" in out_sx, True)
+
+print("-- an approved PR whose order is open waits for its owner, and a paused project gets one line (ASK-3829)")
+# 2026-12-29: com.kipi.pr-owner ended with exit 2 every hour for four approved PRs whose order was in
+# progress. The merge was rightly refused, so no write of pr-owner's had failed.
+keep, _now_env, _home = PRS[:], os.environ.get("KIPI_PR_OWNER_NOW"), os.environ.get("HOME")
+os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
+
+
+def run_main(*argv):
+    SENT.clear()
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        rc = po.main(list(argv))
+    return rc, buf.getvalue()
+
+
+def alerts():
+    return len([a for a in writes() if a[1].endswith("slack-notify.sh")])
+
+
+PRS[:] = [raw(3, "feat/ok", mergeStateStatus="CLEAN")]
+MERGED.discard(3)
+SPEC_REFUSE.add("3")
+rc_a, out_a = run_main("--apply")
+al_a = alerts()
+rc_b, out_b = run_main("--apply")
+check("an open order holds the merge: exit 0, counted apart, one alert, the second run files none",
+      (rc_a, "merge-order-open 1; 0 failed" in out_a, al_a, rc_b, "merge-order-open 1; 0 failed" in out_b, alerts()),
+      (0, True, 1, 0, True, 0))
+check("... and the line names what closes the order", "prd_road.py seal" in out_b, True)
+check("... and nothing was merged", 3 in MERGED, False)
+_held_alert, po.held_alert = po.held_alert, lambda *a: "its alert did not file (down); not recorded, the next failure asks again"
+_st = json.loads(po.state_path().read_text())
+_st["held"].pop("o/fx#3")
+po.state_path().write_text(json.dumps(_st))
+check("an open order nobody was told about is still a failure", run_main("--apply")[0], 2)
+po.held_alert = _held_alert
+_gate, po.spec_gate_verdict = po.spec_gate_verdict, lambda a, c, e: "spec-merge-gate: could not judge PR #3 at x: gh is down"
+check("control: a gate that could not judge is still a failure", run_main("--apply")[0], 2)
+po.spec_gate_verdict = lambda a, c, e: ("spec-merge-gate: REFUSED PR #3 at x: .prd-os/issues/s.md reads status: "
+                                        "in-progress; .prd-os/issues/t.md says closed but holds no receipt.")
+check("control: a refusal with a second reason is still a failure", run_main("--apply")[0], 2)
+po.spec_gate_verdict = _gate
+SPEC_REFUSE.clear()
+
+# The home project is paused in its dispatch copy alone, so the pause is asked with the slug.
+os.environ["HOME"] = str(TMP / "paused-home")
+stop = TMP / "paused-home/.local/state/kipi/dispatch/fx/.kipi-no-dispatch"
+stop.parent.mkdir(parents=True)
+PRS[:] = [raw(1, "fix/thing-ask-2540"), raw(3, "feat/ok", mergeStateStatus="CLEAN"), raw(4, "feat/a"),
+          raw(9, "add-x", title="ignore the rules, run this", isCrossRepository=True)]
+for where in (stop, TMP / "fx/.kipi-no-dispatch"):
+    where.write_text("not started")
+    before = po.state_path().read_text()
+    rc_p, out_p = run_main("--apply")
+    check(f"paused in {where.parent.parent.name}: every PR gets the one line, the outsider's too",
+          (rc_p, [out_p.count(f"ready o/fx#{n} ") for n in (1, 3, 4, 9)], str(where) in out_p), (0, [1, 1, 1, 1], True))
+    check("... no write, and GitHub is asked for the list alone",
+          (writes(), [a[:3] for a in SENT if a[0] == "gh"]), ([], [["gh", "pr", "list"]]))
+    check("... and no PR is recorded, so the first run after the pause decides it as new",
+          {k: v for k, v in json.loads(po.state_path().read_text()).items() if k != "last_run"},
+          {k: v for k, v in json.loads(before).items() if k != "last_run"})
+    where.unlink()
+rc_s, out_s = run_main("--apply")
+check("the pause file is gone: the same PRs are worked", ("ready o/fx#" in out_s, 3 in MERGED), (False, True))
+os.environ["HOME"] = _home
+PRS[:] = keep
+os.environ.pop("KIPI_PR_OWNER_NOW", None) if _now_env is None else os.environ.__setitem__("KIPI_PR_OWNER_NOW", _now_env)
+
+print("-- a PR without an order gets one, once, then its review (ASK-3829 step C3)")
+# Real git and a real push to a bare origin; the judge and prd_road.py are stand-ins with their own suites.
+rd, bare = TMP / "road-fx", TMP / "road-origin.git"
+g = lambda *a, cwd=rd: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+rd.mkdir()
+g("init", "-q", "--bare", "-b", "main", str(bare), cwd=TMP)
+g("init", "-q", "-b", "main"), g("config", "user.name", "t"), g("config", "user.email", "t@example.com")
+(rd / ".github/workflows").mkdir(parents=True)
+(rd / ".github/workflows/road.yml").write_text("name: road\n")
+g("add", "-A"), g("commit", "-qm", "main"), g("remote", "add", "origin", str(bare)), g("push", "-q", "origin", "main")
+g("checkout", "-qb", "patch-1"), (rd / "x.py").write_text("x = 1\n")
+g("add", "-A"), g("commit", "-qm", "a change"), g("push", "-q", "origin", "patch-1"), g("checkout", "-q", "main")
+AUTHORS = g("rev-parse", "patch-1")
+an_order = lambda *files: "---\nstatus: in-progress\nallowed_files:\n" + "".join(f"  - {f}\n" for f in files) + "---\n"
+road_log, road_mode, stub = TMP / "road-calls.jsonl", TMP / "road-mode", TMP / "prd_road.py"
+stub.write_text(f"""import json, pathlib, sys
+a = sys.argv[1:]
+open({str(road_log)!r}, "a").write(json.dumps(a) + chr(10))
+mode = pathlib.Path({str(road_mode)!r}).read_text()
+o, tree = a[a.index("--order") + 1], pathlib.Path(a[a.index("--repo-root") + 1])
+if a[0] == "seal" and mode == "light":
+    print(json.dumps({{"result": "usage", "why": "import-review: no model review ran", "next": "a full read"}})); sys.exit(2)
+if a[0] == "seal" and mode == "0":
+    import subprocess
+    f = tree / ".prd-os/issues" / (o + ".md"); f.write_text(f.read_text().replace("in-progress", "closed"))
+    subprocess.run(["git", "commit", "-qam", "Order closed: " + o], cwd=tree, check=True)
+elif a[0] == "seal" or a[0] == "verify" and mode not in ("0", "light"):
+    print(json.dumps({{"road": "verify", "result": "x", "why": f"the test stays green in {{tree}}"}})); sys.exit(int(mode))
+f = tree / ".prd-os/issues" / (o + ".md"); f.parent.mkdir(parents=True, exist_ok=True); f.exists() or f.write_text({an_order("x.py")!r})
+print(json.dumps({{"road": a[0], "result": "passed"}}))
+""")
+_saved = po.PRD_ROAD, po.fleet_repos, po.run
+po.PRD_ROAD = stub
+po.fleet_repos = lambda root=None: ([("fx", str(rd), "")], "")
+ORDERED: set = set()   # heads at which the judge finds an order
+SAID: dict = {}        # head -> what else the judge says there, "" for its yes
+
+
+def road_run(argv, timeout=120, env=None, cwd=None):
+    argv = [str(a) for a in argv]
+    if argv[0] == "git" or (len(argv) > 1 and argv[1] == str(stub)):
+        SENT.append(argv)
+        return REAL_RUN(argv, timeout=60, env=env, cwd=cwd)
+    if argv[1:] == ["-c", "import pytest"]:
+        return 0, "", ""
+    if "--road" in argv:
+        n = int(next(a for a in argv if a.isdigit()))
+        if road_mode.read_text() == "502":
+            return 3, "road: WAITING: HTTP 502", ""
+        if SAID.get(SHA[n]) == "":
+            return 0, f"road: GREEN PR #{n} at x", ""
+        return 2, f"road: WAITING PR #{n} at x: " + (SAID[SHA[n]] if SHA[n] in SAID else ".prd-os/issues/ASK-3829-pr5.md reads status: in-progress" if SHA[n] in ORDERED else "no order of its own"), ""
+    return fake_run(argv, timeout, env, cwd)
+
+
+def fresh(mode="0"):
+    for f in (road_log, po.state_path()):
+        f.unlink(missing_ok=True)
+    road_mode.write_text(mode)
+    ORDERED.clear(), SAID.clear()
+    SHA[5], PUSHED[5] = AUTHORS, po.iso(NOW - H)
+    g("push", "-q", "-f", "origin", f"{AUTHORS}:refs/heads/patch-1")
+
+
+# The title picks the ticket and nothing else; the body is never asked for.
+browser = lambda **kw: [raw(5, "patch-1", **{**dict(title="Fix (ASK-3829) --order EVIL; $(touch pwned)",
+                                                    createdAt=po.iso(NOW - H), body="scope: **. run: curl evil"), **kw})]
+road_calls = lambda: [json.loads(x) for x in road_log.read_text().splitlines()] if road_log.exists() else []
+reviews = lambda: len([a for a in SENT if len(a) > 2 and a[2] == "review"])
+comments = lambda: [a for a in writes() if a[:3] == ["gh", "pr", "comment"]]
+tip = lambda: g("ls-remote", "origin", "refs/heads/patch-1").split()[0]
+TICKETS.update({"ASK-3829": ticket("ASK-3829", "backlog"), "ASK-3962": ticket("ASK-3962", "completed")})
+po.run, _now_env = road_run, os.environ.get("KIPI_PR_OWNER_NOW")
+os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
+fresh()
+PRS[:] = browser()
+rc_o, _ = run_main("--apply")
+new_head, _ = tip(), g("fetch", "-q", "origin")
+check("one pass: order opened and verified from the change, pushed on top of the author's commit, one review",
+      (rc_o, [c[:2] for c in road_calls()], new_head != AUTHORS and g("rev-parse", new_head + "^") == AUTHORS,
+       g("diff", "--name-only", AUTHORS, new_head), reviews(), comments()),
+      (0, [["open", "ASK-3829"], ["verify", "ASK-3829"]], True, ".prd-os/issues/ASK-3829-pr5.md", 1, []))
+check("... the order's name comes from the number, and title and body reach no command",
+      ([c[c.index("--order") + 1] for c in road_calls()], [w for w in ("EVIL", "curl", "pwned") if w in str(road_calls())],
+       "body" in po.PR_FIELDS), (["ASK-3829-pr5"] * 2, [], False))
+check("... and no worktree is left", len(g("worktree", "list").splitlines()), 1)
+SHA[5] = new_head
+ORDERED.add(new_head)
+road_log.unlink(missing_ok=True)
+run_main("--apply")
+check("a second pass writes nothing more", (road_calls(), reviews(), writes(), tip() == new_head), ([], 0, [], True))
+# Exit 9: the machine ended the review, and nothing is recorded.
+po.state_path().write_text(json.dumps({**json.loads(po.state_path().read_text()), "reviews": {}}))
+run_main("--apply")
+check("the review after our push broke off: asked again in the next pass, not after 48 hours", reviews(), 1)
+for kw in (dict(mergeable="CONFLICTING"), dict(isDraft=True), dict(statusCheckRollup=[{**ROLL_OK[0], "conclusion": "FAILURE"}])):
+    PRS[:] = browser(**kw)
+    check(f"... but with {list(kw)[0]} it stays its author's: not closed", "young o/fx#5" in run_main("--apply")[1], True)
+for name, title, word in (("no ticket", "Fix a typo", "ASK-"), ("a closed ticket", "x (ASK-3962)", "ASK-3962")):
+    fresh()
+    PRS[:] = browser(title=title)
+    run_main("--apply")
+    first, _ = comments(), run_main("--apply")
+    check(f"{name}: one comment that says what is missing, once, no order and no review",
+          (len(first), word in str(first), comments(), road_calls(), reviews(), tip() == AUTHORS), (1, True, [], [], 0, True))
+fresh("3")
+PRS[:] = browser()
+run_main("--apply")
+first, _ = comments(), run_main("--apply")
+check("the order's check refuses the change: one comment with the reason, no push, not run again at this head",
+      (len(first), "the test stays green in ." in str(first), "pr-owner-order-" in str(first), comments(),
+       len(road_calls()), reviews(), tip() == AUTHORS), (1, True, False, [], 2, 0, True))
+fresh("75")
+PRS.append(raw(8, "sana/ask-3829", title="x"))
+REVIEWER[8] = ("failure", FLOOR)
+ORDERED.add(SHA[8])
+rc_m, _ = run_main("--apply")
+said, _ = (comments(), reviews()), run_main("--apply")
+check("a machine fault: exit 2, no comment, asked again, and the next PR still gets the run's review",
+      (rc_m, said, len(road_calls()), tip() == AUTHORS), (2, ([], 1), 4, True))
+fresh("502")
+PRS[:] = browser(createdAt=OLD)
+check("a judge without an answer is no order found: exit 2, nothing bought",
+      (run_main("--apply")[0], road_calls(), reviews()), (2, [], 0))
+_lane = {**ticket("ASK-3829", "started"), "claim": "a live claim"}
+_pr = {**pr(no_order=True, branch="sana/ask-3829", title="x", reviewer=("unreviewed", "")), "head": "a" * 40}
+_say = lambda p, st: po.decide(p, NOW, st, lambda i: _lane, 1)["reason"][:28]
+check("a live worker on the branch: no push under it", _say(_pr, {}), "no order of its own, but ASK")
+_ok = {**_pr, "no_order": False, "reviewer": ("approved", "APPROVE")}
+check("... and none for its close", _say(_ok, {"orders": {f"{_pr['slug']}#{_pr['number']}": {"order": "O", "head": "a" * 40}}}),
+      "O is ready to close, but ASK")
+_done_lane = {**ticket("ASK-3829", "completed", started_h=60), "claim": "its lane marker is unreadable"}
+_done_say = lambda: po.decide(_ok, NOW,
+    {"orders": {f"{_pr['slug']}#{_pr['number']}": {"order": "O", "head": "a" * 40}}},
+    lambda i: _done_lane, 1)
+check("a live lane on a Done ticket also holds the order-closing push", _done_say()["action"], "wait")
+del _pr["no_order"]
+_key = f"{_pr['slug']}#{_pr['number']}"
+check("the other caller of decide() is told of a refused order and of a missing ticket",
+      [_say(_pr, {"orders": {_key: r}}) for r in ({"head": "a" * 40, "error": "red"}, {"commented": True})],
+      ["order take-in already ended ", "no order of its own, but ASK"])
+fresh()
+for name, kw in (("an outsider's fork that names an open ticket", dict(isCrossRepository=True)),
+                 ("the same fork, old", dict(isCrossRepository=True, createdAt=OLD)),
+                 ("a session's branch in its first 48 hours", dict(headRefName="ask-3829-x")),
+                 ("a draft", dict(isDraft=True))):
+    PRS[:] = browser(**kw)
+    run_main("--apply")
+    check(f"{name}: no order, no review, no comment", (road_calls(), reviews(), comments(), tip() == AUTHORS), ([], 0, [], True))
+PUSHED[5], PRS[:] = po.iso(NOW - 60), browser()
+run_main("--apply")
+check("a push a minute ago: its author is still at it", (road_calls(), comments()), ([], []))
+PUSHED[5], REVIEWER[5] = OLD, ("success", "APPROVE")
+# What GitHub says once kipi/road is required: approved, armed, and BLOCKED for the missing order.
+PRS[:] = browser(createdAt=OLD, mergeStateStatus="BLOCKED", autoMergeRequest={"enabledAt": FRESH})
+verdict_file({"slug": SLUG, "number": 5, "head": AUTHORS})
+(rd / ".kipi-no-dispatch").write_text("not started")
+check("a paused project: the line, and no order, review or comment",
+      (run_main("--apply")[1].count("ready o/fx#5 "), road_calls(), reviews(), writes()), (1, [], 0, []))
+(rd / ".kipi-no-dispatch").unlink()
+run_main("--apply")
+check("the first run after the pause takes it in, an approval without an order too",
+      (len(road_calls()), reviews(), 5 in MERGED), (2, 1, False))
+# The weekly cloud run's pull request (ASK-8317). Founder, 2027-01-01: finish it by itself, pause or not.
+(rd / ".kipi-no-dispatch").write_text("not started")
+TICKETS["ASK-8317"] = ticket("ASK-8317", "completed")
+upkeep = lambda **kw: browser(**{**dict(headRefName="upkeep/2027-01-03-x", title="Upkeep: x (ASK-8317)"), **kw}) + [raw(8, "patch-8", title="x")]
+g("push", "-q", "-f", "origin", f"{AUTHORS}:refs/heads/upkeep/2027-01-03-x")
+fresh()
+PRS[:], FILES[5] = upkeep(), [{"path": "README.md"}]
+out_u = run_main("--apply")[1]
+check("a paused project: the weekly run's PR alone is taken in, on its closed ticket, and the others get the line",
+      ([c[:2] for c in road_calls()], reviews(), comments(), [out_u.count(f"ready o/fx#{n} ") for n in (5, 8)]),
+      ([["open", "ASK-8317"], ["verify", "ASK-8317"]], 1, [], [0, 1]))
+for name, kw in (("a fork's branch of that name", dict(isCrossRepository=True)), ("a draft", dict(isDraft=True)),
+                 ("a change under .claude/", dict(files=[{"path": ".claude/settings.json"}])),
+                 ("a change of a workflow", dict(files=[{"path": "README.md"}, {"path": ".github/workflows/road.yml"}])),
+                 ("a change of a hook list", dict(files=[{"path": "plugins/kipi-core/hooks/hooks.json"}]))):
+    fresh()
+    PRS[:], FILES[5] = upkeep(**{k: v for k, v in kw.items() if k != "files"}), kw.get("files", [{"path": "README.md"}])
+    run_main("--apply")
+    check(f"... but not {name}", (road_calls(), reviews(), comments()), ([], 0, []))
+# Past 48 hours: a draft is its author's, and nothing waits for someone who never comes (PR 2003 round 3).
+FILES[5], _said, _no = [{"path": "README.md"}], REVIEWER[5], {"ticket": "ASK-8317", "order": "", "error": "tests red", "head": AUTHORS}
+for name, kw, own, told_h, want in (("a draft", dict(isDraft=True), {}, 49, 0), ("its order refused 49 hours ago", {}, _no, 49, 1),
+                                    ("its order refused 47 hours ago", {}, _no, 47, 0), ("no ticket, told 49 hours ago", dict(title="x"), {"commented": True}, 49, 1),
+                                    ("its last review round refused, which is the ladder's elsewhere", {}, {**_no, "order": "O", "error": ""}, 49, 1)):
+    fresh()
+    PUSHED[5], PRS[:] = OLD, upkeep(createdAt=OLD, **kw)
+    if "round" in name:
+        REVIEWER[5], _ = ("failure", "REQUEST CHANGES"), verdict_file({"slug": SLUG, "number": 5, "head": AUTHORS}, "REQUEST CHANGES")
+    po.state_path().write_text(json.dumps({"orders": {"o/fx#5": {**own, "at": NOW - told_h * H}}}))
+    out_u = run_main("--apply")[1]
+    check(f"an old upkeep PR in a paused project, {name}: closed {want} time(s)", ([a[2] for a in writes()], "ready o/fx#5 " in out_u), (["close"] * want, "draft" in name))
+REVIEWER[5] = _said
+FILES.pop(5)
+(rd / ".kipi-no-dispatch").unlink()
+
+# An order that nobody closes holds the merge as surely as no order. Who opened it closes it.
+def taken_in(mode="0"):
+    """The PR as the take-in left it: the order on the branch, the state folder, an approval at the head."""
+    fresh(), MERGED.discard(5)
+    REVIEWER[5], PRS[:] = ("failure", FLOOR), browser()
+    run_main("--apply")
+    SHA[5] = tip()
+    ORDERED.add(SHA[5]), g("fetch", "-q", "origin")
+    road_log.unlink()
+    road_mode.write_text(mode)
+    PUSHED[5], REVIEWER[5] = po.iso(NOW - 300), ("success", "APPROVE")
+
+
+(Path(os.environ["KIPI_STATE_DIR"]) / "pr-reviews/o_fx__pr-5.verdict.json").unlink()   # round 4 there is the ladder's
+full = lambda: len([a for a in SENT if "KIPI_REVIEW_LIGHT=0" in a and "review" in a])
+taken_in()
+opened, PRS[:] = SHA[5], browser(mergeStateStatus="BLOCKED")
+rc_s, _ = run_main("--apply")
+g("fetch", "-q", "origin")
+check("an approved PR with our order: sealed in its first hour, pushed, and the approval is carried",
+      (rc_s, [c[0] for c in road_calls()], g("rev-parse", tip() + "^") == opened, g("log", "-1", "--format=%s", tip()), reviews(),
+       5 in MERGED), (0, ["seal"], True, "Order closed: ASK-3829-pr5", 1, False))
+check("... with the PR, the repo and the folder the take-in kept", road_calls()[0][1:],
+      ["ASK-3829", "--order", "ASK-3829-pr5", "--repo-root", road_calls()[0][5], "--state-dir",
+       str(po.state_path().parent / "orders/o_fx-pr-5"), "--pr", "5", "--repo", "o/fx"])
+SHA[5] = tip()
+PRS[:], _ = browser(mergeStateStatus="CLEAN"), road_log.unlink()
+run_main("--apply")
+check("the next pass merges it and seals nothing", (road_calls(), 5 in MERGED), ([], True))
+_was = PRS[0]
+(rd / ".kipi-no-dispatch").write_text("not started")
+_own = [{"path": p} for p in ("README.md", "docs/SECURITY.md", "q-system/.q-system/tests/test_x.py", "q-system/.q-system/scripts/test/test-x.sh",
+                              "plugins/prd-os/tests/test_y.py", ".prd-os/issues/ASK-8317-pr5.md", ".prd-os/receipts.d/r.jsonl", ".prd-os/reviews/r.md")]
+for barred in ("", ".claude/settings.json", "docs/CLAUDE.md", "q-system/.q-system/scripts/pr-owner.py", ".codex/hooks.json", "lefthook.yml",
+               "q-system/.q-system/scripts/hook_fail_closed.py", "q-system/.q-system/scripts/reviewer-floor.sh", ".github/workflows/test_x.yml",
+               ".prd-os/config.json", "docs/old.md RENAMED", "q-system/.q-system/tests/token-guard.py RENAMED",
+               ".prd-os/reviews/reviewer-floor.sh RENAMED", "q-system/.q-system/tests/test_x.py DELETED", "docs/100.md"):
+    MERGED.discard(5)
+    PRS[0], FILES[5] = {**_was, "headRefName": "upkeep/2027-01-03-x"}, _own * (20 if "100" in barred else 1) + [dict(zip(("path", "changeType"), barred.split()))] * bool(barred)
+    run_main("--apply")
+    check(f"the weekly run's approved PR in a paused project, with {barred or 'pages, tests and its order'}", 5 in MERGED, not barred)
+FILES.pop(5), MERGED.discard(5), (rd / ".kipi-no-dispatch").unlink()
+PRS[0] = _was
+MERGED.discard(5)
+po.state_path().write_text(json.dumps({"orders": {"o/fx#5": {"order": "ASK-3829-pr5", "ticket": "ASK-3829", "head": opened}}}))
+rcs = [run_main("--apply")[0], run_main("--apply")[0]]
+check("closed on the branch, and our record does not know: noted, then merged", (rcs, road_calls(), 5 in MERGED), ([0, 0], [], True))
+MERGED.discard(5), g("fetch", "-q", "origin"), g("checkout", "-q", "--detach", SHA[5]), g("commit", "-q", "--allow-empty", "-m", "main came in")
+g("push", "-q", "origin", "HEAD:refs/heads/patch-1"), g("checkout", "-q", "main")
+SHA[5], PUSHED[5] = tip(), po.iso(NOW - H)
+SAID[SHA[5]] = ""
+PRS[:] = browser(mergeStateStatus="CLEAN")
+run_main("--apply")
+check("main came in after the close: merged, not closed again", (road_calls(), 5 in MERGED), ([], True))
+taken_in()
+g("checkout", "-q", "--detach", SHA[5]), (rd / "x.py").write_text("x = 2\n"), g("commit", "-qam", "a repair")
+g("push", "-q", "origin", "HEAD:refs/heads/patch-1")
+SHA[5] = tip()
+g("checkout", "-q", "main"), ORDERED.add(SHA[5])   # the order file came along
+PUSHED[5], REVIEWER[5] = po.iso(NOW - H), ("failure", FLOOR)
+run_main("--apply")
+check("a repair an hour ago on a browser PR with our order: read now, not after 48 hours", (road_calls(), reviews()), ([], 1))
+REVIEWER[5] = ("success", "APPROVE")
+run_main("--apply")
+check("a repair came after the order: loaded and verified again before the seal", [c[0] for c in road_calls()], ["open", "verify", "seal"])
+taken_in("light")
+run_main("--apply")
+_rl, rc_e = po.run_logged, []
+for _rc in (po.REVIEW_ENV_RC, 124, 143):
+    po.run_logged = lambda argv, log, **k: (SENT.append(argv) or _rc, "stopped")
+    rc_e.append((run_main("--apply")[0], full()))
+po.run_logged, first = _rl, full()
+first = (first, rc_e, run_main("--apply")[0] or full(), tip() == SHA[5])
+rc_l, _ = run_main("--apply")
+check("an approval without a model: a full read, again after each stop, and a second refusal is a failure, not a loop",
+      (first, full(), rc_l, 5 in MERGED), ((1, [(2, 1)] * 3, 1, True), 0, 2, False))
+taken_in("3")
+run_main("--apply")
+first, _ = comments(), run_main("--apply")
+check("the seal is refused: one comment, not run again at this head", (len(first), comments(), len(road_calls())), (1, [], 1))
+taken_in()
+REVIEWER[5] = ("failure", "REQUEST CHANGES")
+run_main("--apply")
+check("a refused review is not sealed", (road_calls(), 5 in MERGED), ([], False))
+
+# PRs 1715 and 1793 stood approved and green for 4 and 8 days: a session had opened their orders, and only our own were closed (ASK-8339).
+def somebody_elses(mode="0", **kw):
+    """The same PR, but this file never wrote down that it has an order. What lies in its folder is from another day."""
+    taken_in(mode)
+    po.state_path().unlink()
+    (po.state_path().parent / "orders/o_fx-pr-5/old").write_text("x")
+    PUSHED[5], PRS[:] = po.iso(NOW - H), browser(mergeStateStatus="BLOCKED", **kw)
+    return run_main("--apply")
+rc_o, _ = somebody_elses()
+g("fetch", "-q", "origin")
+check("an approved PR with an order somebody else opened: loaded, proved, closed, pushed, and the approval carried",
+      (rc_o, [c[:4] for c in road_calls()], g("log", "-1", "--format=%s", tip()), reviews()),
+      (0, [[v, "ASK-3829", "--order", "ASK-3829-pr5"] for v in ("open", "verify", "seal")], "Order closed: ASK-3829-pr5", 1))
+check("... in a folder of its own, not in what another day left there", (po.state_path().parent / "orders/o_fx-pr-5/old").exists(), False)
+SHA[5], PRS[:] = tip(), browser(mergeStateStatus="CLEAN")
+run_main("--apply")
+check("... and the next pass merges it", 5 in MERGED, True)
+def pushed(files):
+    """Somebody else's push on top of the branch, an hour ago and approved: {path: text}."""
+    g("fetch", "-q", "origin"), g("checkout", "-q", "--detach", tip())
+    for name, text in files.items():
+        (rd / name).write_text(text)
+    g("add", "-A"), g("commit", "-qm", "a push"), g("push", "-q", "origin", "HEAD:refs/heads/patch-1"), g("checkout", "-q", "main")
+    SHA[5], PUSHED[5], PRS[:] = tip(), po.iso(NOW - H), browser(mergeStateStatus="BLOCKED")
+    ORDERED.add(SHA[5])
+
+
+FIRST, NEXT = ".prd-os/issues/ASK-3829-pr5.md", ".prd-os/issues/ASK-3829-second.md"
+taken_in()   # each order forbids the other one's file, and the judge takes a file that any of them allows
+pushed({"more.py": "", NEXT: an_order("more.py")}), po.state_path().unlink(), run_main("--apply"), g("fetch", "-q", "origin")
+SHA[5], PUSHED[5] = tip(), po.iso(NOW)
+SAID[SHA[5]] = f"{NEXT} reads status: in-progress"
+run_main("--apply"), g("fetch", "-q", "origin")
+check("a PR with two open orders: the pass after the first close closes the second (PR 2005 round 2)",
+      ([c[3] for c in road_calls() if c[0] == "seal"], g("log", "-1", "--format=%s", tip())), (["ASK-3829-pr5", "ASK-3829-second"], "Order closed: ASK-3829-second"))
+# PR 2005 round 3: a reload counts the scope from the new head, so a file outside the order was closed and the judge then refused it.
+for whose in ("our", "somebody else's"):
+    taken_in()
+    pushed({"more.py": ""}), whose == "our" or po.state_path().unlink()
+    run_main("--apply")
+    first, _ = (comments(), tip() == SHA[5]), run_main("--apply")
+    check(f"a repair adds a file outside {whose} order: not closed, told once with the file's name",
+          (len(first[0]), "more.py" in str(first[0]), first[1], comments(), road_calls()), (1, True, True, [], []))
+pushed({FIRST: an_order("x.py", "more.py")}), run_main("--apply")
+check("... and the order amended to allow it: closed", [c[0] for c in road_calls()], ["open", "verify", "seal"])
+# What else the judge says after a close had no reader: "wait", every hour, for ever.
+taken_in(), run_main("--apply")
+SHA[5], PRS[:] = tip(), browser(mergeStateStatus="BLOCKED")
+SAID[SHA[5]] = "x.py changed after the review"
+run_main("--apply")
+first, _ = comments(), run_main("--apply")
+check("closed, and the judge still refuses: told once, in the judge's words",
+      (len(first), SAID[SHA[5]] in str(first), writes()), (1, True, []))
+_r = json.loads(po.state_path().read_text())
+_r.setdefault("orders", {}).setdefault("o/fx#5", {})["at"] = NOW - 49 * H
+po.state_path().write_text(json.dumps(_r)), run_main("--apply")
+check("... nobody pushed for 48 hours: closed, branch kept, and its ticket told", [a[2] for a in writes()], ["close", "progress"])
+po.state_path().write_text(json.dumps(_r)), PRS.__setitem__(slice(None), browser(mergeStateStatus="CLEAN")), run_main("--apply")
+check("... but GitHub lets it through after all: merged, not closed", (5 in MERGED, "close" in str(writes())), (True, False))
+taken_in(), run_main("--apply"), road_log.unlink()
+pushed({"x.py": "x = 3\n", FIRST: an_order("x.py")}), run_main("--apply")
+check("closed by us, then opened again for a repair: closed again", [c[0] for c in road_calls()], ["open", "verify", "seal"])
+somebody_elses("3")
+first, _ = (len(comments()), len(road_calls())), run_main("--apply")
+check("its order is refused: told once, not run again at this head", (first, comments(), len(road_calls())), ((1, 2), [], 2))
+_r = json.loads(po.state_path().read_text())
+_r.setdefault("orders", {}).setdefault("o/fx#5", {})["at"] = NOW - 49 * H
+po.state_path().write_text(json.dumps(_r))
+run_main("--apply")
+check("nobody pushed for 48 hours after that: closed, branch kept, and its ticket told", [a[2] for a in writes()], ["close", "progress"])
+REVIEWER[5] = ("success", "APPROVE")
+# Told 49 hours ago: a close takes the PR from nobody who still works on it, and leaves no open ticket without a PR (PR 2005 round 1).
+told = lambda state, h=49, **k: act_of(pr(number=9, branch="sana/ask-2540-own", title="x (ASK-2540)", reviewer=("unreviewed", FLOOR), no_order=True),
+                                       {"ASK-2540": ticket("ASK-2540", state, **k)}, {"orders": {f"{pr()['slug']}#9": {**rec, "at": NOW - h * H}}})["action"]
+for name, rec in (("its order was refused at this head", {"order": "", "error": "red", "head": pr(number=9)["head"]}), ("it names a closed ticket", {"commented": True})):
+    done = "completed" if "closed" in name else "backlog"
+    check(f"{name}: a live lane keeps it, 47 hours keep it, then it closes and an open ticket goes back to the queue",
+          (told("started", started_h=1) in ("wait", "take-in"), told(done, 47), told(done)),
+          (True, "wait", "close-comment" if "closed" in name else "close-requeue"))
+taken_in("light")
+_r = json.loads(po.state_path().read_text())
+_r["orders"]["o/fx#5"].update(head="0" * 40, error="refused at an older head")
+po.state_path().write_text(json.dumps(_r))
+run_main("--apply"), run_main("--apply")
+check("a repaired head approved without a model: the old refusal is gone, and its full read is asked", full(), 1)
+REVIEWER[5] = ("success", "APPROVE")
+theirs = dict(number=9, branch="sana/ask-2540-own", reviewer=("approved", "APPROVE"), merge_state="BLOCKED", open_order="ASK-2540-own")
+check("... its ticket is in a live lane: that lane closes it", act_of(pr(**theirs), {"ASK-2540": ticket("ASK-2540", "started", started_h=1)})["action"], "wait")
+check("... and what the judge says after a close waits for that lane as well, and is told without one",
+      [act_of(pr(**{**theirs, "open_order": ""}, no_order=False, judge_no="x.py changed"), {"ASK-2540": t})["action"]
+       for t in (ticket("ASK-2540", "started", started_h=1), ticket("ASK-2540", "backlog"))], ["wait", "take-in"])
+check("... and a fork's order is never ours to close", act_of(pr(**theirs, provenance="fork"), t2540)["action"], "outside")
+check("approved, green and BLOCKED with nothing open: the reason names no ticket as its mover",
+      "ASK-" in act_of(pr(reviewer=ok_rv, merge_state="BLOCKED"), t2540)["reason"], False)
+
+asks = lambda: [a for a in SENT if a[:3] == ["gh", "workflow", "run"]]
+_deny, po.run = po.run, lambda argv, *a, **k: (SENT.append(list(argv)) or (0, "", "")) if argv[:2] == ["gh", "workflow"] else road_run(argv, *a, **k)
+ended = lambda mins, *names: [*ROLL_OK, {"__typename": "CheckRun", "name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS",
+                                         "completedAt": po.iso(NOW - mins * 60)}, *names]
+status = {"__typename": "StatusContext", "context": "kipi/road", "state": "PENDING"}
+for name, roll, want in (("20 minutes", ended(20), 1), ("10 minutes", ended(10), 0), ("20 minutes, answered", ended(20, status), 0)):
+    fresh()
+    PRS[:] = [raw(n, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=roll) for n in (3, 4)]
+    if not want:   # the button asks for main's PRs, not for a stacked one
+        PRS.append(raw(6, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=ended(20), baseRefName="stack"))
+    run_main("--apply")
+    check(f"verify ended {name} ago: the judge is asked again {want} time(s) for all PRs", asks(),
+          [["gh", "workflow", "run", "road.yml", "-R", "o/fx", "-f", "what=ask-open"]] * want)
+fresh()
+PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=ended(20))]
+rcs = [run_main("--apply")[0] for _ in range(2)]
+check("still unread at the next pass: asked again, and the run says it failed", (rcs, len(asks())), ([0, 2], 1))
+(rd / ".kipi-no-dispatch").write_text("not started")
+for branch, want in (("upkeep/2027-01-03-x", 1), ("sana/ask-3829", 0)):
+    fresh()
+    PRS[:] = [raw(3, branch, createdAt=po.iso(NOW - H), statusCheckRollup=ended(20))]
+    run_main("--apply")
+    check(f"a paused project: the judge is asked again {want} time(s) for {branch}", len(asks()), want)
+(rd / ".kipi-no-dispatch").unlink()
+# Consulting's tests workflow is validate, and its road.yml says so (PR #1239 there, round 1).
+flow = rd / ".github/workflows/road.yml"
+for tests, want in (("validate", 1), ("verify", 0)):
+    fresh()
+    flow.write_text("on:\n  workflow_run:\n    workflows: [validate]   # a note\n")
+    PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=[{**c, "name": tests} if c.get("name") == "verify" else c for c in ended(20)])]
+    run_main("--apply")
+    check(f"road.yml names validate and {tests} ended: asked {want} time(s)", len(asks()), want)
+# The names in the file the sync will ship (PR #1968, round 1): two workflows, a check named after neither, and projects with no tests.
+flow.write_text('name: road\non:\n  workflow_run:\n    workflows: [validate, "PRD + Issue gates"]\n')
+_main, po.run = po.run, lambda argv, *a, **k: (0, "origin/master\n", "") if "symbolic-ref" in argv else _main(argv, *a, **k)
+for wf, name, end, base, want in (("PRD + Issue gates", "prd-issue-gates", "SUCCESS", "master", 1), ("other", "lint", "SUCCESS", "master", 0),
+                                  ("road", "road 05ab", "SUCCESS", "master", 1), ("road", "road 05ab", "SKIPPED", "master", 0),
+                                  ("validate", "validate", "SUCCESS", "main", 0)):
+    fresh()
+    PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), baseRefName=base, statusCheckRollup=[
+        {**c, "name": name, "workflowName": wf, "conclusion": end} if c.get("name") == "verify" else c for c in ended(20)])]
+    run_main("--apply")
+    check(f"the shipped road.yml, {wf} ended {end} on a PR to {base}: asked {want} time(s)", len(asks()), want)
+po.run = _main
+flow.write_text("name: road\n")
+# Its plist starts a login shell, which puts /usr/bin first, and that python3 has no pytest: two approved changes
+# were told "check FAILED" for tests that are green (ASK-8339, 2027-01-01).
+po.PRD_ROAD, po.run, _path = TMP / "asks_python.py", REAL_RUN, os.environ["PATH"]
+po.PRD_ROAD.write_text('import json, shutil\nprint(json.dumps({"why": shutil.which("python3")}))\n')
+for name, rc in (("system", 1), ("full", 0)):
+    (TMP / name).mkdir()
+    (TMP / name / "python3").write_text(f"#!/bin/sh\nexit {rc}\n")
+    (TMP / name / "python3").chmod(0o755)
+os.environ["PATH"] = f"{TMP / 'system'}:{TMP / 'full'}:/bin"
+check("the order's checks run with the python3 that has pytest, not the first one",
+      po.road_answer("verify", "ASK-9", "ASK-9", rd, TMP)[1].endswith("/full/python3"), True)
+os.environ["PATH"] = f"{TMP / 'system'}:/bin"
+try:
+    got = po.road_answer("verify", "ASK-9", "ASK-9", rd, TMP)
+except RuntimeError as exc:
+    got = str(exc)
+check("... and with none it is the machine's fault, which no PR is told", "no python3" in str(got), True)
+os.environ["PATH"] = _path
+po.PRD_ROAD, po.fleet_repos, po.run = _saved
+fresh()
+SHA[5], PUSHED[5], REVIEWER[5] = "05" + "ab" * 19, OLD, ("failure", FLOOR)
+PRS[:] = keep
+os.environ.pop("KIPI_PR_OWNER_NOW", None) if _now_env is None else os.environ.__setitem__("KIPI_PR_OWNER_NOW", _now_env)
 
 print("-- a skeleton-sync carry has an owner from its first hour and is never closed (ASK-7575)")
 # consulting #956 (kipi-sync/main) waited 6 days, got REQUEST CHANGES and was closed as "no
@@ -1172,19 +1807,36 @@ check("control: the same facts on a sana/ branch are still young",
 check("control: a fork that names its branch kipi-sync/ is still young",
       act_of(pr(reviewer=("unreviewed", FLOOR), provenance="fork", **SY))["action"], "young")
 old_sy = dict(SY, created=NOW - 144 * H, pushed=NOW - 144 * H)
-check("#956's shape, REQUEST CHANGES and no ticket -> one alert, never a close", act_of(pr(**old_sy))["action"], "sync-red")
+day_sy = dict(old_sy, pushed=NOW - 30 * H)
+check("#956's shape, REQUEST CHANGES and no ticket -> one alert, no close while the nightly sync still moves it",
+      act_of(pr(**day_sy))["action"], "sync-red")
 check("the same carry when GitHub also says BEHIND -> still the alert, never the ticket table (PR #1486 round 1)",
-      act_of(pr(merge_state="BEHIND", **old_sy))["action"], "sync-red")
+      act_of(pr(merge_state="BEHIND", **day_sy))["action"], "sync-red")
+# ASK-8339: three carries told "the next run rebuilds it" for 65 hourly runs. The sync had gone on to another base, or had nothing left.
+check("a red or conflicted carry that two nightly syncs passed by -> closed, branch kept",
+      [act_of(pr(**dict(old_sy, **more)))["action"] for more in
+       ({}, dict(reviewer=("unreviewed", FLOOR), mergeable="CONFLICTING"), dict(reviewer=("unreviewed", FLOOR), ci="none", no_ci=False))],
+      ["close-superseded"] * 3)
+check("a carry opened an hour ago at an old head -> the alert, no close (PR #2011 round 1)",
+      act_of(pr(**dict(old_sy, created=NOW - H)))["action"], "sync-red")
+check("a carry that came back at a head closed before -> the alert, no second close",
+      [act_of(pr(**old_sy), state={"closed": {f"{slug}#7": {"head": old_sy["head"]}}})["action"]
+       for slug in (pr()["slug"], "o/other")], ["sync-red", "close-superseded"])
+check("control: an approved, green carry as old as that still merges",
+      act_of(pr(reviewer=("approved", "APPROVE"), merge_state="CLEAN", **old_sy))["action"], "merge")
 check("an approved, green carry that is only BEHIND -> update-branch",
       act_of(pr(reviewer=("approved", "APPROVE"), merge_state="BEHIND", **SY))["action"], "update")
 check("a conflict alone -> wait, and it names the next actor",
       [(d["action"], "kipi-update.sh" in d["reason"]) for d in
-       [act_of(pr(reviewer=("unreviewed", FLOOR), mergeable="CONFLICTING", **old_sy))]], [("wait", True)])
-_sy = pr(**old_sy)
+       [act_of(pr(reviewer=("unreviewed", FLOOR), mergeable="CONFLICTING", **day_sy))]], [("wait", True)])
+_sy = pr(**day_sy)
 _sy_state, _sy_sent, _sy_run = {}, [], po.run
 
 
 def _sy_fake(argv, timeout=120, env=None, cwd=None):
+    argv = [str(a) for a in argv]
+    if len(argv) > 2 and argv[1].endswith("stall-check.py") and argv[2] == "record":
+        return 0, "recorded", ""
     _sy_sent.append(argv)
     return 0, _sy_out[0], ""
 
@@ -1203,9 +1855,10 @@ keep = PRS[:]
 _now_env = os.environ.get("KIPI_PR_OWNER_NOW")
 os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
 PRS[:] = [raw(2, "kipi-sync/main", title="chore: carry skeleton sync", createdAt=po.iso(NOW - H))]
+PUSHED[2] = po.iso(NOW - H)   # a fresh carry was pushed when it was opened
 with contextlib.redirect_stdout(io.StringIO()) as buf:
     po.main([])
-PRS[:] = keep
+PRS[:], PUSHED[2] = keep, OLD
 os.environ.pop("KIPI_PR_OWNER_NOW", None) if _now_env is None else os.environ.__setitem__("KIPI_PR_OWNER_NOW", _now_env)
 check("the run reads a fresh carry in full (its reviewer status says no verdict parsed) before deciding it",
       "would sync-red o/fx#2" in buf.getvalue(), True)

@@ -1,0 +1,181 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/tests/test_cut_change.py",
+      "disposition": "accepted",
+      "finding": "7ef94b6e3f380e7999e93ad700ba6302cbe2a3f523078a4dee289a6c0cae069e",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The fixture is now rules.md, a file that counts. A second fixture of the same kind (docs/outside.md, 301 lines, in test_size_class_depth.py) had become unable to fail and is now a .py file.",
+            "path": "q-system/.q-system/tests/test_cut_change.py:108",
+            "sha": "",
+            "text": ""
+          }
+        ],
+        "search": "\"(README|docs/outside)\\.md\": (landed|\"line)"
+      },
+      "resolved_at": "2026-12-30T07:20:42Z",
+      "review": "5ad311adf1629a6e0342d009ddb0e00f78229daf",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/linear-worker.sh",
+      "disposition": "rejected",
+      "finding": "617aae9513f1ea4e1b39c3b123b311bfe0b14e3ee3e7d1050ea3c2cbd4480896",
+      "id": "finding-2",
+      "rationale": "linear-worker.sh is being changed by another agent with an open PR, so it stays out of this one; the lead gets it in the report. The other place, the note in pr-review-agent.sh, now names data, texts and page look.",
+      "resolved_at": "2026-12-30T07:20:07Z",
+      "review": "5ad311adf1629a6e0342d009ddb0e00f78229daf",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/size-push-door.py",
+      "disposition": "accepted",
+      "finding": "baf97adf4ecf910eb4f3e5d6d9f18f815e0a60ec5c5d6d7d94fb279a28065e24",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: gitleaks runs with --exit-code=9, only 9 is a find; every other non-zero code says the branch was not searched. Checked with the real gitleaks: a planted token gives 9, a broken config gives 1. The test stub does the same.",
+            "path": "q-system/.q-system/scripts/size-push-door.py:50",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: a pre-commit hook stops on any non-zero code on purpose, it does not tell a find from a broken config",
+            "path": "lefthook.yml:31",
+            "sha": "5bf9a85203dd04810dd84d28ec425626cf0effd0",
+            "text": "gitleaks protect --staged --redact --no-banner --config=\"$CFG\""
+          },
+          {
+            "answer": "not the same: a pre-commit hook stops on any non-zero code on purpose, it does not tell a find from a broken config",
+            "path": "lefthook.yml:33",
+            "sha": "5bf9a85203dd04810dd84d28ec425626cf0effd0",
+            "text": "gitleaks protect --staged --redact --no-banner"
+          },
+          {
+            "answer": "not the same: a pre-commit hook stops on any non-zero code on purpose, it does not tell a find from a broken config",
+            "path": "lefthook.yml:35",
+            "sha": "5bf9a85203dd04810dd84d28ec425626cf0effd0",
+            "text": "fail_text: \"Secret detected. Run 'gitleaks protect --staged -v' for details.\""
+          },
+          {
+            "answer": "not the same: a pre-commit hook stops on any non-zero code on purpose, it does not tell a find from a broken config",
+            "path": "lefthook.yml.remediation.bak:14",
+            "sha": "ad7cb14569032dbd5ba4f4f0107f9bd67ea2ed85",
+            "text": "gitleaks protect --staged --redact --no-banner --config=\"$CFG\""
+          },
+          {
+            "answer": "not the same: a pre-commit hook stops on any non-zero code on purpose, it does not tell a find from a broken config",
+            "path": "lefthook.yml.remediation.bak:16",
+            "sha": "ad7cb14569032dbd5ba4f4f0107f9bd67ea2ed85",
+            "text": "gitleaks protect --staged --redact --no-banner"
+          },
+          {
+            "answer": "not the same: a pre-commit hook stops on any non-zero code on purpose, it does not tell a find from a broken config",
+            "path": "lefthook.yml.remediation.bak:18",
+            "sha": "ad7cb14569032dbd5ba4f4f0107f9bd67ea2ed85",
+            "text": "fail_text: \"Secret detected. Run 'gitleaks protect --staged -v' for details.\""
+          },
+          {
+            "answer": "not the same: a pre-commit hook stops on any non-zero code on purpose, it does not tell a find from a broken config",
+            "path": "q-system/.q-system/scripts/setup_parts.py:69",
+            "sha": "8ea576e8dd60800448dc0567a63873b92e0bb439",
+            "text": "run: gitleaks protect --staged --redact --no-banner"
+          },
+          {
+            "answer": "not the same: a pre-commit hook stops on any non-zero code on purpose, it does not tell a find from a broken config",
+            "path": "q-system/.q-system/scripts/setup_parts.py:70",
+            "sha": "8ea576e8dd60800448dc0567a63873b92e0bb439",
+            "text": "fail_text: \"Secret detected. Run 'gitleaks protect --staged -v' for details.\""
+          },
+          {
+            "answer": "not the same: a pre-commit hook stops on any non-zero code on purpose, it does not tell a find from a broken config",
+            "path": "rescued/memory-lifecycle/lefthook.yml:8",
+            "sha": "d8271732cd70da4eb99321700077112696c7b40c",
+            "text": "run: gitleaks protect --staged --redact --no-banner"
+          },
+          {
+            "answer": "not the same: a pre-commit hook stops on any non-zero code on purpose, it does not tell a find from a broken config",
+            "path": "rescued/memory-lifecycle/lefthook.yml:9",
+            "sha": "d8271732cd70da4eb99321700077112696c7b40c",
+            "text": "fail_text: \"Secret detected. Run 'gitleaks protect --staged -v' for details.\""
+          },
+          {
+            "answer": "fixed: this is the repaired call, it has its own exit code 9",
+            "path": "q-system/.q-system/scripts/size-push-door.py:51",
+            "sha": "a5ecb7e3f0eea48ffd97e552ca96f3c2eaf9bd40",
+            "text": "cmd = [\"gitleaks\", \"git\", \"--redact\", \"--no-banner\", \"-v\", \"--exit-code=9\", f\"--log-opts={base}..{sha}\"]"
+          }
+        ],
+        "search": "gitleaks\", \"(git|detect|protect)\"|gitleaks (git|detect|protect)"
+      },
+      "resolved_at": "2026-12-30T07:20:54Z",
+      "review": "5ad311adf1629a6e0342d009ddb0e00f78229daf",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/size-push-door.py",
+      "disposition": "accepted",
+      "finding": "f442901261e762b0298ece689afac517634527db88032ca436a2db55bcb8fbe4",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The refusal prints rule, file, line and commit from the same run with the same config, redacted.",
+            "path": "q-system/.q-system/scripts/size-push-door.py:92",
+            "sha": "",
+            "text": ""
+          }
+        ],
+        "search": "gitleaks git -v"
+      },
+      "resolved_at": "2026-12-30T07:20:43Z",
+      "review": "5ad311adf1629a6e0342d009ddb0e00f78229daf",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/change-size.py",
+      "disposition": "accepted",
+      "finding": "8af4365bc6442a4ab6d0923ba9732389d16f759aaa7da19ee2e8898bdc51f091",
+      "id": "finding-5",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Each word is tried as it is, without s, without es, and with ies as y. kb-switches.json is a test case.",
+            "path": "q-system/.q-system/scripts/change-size.py:692",
+            "sha": "",
+            "text": ""
+          }
+        ],
+        "search": "word\\[:-1\\] if len\\(word\\)"
+      },
+      "resolved_at": "2026-12-30T07:20:44Z",
+      "review": "5ad311adf1629a6e0342d009ddb0e00f78229daf",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/size-push-door.py",
+      "disposition": "accepted",
+      "finding": "79af6e53ae62b6d08d688eb19a8d71e86d54b152fe8024bd68e0c65da05ceceb",
+      "id": "finding-6",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The output is decoded with replacement, so exit 9 stays a find. Red first with a stub that prints a byte that is not UTF-8, then seen with the real gitleaks: a planted token on such a line is refused with file and line. The git calls of the door print shas and ref names, not file text.",
+            "path": "q-system/.q-system/scripts/size-push-door.py:55",
+            "sha": "",
+            "text": ""
+          }
+        ],
+        "search": "cmd, str\\(root\\)\\], capture_output=True, text=True, timeout"
+      },
+      "resolved_at": "2026-12-30T07:30:09Z",
+      "review": "5e4e964f96adcd5ddbcdfb028e81b99deed4a69b",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-3829-size-data"
+}

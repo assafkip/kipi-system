@@ -1,0 +1,6 @@
+{
+  "command": "bash -c 'python3 -m pytest q-system/.q-system/tests/test_hold_label_consumers.py -q -k clock'",
+  "output": ".....                                                                    [100%]\n5 passed, 30 deselected in 6.32s\n",
+  "exit_code": 0,
+  "ran_at": "2026-12-31T03:50:21+00:00"
+}

@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
-"""cap-ladder.py: below 1 cap in 10 merged PRs, rung 4+ routes and never splits (ASK-7786).
+"""rung 4 finishes the PR, nothing splits, an unread head is read before a decision.
 
-Why: the SPLIT rung filed 28 child tickets in its life and delivered 0
-(rca-ask6627-prs-never-converge-2026-12-09.md, root cause #4). When the review
-cap is rare, a capped ticket goes back through rescope instead of multiplying.
+The 21 recorded SPLIT parents replay against the new ladder: their cap sends
+them to rung 4 on the same PR, not to a decision. No ticket is filed, no PR is
+closed and no state is completed or canceled. The two rung 4 commands of
+2026-12-22 then pin the no-surprise-close gate: the closing rung needs its name,
+an unread head gets its read first even then, and finish must have run on that PR.
 
-The fixture world, the fakes and the helpers are test_cap_ladder.py's. The cap
-rate comes from merge-survival.py through the ladder's own gh seam (merged PRs)
-and CAP_LADDER_REVIEWS (the reviewer's verdict records), both inside the temp
-world. Nothing live is read.
-
-RED ON MAIN: CAP_LADDER_TEST_ROOT=<a main tree's scripts dir> makes the
-1-in-20 fixture split. The mutant at the end flips the comparison and must fail.
+The fixture world, the fakes and the helpers are test_cap_ladder.py's. Nothing
+live is read.
 
 Run: python3 q-system/.q-system/scripts/test/test_cap_ladder_cap_rate.py
 """
@@ -20,8 +17,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import os
+import subprocess
 import tempfile
-from datetime import datetime, timedelta, timezone
+import datetime as dt
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -29,124 +28,412 @@ spec = importlib.util.spec_from_file_location("test_cap_ladder_cases_rate", str(
 T = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(T)
 
-SPLIT_ANSWER = T.RCA + "DECISION: SPLIT\nSUBTICKET: part one :: one works\nSUBTICKET: part two :: two works\n"
+PARENTS = [4431, 5322, 5451, 4323, 5042, 3831, 4899, 1082, 2860, 7159, 7324,
+           7413, 7401, 7392, 7406, 7311, 7323, 7560, 7322, 7814, 7444]
+SPLIT_ANSWER = T.SPLIT_ANSWER
 
 
-def rate_world(capped: int, merged: int = 20, off_main: int = 0, verdicts: int = 20):
-    """decision_world (rung 4, the agent answers SPLIT) plus a cap-rate history for o/r.
+def _reviewer(env: dict, td: Path) -> None:
+    rv = td / "bin" / "reviewer"
+    rv.write_text("import json,os,sys\n"
+                  "open(os.environ['W']+'/reviewer.log','a').write(json.dumps(sys.argv[1:])+'\\n')\n")
+    rv.chmod(0o755)
+    env["CAP_LADDER_REVIEWER"] = f"{sys.executable} {rv}"
+    env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "kipi-system", "path": str(td)}])
 
-    `verdicts` of the merged PRs carry a usable verdict record, including the capped ones.
-    """
-    td, env = T.decision_world([SPLIT_ANSWER, SPLIT_ANSWER])
-    now = datetime.fromisoformat(env["CAP_LADDER_NOW"])
-    prs = [{"number": 100 + i, "headRefName": f"sana/ask-{100 + i}", "title": f"t (ASK-{100 + i})",
-            "mergedAt": (now - timedelta(days=1 + i)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "baseRefName": "release" if i < off_main else "main",
-            "mergeCommit": {"oid": f"{i:040x}"}} for i in range(merged)]
-    T.world(env, merged={"o/r": prs})
-    reviews = Path(env["CAP_LADDER_REVIEWS"])
-    for i in range(capped):
-        n = 100 + i
-        (reviews / f"o_r__pr-{n}.verdict.json").write_text(json.dumps({
-            "pr": n, "verdict": "REQUEST CHANGES", "usable": True, "usable_round": 3, "round": 3,
-            "head_sha": "c" * 40, "ts": (now - timedelta(days=2 + i)).strftime("%Y-%m-%dT%H:%M:%SZ")}))
-    for i in range(capped, min(verdicts, merged)):
-        n = 100 + i
-        (reviews / f"o_r__pr-{n}.verdict.json").write_text(json.dumps({
-            "pr": n, "verdict": "APPROVE", "usable": True, "usable_round": 3, "round": 3,
-            "head_sha": "d" * 40, "ts": (now - timedelta(days=2 + i)).strftime("%Y-%m-%dT%H:%M:%SZ")}))
-    # A round-3 APPROVE is not a cap: it must not count toward the rate.
-    (reviews / "o_r__pr-300.verdict.json").write_text(json.dumps({
-        "pr": 300, "verdict": "APPROVE", "usable": True, "usable_round": 3, "round": 3,
-        "head_sha": "d" * 40, "ts": (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")}))
+
+def _ticket(env: dict, issue: str) -> None:
+    p = Path(env["CAP_LADDER_LINEAR_FIXTURE"])
+    d = json.loads(p.read_text())
+    d[issue] = {"state_type": "started", "labels": ["owner:sana"], "project": "kipi-system",
+                "title": f"work {issue}", "description": "d"}
+    p.write_text(json.dumps(d))
+
+
+def _world(td: Path, issue: str, pr: int, branch: str, head: str, history: list,
+           answers: list | None = None) -> dict:
+    env = T.make_world(td)
+    env["CAP_TEST_UNREAD"] = "1"
+    env["CAP_TEST_NO_REWORK"] = "1"
+    _reviewer(env, td)
+    _ticket(env, issue)
+    T.world(env, **{"o/r": [{"number": pr, "headRefName": branch, "headRefOid": head,
+                             "title": f"work ({issue})", "baseRefName": "main",
+                             "url": f"https://github.com/o/r/pull/{pr}", "state": "OPEN"}],
+                    "branches": {branch: 2}, "branch_heads": {branch: head}})
+    st = Path(env["CAP_LADDER_STATE"])
+    st.parent.mkdir(parents=True, exist_ok=True)
+    st.write_text(json.dumps({issue: {"rung": history[-1]["rung"] if history else 0,
+                                      "history": history}}))
+    T.led(env, "record-capout", issue, "capped")
+    if answers:
+        T.world(env, fable={issue: list(answers)})
+    return env
+
+
+def _history(pr: int, branch: str, head: str, upto: int = 4) -> list:
+    names = {1: "rca", 2: "runner", 3: "rescope", 4: "finish"}
+    # The rungs were taken on an older head; the open PR has moved since, so the
+    # next cap climbs instead of waiting on rework at the rung's own head.
+    old = "0" * 40 if head != "0" * 40 else "1" * 40
+    return [{"rung": r, "name": names[r], "at": f"2026-12-2{r}T0{r}:00:00+00:00",
+             "pr": pr, "branch": branch, "head": old} for r in range(1, upto + 1)]
+
+
+def _writes_state(env: dict, kind: str) -> bool:
+    return any(w.get("op") == "state" and w.get("type") == kind for w in T.writes(env))
+
+
+def replay_one(parent: int) -> tuple[bool, str]:
+    issue = f"ASK-{parent}"
+    pr = 4000 + parent
+    branch = f"sana/ask-{parent}-x"
+    head = f"{parent:040x}"[-40:]
+    with tempfile.TemporaryDirectory() as td:
+        env = _world(Path(td), issue, pr, branch, head, _history(pr, branch, head, 3),
+                     [SPLIT_ANSWER])
+        rc1, out1 = T.ladder_rc(env, "--apply")
+        first = (json.loads(Path(env["CAP_LADDER_STATE"]).read_text())[issue]["history"][-1]["rung"] == 3
+                 and "unread head" in out1 and T.log(env, "reviewer"))
+        env.pop("CAP_TEST_UNREAD", None)          # the review landed: the head is read now
+        rc2, out2 = T.ladder_rc(env, "--apply")
+        gh = T.log(env, "gh")
+        w = T.writes(env)
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())[issue]
+        ok = (first and rc1 == 0 and rc2 == 0
+              and not any(c[:2] == ["pr", "close"] for c in gh)
+              and not any(x.get("op") == "create" for x in w)
+              and not _writes_state(env, "completed") and not _writes_state(env, "canceled")
+              and row["history"][-1]["rung"] == 4
+              and (row.get("finish") or {}).get("branch") == branch)
+        return ok, (out1 + "\n" + out2)[-700:]
+
+
+def case_replay_21() -> None:
+    bad = []
+    for parent in PARENTS:
+        ok, out = replay_one(parent)
+        if not ok:
+            bad.append((parent, out))
+    T.check(f"all {len(PARENTS)} recorded splits replay: 0 creates, 0 PR closes, 0 completed/canceled states",
+            not bad, bad[:3])
+
+
+def command_world(issue: str, pr: int, branch: str, head: str) -> dict:
+    td = tempfile.TemporaryDirectory()
+    env = _world(Path(td.name), issue, pr, branch, head, _history(pr, branch, head, 4),
+                 [T.CLOSE_ANSWER])
+    T.finish_ran(env, issue, pr, branch, head)
     return td, env
 
 
-def split_happened(env: dict) -> bool:
-    w = T.writes(env)
-    return (any(x["op"] == "create" for x in w)
-            or {"op": "state", "issue": "ASK-1", "type": "completed"} in w)
+def command_run(issue: str, pr: int, branch: str, head: str, *args: str,
+                read_head: bool = False) -> tuple[int, str, dict, Path]:
+    td, env = command_world(issue, pr, branch, head)
+    if read_head:
+        env.pop("CAP_TEST_UNREAD", None)
+    before = Path(env["CAP_LADDER_STATE"]).read_bytes()
+    rc, out = T.ladder_rc(env, "--issue", issue, *args)
+    after = Path(env["CAP_LADDER_STATE"]).read_bytes()
+    return rc, out, {"unchanged": before == after, "env": env}, td
 
 
-def routed(env: dict) -> bool:
-    sync = T.log(env, "sync")
-    return (["label", "ASK-1", "needs-scope"] in sync
-            and any("--issue" in c and "ASK-1" in c for c in T.log(env, "drafter"))
-            and any(c[0] == "progress" and "SPLIT off, routed to rescope" in c[2] for c in sync))
+def case_two_commands() -> None:
+    cases = (("ASK-7814", 1482, "sana/ask-7814-base-red", "8ba53e5b3"),
+             ("ASK-7444", 1489, "sana/ask-7444-waits", "cfa086584"))
+    for issue, pr, branch, head in cases:
+        rc, out, facts, td = command_run(issue, pr, branch, head, "--apply")
+        try:
+            env = facts["env"]
+            gh = T.log(env, "gh")
+            T.check(f"{issue}: no --rung at an unread head exits 5 and writes nothing",
+                    rc == 5 and facts["unchanged"] and "pass --rung decide" in out
+                    and not any(c[:2] == ["pr", "close"] for c in gh)
+                    and not T.log(env, "reviewer") and not T.log(env, "sync") and not T.writes(env),
+                    (rc, out[-500:], gh, T.log(env, "sync"), T.writes(env)))
+        finally:
+            td.cleanup()
+        rc, out, facts, td = command_run(issue, pr, branch, head, "--apply", "--rung", "decide")
+        try:
+            env = facts["env"]
+            row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())[issue]
+            T.check(f"{issue}: --rung decide at an unread head starts the read, decides and closes nothing",
+                    len(T.log(env, "reviewer")) == 1 and row["history"][-1]["rung"] == 4
+                    and not T.log(env, "fable") and not T.writes(env)
+                    and not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh")),
+                    (rc, out[-500:], row, T.writes(env)))
+        finally:
+            td.cleanup()
+        rc, out, facts, td = command_run(issue, pr, branch, head)
+        try:
+            T.check(f"{issue}: a dry run prints the same refusal and exits 5",
+                    rc == 5 and facts["unchanged"] and "pass --rung decide" in out,
+                    (rc, out[-500:]))
+        finally:
+            td.cleanup()
+        rc, out, facts, td = command_run(issue, pr, branch, head, "--apply", "--rung", "runner")
+        try:
+            T.check(f"{issue}: --rung runner when the next rung is decide exits 5",
+                    rc == 5 and "the next rung is decide, not runner" in out,
+                    (rc, out[-400:]))
+        finally:
+            td.cleanup()
+        # The head is read: the unnamed decide is still refused; named, it runs.
+        td, env = command_world(issue, pr, branch, head)
+        try:
+            env.pop("CAP_TEST_UNREAD", None)
+            before = Path(env["CAP_LADDER_STATE"]).read_bytes()
+            rc, out = T.ladder_rc(env, "--issue", issue, "--apply")
+            T.check(f"{issue}: a read head with no --rung still exits 5",
+                    rc == 5 and Path(env["CAP_LADDER_STATE"]).read_bytes() == before
+                    and "pass --rung decide" in out, (rc, out[-500:]))
+            rc, out = T.ladder_rc(env, "--issue", issue, "--apply", "--rung", "decide")
+            row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get(issue) or {}
+            T.check(f"{issue}: --rung decide on a read head is taken",
+                    rc == 0 and (row.get("history") or [{}])[-1].get("rung") == 5
+                    and (row["history"][-1].get("branch") == branch), (rc, out[-600:], row))
+        finally:
+            td.cleanup()
 
 
-def low_rate_routes(script: Path, off_main: int = 0) -> tuple:
-    td, env = rate_world(capped=1, off_main=off_main)
+def case_closing_rung() -> None:
+    """Scheduled runs take decide after finish and a read head; a hand run names it."""
+    issue, pr, branch, head = "ASK-7814", 1482, "sana/ask-7814-base-red", "8ba53e5b3"
+
+    td, env = command_world(issue, pr, branch, head)
     try:
-        dry = T.ladder(env, script=script)
-        out = T.ladder(env, "--apply", script=script)
-        return (not split_happened(env) and routed(env), "routed" in dry, out + "\n" + dry)
+        env.pop("CAP_TEST_UNREAD", None)
+        rc, out = T.ladder_rc(env, "--apply")
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())[issue]
+        T.check("closing rung: the scheduled run takes decide after finish and a read head",
+                rc == 0 and (row.get("history") or [{}])[-1].get("rung") == 5,
+                (rc, out[-500:], row))
     finally:
         td.cleanup()
 
-
-def low_coverage_decision(script: Path) -> tuple:
-    td, env = rate_world(capped=1, verdicts=10)
+    td, env = command_world(issue, pr, branch, head)
     try:
-        dry = T.ladder(env, script=script)
-        out = T.ladder(env, "--apply", script=script)
-        usual = split_happened(env) and not routed(env)
-        named = "verdict coverage 10/20" in dry and "50%" in dry
-        return usual, named, out + "\n" + dry
+        rc, out = T.ladder_rc(env, "--apply")
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())[issue]
+        T.check("closing rung: an unread head gets no decide row and the PR stays open",
+                (row.get("history") or [{}])[-1].get("rung") == 4
+                and not any(h.get("rung") == 5 for h in row.get("history") or [])
+                and not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh")),
+                (rc, out[-500:], row, T.log(env, "gh")))
     finally:
         td.cleanup()
 
+    with tempfile.TemporaryDirectory() as tmp:
+        env = _world(Path(tmp), issue, pr, branch, head, _history(pr, branch, head, 3),
+                     [SPLIT_ANSWER])
+        env.pop("CAP_TEST_UNREAD", None)
+        rc, out = T.ladder_rc(env, "--apply")
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())[issue]
+        T.check("closing rung: without finish on this PR the scheduled run takes rung 4",
+                rc == 0 and (row.get("history") or [{}])[-1].get("rung") == 4
+                and not any(h.get("rung") == 5 for h in row.get("history") or []),
+                (rc, out[-500:], row))
 
-def case_cap_rate(script: Path = T.LADDER) -> None:
-    ok, dry_ok, out = low_rate_routes(script)
-    T.check("1 capped in 20 merged (5%): rung 4 plans no SPLIT, routes to rescope (needs-scope, DoR redraft)",
-            ok, out[-600:])
-    T.check("1 capped in 20 merged: the dry run names the route", dry_ok, out[-400:])
-    # PR #1324 review round 1, major: the denominator is every base, like the numerator.
-    # 1 cap / 9 on main would be 11% and split; 1 / 20 over all bases is 5% and routes.
-    ok, _, out = low_rate_routes(script, off_main=11)
-    T.check("1 capped in 20 merged, 11 of them on another base: still 5%, still routed", ok, out[-600:])
-
-    ok, named, out = low_coverage_decision(script)
-    T.check("1 capped and 10 of 20 merged PRs with verdicts (50% coverage): the low rate is unreadable, usual SPLIT",
-            ok, out[-600:])
-    T.check("1 capped and 10 of 20 with verdicts: the dry run names the 10/20 coverage", named, out[-400:])
-
-    td, env = rate_world(capped=4)
+    rc, out, facts, td = command_run(issue, pr, branch, head, "--apply", read_head=True)
     try:
-        out = T.ladder(env, "--apply", script=script)
-        w = T.writes(env)
-        T.check("4 capped in 20 merged (20%): rung 4 takes its usual SPLIT",
-                sum(1 for x in w if x["op"] == "create") == 2
-                and {"op": "state", "issue": "ASK-1", "type": "completed"} in w, (w, out[-400:]))
+        T.check("closing rung: a hand run without --rung decide exits 5 and writes nothing",
+                rc == 5 and facts["unchanged"] and "pass --rung decide" in out,
+                (rc, out[-500:], facts["unchanged"]))
     finally:
         td.cleanup()
 
+    rc, out, facts, td = command_run(issue, pr, branch, head, "--apply", "--rung", "decide",
+                                     read_head=True)
+    try:
+        row = json.loads(Path(facts["env"]["CAP_LADDER_STATE"]).read_text())[issue]
+        T.check("closing rung: a hand run with --rung decide takes it",
+                rc == 0 and (row.get("history") or [{}])[-1].get("rung") == 5,
+                (rc, out[-500:], row))
+    finally:
+        td.cleanup()
 
-def case_mutant() -> None:
-    """Flip each decision: the low-rate fixture must split, and the thin-coverage
-    fixture must route, so both cases can fail."""
-    src = T.LADDER.read_text()
-    needle = "if rate is not None and rate < SPLIT_OFF_BELOW:"
-    if needle not in src:
-        T.check("mutant: the comparison exists to flip", False, needle)
-    else:
-        with tempfile.TemporaryDirectory() as d:
-            mut = Path(d) / "cap-ladder.py"
-            T.write_ladder_copy(mut, src.replace(needle, "if rate is not None and rate >= SPLIT_OFF_BELOW:"))
-            ok, _, out = low_rate_routes(mut)
-            T.check("mutant (comparison flipped) is killed: the 1-in-20 fixture no longer routes", not ok, out[-400:])
+    spec = importlib.util.spec_from_file_location("cap_ladder_closing_text", T.LADDER)
+    ladder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ladder)
+    for r in (4, 5):
+        text = ladder.next_step_line(r)
+        T.check(f"closing rung: next_step_line({r}) names both decide routes",
+                "scheduled run" in text and "--rung decide" in text
+                and "only when named" not in text, text)
 
-    coverage_needle = 'if c["coverage"] is None or c["coverage"] < MIN_VERDICT_COVERAGE:'
-    if coverage_needle not in src:
-        T.check("mutant: the coverage floor exists to flip", False, coverage_needle)
-        return
-    with tempfile.TemporaryDirectory() as d:
-        mut = Path(d) / "cap-ladder.py"
-        flipped = 'if c["coverage"] is not None and c["coverage"] >= MIN_VERDICT_COVERAGE:'
-        T.write_ladder_copy(mut, src.replace(coverage_needle, flipped))
-        ok, _, out = low_coverage_decision(mut)
-        T.check("mutant (coverage floor flipped) is killed: 10/20 verdicts routes on a 5% rate", not ok, out[-400:])
+    pr_dict = {"number": pr, "headRefOid": head, "headRefName": branch}
+    row = {"history": _history(pr, branch, head, 4)}
+    import os as _os
+    with tempfile.TemporaryDirectory() as fd:
+        finish_file = Path(fd) / "finish-runs.jsonl"
+        finish_file.write_text(json.dumps({"slug": "o/r", "pr": pr, "outcome": "ran",
+                                           "run_id": "direct-close-gate"}) + "\n")
+        old_finish = _os.environ.get("CAP_LADDER_FINISH_RUNS")
+        _os.environ["CAP_LADDER_FINISH_RUNS"] = str(finish_file)
+        try:
+            answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "decide", True)
+        finally:
+            if old_finish is None:
+                _os.environ.pop("CAP_LADDER_FINISH_RUNS", None)
+            else:
+                _os.environ["CAP_LADDER_FINISH_RUNS"] = old_finish
+    T.check("closing rung: close_gate allows a named hand run on a read head",
+            answer == "", answer)
+    with tempfile.TemporaryDirectory() as fd:
+        finish_file = Path(fd) / "finish-runs.jsonl"
+        finish_file.write_text(json.dumps({"slug": "o/r", "pr": pr, "outcome": "ran",
+                                           "run_id": "direct-close-gate"}) + "\n")
+        old_finish = _os.environ.get("CAP_LADDER_FINISH_RUNS")
+        _os.environ["CAP_LADDER_FINISH_RUNS"] = str(finish_file)
+        try:
+            answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "", False)
+            T.check("closing rung: close_gate allows the scheduled run on a read head",
+                    answer == "", answer)
+            answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "", True)
+            T.check("closing rung: close_gate still requires --rung decide on a hand run",
+                    answer.startswith("refused:") and "--rung decide" in answer, answer)
+        finally:
+            if old_finish is None:
+                _os.environ.pop("CAP_LADDER_FINISH_RUNS", None)
+            else:
+                _os.environ["CAP_LADDER_FINISH_RUNS"] = old_finish
+    with tempfile.TemporaryDirectory() as fd:
+        old_finish = _os.environ.get("CAP_LADDER_FINISH_RUNS")
+        _os.environ["CAP_LADDER_FINISH_RUNS"] = str(Path(fd) / "no-finish-runs.jsonl")
+        try:
+            row = {"history": _history(pr, branch, head, 3)}
+            answer = ladder.close_gate(issue, pr_dict, "o/r", row, 5, "", False)
+            T.check("closing rung: close_gate still requires finish on this PR",
+                    answer.startswith("refused:") and "finish" in answer, answer)
+        finally:
+            if old_finish is None:
+                _os.environ.pop("CAP_LADDER_FINISH_RUNS", None)
+            else:
+                _os.environ["CAP_LADDER_FINISH_RUNS"] = old_finish
+
+
+def case_finish_suffix_lane() -> None:
+    issue, pr, branch, head = "ASK-7444", 1489, "sana/ask-7444-waits", "cfa086584"
+    with tempfile.TemporaryDirectory() as td:
+        env = _world(Path(td), issue, pr, branch, head, _history(pr, branch, head, 3),
+                     [SPLIT_ANSWER])
+        env.pop("CAP_TEST_UNREAD", None)              # the finish needs a read head
+        rc, out = T.ladder_rc(env, "--apply")
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())[issue]
+        gh = T.log(env, "gh")
+        sync = T.log(env, "sync")
+        T.check("finish: the PR stays open, one ladder round is raised, no ticket is created",
+                rc == 0 and not any(c[:2] == ["pr", "close"] for c in gh)
+                and T.raised_prs(env) == [pr]
+                and not any(w.get("op") == "create" for w in T.writes(env)),
+                (rc, out[-600:], gh, T.writes(env)))
+        T.check("finish: the state row carries the PR's own suffix branch and rung 4",
+                (row.get("finish") or {}).get("pr") == pr
+                and row["finish"].get("branch") == branch
+                and row["finish"].get("head") == head
+                and row["history"][-1]["rung"] == 4, row)
+        T.check("finish: the suffix lane is requeued, and the note names decide",
+                any(c[:2] == ["requeue", issue] for c in sync)
+                and any(c[0] == "progress" and "decide" in c[2] and "cuts it to the part" in c[2]
+                        for c in sync), sync)
+
+
+def case_finish_branch_needs_an_open_pr() -> None:
+    """cap_states.py's finish-branch verb: the PR's own branch only while it is open."""
+    verb = HERE.parent / "cap_states.py"
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        home = root / "home"
+        state = root / "state/cap-ladder.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"ASK-7444": {"finish": {
+            "pr": 1489, "branch": "sana/ask-7444-waits", "head": "cfa086584"}}}))
+        bindir = root / "bin"
+        bindir.mkdir()
+        gh_log = root / "gh-args.log"
+        (bindir / "gh").write_text(
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"$*\" >> '{gh_log}'\n"
+            "case \"${GH_MODE:-closed}\" in\n"
+            "  open) printf '1489\\n' ;;\n"
+            "  fail) exit 1 ;;\n"
+            "esac\n"
+            "exit 0\n")
+        (bindir / "gh").chmod(0o755)
+        base = {"HOME": str(home), "PATH": f"{bindir}:{os.environ.get('PATH', '')}",
+                "CAP_LADDER_STATE": str(state), "KIPI_GH_REPO_ARGS": "-R o/r"}
+
+        def run(mode: str, with_state: bool = True) -> tuple[int, str]:
+            gh_log.unlink(missing_ok=True)
+            if not with_state:
+                state.unlink(missing_ok=True)
+            env = dict(base, GH_MODE=mode)
+            got = subprocess.run([sys.executable, str(verb), "finish-branch",
+                                  "--issue", "ASK-7444", "--slug", "o/r"],
+                                 env=env, capture_output=True, text=True, timeout=30)
+            if with_state and mode != "closed":
+                assert gh_log.exists() and len(gh_log.read_text().splitlines()) == 1, gh_log
+                args = gh_log.read_text()
+                assert "-R o/r" in args and "--state open" in args and "sana/ask-7444-waits" in args, args
+            return got.returncode, got.stdout.strip()
+
+        T.check("finish branch: an OPEN PR returns the PR's own branch",
+                run("open") == (0, "sana/ask-7444-waits"), "the branch was not returned")
+        T.check("finish branch: a CLOSED PR returns nothing, so the lane fallback runs",
+                run("closed") == (4, ""), "a closed PR still named the finish branch")
+        T.check("finish branch: a gh failure is a read failure",
+                run("fail") == (3, ""), "a gh failure was not exit 3")
+        T.check("finish branch: no state file is no finish",
+                run("open", with_state=False) == (4, ""), "a missing state file named a branch")
+
+
+def case_two_unusable_answers_hold_their_head() -> None:
+    """NONE stamps the current head, so the same head is not asked again without new evidence."""
+    issue, pr, branch = "ASK-1", 10, "sana/ask-1"
+    old_head, head = "a" * 40, "c" * 40
+    with tempfile.TemporaryDirectory() as td:
+        env = T.make_world(Path(td))
+        _reviewer(env, Path(td))
+        _ticket(env, issue)
+        T.world(env, **{"o/r": [{"number": pr, "headRefName": branch, "headRefOid": head,
+                                 "title": f"work ({issue})", "baseRefName": "main",
+                                 "url": f"https://github.com/o/r/pull/{pr}", "state": "OPEN"}],
+                        "branches": {branch: 2}, "branch_heads": {branch: head}})
+        T.finish_ran(env, issue, pr, branch, head)
+        hist = [{"rung": r, "name": {1: "rca", 2: "runner", 3: "rescope", 4: "finish"}[r],
+                 "at": f"2026-11-0{3 + r}T00:00:00+00:00", "sigs": [], "rca": "x",
+                 "new_pr": "", "head": old_head, "pr": pr, "branch": branch}
+                for r in range(1, 5)]
+        Path(env["CAP_LADDER_STATE"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(env["CAP_LADDER_STATE"]).write_text(json.dumps({issue: {
+            "rung": 4, "history": hist, "handled_head": old_head,
+            "last_at": "2026-11-08T00:00:00+00:00", "handled": ["reviewcap:o/r#10"]}}))
+        (Path(env["CAP_LADDER_REVIEWS"]) / "o_r__pr-10.verdict.json").write_text(json.dumps({
+            "pr": pr, "verdict": "REQUEST CHANGES", "usable": True, "round": 3,
+            "usable_round": 3, "head_sha": head}))
+        start = dt.datetime(2026, 11, 9, 4, 40, tzinfo=dt.timezone.utc)
+        for hours in (0, 2, 4, 6):
+            env["CAP_LADDER_NOW"] = (start + dt.timedelta(hours=hours)).isoformat()
+            out = T.ladder(env, "--apply")
+        row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())[issue]
+        calls = len(T.log(env, "fable"))
+        T.check("two unusable answers: +0h, +2h, +4h, +6h make 2 model calls, not 8",
+                calls == 2, (calls, out, T.log(env, "fable")))
+        T.check("two unusable answers: the row records the current head and stays open",
+                row.get("handled_head") == head and (row.get("decision") or {}).get("kind") == "NONE"
+                and not any(c[:2] == ["pr", "close"] for c in T.log(env, "gh")), row)
+        new_head = "d" * 40
+        T.world(env, **{"o/r": [dict(next(p for p in json.loads(
+            (Path(env["W"]) / "gh-world.json").read_text())["o/r"]
+            if int(p["number"]) == pr), headRefOid=new_head)]})
+        (Path(env["CAP_LADDER_REVIEWS"]) / "o_r__pr-10.verdict.json").write_text(json.dumps({
+            "pr": pr, "verdict": "REQUEST CHANGES", "usable": True, "round": 3,
+            "usable_round": 3, "head_sha": new_head}))
+        env["CAP_LADDER_NOW"] = (start + dt.timedelta(hours=8)).isoformat()
+        out = T.ladder(env, "--apply")
+        calls = len(T.log(env, "fable"))
+        T.check("two unusable answers: a new head is asked again",
+                calls == 4, (calls, out, T.log(env, "fable")))
 
 
 def main() -> int:
@@ -154,8 +441,12 @@ def main() -> int:
     if not T.LADDER.exists():
         print(f"FAIL: no {T.LADDER}")
         return 1
-    case_cap_rate()
-    case_mutant()
+    case_replay_21()
+    case_two_commands()
+    case_closing_rung()
+    case_finish_suffix_lane()
+    case_finish_branch_needs_an_open_pr()
+    case_two_unusable_answers_hold_their_head()
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")
     return 1 if T.FAILS else 0
 

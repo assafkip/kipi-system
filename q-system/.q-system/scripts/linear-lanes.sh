@@ -117,13 +117,21 @@ disk_reading() {
 
 # -> GB of memory a new run can use before macOS swaps. 0 when it cannot be read: then
 # every lane is counted as if all its memory went to disk.
+# NOT memory_pressure's "free percentage" (ASK-7562): that is all memory that is neither wired
+# nor compressed, so it counts what running programs use. On 2026-12-24 it said 43% (7.4 GB)
+# with 0.1 GB of free pages and 4.6 GB in swap, and the dispatcher read "4 lanes free" minutes
+# before a swap file took the disk down. macOS gives a new program its free pages, the purgeable
+# ones, and file cache above vm_page_filecache_min; past that it swaps.
 ram_free_gb() {
-  local pct bytes
   if [ -n "${KIPI_LANE_RAM_GB:-}" ]; then printf '%s' "$KIPI_LANE_RAM_GB"; return; fi
-  pct="$(memory_pressure -Q 2>/dev/null | sed -n 's/.*free percentage: *\([0-9][0-9]*\)%.*/\1/p' | head -1)"
-  bytes="$(sysctl -n hw.memsize 2>/dev/null)"
-  is_num "$pct" && is_num "$bytes" || { printf '0'; return; }
-  awk -v p="$pct" -v b="$bytes" 'BEGIN { printf "%.2f", p / 100 * b / 1e9 }'
+  sysctl -n hw.pagesize vm.page_free_count vm.page_purgeable_count \
+    vm.vm_page_external_count vm.vm_page_filecache_min 2>/dev/null | awk '
+    /^[0-9]+$/ { v[++n] = $1 }
+    END {
+      if (n != 5) { printf "0"; exit }
+      cache = v[4] - v[5]; if (cache < 0) cache = 0
+      printf "%.2f", (v[2] + v[3] + cache) * v[1] / 1e9
+    }'
 }
 
 # -> how many lanes this reading allows in total. 0 on any unreadable disk guard.

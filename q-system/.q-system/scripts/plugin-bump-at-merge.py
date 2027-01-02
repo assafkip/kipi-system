@@ -35,6 +35,21 @@ def git(tree, *a, check=False):
     return r
 
 
+def commit_or_restore(tree, start, *args):
+    """Commit with normal hooks; a refusal rolls back the whole merge-time attempt."""
+    r = git(tree, "commit", *args)
+    if r.returncode == 0:
+        return
+    detail = (r.stderr or r.stdout).strip()
+    restored = git(tree, "reset", "--hard", start)
+    if restored.returncode != 0:
+        sys.stderr.write("commit failed (%s); rollback failed: %s\n" %
+                         (detail, (restored.stderr or restored.stdout).strip()))
+        sys.exit(2)
+    sys.stderr.write("refusing: commit failed; branch and working tree restored: %s\n" % detail)
+    sys.exit(2)
+
+
 def parse(v):
     m = SEMVER.match(v or "")
     return tuple(int(x) for x in m.groups()) if m else None
@@ -97,7 +112,7 @@ def run(tree, main, push_ref=None):
         for f in files:
             git(tree, "checkout", "--theirs", "--", f, check=True)
             git(tree, "add", "--", f, check=True)
-        git(tree, "commit", "--no-verify", "--no-edit", check=True)
+        commit_or_restore(tree, start, "--no-edit")
     plugins = sorted({f.rsplit("/.claude-plugin/", 1)[0] if "/.claude-plugin/" in f
                       else "/".join(f.split("/")[:2])
                       for f in changed if f.startswith("plugins/")})
@@ -121,8 +136,8 @@ def run(tree, main, push_ref=None):
         git(tree, "add", "--", rel, check=True)
         bumped.append("%s %s -> %s" % (rel, hv, want))
     if bumped:
-        git(tree, "commit", "--no-verify", "-m",
-            "Bump plugin version at merge time (ASK-5470)\n\n" + "\n".join(bumped), check=True)
+        commit_or_restore(tree, start, "-m",
+            "Bump plugin version at merge time (ASK-5470)\n\n" + "\n".join(bumped))
     head = git(tree, "rev-parse", "HEAD", check=True).stdout.strip()
     moved = head != start
     if push_ref:
