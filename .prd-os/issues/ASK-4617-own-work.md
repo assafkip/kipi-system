@@ -1,7 +1,7 @@
 ---
 id: ASK-4617-own-work
 title: Unmerged work keeps a ticket out of Done
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-4617
 allowed_files:
@@ -52,4 +52,4 @@ Live check: python3 -m pytest -q q-system/.q-system/tests/test_own_work_check.py
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] Unmerged work keeps a ticket out of Done
+- [x] Unmerged work keeps a ticket out of Done
