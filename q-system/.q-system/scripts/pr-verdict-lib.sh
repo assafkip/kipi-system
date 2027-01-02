@@ -658,6 +658,60 @@ _pv_outside_merge_parent() {
   return 1
 }
 
+# _pv_plugin_bump_at_arm <pr> <dir> <errlog>
+# The version owner stays plugin-bump-at-merge.py. This non-moving preflight uses
+# ITS comparator so a PR already above main is not given an unreviewed merge
+# commit merely because main moved elsewhere. A clean preflight exits 1 (skip);
+# a low/equal version or a plugin-manifest conflict exits 0 (run the owner).
+_pv_plugin_bump_at_arm() {
+  local pr="$1" dir="$2" errlog="$3" plugin="$_PV_LIB_DIR/plugin-bump-at-merge.py"
+  local meta branch reviewed url draft slug head
+  [ -f "$plugin" ] || return 0
+  meta="$( cd "$dir" && gh pr view "$pr" --json headRefName,headRefOid,url,isDraft \
+      -q '[.headRefName,.headRefOid,.url,.isDraft] | @tsv' 2>>"$errlog" )" || return 0
+  IFS=$'\t' read -r branch reviewed url draft <<< "$meta"
+  [ -n "$branch" ] && [ -n "$reviewed" ] && [ -n "$url" ] || return 0
+  # The draft gate below owns the hold; a draft's branch is never moved here.
+  [ "$draft" != "true" ] || return 0
+  head="$(git -C "$dir" rev-parse HEAD 2>/dev/null)" || return 0
+  # Never push a stale or unrelated checkout to the PR's branch.
+  [ "$head" = "$reviewed" ] || return 0
+  git -C "$dir" fetch -q origin main >>"$errlog" 2>&1 || return 0
+  if ! python3 - "$plugin" "$dir" "$reviewed" >>"$errlog" 2>&1 <<'PY'
+import importlib.util, sys
+path, tree, reviewed = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("plugin_bump_at_merge", path)
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+main = "origin/main"
+mb = m.git(tree, "merge-base", main, reviewed, check=True).stdout.strip()
+changed = m.git(tree, "diff", "--name-only", mb, reviewed, check=True).stdout.split()
+plugins = sorted({f.rsplit("/.claude-plugin/", 1)[0] if "/.claude-plugin/" in f
+                  else "/".join(f.split("/")[:2])
+                  for f in changed if f.startswith("plugins/")})
+for pdir in plugins:
+    rel = pdir + "/.claude-plugin/plugin.json"
+    mv, hv = m.read_version(tree, main, rel), m.read_version(tree, reviewed, rel)
+    if mv is not None and hv is not None and m.version_above(hv, mv) != hv:
+        sys.exit(0)
+# A higher version can still be on a conflicting line. Other conflicts are not
+# this tool's to settle; it will refuse them without moving the branch.
+r = m.git(tree, "merge-tree", "--write-tree", "--name-only", "--no-messages", main, reviewed)
+conflicts = r.stdout.splitlines()[1:]
+if r.returncode == 1 and conflicts and all(f.endswith("/.claude-plugin/plugin.json") for f in conflicts):
+    sys.exit(0)
+sys.exit(1)
+PY
+  then
+    return 0
+  fi
+  slug="${url#https://github.com/}"; slug="${slug%%/pull/*}"
+  [ -n "$slug" ] && [ "$slug" != "$url" ] || return 0
+  # A refusal retains the old arm behaviour: GitHub still owns mergeability and
+  # the approval gate. The owner's own diagnostic is kept in the arm log.
+  python3 "$plugin" --tree "$dir" --push "$branch" \
+    --carry "$reviewed" "$slug" >>"$errlog" 2>&1 || true
+}
+
 automerge_arm() {
   local pr="${1:-}" dir="${2:-.}" errlog="${3:-/dev/null}" probe err
   AUTOMERGE_ARM_STATE="unknown"; AUTOMERGE_ARM_NEW=0; AUTOMERGE_ARM_ERR=""; AUTOMERGE_ARM_HELD=""
@@ -708,6 +762,11 @@ automerge_arm() {
     fi
     return 0
   fi
+  # THE MERGE-TIME VERSION OWNER RUNS FIRST (ASK-5526). Its push carries the
+  # reviewed approval to the replacement head through receipt-carry-approval.sh.
+  _pv_plugin_bump_at_arm "$pr" "$dir" "$errlog"
+  # It also runs before the already-armed return: a sibling can land after the
+  # first arm and make this head's version equal to main's.
   if ! probe="$( cd "$dir" && gh pr view "$pr" --json autoMergeRequest \
                    -q '.autoMergeRequest != null' 2>>"$errlog" )"; then
     probe="unknown"

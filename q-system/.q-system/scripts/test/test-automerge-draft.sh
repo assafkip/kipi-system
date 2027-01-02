@@ -144,4 +144,124 @@ grep -q 'AUTOMERGE_ARM_DRAFT' "$WORKER" \
   || fail "linear-worker.sh does not read AUTOMERGE_ARM_DRAFT, so it still says 'held by the spec gate' on a draft"
 ok "linear-worker.sh reads AUTOMERGE_ARM_DRAFT"
 
+
+# --------------------------------------------- ASK-5526: version before the arm
+# Real git and the real bump owner, with only GitHub and the approval POST doubled.
+# The no-op control is behind main but already above its version: even merging main
+# would be an unreviewed head, so the bump tool must not run at all.
+INTEG="$WORK/integration"
+mkdir -p "$INTEG/bin" "$INTEG/lib"
+cp "$LIB" "$INTEG/lib/pr-verdict-lib.sh"
+cp "$(dirname "$LIB")/repo-slug-lib.sh" "$INTEG/lib/"
+cp "$(dirname "$LIB")/plugin-bump-at-merge.py" "$INTEG/lib/"
+printf 'import sys\nsys.exit(0)\n' > "$INTEG/lib/spec-merge-gate.py"
+cat > "$INTEG/lib/receipt-carry-approval.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_CARRY_LOG"
+printf 'carry\n' >> "$FAKE_ORDER"
+EOF
+cat > "$INTEG/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_GHLOG"
+case "$*" in
+  "pr view "*"headRefName,headRefOid,url,isDraft"*)
+    head="$(git --git-dir="$FAKE_ORIGIN" rev-parse refs/heads/pr)"
+    printf 'pr\t%s\thttps://github.com/o/r/pull/7\t%s\n' "$head" "${FAKE_DRAFT:-false}" ;;
+  "pr view "*"isDraft"*) echo "${FAKE_DRAFT:-false}" ;;
+  "pr view "*"autoMergeRequest"*) [ -s "$FAKE_ARMED" ] && echo true || echo false ;;
+  "pr view "*"baseRefName"*) echo main ;;
+  "api repos/{owner}/{repo}/pulls/"*"/commits"*) : ;;
+  "pr merge --auto --"*)
+    git --git-dir="$FAKE_ORIGIN" rev-parse refs/heads/pr > "$FAKE_ARMED_AT"
+    printf squash > "$FAKE_ARMED"
+    printf 'arm\n' >> "$FAKE_ORDER" ;;
+esac
+exit 0
+EOF
+chmod +x "$INTEG/bin/gh"
+
+manifest() {  # manifest <file> <version>
+  mkdir -p "$(dirname "$1")"
+  printf '{\n  "name": "p",\n  "version": "%s"\n}\n' "$2" > "$1"
+}
+make_plugin_pr() {  # make_plugin_pr <dir> <pr-version> <main-version|-> <main-path>
+  local d="$1" pv="$2" mv="$3" mp="$4"
+  mkdir -p "$d"
+  git init -q --bare -b main "$d/origin.git"
+  git clone -q "$d/origin.git" "$d/repo" 2>/dev/null
+  git -C "$d/repo" config user.email t@t
+  git -C "$d/repo" config user.name t
+  manifest "$d/repo/plugins/p/.claude-plugin/plugin.json" 1.0.0
+  mkdir -p "$d/repo/plugins/p"
+  printf 'base\n' > "$d/repo/plugins/p/a.txt"
+  printf 'base\n' > "$d/repo/plugins/p/b.txt"
+  git -C "$d/repo" add -A; git -C "$d/repo" commit -q -m base
+  git -C "$d/repo" push -q origin main
+  git -C "$d/repo" checkout -q -b pr
+  manifest "$d/repo/plugins/p/.claude-plugin/plugin.json" "$pv"
+  printf 'pr\n' >> "$d/repo/plugins/p/b.txt"
+  git -C "$d/repo" add -A; git -C "$d/repo" commit -q -m pr
+  git -C "$d/repo" push -q origin pr
+  git -C "$d/repo" checkout -q main
+  [ "$mv" = - ] || manifest "$d/repo/plugins/p/.claude-plugin/plugin.json" "$mv"
+  mkdir -p "$(dirname "$d/repo/$mp")"; printf 'main\n' >> "$d/repo/$mp"
+  git -C "$d/repo" add -A; git -C "$d/repo" commit -q -m main
+  git -C "$d/repo" push -q origin main
+  git -C "$d/repo" checkout -q pr
+  git -C "$d/repo" fetch -q origin main
+  export FAKE_ORIGIN="$d/origin.git" FAKE_GHLOG="$d/gh.log" FAKE_ARMED="$d/armed" FAKE_DRAFT=false
+  export FAKE_ARMED_AT="$d/armed-at" FAKE_CARRY_LOG="$d/carry.log" FAKE_ORDER="$d/order"
+  : > "$FAKE_GHLOG"; : > "$FAKE_ARMED"; : > "$FAKE_CARRY_LOG"; : > "$FAKE_ORDER"
+  INTEG_REPO="$d/repo"
+}
+integration_arm() {
+  ( PATH="$INTEG/bin:$PATH"; . "$INTEG/lib/pr-verdict-lib.sh"
+    automerge_arm 7 "$INTEG_REPO" "$INTEG/arm.log"
+    printf '%s' "$AUTOMERGE_ARM_STATE" )
+}
+remote_head() { git --git-dir="$FAKE_ORIGIN" rev-parse refs/heads/pr; }
+remote_version() {
+  git --git-dir="$FAKE_ORIGIN" show "refs/heads/pr:plugins/p/.claude-plugin/plugin.json" \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])'
+}
+
+make_plugin_pr "$INTEG/equal" 1.0.1 1.0.1 plugins/p/a.txt
+OLD="$(remote_head)"
+GOT="$(integration_arm)"
+NEW="$(remote_head)"
+[ "$GOT" = armed ] || fail "equal-version plugin PR did not arm: $GOT"
+[ "$NEW" != "$OLD" ] || fail "equal-version plugin PR kept its old head: $(cat "$INTEG/arm.log")"
+[ "$(remote_version)" = 1.0.2 ] || fail "arm did not raise the equal version: $(remote_version)"
+[ "$(cat "$FAKE_ARMED_AT")" = "$NEW" ] || fail "GitHub armed before the version push"
+grep -q -- "$OLD $NEW o/r origin/main" "$FAKE_CARRY_LOG" \
+  || fail "approval was not carried from $OLD to $NEW: $(cat "$FAKE_CARRY_LOG")"
+[ "$(cat "$FAKE_ORDER")" = $'carry\narm' ] || fail "carry/arm order was: $(cat "$FAKE_ORDER")"
+ok "an equal plugin version is raised and its approval carried before the arm"
+
+make_plugin_pr "$INTEG/conflict" 1.0.2 1.0.1 plugins/p/a.txt
+# Already armed is the live collision: a sibling can land after the first arm.
+printf squash > "$FAKE_ARMED"
+OLD="$(remote_head)"; GOT="$(integration_arm)"; NEW="$(remote_head)"
+[ "$GOT" = armed ] && [ "$NEW" != "$OLD" ] || fail "armed version-conflict PR kept its old head: $GOT"
+[ "$(remote_version)" = 1.0.2 ] || fail "version-conflict PR has $(remote_version), want 1.0.2"
+grep -q -- "$OLD $NEW o/r origin/main" "$FAKE_CARRY_LOG"   || fail "the armed PR's approval did not follow its replacement head"
+[ ! -e "$FAKE_ARMED_AT" ] || fail "an already-armed PR was armed a second time"
+ok "an already-armed version conflict is resolved and its approval carried"
+
+make_plugin_pr "$INTEG/noop" 1.0.2 - c.txt
+OLD="$(remote_head)"; GOT="$(integration_arm)"; NEW="$(remote_head)"
+[ "$GOT" = armed ] || fail "already-above plugin PR did not arm: $GOT"
+[ "$NEW" = "$OLD" ] || fail "already-above plugin PR was given an unreviewed merge head"
+[ ! -s "$FAKE_CARRY_LOG" ] || fail "a no-op PR unexpectedly carried an approval"
+[ "$(cat "$FAKE_ARMED_AT")" = "$OLD" ] || fail "no-op PR armed a different head"
+ok "a plugin PR already above main is untouched even when main has moved"
+
+make_plugin_pr "$INTEG/draft" 1.0.1 1.0.1 plugins/p/a.txt
+export FAKE_DRAFT=true
+OLD="$(remote_head)"; GOT="$(integration_arm)"; NEW="$(remote_head)"
+unset FAKE_DRAFT
+[ "$GOT" = unarmed ] && [ "$NEW" = "$OLD" ] || fail "a draft's plugin branch moved: $GOT"
+[ ! -s "$FAKE_CARRY_LOG" ] && [ ! -e "$FAKE_ARMED_AT" ] || fail "a draft was carried or armed"
+ok "the bump-before-arm path leaves a draft untouched"
+
 echo "test-automerge-draft: $PASS passed"
