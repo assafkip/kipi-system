@@ -92,6 +92,12 @@ def judge(path, tip, base, yaml):
         if any(word in dumped for word in ("statuses", "check-runs", "createCommitStatus", "checks.create")):
             reasons += [f"job {job_id} can post foreign check {check}" for check in foreign
                         if posts_name(dumped, check)]
+        for step in job.get("steps") or []:
+            if not isinstance(step, dict) or "uses" not in step:
+                continue
+            inputs = json.dumps(step.get("with") or {}, default=str)
+            reasons += [f"job {job_id} can post foreign check {check} through marketplace action {step['uses']}"
+                        for check in foreign if posts_name(inputs, check)]
     return reasons
 
 
