@@ -2996,7 +2996,7 @@ class IdleLanes(LaneCase):
 
     def test_the_opencode_events_go_before_the_folder_rules(self):
         module, order = self.module("order"), []
-        with mock.patch.object(module, "opencode_event_trim", lambda ctx: order.append("events") or ""), \
+        with mock.patch.object(module, "opencode_trim", lambda ctx, names: order.append("events") or ""), \
                 mock.patch.object(module, "run_rule", lambda ctx, rule: order.append("rule")), \
                 mock.patch.dict(os.environ, janitor_env(self.e)), \
                 contextlib.redirect_stdout(io.StringIO()):
