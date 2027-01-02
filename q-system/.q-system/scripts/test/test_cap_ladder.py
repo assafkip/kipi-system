@@ -28,6 +28,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 SCRIPTS = Path(os.environ.get("CAP_LADDER_TEST_ROOT") or Path(__file__).resolve().parent.parent)
@@ -248,6 +249,29 @@ EVIDENCE = "EVIDENCE: gh pr checks 10; every required check passed\n"
 CLOSE_ANSWER = RCA + "DECISION: CLOSE\n" + EVIDENCE
 SPLIT_ANSWER = (RCA + "DECISION: SPLIT\nSUBTICKET: part one :: one works\n"
                 "SUBTICKET: part two :: two works\n")
+
+
+@contextmanager
+def temporary_state_home():
+    """Keep direct ladder imports off the caller's live state record.
+
+    Most cases pass make_world()'s fully redirected environment to a subprocess.
+    A few import cap-ladder.py in this process instead; those imports resolve
+    STATE and RUNS immediately, before such a case could build a fixture world.
+    """
+    names = ("HOME", "XDG_STATE_HOME")
+    old = {name: os.environ.get(name) for name in names}
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["HOME"] = td
+        os.environ["XDG_STATE_HOME"] = td
+        try:
+            yield Path(td)
+        finally:
+            for name, value in old.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
 
 
 def make_world(tmp: Path) -> dict:
@@ -2213,6 +2237,11 @@ def case_fleet_health_receipts() -> None:
 
 
 def main() -> int:
+    with temporary_state_home():
+        return _run_cases()
+
+
+def _run_cases() -> int:
     t0 = time.monotonic()
     print("test_cap_ladder.py")
     cases = [case_worker, case_sites]

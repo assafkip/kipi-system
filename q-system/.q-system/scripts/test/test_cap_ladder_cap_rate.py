@@ -437,6 +437,11 @@ def case_two_unusable_answers_hold_their_head() -> None:
 
 
 def main() -> int:
+    with T.temporary_state_home():
+        return _run_cases()
+
+
+def _run_cases() -> int:
     print("test_cap_ladder_cap_rate.py")
     if not T.LADDER.exists():
         print(f"FAIL: no {T.LADDER}")
