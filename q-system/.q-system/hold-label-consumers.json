@@ -476,6 +476,11 @@
       "reason": "Idle age before build scratch is deleted.",
       "clears_on": "not a wait"
     },
+    "disk_janitor.py:OPENCODE_SECONDS": {
+      "holds": false,
+      "reason": "How long one cleaner run gives a database's space back.",
+      "clears_on": "not a wait; the next run goes on from there"
+    },
     "disk_janitor.py:OPENCODE_TMP_DAYS": {
       "holds": false,
       "reason": "Idle age before build scratch is deleted.",
