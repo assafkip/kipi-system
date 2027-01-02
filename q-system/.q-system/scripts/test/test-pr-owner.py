@@ -67,6 +67,7 @@ if not SUBJECT.is_file():
 TMP = Path(tempfile.mkdtemp(prefix="pr-owner-test-"))
 os.environ["KIPI_PR_OWNER_STATE"] = str(TMP / "state" / "state.json")
 os.environ["KIPI_STATE_DIR"] = str(TMP / "worker")
+os.environ["KIPI_PS"] = "true"  # an empty, readable process table, including where ps is sandboxed
 os.environ.pop("KIPI_PR_OWNER_NOW", None)
 
 spec = importlib.util.spec_from_file_location("pr_owner", SUBJECT)
@@ -958,9 +959,10 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
     if argv[:3] == ["gh", "pr", "view"]:
         n = int(argv[3])
         files = [{"path": "lesson-candidates/.processed.json"}] if n == 7 else [{"changeType": "MODIFIED", **f} for f in FILES.get(n, [{"path": "x.py"}])]
+        armed = next((p.get("autoMergeRequest") for p in PRS if p["number"] == n), None)
         return ok({"commits": [{"committedDate": PUSHED[n]}], "files": files,
                    "url": f"https://github.com/{SLUG}/pull/{n}", "headRefOid": SHA[n],
-                   "state": "MERGED" if n in MERGED else "OPEN", "autoMergeRequest": None})
+                   "state": "MERGED" if n in MERGED else "OPEN", "autoMergeRequest": armed})
     if argv[:2] == ["gh", "api"]:
         path = argv[2]
         if "/status" in path:
@@ -1068,15 +1070,15 @@ issues = linear_db()["issues"]
 import re as _re
 names = lambda i: _re.findall(r"PR #(\d+) \(", i["description"])
 check("each old fork gets its own Linear ticket from the real sink, naming it (round 3 major)",
-      sorted(names(i)[0] for i in issues if names(i)), ["11", "9"])
+      {"9", "11"} <= {names(i)[0] for i in issues if names(i)}, True)
 by_pr = {names(i)[0]: i["identifier"] for i in issues if names(i)}
 check("pr-owner records the ticket the sink named, per PR",
       {k: (st.get("outside") or {}).get(f"o/fx#{k}", {}).get("ticket") for k in ("9", "11")},
       {"9": by_pr.get("9", "none"), "11": by_pr.get("11", "none")})
-check("#12, a fork opened an hour ago, gets no alert and no record (round 3 minor)",
-      ("o/fx#12" in (st.get("outside") or {}), [i for i in issues if "PR #12 (" in i["description"]]), (False, []))
-check("#14, an old fork pushed an hour ago, gets no alert (the quiet gate reads its commits)",
-      ("o/fx#14" in (st.get("outside") or {}), [i for i in issues if "PR #14 (" in i["description"]]), (False, []))
+check("#12 and #14 are outside now; age and quiet do not own them",
+      ("o/fx#12" in (st.get("outside") or {}), "o/fx#14" in (st.get("outside") or {}),
+       [len([a for a in writes() if a[1].endswith("slack-notify.sh") and f"PR #{n} (" in a[2]]) for n in (12, 14)]),
+      (True, True, [1, 1]))
 check("#10 (cap-ladder owns ASK-777) gets no write at all",
       [a for a in writes() if "10" in a[3:4] or "ASK-777" in a], [])
 check("no strike is recorded for #2", st.get("strikes") or {}, {})
@@ -1094,8 +1096,8 @@ check("49h later, #1, reopened at the head pr-owner closed, gets no second close
       sent_for(1, "close") + sent_for(1, "comment"), [])
 fork_alert = lambda a: a[1].endswith("slack-notify.sh") and ("PR #9 (" in a[2] or "PR #11 (" in a[2])  # noqa: E731
 check("49h later, neither fork's alert is filed a second time",
-      ([a for a in writes() if fork_alert(a)], len([i for i in linear_db()["issues"] if names(i) and names(i)[0] in ("9", "11")]),
-       linear_db()["comments"]), ([], 2, []))
+      ([a for a in writes() if fork_alert(a)], len([i for i in linear_db()["issues"] if names(i) and names(i)[0] in ("9", "11")])),
+      ([], 2))
 check("49h later, #4's review that never landed files its one held alert (PR #693 round 4)",
       len([a for a in writes() if a[1].endswith("slack-notify.sh") and "PR #4 (" in a[2]]), 1)
 check("... and #2's ticket still gets no pr-owner write",
@@ -1269,13 +1271,13 @@ with contextlib.redirect_stdout(io.StringIO()) as buf:
 out_sx = buf.getvalue()
 PRS[:] = keep
 SYNC_ROWS[:] = []
-check("a registry repo outside the dispatch set is read, and its feature PR is printed unowned",
-      out_sx.count("unowned o/fx#1 (fix/thing-ask-2540): sx is not a dispatch repo"), 1)
+check("a registry repo outside the dispatch set is read, and its feature PR says NOBODY",
+      out_sx.count("NOBODY o/fx#1 (fix/thing-ask-2540): unowned: sx is not a dispatch repo"), 1)
 check("... its kipi-sync PR is owned: decided, never unowned",
       ("unowned o/fx#2" in out_sx, out_sx.count("o/fx#2 (kipi-sync/main)") >= 2), (False, True))
 # 4 PRs of sessions sat there for 8 days, printed unowned each hour (ASK-8339).
 check("... and so is a session's own sana/ PR there",
-      ("unowned o/fx#3" in out_sx, "o/fx#3 (sana/ask-2540-own)" in out_sx), (False, True))
+      ("NOBODY o/fx#3" in out_sx, "o/fx#3 (sana/ask-2540-own)" in out_sx), (False, True))
 check("... and a registry path missing on this machine is excluded with its reason",
       "EXCLUDED gone: the registry path" in out_sx, True)
 
@@ -1436,14 +1438,17 @@ SHA[5] = new_head
 ORDERED.add(new_head)
 road_log.unlink(missing_ok=True)
 run_main("--apply")
-check("a second pass writes nothing more", (road_calls(), reviews(), writes(), tip() == new_head), ([], 0, [], True))
+check("a second pass has no live reviewer: one NOOWNER alert, no repeated order or review",
+      (road_calls(), reviews(), alerts(), tip() == new_head), ([], 0, 1, True))
 # Exit 9: the machine ended the review, and nothing is recorded.
 po.state_path().write_text(json.dumps({**json.loads(po.state_path().read_text()), "reviews": {}}))
 run_main("--apply")
 check("the review after our push broke off: asked again in the next pass, not after 48 hours", reviews(), 1)
 for kw in (dict(mergeable="CONFLICTING"), dict(isDraft=True), dict(statusCheckRollup=[{**ROLL_OK[0], "conclusion": "FAILURE"}])):
     PRS[:] = browser(**kw)
-    check(f"... but with {list(kw)[0]} it stays its author's: not closed", "young o/fx#5" in run_main("--apply")[1], True)
+    out_red = run_main("--apply")[1]
+    check(f"... but with {list(kw)[0]} and nothing live: NOBODY, not closed",
+          ("NOBODY o/fx#5" in out_red, sent_for(5, "close")), (True, []))
 for name, title, word in (("no ticket", "Fix a typo", "ASK-"), ("a closed ticket", "x (ASK-3962)", "ASK-3962")):
     fresh()
     PRS[:] = browser(title=title)
@@ -1497,7 +1502,9 @@ for name, kw in (("an outsider's fork that names an open ticket", dict(isCrossRe
     check(f"{name}: no order, no review, no comment", (road_calls(), reviews(), comments(), tip() == AUTHORS), ([], 0, [], True))
 PUSHED[5], PRS[:] = po.iso(NOW - 60), browser()
 run_main("--apply")
-check("a push a minute ago: its author is still at it", (road_calls(), comments()), ([], []))
+check("a push alone is not ownership: the order is read now",
+      ([c[:2] for c in road_calls()], comments()), ([["open", "ASK-3829"], ["verify", "ASK-3829"]], []))
+fresh()
 PUSHED[5], REVIEWER[5] = OLD, ("success", "APPROVE")
 # What GitHub says once kipi/road is required: approved, armed, and BLOCKED for the missing order.
 PRS[:] = browser(createdAt=OLD, mergeStateStatus="BLOCKED", autoMergeRequest={"enabledAt": FRESH})
@@ -1539,7 +1546,9 @@ for name, kw, own, told_h, want in (("a draft", dict(isDraft=True), {}, 49, 0), 
         REVIEWER[5], _ = ("failure", "REQUEST CHANGES"), verdict_file({"slug": SLUG, "number": 5, "head": AUTHORS}, "REQUEST CHANGES")
     po.state_path().write_text(json.dumps({"orders": {"o/fx#5": {**own, "at": NOW - told_h * H}}}))
     out_u = run_main("--apply")[1]
-    check(f"an old upkeep PR in a paused project, {name}: closed {want} time(s)", ([a[2] for a in writes()], "ready o/fx#5 " in out_u), (["close"] * want, "draft" in name))
+    check(f"an old upkeep PR in a paused project, {name}: closed {want} time(s)",
+          ([a[2] for a in writes() if a[0] == "gh"], alerts(), "ready o/fx#5 " in out_u),
+          (["close"] * want, int(told_h == 47), "draft" in name))
 REVIEWER[5] = _said
 FILES.pop(5)
 (rd / ".kipi-no-dispatch").unlink()
@@ -1680,8 +1689,8 @@ SHA[5], PRS[:] = tip(), browser(mergeStateStatus="BLOCKED")
 SAID[SHA[5]] = "x.py changed after the review"
 run_main("--apply")
 first, _ = comments(), run_main("--apply")
-check("closed, and the judge still refuses: told once, in the judge's words",
-      (len(first), SAID[SHA[5]] in str(first), writes()), (1, True, []))
+check("closed, and the judge still refuses: told once, then NOOWNER while its close is not due",
+      (len(first), SAID[SHA[5]] in str(first), [a for a in writes() if a[0] == "gh"], alerts()), (1, True, [], 1))
 _r = json.loads(po.state_path().read_text())
 _r.setdefault("orders", {}).setdefault("o/fx#5", {})["at"] = NOW - 49 * H
 po.state_path().write_text(json.dumps(_r)), run_main("--apply")
@@ -1738,8 +1747,9 @@ for name, roll, want in (("20 minutes", ended(20), 1), ("10 minutes", ended(10),
     check(f"verify ended {name} ago: the judge is asked again {want} time(s) for all PRs", asks(),
           [["gh", "workflow", "run", "road.yml", "-R", "o/fx", "-f", "what=ask-open"]] * want)
 fresh()
-PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=ended(20))]
-rcs = [run_main("--apply")[0] for _ in range(2)]
+PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=ended(20), mergeable="UNKNOWN")]
+_unread_runs = [run_main("--apply") for _ in range(2)]  # UNKNOWN waits; this case is the road judge alone
+rcs = [r[0] for r in _unread_runs]
 check("still unread at the next pass: asked again, and the run says it failed", (rcs, len(asks())), ([0, 2], 1))
 (rd / ".kipi-no-dispatch").write_text("not started")
 for branch, want in (("upkeep/2027-01-03-x", 1), ("sana/ask-3829", 0)):
@@ -1871,6 +1881,7 @@ os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
 PRS[:] = [raw(13, "sana/ask-7587", title="x (ASK-7587)", createdAt=po.iso(NOW - 3 * H), mergeable="CONFLICTING",
               mergeStateStatus="DIRTY", autoMergeRequest={"enabledAt": FRESH})]
 verdict_file({"slug": SLUG, "number": 13, "head": SHA[13]})
+REVIEWER[13] = ("success", "APPROVE")
 _save_rl2, _save_tip2 = po.run_logged, po.remote_tip
 po.run_logged = lambda argv, log, timeout=2700, cwd=None: (0, CONFLICTED)
 po.remote_tip = lambda path, branch: TIP
@@ -1879,6 +1890,7 @@ with contextlib.redirect_stdout(io.StringIO()) as buf:
 po.run_logged, po.remote_tip = _save_rl2, _save_tip2
 out_rs = buf.getvalue()
 PRS[:] = keep
+REVIEWER.pop(13)
 if _now_env is None:
     os.environ.pop("KIPI_PR_OWNER_NOW", None)
 else:

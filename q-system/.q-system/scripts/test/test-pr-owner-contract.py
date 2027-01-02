@@ -1004,15 +1004,18 @@ OS = repo("o/s", "s")
 add(OB, 1, "feat/in-fleet", verdict=CHANGES, statusCheckRollup=RED)
 add(OS, 2, "feat/not-ours", verdict=CHANGES, statusCheckRollup=RED)
 add(OS, 3, "kipi-sync/main", title="chore: carry skeleton sync")
+add(OS, 4, "feat/explicitly-skipped", verdict=CHANGES, statusCheckRollup=RED)
 _fr = po.fleet_repos
 po.fleet_repos = lambda root=None: ([("b", REPOS[OB]["path"], "")], "")
 SYNC_ONLY[:] = [OS]
-rc, C56 = run_main("C56", ["--apply"], NOW)
+rc, C56 = run_main("C56", ["--apply", "--skip", "s#4"], NOW)
 po.fleet_repos = _fr
 SYNC_ONLY[:] = []
 holds("P56", "a non-dispatch feature PR says NOBODY and gets one alert; its kipi-sync PR is decided",
       ("NOBODY o/s#2" in OUT["C56"], gh_writes(C56, OS, 2),
        len(sink_calls(C56, 2)), "o/s#3 (kipi-sync/main)" in OUT["C56"]), (True, [], 1, True))
+holds("P45", "--skip also governs a non-dispatch feature PR: no alert and no NOBODY line",
+      ("skip o/s#4" in OUT["C56"], "NOBODY o/s#4" in OUT["C56"], sink_calls(C56, 4)), (True, False, []))
 
 REPOS.clear()
 fresh_state("C60")
@@ -1047,6 +1050,41 @@ po.VERDICT_LIB = TMP / "no-such-verdict-lib.sh"
 rc, C14 = run_main("C14", ["--apply"], NOW)
 po.VERDICT_LIB = _lib
 holds("P37", "rework_gate that cannot answer holds the PR: no write, exit 2", (all_writes(C14), rc), ([], 2))
+
+# A running review is ownership evidence only for its own repository, and an
+# unread process table is unknown evidence rather than a live reviewer.
+REPOS.clear()
+OB = repo("o/b", "b")
+add(OB, 6, "feat/review-identity")
+_process_table = po.review_redrive().CI.process_table
+try:
+    po.review_redrive().CI.process_table = lambda: None
+    fresh_state("C15a")
+    rc, C15a = run_main("C15a", ["--apply"], NOW)
+    holds("P32", "an unreadable review process table holds the PR and exits 2",
+          (rc, "hold o/b#6" in OUT["C15a"], reviews(C15a, 6)), (2, True, []))
+
+    po.review_redrive().CI.process_table = lambda: ""
+    fresh_state("C15b")
+    rc, C15b = run_main("C15b", ["--apply"], NOW)
+    holds("P29", "a readable table with no reviewer leaves the PR to its normal next step",
+          (rc, [a[3] for a in reviews(C15b, 6)]), (0, ["6"]))
+
+    foreign = f"bash /fleet/pr-review-agent.sh 6 --repo {TMP / 'another-repo'} --post"
+    po.review_redrive().CI.process_table = lambda: foreign
+    fresh_state("C15c")
+    rc, C15c = run_main("C15c", ["--apply"], NOW)
+    holds("P29", "a same-number review in another repository does not own this PR",
+          (rc, [a[3] for a in reviews(C15c, 6)], "lane o/b#6" in OUT["C15c"]), (0, ["6"], False))
+
+    local = f"bash /fleet/pr-review-agent.sh 6 --issue ASK-6 --post --repo {REPOS[OB]['path']}"
+    po.review_redrive().CI.process_table = lambda: local
+    fresh_state("C15d")
+    rc, C15d = run_main("C15d", ["--apply"], NOW)
+    holds("P29", "a review naming this PR number and this checkout is its live owner",
+          (rc, reviews(C15d, 6), "lane o/b#6" in OUT["C15d"]), (0, [], True))
+finally:
+    po.review_redrive().CI.process_table = _process_table
 
 # ================================================================ scenario D: the archive and the kill switch
 print("-- scenario D: the archive guard and the kill switch come before any read")
@@ -1087,8 +1125,11 @@ holds("P66", "the judge's open order is taken over without our head, our own rec
 # ================================================================ scenario E: one function at a time
 print("-- scenario E: the readers, the sink line, the ref, the render")
 out = TMP / "render" / "com.kipi.pr-owner.plist"
+render_env = dict(os.environ, GIT_CONFIG_COUNT="1",
+                  GIT_CONFIG_KEY_0="url.https://github.com/assafkip/kipi-system.git.insteadOf",
+                  GIT_CONFIG_VALUE_0=str(REPO))
 rend = subprocess.run(["bash", str(SCRIPTS / "install-plist.sh"), "com.kipi.pr-owner", "--render-only", str(out)],
-                      capture_output=True, text=True, timeout=60, env=dict(os.environ))
+                      capture_output=True, text=True, timeout=60, env=render_env)
 pl = plistlib.loads(out.read_bytes()) if out.is_file() else {}
 args = pl.get("ProgramArguments") or []
 pinned = FAKE_HOME / ".local/state/kipi/jobs/com.kipi.pr-owner/kipi-system"

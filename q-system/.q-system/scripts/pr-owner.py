@@ -1002,6 +1002,30 @@ def lanes_on_pr(pr: dict) -> list:
             out.append(f.stem)
     return out
 
+def running_review(pr: dict) -> str:
+    """A live reviewer of this PR in this checkout, or an unreadable/ambiguous table."""
+    table = review_redrive().CI.process_table()
+    if table is None:
+        raise RuntimeError("could not read the process table for running-review ownership")
+    number = str(pr["number"])
+    for row in table.splitlines():
+        try:
+            argv = shlex.split(row)
+        except ValueError as exc:
+            raise RuntimeError(f"could not parse a process-table row for PR #{number}: {exc}") from exc
+        for at, arg in enumerate(argv[:-1]):
+            if os.path.basename(arg) != "pr-review-agent.sh" or argv[at + 1] != number:
+                continue
+            rest = argv[at + 2:]
+            repos = [v[7:] for v in rest if v.startswith("--repo=")]
+            repos += [rest[i + 1] for i, v in enumerate(rest[:-1]) if v == "--repo"]
+            if not repos:
+                raise RuntimeError(f"the process table has a review of PR #{number} without --repo; its repository is unknown")
+            if os.path.realpath(os.path.expanduser(repos[-1])) == os.path.realpath(pr["path"]):
+                return "a running review of this PR"
+    return ""
+
+
 def lane_on(pr: dict) -> str:
     """FOUR LIVE SIGNALS name an owner; an unreadable record is somebody, never nobody."""
     try:
@@ -1010,9 +1034,11 @@ def lane_on(pr: dict) -> str:
             who = ls.lane_marker(ident) or (ident in named and ls.live_claim(str(worker_state_dir() / "worktrees"), ident))
             if who:
                 return who if ident in who else f"{ident}: {who}"
-        return "a running review of this PR" if review_redrive().reviewer_live(pr["number"]) else ""
-    except Exception as exc:  # an unread record must not become permission to write
-        return f"a lane record that could not be read ({type(exc).__name__}: {str(exc)[:80]})"
+    except Exception as exc:  # an unread record is a hold, not live ownership or a free PR
+        raise RuntimeError(f"a lane record could not be read ({type(exc).__name__}: {str(exc)[:80]})") from exc
+    # Unlike review-redrive's escalation guard, unknown is not live ownership here:
+    # main() and wait-has-consumer.py both turn this exception into an unreadable hold.
+    return running_review(pr)
 
 def worker_branch_issue(branch: str) -> str:
     # sana/ask-901 -> ASK-901, linear-worker.sh's rule. A lane branch
@@ -1410,6 +1436,11 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     return {**d, "action": "no-owner", "reason": d["reason"] + "; its close is not due and no live signal names a mover"}
 
 
+def skipped(pr: dict, skip) -> bool:
+    return (f"{pr['slug']}#{pr['number']}" in skip
+            or f"{pr['slug'].split('/')[-1]}#{pr['number']}" in skip)
+
+
 def decide_pr(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=(), clocks=True) -> dict:
     """Decide one open PR; only load_ticket and the read-only worker door are external.
 
@@ -1421,7 +1452,7 @@ def decide_pr(pr: dict, now: int, state: dict, load_ticket, review_left: int, sk
     close-requeue, close-comment.
     """
     key = f"{pr['slug']}#{pr['number']}"
-    if key in skip or f"{pr['slug'].split('/')[-1]}#{pr['number']}" in skip:
+    if skipped(pr, skip):
         return {"action": "skip", "reason": "named by --skip"}
     # A REOPEN IS THE UNDO (PR #659 round 6, major). The close comment says
     # "Reopen this PR to undo", and state["closed"] was written and never read,
@@ -2449,8 +2480,17 @@ def _run(argv=None) -> int:
             tag = f"{slug}#{pr['number']} ({pr['branch']})"
             unowned = only_sync and not pr["branch"].startswith(REGISTRY_OWNED)
             if unowned:
-                pr["lane"] = lane_on(pr) if pr["provenance"] == ci_redrive().SAME_REPO else ""
-                d = {"action": "lane", "reason": "a live lane owns it"} if pr["lane"] else {"action": "no-owner", "reason": f"unowned: {name} is not a dispatch repo; pr-owner owns only the fleet's {SYNC_PREFIX}* and {OWN_PREFIX}* PRs there"}
+                try:
+                    pr["lane"] = lane_on(pr) if pr["provenance"] == ci_redrive().SAME_REPO else ""
+                except RuntimeError as exc:
+                    counts["hold"] += 1
+                    n_unreadable += 1
+                    print(f"hold {tag}: could not read it ({exc})")
+                    continue
+                if skipped(pr, set(args.skip)):
+                    d = {"action": "skip", "reason": "named by --skip"}
+                else:
+                    d = {"action": "lane", "reason": "a live lane owns it"} if pr["lane"] else {"action": "no-owner", "reason": f"unowned: {name} is not a dispatch repo; pr-owner owns only the fleet's {SYNC_PREFIX}* and {OWN_PREFIX}* PRs there"}
             owned = session_branch(pr["branch"])
             rec = (state.get("orders") or {}).get(f"{slug}#{pr['number']}") or {}
             if not unowned:

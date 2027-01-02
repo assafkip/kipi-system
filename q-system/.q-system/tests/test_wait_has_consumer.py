@@ -577,9 +577,25 @@ def test_a_young_pr_with_a_live_lane_marker_passes_and_names_the_lane(wc, monkey
     assert ok
     assert "ASK-5002" in text and "lane marker" in text
     (wc.tmp / "lanes" / "ASK-5002.json").unlink()
-    monkeypatch.setattr(wc.pr_owner().review_redrive(), "reviewer_live", lambda number: True)
+    table = f"bash /fleet/pr-review-agent.sh 9 --repo {wc.tmp / 'kipi-system'} --post"
+    monkeypatch.setattr(wc.pr_owner().review_redrive().CI, "process_table", lambda: table)
     ok, text = wc.consumer_for("assafkip/kipi-system#9")
     assert ok and "running review" in text
+
+
+def test_an_unreadable_review_process_table_is_not_a_live_consumer(wc, monkeypatch):
+    fake_pr(wc, monkeypatch, age_h=1)
+    monkeypatch.setattr(wc.pr_owner().review_redrive().CI, "process_table", lambda: None)
+    with pytest.raises(wc.CannotLook, match="process table"):
+        wc.consumer_for("assafkip/kipi-system#9")
+
+
+def test_a_same_number_review_of_another_repo_is_not_this_prs_consumer(wc, monkeypatch):
+    fake_pr(wc, monkeypatch)
+    table = f"bash /fleet/pr-review-agent.sh 9 --repo {wc.tmp / 'another-repo'} --post"
+    monkeypatch.setattr(wc.pr_owner().review_redrive().CI, "process_table", lambda: table)
+    ok, text = wc.consumer_for("assafkip/kipi-system#9")
+    assert ok and "decide(): review" in text and "running review" not in text
 
 
 def test_a_pr_pr_owner_decide_will_act_on_passes(wc, monkeypatch):
