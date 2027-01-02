@@ -109,6 +109,17 @@ def test_red_no_code_path_refuses():
     assert any(r.startswith("no code path") for r in v["reasons"])
 
 
+def test_red_no_check_refuses():
+    """Lesson tickets-must-name-the-code-and-the-check-not-just-a-plan: no check, no ticket."""
+    title = "Fix the refusal wording in q-system/.q-system/scripts/exec_ticket_gate.py"
+    description = "The refusal text names the wrong rule when a ticket has code but no proof."
+    v = gate.check(title, description)
+    assert v["code"], v
+    assert v["check"] == [], v
+    assert not v["ok"]
+    assert any(r.startswith("no check") for r in v["reasons"])
+
+
 @pytest.mark.parametrize("ident", ["ASK-6861", "ASK-6477", "ASK-4546", "ASK-5593",
                                    "ASK-4803", "ASK-3067", "ASK-834"])
 def test_green_execution_tickets_pass(ident):
