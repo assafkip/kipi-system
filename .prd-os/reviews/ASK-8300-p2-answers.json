@@ -1,0 +1,63 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/test/test_cap_ladder_state_isolation.py",
+      "disposition": "accepted",
+      "finding": "6e41ee19877a3bbc40d8617556701ec26ceee0aa44e85c170ab55521c833cffc",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Added q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_state_isolation.py.json with runner pytest and timeout 420; the real capability-gate changed from present-but-undeclared RED to GREEN and its plan selects the new test.",
+            "path": "q-system/.q-system/scripts/test/test_cap_ladder_state_isolation.py:1",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: added its expected_tests fragment with runner pytest; capability-gate is GREEN and the plan selects this test",
+            "path": "q-system/.q-system/scripts/test/test_cap_ladder_state_isolation.py:2",
+            "sha": "1873ae764c37bf1bff19a15a5be36422074e94f1",
+            "text": "\"\"\"The ladder tests never resolve their run record under the caller's home."
+          }
+        ],
+        "search": "The ladder tests never resolve"
+      },
+      "resolved_at": "2027-01-02T11:40:53Z",
+      "review": "59aa0af2f68f9942655ec36a3d77af0fe065fbad",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/test/test-worker-refusal.sh",
+      "disposition": "accepted",
+      "finding": "5c6af885b9471833a4b29179290aa22e041e4f90d1792e172d9e619145122b56",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Redirected all three ladder paths once in the common prologue, covering both real-worker invocations and overriding caller-exported live paths. test_worker_refusal_prologue_redirects_ladder_records executes cap-ladder run-record; removing the redirects made it fail and write the fake live runs.jsonl, and the fixed required check passed 3/3.",
+            "path": "q-system/.q-system/scripts/test/test-worker-refusal.sh:304",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the first real-worker run inherits CAP_LADDER_STATE, CAP_LADDER_RUNS and CAP_LADDER_FINISH_RUNS under WORK from lines 61-63",
+            "path": "q-system/.q-system/scripts/test/test-worker-refusal.sh:309",
+            "sha": "76adde6da6385a7421b5266e0987f53981e0864d",
+            "text": "RUN_OUT=\"$WORK/run.out\""
+          },
+          {
+            "answer": "fixed: the stale-sentinel real-worker run inherits the same three WORK-local ladder paths from lines 61-63",
+            "path": "q-system/.q-system/scripts/test/test-worker-refusal.sh:789",
+            "sha": "76adde6da6385a7421b5266e0987f53981e0864d",
+            "text": "STATE2=\"$WORK/state-stale\""
+          }
+        ],
+        "search": "RUN_OUT=\"\\$WORK/run\\.out\"|STATE2=\"\\$WORK/state-stale\""
+      },
+      "resolved_at": "2027-01-02T11:40:57Z",
+      "review": "59aa0af2f68f9942655ec36a3d77af0fe065fbad",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-8300-p2"
+}

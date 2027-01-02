@@ -59,3 +59,49 @@ def test_ladder_tests_have_their_own_state_home(test_file, tmp_path):
     leaked = [*home.rglob("cap-ladder/runs.jsonl"),
               *xdg.rglob("cap-ladder/runs.jsonl")]
     assert not leaked, f"{test_file} resolved a run record outside its own state home: {leaked}"
+
+
+def test_worker_refusal_prologue_redirects_ladder_records(tmp_path):
+    """Execute the real test setup, then make the same run-record write.
+
+    The full worker-refusal suite needs a loopback fixture server.  This probe
+    stops immediately before that server and exercises the environment every
+    one of its worker invocations inherits, so it also runs where sockets are
+    unavailable.
+    """
+    source = (HERE / "test-worker-refusal.sh").read_text()
+    marker = "# --- fixture Linear: two ready in-repo issues"
+    prologue, separator, _ = source.partition(marker)
+    assert separator, "worker-refusal fixture boundary moved"
+    home = tmp_path / "caller-home"
+    home.mkdir()
+    probe = tmp_path / "worker-refusal-isolation-probe.sh"
+    probe.write_text(prologue + f'''
+# The temporary prologue file is not in the real test directory.
+REPO_SCRIPTS={str(SCRIPTS)!r}
+python3 "$REPO_SCRIPTS/cap-ladder.py" run-record \\
+  --issue ASK-8300 --slug example/repo --pr 8300 \\
+  --branch sana/ask-8300 --run-id isolation-probe --kind rework \\
+  --outcome ran --head-before before --head-after after
+record="${{CAP_LADDER_RUNS:-$HOME/.local/state/kipi/cap-ladder/runs.jsonl}}"
+[ -s "$record" ] || {{ echo "FAIL: probe wrote no run record"; exit 1; }}
+for name in CAP_LADDER_STATE CAP_LADDER_RUNS CAP_LADDER_FINISH_RUNS; do
+  eval "value=\\${{$name:-}}"
+  case "$value" in
+    "$WORK"/*) ;;
+    *) echo "FAIL: $name escapes the test temporary directory: ${{value:-unset}}"; exit 1 ;;
+  esac
+done
+''')
+    # A caller's explicit paths win over HOME, so make those the fake live
+    # record too.  The setup under test must replace them, not merely inherit.
+    live = home / ".local/state/kipi/cap-ladder"
+    env = dict(os.environ, HOME=str(home), XDG_STATE_HOME=str(tmp_path / "caller-xdg"),
+               CAP_LADDER_STATE=str(live / "state.json"),
+               CAP_LADDER_RUNS=str(live / "runs.jsonl"),
+               CAP_LADDER_FINISH_RUNS=str(live / "finish-runs.jsonl"))
+    run = subprocess.run(["bash", str(probe)], env=env, capture_output=True,
+                         text=True, stdin=subprocess.DEVNULL, timeout=30)
+    output = run.stdout + run.stderr
+    leaked = list(home.rglob("cap-ladder/runs.jsonl"))
+    assert run.returncode == 0 and not leaked, f"{output}\nleaked: {leaked}"
