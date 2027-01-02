@@ -30,7 +30,8 @@ dispatch_targets_default() are cut out of kipi-dispatch.sh and run here, the way
 rearm-degraded-approvals.sh does it. A second copy of "dispatch-enabled" is the
 drift this repo keeps paying for, so there is no copy of the rule in this file.
 Then, per repo: a `.kipi-no-dispatch` in its path or its dispatch copy (repo-preflight.sh's kill switch)
-leaves one "ready" line per open PR and no write on GitHub or Linear, and the archived engagement (RULE-2026-10-23-B) is asked of the founder's
+leaves one "ready" line per open PR and no write on GitHub or Linear (the weekly cloud run's `upkeep/` PR
+alone is finished, pause or not: founder, 2027-01-01, "Finish it by itself"), and the archived engagement (RULE-2026-10-23-B) is asked of the founder's
 hook ps-archive-deny.sh before anything reads the repo. A missing hook refuses the
 run. Client repos are in (RULE-2026-10-30-A).
 
@@ -669,6 +670,13 @@ def fleet_repos(root: Path = ROOT):
 
 
 SYNC_PREFIX = "kipi-sync/"
+# The weekly cloud run of ASK-8317 opens at most one small PR on such a branch. Founder, 2027-01-01,
+# "Finish it by itself": no pause and no closed ticket holds it. Nobody looks at it before the merge,
+# so what that run may change is asked here of the files, not of its prompt: pages, tests and its own
+# order's records. A list of what is barred missed .codex/hooks.json and reviewer-floor.sh (PR 2003 round 1).
+UPKEEP_PREFIX = "upkeep/"
+UPKEEP_MAY = re.compile(r"(README|SETUP)\.md|(docs|q-system/methodology)/(?!(.*/)?CLAUDE\.md$).+\.md"
+                        r"|(q-system|plugins)/(.+/)?(tests?/.+|test[-_][^/]+)|\.prd-os/(issues|receipts\.d|reviews)/[^/]+")
 # lessons-daily.sh opens auto/lessons-<date>-<sha>, arms auto-merge and asks for a
 # review. It is the fleet's own branch too, so an approved conflicting one is
 # restacked like the worker's and the updater's, not closed at the age gate.
@@ -922,6 +930,12 @@ def ticket_candidates(branch: str, title: str) -> list:
     return out
 
 
+def owned_upkeep(item: dict) -> bool:
+    """The weekly cloud run's own PR: its branch name, in this repo and not in a fork. A draft is still its author's."""
+    return (not item.get("isDraft") and (item.get("headRefName") or "").startswith(UPKEEP_PREFIX)
+            and ci_redrive().head_provenance(item) == ci_redrive().SAME_REPO)
+
+
 def session_branch(branch: str) -> bool:
     """A fleet script or a session opened it: its name has their prefix or a ticket. A browser's has none."""
     return branch.startswith((OWN_PREFIX, SYNC_PREFIX, LESSONS_PREFIX)) or bool(ticket_candidates(branch, ""))
@@ -993,6 +1007,9 @@ def normalize(slug: str, name: str, path: str, raw: dict) -> dict:
         "merge_state": raw.get("mergeStateStatus") or "UNKNOWN",
         "armed": bool(raw.get("autoMergeRequest")),
         "ci": ci, "ci_names": ci_names, "rollup": raw.get("statusCheckRollup") or [],
+        # GitHub names a moved file by its new path alone, so what happened to it stands before the path.
+        "files": [(f.get("path") or "") if f.get("changeType") in ("ADDED", "MODIFIED") else f"{f.get('changeType')}: {f.get('path')}"
+                  for f in raw.get("files") or []],
         "touches_ledger": any((f.get("path") or "") == LEDGER for f in raw.get("files") or []),
         "provenance": ci_redrive().head_provenance(raw),
     }
@@ -1357,7 +1374,11 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     # `own` answers where the judge was not asked, and in wait-has-consumer.py (PR 1891 round 1).
     own = (state.get("orders") or {}).get(key) or {}
     ended = own.get("head") == pr["head"]
-    fit = (not pr["draft"] and pr["mergeable"] == "MERGEABLE"
+    upkeep = pr["branch"].startswith(UPKEEP_PREFIX)
+    files = pr.get("files") or []   # gh gives the first 100 and no word about the rest
+    barred = upkeep and ("a file list nobody read whole" if not 0 < len(files) < 100 else
+                         next((f for f in files if not UPKEEP_MAY.fullmatch(f)), ""))
+    fit = (not barred and not pr["draft"] and pr["mergeable"] == "MERGEABLE"
            and (pr["ci"] == "green" or (pr["ci"] == "none" and pr.get("no_ci") is True))
            and pr.get("reviewer", ("unreviewed", ""))[0] in ("unreviewed", "approved"))
     take_in = fit and pr.get("no_order", own.get("error") if ended else own.get("commented") and not own.get("order"))
@@ -1368,6 +1389,8 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     # Whoever opened an order closes it. What comes on top of the close, like a merge of main, is the merge gate's to judge.
     seal = (fit and own.get("order") and pr.get("reviewer", ("unreviewed", ""))[0] == "approved" and not own.get("sealed")
             and not (ended and own.get("error")) and pr.get("provenance") == ci_redrive().SAME_REPO)
+    # Nobody pushes to a weekly run's PR again: 48 hours after it was told why it got no order, it closes (PR 2003 round 3).
+    told = "close-comment" if upkeep and now - own.get("at", now) >= AGE_S else "wait"
     if age < AGE_S and not sync and not browser and not seal:
         return {"action": "young", "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; whatever opened it still owns it"}
     if quiet < QUIET_S and not sync and not browser and not seal:
@@ -1444,15 +1467,15 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         return {"action": "seal", "reason": f"approved with our open order {own['order']}; seal it, push and review the new head"}
     if take_in:
         if ended:
-            return {"action": "wait", "reason": f"order take-in already ended at this head: {own.get('error') or own.get('order')}"}
+            return {"action": told, "reason": f"order take-in already ended at this head: {own.get('error') or own.get('order')}"}
         ticket, err = resolve_ticket(pr, load_ticket)
         if err:
             return {"action": "hold", "reason": err}
-        if not ticket or ticket["state_type"] in ("completed", "canceled", "duplicate"):
+        if not ticket or (not upkeep and ticket["state_type"] in ("completed", "canceled", "duplicate")):
             found = f" Found {ticket['id']}, but it is closed ({ticket['state_name'] or ticket['state_type']})." if ticket else ""
             body = ("pr-owner (ASK-3829): this PR needs an open Linear ticket named in its title, like (ASK-123), before pr-owner can open its PRD OS order." + found)
             if own.get("commented"):
-                return {"action": "wait", "ticket": ticket, "reason": body + " The PR was told already."}
+                return {"action": told, "ticket": ticket, "reason": body + " The PR was told already."}
             return {"action": "take-in", "ticket": ticket, "comment": body, "reason": body}
         if in_live_lane(pr, ticket, now):
             return {"action": "wait", "ticket": ticket, "reason": f"no order of its own, but {ticket['id']} is in a live lane"}
@@ -1460,7 +1483,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
             return {"action": "wait", "ticket": ticket, "reason": "no order of its own, but this run's one review is spent"}
         return {"action": "take-in", "ticket": ticket, "reason": f"no order of its own; open {ticket['id']}-pr{pr['number']} from this diff, then review its new head"}
     if (rv == "approved" and ci_ok and pr["mergeable"] == "MERGEABLE"
-            and pr["merge_state"] in MERGE_READY and not pr["draft"]):
+            and pr["merge_state"] in MERGE_READY and not pr["draft"] and not barred):
         return {"action": "merge", "reason": f"approved ({rv_desc}), {ci_said}, mergeable, merge state {pr['merge_state']}"}
     if rv == "pending":
         return {"action": "wait", "reason": f"reviewer status pending: {rv_desc}"}
@@ -1468,6 +1491,8 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     red = []
     if pr["draft"]:
         red.append("draft")
+    if barred:
+        red.append(f"a weekly upkeep PR may not change {barred}")
     if pr["ci"] == "red":
         red.append("CI red: " + ", ".join(pr["ci_names"][:4]))
     if pr["ci"] == "none" and no_ci is False:
@@ -1524,7 +1549,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                     + f"{ci_said} and never reviewed; this run's one review is spent"}
         return {"action": "review", "held": held, "held_write": "review",
                 "reason": held or f"{ci_said}, no reviewer verdict at this head"}
-    if kept and not behind:
+    if kept and not behind and not barred:
         # BEHIND still goes on to update-branch below: that is a move, not a close.
         return {"action": "wait", "reason": f"PR #{pr['number']} waits on GitHub: {kept}; pr-owner closes "
                                             f"no PR that is approved at its head"}
@@ -2241,11 +2266,12 @@ def _run(argv=None) -> int:
                 n_unreadable += not paused   # a paused project is no failure; the next hour lists them
                 print(f"UNREADABLE {name} ({slug}): could not list road repairs: {exc}")
         if paused:
-            for item in sorted(raw or [], key=lambda r: int(r["number"])):
+            mine = [r for r in raw or [] if road_repo and not only_sync and owned_upkeep(r)]
+            for item in sorted((r for r in raw or [] if r not in mine), key=lambda r: int(r["number"])):
                 if not only_sync or (item.get("headRefName") or "").startswith(SYNC_PREFIX):
                     print(f"ready {slug}#{item['number']} ({item.get('headRefName')}): waits for the project start: {paused}")
-            continue
-        if road_repo:
+            raw = mine
+        if road_repo and not paused:
             try:
                 n_failed += owed_orders(slug, path, state, now, args.apply)
             except (RuntimeError, ValueError) as exc:
@@ -2253,7 +2279,7 @@ def _run(argv=None) -> int:
                 print(f"UNREADABLE {name} ({slug}): could not read owed road repairs: {exc}")
         if road_repo and ask_unread_road(slug, path, raw, state, now, args.apply):
             n_failed += 1
-        if len(raw or []) < LIST_LIMIT:
+        if not paused and len(raw or []) < LIST_LIMIT:
             listed[slug] = {f"{slug}#{int(r['number'])}" for r in raw or []}
         for item in sorted(raw or [], key=lambda r: int(r["number"])):
             n_prs += 1
@@ -2279,7 +2305,7 @@ def _run(argv=None) -> int:
                             if (slug, pr["base"]) not in no_ci_at:
                                 no_ci_at[(slug, pr["base"])] = no_workflows(slug, pr["base"])
                             pr["no_ci"] = no_ci_at[(slug, pr["base"])]
-                        pr["ladder"] = ladder_check(pr)
+                        pr["ladder"] = "" if paused else ladder_check(pr)   # the ladder skips a paused project, so its PR would wait for nobody
                     else:
                         # A fork's commits and nothing else: the 12h quiet gate needs
                         # its last push (round 3, minor). No status, no Linear.

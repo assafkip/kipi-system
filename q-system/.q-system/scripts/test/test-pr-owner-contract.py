@@ -245,6 +245,10 @@ promise("P64", "a handoff that writes nothing is reported once per PR head, so a
         "ages out of stall-check's ledger and can be flagged again",
         "recorded once per PR head", "handoff that never moves")
 
+promise("P65", "the weekly cloud run's own upkeep/ PR is finished in a paused repo too; one that changes more "
+        "than pages, tests and its order's records is never merged, and closes like any red PR, approved or not",
+        "opens at most one small PR on such a branch", "alone is finished, pause or not", "a weekly upkeep PR may not change")
+
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
     ("select `sana` branches only", "history: what the 2026-11-08 audit found in other scripts"),
@@ -401,7 +405,7 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
         n, R = int(argv[3]), REPOS[slug]
         r = R["prs"][n]
         done = (slug, n) in MERGED_DONE
-        full = {"commits": [{"committedDate": R["pushed"][n]}], "files": [{"path": p} for p in R["files"][n]],
+        full = {"commits": [{"committedDate": R["pushed"][n]}], "files": [{"path": p, "changeType": "MODIFIED"} for p in R["files"][n]],
                 "mergeable": r["mergeable"], "mergeStateStatus": r["mergeStateStatus"],
                 "url": VIEW_URL.get((slug, n), r["url"]), "headRefOid": VIEW_HEAD.get((slug, n), r["headRefOid"]),
                 "state": "MERGED" if done and (slug, n) not in ARMED | NEITHER else "OPEN",
@@ -1061,6 +1065,14 @@ holds("P04", "the archived repo: no gh call names it, and the guard is asked bef
 holds("P04", "the guard's refusal is in the log, and the third repo is still owned",
       ("the archive guard refuses it" in OUT["D"], len(gh_writes(D, OK_, 1, "close"))), (True, 1))
 holds("P32", "excluded repos are not a failure: exit 0", rc, 0)
+Path(REPOS[KS]["path"], ".github/workflows").mkdir(parents=True)
+Path(REPOS[KS]["path"], ".github/workflows/road.yml").write_text("")
+add(KS, 2, "upkeep/2026-11-08-x", verdict=APPROVE, files=("README.md", ".github/workflows/road.yml"))
+add(KS, 3, "upkeep/2026-11-08-y", files=("README.md", ".github/workflows/road.yml"), isCrossRepository=True)
+rc, D2 = run_main("D2", ["--apply"], NOW)
+holds("P65", "paused: the approved upkeep PR that changes a workflow is closed with the reason, and no other PR is written to",
+      (len(gh_writes(D2, KS, 2, "close")), gh_writes(D2, KS, 2, "merge"), gh_writes(D2, KS, 1), gh_writes(D2, KS, 3),
+       "a weekly upkeep PR may not change .github/workflows/road.yml" in OUT["D2"]), (1, [], [], [], True))
 
 # ================================================================ scenario E: one function at a time
 print("-- scenario E: the readers, the sink line, the ref, the render")

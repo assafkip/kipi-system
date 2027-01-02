@@ -941,6 +941,7 @@ TICKETS = {"ASK-2540": ticket("ASK-2540", "backlog"), "ASK-3036": ticket("ASK-30
            "ASK-142": ticket("ASK-142", "started", started_h=200), "ASK-777": ticket("ASK-777", "backlog")}
 SENT: list[list[str]] = []
 MERGED: set = set()
+FILES: dict = {}   # what a PR changes, when a test names it
 
 
 SPEC_REFUSE: set = set()
@@ -956,7 +957,7 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
         return ok(PRS)
     if argv[:3] == ["gh", "pr", "view"]:
         n = int(argv[3])
-        files = [{"path": "lesson-candidates/.processed.json"}] if n == 7 else [{"path": "x.py"}]
+        files = [{"path": "lesson-candidates/.processed.json"}] if n == 7 else [{"changeType": "MODIFIED", **f} for f in FILES.get(n, [{"path": "x.py"}])]
         return ok({"commits": [{"committedDate": PUSHED[n]}], "files": files,
                    "url": f"https://github.com/{SLUG}/pull/{n}", "headRefOid": SHA[n],
                    "state": "MERGED" if n in MERGED else "OPEN", "autoMergeRequest": None})
@@ -1492,6 +1493,40 @@ check("a paused project: the line, and no order, review or comment",
 run_main("--apply")
 check("the first run after the pause takes it in, an approval without an order too",
       (len(road_calls()), reviews(), 5 in MERGED), (2, 1, False))
+# The weekly cloud run's pull request (ASK-8317). Founder, 2027-01-01: finish it by itself, pause or not.
+(rd / ".kipi-no-dispatch").write_text("not started")
+TICKETS["ASK-8317"] = ticket("ASK-8317", "completed")
+upkeep = lambda **kw: browser(**{**dict(headRefName="upkeep/2027-01-03-x", title="Upkeep: x (ASK-8317)"), **kw}) + [raw(8, "patch-8", title="x")]
+g("push", "-q", "-f", "origin", f"{AUTHORS}:refs/heads/upkeep/2027-01-03-x")
+fresh()
+PRS[:], FILES[5] = upkeep(), [{"path": "README.md"}]
+out_u = run_main("--apply")[1]
+check("a paused project: the weekly run's PR alone is taken in, on its closed ticket, and the others get the line",
+      ([c[:2] for c in road_calls()], reviews(), comments(), [out_u.count(f"ready o/fx#{n} ") for n in (5, 8)]),
+      ([["open", "ASK-8317"], ["verify", "ASK-8317"]], 1, [], [0, 1]))
+for name, kw in (("a fork's branch of that name", dict(isCrossRepository=True)), ("a draft", dict(isDraft=True)),
+                 ("a change under .claude/", dict(files=[{"path": ".claude/settings.json"}])),
+                 ("a change of a workflow", dict(files=[{"path": "README.md"}, {"path": ".github/workflows/road.yml"}])),
+                 ("a change of a hook list", dict(files=[{"path": "plugins/kipi-core/hooks/hooks.json"}]))):
+    fresh()
+    PRS[:], FILES[5] = upkeep(**{k: v for k, v in kw.items() if k != "files"}), kw.get("files", [{"path": "README.md"}])
+    run_main("--apply")
+    check(f"... but not {name}", (road_calls(), reviews(), comments()), ([], 0, []))
+# Past 48 hours: a draft is its author's, and nothing waits for someone who never comes (PR 2003 round 3).
+FILES[5], _said, _no = [{"path": "README.md"}], REVIEWER[5], {"ticket": "ASK-8317", "order": "", "error": "tests red", "head": AUTHORS}
+for name, kw, own, told_h, want in (("a draft", dict(isDraft=True), {}, 49, 0), ("its order refused 49 hours ago", {}, _no, 49, 1),
+                                    ("its order refused 47 hours ago", {}, _no, 47, 0), ("no ticket, told 49 hours ago", dict(title="x"), {"commented": True}, 49, 1),
+                                    ("its last review round refused, which is the ladder's elsewhere", {}, {**_no, "order": "O", "error": ""}, 49, 1)):
+    fresh()
+    PUSHED[5], PRS[:] = OLD, upkeep(createdAt=OLD, **kw)
+    if "round" in name:
+        REVIEWER[5], _ = ("failure", "REQUEST CHANGES"), verdict_file({"slug": SLUG, "number": 5, "head": AUTHORS}, "REQUEST CHANGES")
+    po.state_path().write_text(json.dumps({"orders": {"o/fx#5": {**own, "at": NOW - told_h * H}}}))
+    out_u = run_main("--apply")[1]
+    check(f"an old upkeep PR in a paused project, {name}: closed {want} time(s)", ([a[2] for a in writes()], "ready o/fx#5 " in out_u), (["close"] * want, "draft" in name))
+REVIEWER[5] = _said
+FILES.pop(5)
+(rd / ".kipi-no-dispatch").unlink()
 
 # An order that nobody closes holds the merge as surely as no order. Who opened it closes it.
 def taken_in(mode="0"):
@@ -1522,6 +1557,20 @@ SHA[5] = tip()
 PRS[:], _ = browser(mergeStateStatus="CLEAN"), road_log.unlink()
 run_main("--apply")
 check("the next pass merges it and seals nothing", (road_calls(), 5 in MERGED), ([], True))
+_was = PRS[0]
+(rd / ".kipi-no-dispatch").write_text("not started")
+_own = [{"path": p} for p in ("README.md", "docs/SECURITY.md", "q-system/.q-system/tests/test_x.py", "q-system/.q-system/scripts/test/test-x.sh",
+                              "plugins/prd-os/tests/test_y.py", ".prd-os/issues/ASK-8317-pr5.md", ".prd-os/receipts.d/r.jsonl", ".prd-os/reviews/r.md")]
+for barred in ("", ".claude/settings.json", "docs/CLAUDE.md", "q-system/.q-system/scripts/pr-owner.py", ".codex/hooks.json", "lefthook.yml",
+               "q-system/.q-system/scripts/hook_fail_closed.py", "q-system/.q-system/scripts/reviewer-floor.sh", ".github/workflows/test_x.yml",
+               ".prd-os/config.json", "docs/old.md RENAMED", "q-system/.q-system/tests/token-guard.py RENAMED",
+               ".prd-os/reviews/reviewer-floor.sh RENAMED", "q-system/.q-system/tests/test_x.py DELETED", "docs/100.md"):
+    MERGED.discard(5)
+    PRS[0], FILES[5] = {**_was, "headRefName": "upkeep/2027-01-03-x"}, _own * (20 if "100" in barred else 1) + [dict(zip(("path", "changeType"), barred.split()))] * bool(barred)
+    run_main("--apply")
+    check(f"the weekly run's approved PR in a paused project, with {barred or 'pages, tests and its order'}", 5 in MERGED, not barred)
+FILES.pop(5), MERGED.discard(5), (rd / ".kipi-no-dispatch").unlink()
+PRS[0] = _was
 MERGED.discard(5)
 po.state_path().write_text(json.dumps({"orders": {"o/fx#5": {"order": "ASK-3829-pr5", "ticket": "ASK-3829", "head": opened}}}))
 rcs = [run_main("--apply")[0], run_main("--apply")[0]]
@@ -1581,6 +1630,13 @@ fresh()
 PRS[:] = [raw(3, "sana/ask-3829", createdAt=po.iso(NOW - H), statusCheckRollup=ended(20))]
 rcs = [run_main("--apply")[0] for _ in range(2)]
 check("still unread at the next pass: asked again, and the run says it failed", (rcs, len(asks())), ([0, 2], 1))
+(rd / ".kipi-no-dispatch").write_text("not started")
+for branch, want in (("upkeep/2027-01-03-x", 1), ("sana/ask-3829", 0)):
+    fresh()
+    PRS[:] = [raw(3, branch, createdAt=po.iso(NOW - H), statusCheckRollup=ended(20))]
+    run_main("--apply")
+    check(f"a paused project: the judge is asked again {want} time(s) for {branch}", len(asks()), want)
+(rd / ".kipi-no-dispatch").unlink()
 # Consulting's tests workflow is validate, and its road.yml says so (PR #1239 there, round 1).
 flow = rd / ".github/workflows/road.yml"
 for tests, want in (("validate", 1), ("verify", 0)):
