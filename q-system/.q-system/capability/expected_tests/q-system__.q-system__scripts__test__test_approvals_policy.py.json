@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/scripts/test/test_approvals_policy.py",
+ "runner": "pytest"
+}

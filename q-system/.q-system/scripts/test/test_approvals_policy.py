@@ -5,12 +5,20 @@ The policy keeps an approval only over a push that keeps the same intent, and th
 .claude rule never reuses seats. This pins the shape; it does not judge the
 Claude Approvals app or the fleet's own approval-carry gate.
 """
+import json
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[4]
 POLICY = ROOT / ".claude" / "approvals.yml"
+TEST_PATH = Path(__file__).resolve().relative_to(ROOT).as_posix()
+FRAGMENT_PATH = (
+    "q-system/.q-system/capability/expected_tests/"
+    "q-system__.q-system__scripts__test__test_approvals_policy.py.json"
+)
+FRAGMENT = ROOT / FRAGMENT_PATH
+ISSUE = ROOT / ".prd-os" / "issues" / "ASK-7788.md"
 ALL = "**"
 CLAUDE = "**/.claude/**"
 
@@ -68,3 +76,17 @@ def test_claude_rule_inherits_and_never_reuses_seats():
     reuse = rule.get("reuse")
     assert reuse is None or (isinstance(reuse, dict) and "seats" not in reuse), \
         "the .claude rule must not keep an approval over a push"
+
+
+def test_capability_gate_declares_this_test_with_pytest():
+    assert FRAGMENT.is_file(), f"missing capability declaration {FRAGMENT_PATH}"
+    assert json.loads(FRAGMENT.read_text()) == {
+        "path": TEST_PATH,
+        "runner": "pytest",
+    }
+
+
+def test_ticket_permits_the_capability_declaration():
+    issue = ISSUE.read_text()
+    allowed_files = issue.split("allowed_files:\n", 1)[1].split("disallowed_files:", 1)[0]
+    assert f"  - {FRAGMENT_PATH}\n" in allowed_files
