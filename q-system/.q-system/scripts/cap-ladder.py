@@ -2177,6 +2177,24 @@ def section(text: str, name: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+def waits_for_itself(issue: str, target: str) -> bool:
+    """Is the blocker the ticket itself, or a PR of its own?
+
+    ASK-8339: four tickets (ASK-3866, ASK-7012, ASK-7495 and ASK-7898) were held for a week until their own PRs closed.
+    pr-owner.py leaves such a PR to this ladder, and this ladder waited for the PR. An unreadable PR is not called its own."""
+    if target.strip() == issue:
+        return True
+    m = re.fullmatch(r"https://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)", target.strip())
+    if not m:
+        return False
+    rc, out = run(GH + ["pr", "view", m.group(2), "-R", m.group(1), "--json", "headRefName,title"])
+    try:
+        pr = json.loads(out) if rc == 0 else None
+    except ValueError:
+        pr = None
+    return isinstance(pr, dict) and issue_of_pr(pr.get("headRefName") or "", pr.get("title") or "") == issue
+
+
 def check_blocker(arg: str, tgts: list) -> tuple[str, str]:
     """(kind, why_refused). kind is ticket, pr or founder; why is "" when valid.
 
@@ -2281,6 +2299,8 @@ def decide(issue: str, kind: str, why: str, pr: dict | None, slug: str, tgts: li
             return {"kind": d, "evidence": evidence}, ""
         if d == "BLOCKED-ON":
             bkind, no = check_blocker(m.group(2), tgts)
+            if not no and waits_for_itself(issue, m.group(2)):
+                no = f"{m.group(2).strip()} is {issue}'s own: it moves only when {issue} moves, so that wait never ends"
             if not no:
                 return {"kind": d, "target": m.group(2).strip(), "target_kind": bkind}, ""
             return None, no
@@ -2402,6 +2422,8 @@ def event_for(issue: str, row: dict, t: dict, slug: str, fleet_groups: dict | No
     """
     d, snap = row.get("decision") or {}, row.get("snapshot") or {}
     target = d.get("target", "")
+    if waits_for_itself(issue, target):
+        return f"(f) {target} is its own, so nothing else would ever close it"
     if d.get("target_kind") == "ticket":
         bt = ticket(target)
         if bt and bt.get("state_type") not in OPEN_TYPES:
@@ -5905,6 +5927,14 @@ def main(argv=None) -> int:
                           actor=str(d.get("target") or "the blocker"))
                     state[issue] = row
                     continue
+                # THE HOLD ENDS HERE AS IN release(), which a recorded cap never reaches. Its decide try at this head made
+                # the hold that just ended; kept used, the ticket stood "decide used its tries" on every run (PR 2006 round 1).
+                say(f"{issue}: re-entered on {ev}; its cap is still recorded, so the ladder decides again")
+                if args.apply:
+                    ledger(["clear-flag", issue, HOLD_FLAG])
+                    row["held"], row["reentered_on"] = False, ev
+                    (row.get("states") or {}).pop(cap_states._key(slug, pr, cap_states._head(pr), "decide_due"), None)
+                    state[issue] = row
             # A DISPUTE SETTLES BEFORE THE UNREAD-HEAD REVIEW, AND BEFORE ANY
             # RUNG, BOTH UNDER THE RUN'S LIMIT. A false claim gives its round
             # back, so the head is unread below. A true or unsettled claim is
