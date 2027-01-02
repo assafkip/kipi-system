@@ -993,6 +993,28 @@ class OpenCodeEventTrim(unittest.TestCase):
         self.assertNotIn("stopped", self.run_janitor(live=[self.db + "-wal"]))
         self.assertLess(os.path.getsize(self.db), size)
 
+    def test_the_steps_stop_when_the_time_of_the_run_is_over(self):
+        """ASK-8351: one run gives back a part, and the next run goes on from there."""
+        import sqlite3
+        self.build(events=4000)
+        self.run_janitor()
+        con = sqlite3.connect(self.db)
+        con.execute("UPDATE session SET time_updated = 0")
+        con.commit()
+        con.close()
+        self.config({"opencode_vacuum_min_gb": 0.001, "opencode_seconds": 0})
+        sizes = [os.path.getsize(self.db)]
+        for _ in range(2):
+            out = self.run_janitor()
+            self.assertIn("stopped, the time for this run is over", out)
+            sizes.append(os.path.getsize(self.db))
+        self.assertGreater(sizes[0], sizes[1])
+        self.assertGreater(sizes[1], sizes[2])
+        self.config({"opencode_vacuum_min_gb": 0.001, "opencode_seconds": "soon"})
+        out = self.run_janitor()
+        self.assertIn("in steps", out)
+        self.assertNotIn("stopped", out)
+
     def test_rows_a_killed_builder_left_in_the_wal_count_as_used(self):
         """The file's length misses them, so a rewrite was allowed without room (PR 1728, first read)."""
         import sqlite3
