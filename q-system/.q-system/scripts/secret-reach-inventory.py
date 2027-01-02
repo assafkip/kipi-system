@@ -44,6 +44,9 @@ A file row carries either an exact `path` or a `glob` of the one shape
 profiles, dated ack receipts). A glob over a whole scan dir is refused.
 A non-regular file (a FIFO, a socket) is reported `not-regular`, never opened.
 
+--launchd instead reads launchd_needs from this registry and checks each installed
+label under the equivalent of env -i HOME=<HOME> PATH=<plist PATH>, plus declared
+plist variables. It reports ok, missing or wrong-identity by name, never a value.
 Exit 0: everything discovered is classified and every authority row is bound.
 Exit 1: an UNCLASSIFIED name, an UNREADABLE source, or an authority row with no
         bound decision (a decision tagged REJECTED binds nothing).
@@ -57,10 +60,13 @@ import importlib.util
 import json
 import os
 import pathlib
+import plistlib
 import posixpath
 import re
 import shlex
+import shutil
 import stat
+import subprocess
 import sys
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
@@ -421,24 +427,173 @@ def instance_checkout_problem(decisions_flag):
             "or pass --decisions.")
 
 
+def _secret_value(path):
+    """Read only for an in-process identity comparison; never return it to output."""
+    try:
+        return pathlib.Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+def _launchd_env(home, declared):
+    """The parent environment is deliberately absent: launchd gets no login shell."""
+    env = {str(k): str(v).replace("__HOME__", str(home))
+           for k, v in declared.items()}
+    env["HOME"] = str(home)
+    env["PATH"] = env.get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+    return env
+
+
+def _linear_state(need, env, home):
+    """Execute the identity chokepoint under the scrubbed launchd environment."""
+    founder = expand(home, need.get("founder_file", ""))
+    command = (
+        '. "$1"; [ -n "${KIPI_LINEAR_API_KEY:-}" ] || exit 3; '
+        '[ ! -r "$2" ] || [ "$KIPI_LINEAR_API_KEY" != '
+        '"$(tr -d \'[:space:]\' < "$2")" ]')
+    try:
+        proc = subprocess.run(
+            ["/bin/sh", "-c", command, "sh",
+             str(SCRIPTS / "linear-identity-env.sh"), str(founder)],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return "missing", "identity resolver unavailable"
+    if proc.returncode == 0:
+        return "ok", "Sana identity"
+    if proc.returncode == 1 or _secret_value(founder):
+        return "wrong-identity", "Linear resolves to the founder file"
+    return "missing", "KIPI_LINEAR_API_KEY empty; no Sana or founder identity"
+
+
+def _aws_state(need, env):
+    profile = need.get("profile", "?")
+    model = need.get("model", "anthropic.claude-opus-5")
+    aws = shutil.which("aws", path=env["PATH"])
+    if not aws:
+        return "missing", f"aws CLI absent for profile {profile}"
+    try:
+        proc = subprocess.run(
+            [aws, "bedrock", "get-foundation-model-availability", "--model-id", model,
+             "--profile", profile, "--region", need.get("region", "us-east-1"),
+             "--output", "json"], env=env, capture_output=True, text=True, timeout=45)
+    except (OSError, subprocess.TimeoutExpired):
+        return "missing", f"profile {profile} unavailable"
+    if proc.returncode:
+        diagnostic = (proc.stdout + proc.stderr).lower()
+        if any(word in diagnostic for word in
+               ("credential", "profile", "token", "sso", "could not connect", "timed out")):
+            return "missing", f"profile {profile} credentials unavailable"
+    else:
+        try:
+            data = json.loads(proc.stdout)
+            available = data["agreementAvailability"]["status"] == "AVAILABLE"
+        except (ValueError, KeyError, TypeError):
+            return "missing", f"profile {profile} returned no availability state"
+        if available:
+            return "ok", f"profile {profile} Bedrock model available"
+    # The refusal is an account entitlement problem, not a missing model.
+    return "wrong-identity", f"profile {profile} Bedrock model refused (use-case form)"
+
+
+def _codex_account(home, raw):
+    try:
+        data = json.loads((expand(home, raw) / "auth.json").read_text(encoding="utf-8"))
+        tokens = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
+        account = (data.get("account_id") or data.get("accountId")
+                   or tokens.get("account_id") or tokens.get("accountId"))
+        return str(account) if account else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def launchd_report(registry, home):
+    rows = registry.get("launchd_needs")
+    if not isinstance(rows, list) or not rows:
+        raise RegistryError("registry needs a non-empty launchd_needs list")
+    lines, red = [], 0
+
+    def add(status, key, detail):
+        nonlocal red
+        red += status != "ok"
+        lines.append(f"[{status.upper()}] {key}  {detail}")
+
+    for row in rows:
+        label = row.get("label", "?")
+        plist = pathlib.Path(home) / "Library" / "LaunchAgents" / f"{label}.plist"
+        if not plist.is_file():
+            continue  # A credential need is moot on a machine without that job.
+        try:
+            declared = plistlib.loads(plist.read_bytes()).get("EnvironmentVariables") or {}
+            env = _launchd_env(home, declared)
+        except (OSError, ValueError, TypeError, AttributeError):
+            add("missing", f"{label}:plist", "cannot parse launchd environment")
+            continue
+        codex, accounts = [], {}
+        for need in row.get("needs", []):
+            kind = need.get("kind")
+            raw = need.get("path") or need.get("name") or need.get("profile") or "?"
+            key = f"{label}:{kind}:{raw}"
+            if kind in ("file", "login_dir"):
+                present = (expand(home, raw).is_dir() if kind == "login_dir"
+                           else probe_file(expand(home, raw))["state"] == "reachable")
+                add("ok" if present else "missing", key,
+                    "present" if present else "absent")
+            elif kind == "env":
+                state, detail = (_linear_state(need, env, home)
+                                 if need.get("identity") == "sana" else
+                                 ("ok" if env.get(raw) else "missing",
+                                  "set" if env.get(raw) else "empty"))
+                add(state, key, detail)
+            elif kind == "aws_profile":
+                state, detail = _aws_state(need, env)
+                add(state, key, detail)
+            elif kind == "codex_home":
+                codex.append((need, key, raw))
+            else:
+                raise RegistryError(f"{label} has unknown launchd need kind {kind!r}")
+        for need, key, raw in codex:
+            account = _codex_account(home, raw)
+            if account is None:
+                add("missing", key, "codex auth.json has no account id")
+            else:
+                accounts.setdefault((need.get("account_group", "codex"), account),
+                                    []).append((key, raw))
+        for entries in accounts.values():
+            for key, raw in entries:
+                duplicate = len(entries) > 1
+                add("wrong-identity" if duplicate else "ok", key,
+                    "duplicate codex account with "
+                    + ", ".join(item[1] for item in entries) if duplicate
+                    else "one codex account")
+    lines.append(f"{'RED' if red else 'GREEN'}: {red} launchd need(s) red")
+    return lines, red
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--registry", default=str(DEFAULT_REGISTRY))
     ap.add_argument("--decisions", default=None,
                     help="decisions.md to bind against (default: the skeleton's own)")
     ap.add_argument("--home", default=str(pathlib.Path.home()))
+    ap.add_argument("--launchd", action="store_true",
+                    help="check per-label needs under a launchd-equivalent env")
     ap.add_argument("--source", action="append", choices=SOURCES,
                     help="limit discovery to one source; repeatable (default: all)")
     args = ap.parse_args(argv)
-    problem = instance_checkout_problem(args.decisions)
+    problem = None if args.launchd else instance_checkout_problem(args.decisions)
     if problem:
         print(f"secret-reach-inventory: {problem}", file=sys.stderr)
         return 2
     try:
         registry = load_registry(args.registry)
+        if args.launchd:
+            lines, red = launchd_report(registry, args.home)
     except RegistryError as exc:
         print(f"secret-reach-inventory: {exc}", file=sys.stderr)
         return 2
+    if args.launchd:
+        print("\n".join(lines))
+        return 1 if red else 0
     sources = tuple(args.source or SOURCES)
     lines, unclassified, report = discover(registry, args.home, sources)
     decisions = args.decisions or str(DEFAULT_DECISIONS)

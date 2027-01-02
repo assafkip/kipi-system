@@ -12,6 +12,7 @@ review, major).
 import json
 import os
 import pathlib
+import plistlib
 import subprocess
 import sys
 
@@ -28,7 +29,7 @@ DECISIONS_OK = """# Decisions
 """
 
 
-def run(tmp_path, registry, decisions=DECISIONS_OK, env_extra=None, sources=None):
+def run(tmp_path, registry, decisions=DECISIONS_OK, env_extra=None, sources=None, launchd=False):
     reg = tmp_path / "registry.json"
     reg.write_text(json.dumps(registry))
     dec = tmp_path / "decisions.md"
@@ -41,6 +42,8 @@ def run(tmp_path, registry, decisions=DECISIONS_OK, env_extra=None, sources=None
            "--decisions", str(dec), "--home", str(home)]
     for s in sources or []:
         cmd += ["--source", s]
+    if launchd:
+        cmd.append("--launchd")
     # A timeout, so a hang (the FIFO case) fails the test instead of the suite.
     proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=30)
     return proc, home
@@ -89,6 +92,14 @@ def test_values_are_never_printed(tmp_path):
     (home / ".zshrc").write_text(f"export NEW_TOKEN={SECRET_VALUE}\n")
     proc, _ = run(tmp_path, base_registry(),
                   env_extra={"BOARD_TOKEN": SECRET_VALUE, "ROGUE_KEY": SECRET_VALUE})
+    assert SECRET_VALUE not in proc.stdout + proc.stderr
+    proc, _ = launchd_run(
+        tmp_path,
+        [{"kind": "env", "name": "BOARD_TOKEN"},
+         {"kind": "file", "path": "~/.config/kipi/launchd-missing"}],
+        env_extra={"BOARD_TOKEN": SECRET_VALUE},
+        plist_env={"BOARD_TOKEN": SECRET_VALUE})
+    assert proc.returncode == 1
     assert SECRET_VALUE not in proc.stdout + proc.stderr
 
 
@@ -399,3 +410,116 @@ def test_a_mid_word_hash_does_not_hide_a_later_export(tmp_path):
     for name in ("LEN_TOKEN", "URL_TOKEN", "QUOTED_TOKEN"):
         assert f"[UNCLASSIFIED] {name}" in proc.stdout, (name, proc.stdout)
     assert "COMMENT_TOKEN" not in proc.stdout, proc.stdout
+
+
+
+# ASK-7564 part 1: negative controls precede the all-present green case.
+def launchd_run(tmp_path, needs, env_extra=None, plist_env=None):
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    variables = {"PATH": f"{home}/.local/bin:/usr/bin:/bin"}
+    variables.update(plist_env or {})
+    plist = home / "Library" / "LaunchAgents" / "com.kipi.dispatch.plist"
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    plist.write_bytes(plistlib.dumps({
+        "Label": "com.kipi.dispatch", "EnvironmentVariables": variables}))
+    registry = base_registry(launchd_needs=[
+        {"label": "com.kipi.dispatch", "needs": needs}])
+    return run(tmp_path, registry, env_extra=env_extra, launchd=True)
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value))
+
+
+def fake_aws(home, status):
+    path = home / ".local" / "bin" / "aws"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\nprintf '%s\n' "
+                    f"'{{\"agreementAvailability\":{{\"status\":\"{status}\"}}}}'\n")
+    path.chmod(0o755)
+
+
+def test_launchd_missing_file_login_dir_and_env_are_red(tmp_path):
+    proc, _ = launchd_run(tmp_path, [
+        {"kind": "file", "path": "~/.config/kipi/needed-key"},
+        {"kind": "login_dir", "path": "~/.claude"},
+        {"kind": "env", "name": "NEEDED_ENV"}])
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert proc.stdout.count("[MISSING]") == 3, proc.stdout
+    assert "needed-key" in proc.stdout and "~/.claude" in proc.stdout
+
+
+def test_launchd_linear_resolving_to_founder_is_red(tmp_path):
+    need = {"kind": "env", "name": "KIPI_LINEAR_API_KEY", "identity": "sana",
+            "sana_file": "~/.config/kipi/linear-sana-token",
+            "founder_file": "~/.config/kipi/linear-api-key"}
+    home = tmp_path / "home"
+    founder = home / ".config" / "kipi" / "linear-api-key"
+    founder.parent.mkdir(parents=True, exist_ok=True)
+    founder.write_text(SECRET_VALUE + "-founder")
+    # A healthy parent-shell value must not leak through env -i and hide the fallback.
+    proc, _ = launchd_run(tmp_path, [need],
+                          env_extra={"KIPI_LINEAR_API_KEY": SECRET_VALUE + "-sana"})
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "[WRONG-IDENTITY]" in proc.stdout and "founder" in proc.stdout
+    proc, _ = launchd_run(
+        tmp_path, [need], plist_env={"KIPI_LINEAR_API_KEY": SECRET_VALUE + "-founder"})
+    assert proc.returncode == 1 and "founder" in proc.stdout
+    assert SECRET_VALUE not in proc.stdout + proc.stderr
+
+
+def test_launchd_duplicate_codex_account_id_is_red(tmp_path):
+    home = tmp_path / "home"
+    for name in (".codex", ".codex-alt"):
+        write_json(home / name / "auth.json",
+                   {"tokens": {"account_id": SECRET_VALUE + "-account"}})
+    proc, _ = launchd_run(tmp_path, [
+        {"kind": "codex_home", "path": "~/.codex", "account_group": "codex"},
+        {"kind": "codex_home", "path": "~/.codex-alt", "account_group": "codex"}])
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert proc.stdout.count("duplicate codex account") == 2, proc.stdout
+    assert SECRET_VALUE not in proc.stdout + proc.stderr
+
+
+def test_launchd_bedrock_model_refused_is_red(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    fake_aws(home, "NOT_AVAILABLE")
+    proc, _ = launchd_run(tmp_path, [
+        {"kind": "aws_profile", "profile": "ktlyst", "region": "us-east-1",
+         "model": "anthropic.claude-opus-5"}])
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "[WRONG-IDENTITY]" in proc.stdout and "use-case form" in proc.stdout
+
+
+def test_launchd_all_present_is_green(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    for raw, value in ((".config/kipi/needed-key", SECRET_VALUE + "-file"),
+                       (".config/kipi/linear-api-key", SECRET_VALUE + "-founder"),
+                       (".config/kipi/linear-sana-token", SECRET_VALUE + "-sana")):
+        path = home / raw
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value)
+    (home / ".claude").mkdir()
+    write_json(home / ".codex" / "auth.json", {"tokens": {"account_id": "account-one"}})
+    write_json(home / ".codex-alt" / "auth.json", {"tokens": {"account_id": "account-two"}})
+    fake_aws(home, "AVAILABLE")
+    proc, _ = launchd_run(tmp_path, [
+        {"kind": "file", "path": "~/.config/kipi/needed-key"},
+        {"kind": "login_dir", "path": "~/.claude"},
+        {"kind": "env", "name": "NEEDED_ENV"},
+        {"kind": "env", "name": "KIPI_LINEAR_API_KEY", "identity": "sana",
+         "sana_file": "~/.config/kipi/linear-sana-token",
+         "founder_file": "~/.config/kipi/linear-api-key"},
+        {"kind": "codex_home", "path": "~/.codex", "account_group": "codex"},
+        {"kind": "codex_home", "path": "~/.codex-alt", "account_group": "codex"},
+        {"kind": "aws_profile", "profile": "ktlyst", "region": "us-east-1",
+         "model": "anthropic.claude-opus-5"}], plist_env={"NEEDED_ENV": SECRET_VALUE})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout.count("[OK]") == 7, proc.stdout
+    assert "GREEN: 0 launchd need(s) red" in proc.stdout
+    for value in (SECRET_VALUE, "account-one", "account-two"):
+        assert value not in proc.stdout + proc.stderr
