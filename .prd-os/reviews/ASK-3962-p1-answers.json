@@ -1,0 +1,235 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "3f632000fa16b0362caba0f45bc0432301dd2d29cdd5010325feb5da7da32f34",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: running_review raises on a None process table; _run catches that with OSError/ValueError and prints hold with exit 2, while wait-has-consumer.py:472-475 translates the same failure to CannotLook. Covered by contract P68 and test_an_unreadable_review_process_table_is_not_a_live_consumer.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1436",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the only live process-table reader now fails closed on unreadable evidence; the fleet caller and wait-has-consumer both handle that failure instead of treating it as ownership.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1016",
+            "sha": "65543b6ef82563f4774c086a1d54487b9a384f88",
+            "text": "def running_review(pr: dict) -> str:"
+          }
+        ],
+        "search": "if pr\\.get\\(\"lane\"\\):|def running_review|_lane_for_pr\\(po, pr\\) or"
+      },
+      "resolved_at": "2027-01-02T08:42:05Z",
+      "review": "cda323623d36af8f8db1bea805aa0ec5f49c06ad",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "df22dfc1d0f4a230507c79decc2dabd56ba0b7a1fa2039aa61a5b9e1253f210c",
+      "id": "finding-2",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: running_review now requires both an exact PR-number argument and the same canonical checkout; wait-has-consumer.py:472-494 consumes that same evidence through ownership_evidence and decide. Contract P68 and test_a_running_review_owns_only_the_same_repo_and_pr cover foreign same-number reviews.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1013",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: the reviewer match requires the exact PR-number argument rather than a substring or number alone.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1029",
+            "sha": "65543b6ef82563f4774c086a1d54487b9a384f88",
+            "text": "if os.path.basename(arg) != \"pr-review-agent.sh\" or argv[at + 1] != number:"
+          },
+          {
+            "answer": "fixed: ownership additionally requires the reviewer repo and PR checkout to canonicalize to the same fleet root.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1039",
+            "sha": "65543b6ef82563f4774c086a1d54487b9a384f88",
+            "text": "if repo and checkout_root(repo) == wanted:"
+          }
+        ],
+        "search": "argv\\[at \\+ 1\\] != number|os\\.path\\.realpath\\(os\\.path\\.expanduser\\(repos\\[-1\\]\\)\\)|checkout_root\\(repo\\) == wanted"
+      },
+      "resolved_at": "2027-01-02T08:42:09Z",
+      "review": "cda323623d36af8f8db1bea805aa0ec5f49c06ad",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "b0ba67ec0846f08a740cdf372a483d4e0c3a6d0a0313cb435af96b67f1201a7c",
+      "id": "finding-3",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The non-dispatch early-return branch now applies the shared skipped() predicate before choosing unowned, so full-slug and repo-short --skip values print skip and file no alert. Contract P45 runs --apply --skip s#2 on that branch and asserts exit 0 and no writes.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2498",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: this formerly bypassing branch now selects skip through the same skipped() predicate used by decide(), increments the skip count and continues before alert handling.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2490",
+            "sha": "65543b6ef82563f4774c086a1d54487b9a384f88",
+            "text": "action = \"skip\" if skipped(pr, set(args.skip)) else \"unowned\""
+          }
+        ],
+        "search": "if not unowned: d = decide\\(|if skipped\\(pr, set\\(args\\.skip\\)\\)|action = \"skip\" if skipped\\(pr, set\\(args\\.skip\\)\\)"
+      },
+      "resolved_at": "2027-01-02T08:42:14Z",
+      "review": "cda323623d36af8f8db1bea805aa0ec5f49c06ad",
+      "severity": "minor"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "a90237c0abc64235140e90404994107e22514cb8f733755b5f1615562cd01661",
+      "id": "finding-4",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: pr-owner.py:1024-1027 now falls back to row.split() for an unbalanced quote, matching cap-ladder.py:1477-1480, so an unrelated apostrophe neither raises nor hides a later valid review row. Contract P68 uses a process table containing Sana apostrophe-s prompt plus a live review and observes ownership returned.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1004",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: this existing reader already catches ValueError and falls back to row.split() at line 1480; it is the behavior copied by the repair.",
+            "path": "q-system/.q-system/scripts/cap-ladder.py:1478",
+            "sha": "55c9405f7276fe7f3a0c17c600b33fb94dbe958f",
+            "text": "argv = shlex.split(row)"
+          },
+          {
+            "answer": "fixed: ValueError now selects row.split() at line 1027 instead of escaping as RuntimeError and holding every same-repo PR.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1025",
+            "sha": "65543b6ef82563f4774c086a1d54487b9a384f88",
+            "text": "argv = shlex.split(row)"
+          }
+        ],
+        "search": "argv = shlex\\.split\\(row\\)"
+      },
+      "resolved_at": "2027-01-02T09:14:50Z",
+      "review": "01bceb9390d4bac6096c984b2d55274191d83f8a",
+      "severity": "blocker"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "be4eec619d2a08f8135b949fa4f18ae8aae69957161a19e212f4aed0f9291184",
+      "id": "finding-5",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: checkout_root() resolves an issue worktree through its .git gitdir pointer to the fleet root, and running_review compares canonical roots. Without --repo it derives scope from the reviewer script checkout, with ROOT only for a non-absolute script, instead of raising. Contract P68 covers worktree, same-checkout no-repo, foreign no-repo and unrooted no-repo rows.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1015",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: an explicit --repo is still preferred, while its absence now enters the script-checkout fallback rather than raising unknown ownership.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1034",
+            "sha": "65543b6ef82563f4774c086a1d54487b9a384f88",
+            "text": "if repos:"
+          },
+          {
+            "answer": "fixed: the last explicit --repo value is retained and then canonicalized as a worktree-aware checkout root.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1035",
+            "sha": "65543b6ef82563f4774c086a1d54487b9a384f88",
+            "text": "repo = repos[-1]"
+          },
+          {
+            "answer": "fixed: only a canonical root equal to this PR fleet checkout can claim the running review, for both explicit and inferred repo paths.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:1039",
+            "sha": "65543b6ef82563f4774c086a1d54487b9a384f88",
+            "text": "if repo and checkout_root(repo) == wanted:"
+          }
+        ],
+        "search": "repos\\[-1\\]|if repos:|checkout_root\\(repo\\) == wanted"
+      },
+      "resolved_at": "2027-01-02T09:14:54Z",
+      "review": "01bceb9390d4bac6096c984b2d55274191d83f8a",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "0734c6c5ea7582712c53e2d1dc51923a189492d216e0ee757f52f3be4fe1ed96",
+      "id": "finding-6",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: The ownership-evidence call is inside the per-PR try and its catch now includes OSError, so a raising claim reader prints hold, exits 2 and still decides the next PR. test-pr-owner.py:1229-1247 executes that two-PR case; its ladder assertion at lines 643-644 now expects ladder before the age gate. The required test-pr-owner.py run is green with a clean process table.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2480",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "not the same: this catch wraps list_repairs for a road repository before per-PR ownership evidence is read; it does not contain live_owner.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2465",
+            "sha": "65543b6ef82563f4774c086a1d54487b9a384f88",
+            "text": "except (RuntimeError, ValueError) as exc:"
+          },
+          {
+            "answer": "not the same: this catch wraps owed_orders road reporting, not the live_owner or ladder evidence call.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2478",
+            "sha": "65543b6ef82563f4774c086a1d54487b9a384f88",
+            "text": "except (RuntimeError, ValueError) as exc:"
+          },
+          {
+            "answer": "fixed: the per-PR ownership_evidence call at line 2518 is covered by this OSError catch, which records hold/unreadable and continues the fleet loop.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2519",
+            "sha": "65543b6ef82563f4774c086a1d54487b9a384f88",
+            "text": "except (RuntimeError, ValueError, OSError) as exc:"
+          },
+          {
+            "answer": "not the same: this is the supplemental decide() status read; live ownership failures are already translated to CannotLook by the ownership_evidence catch at lines 472-475.",
+            "path": "q-system/.q-system/scripts/wait-has-consumer.py:486",
+            "sha": "130df44f7344d7e575895cbac52320e4c213e4d3",
+            "text": "except (RuntimeError, ValueError, OSError) as exc:"
+          }
+        ],
+        "search": "^            except \\(RuntimeError, ValueError(?:, OSError)?\\) as exc:"
+      },
+      "resolved_at": "2027-01-02T09:15:00Z",
+      "review": "01bceb9390d4bac6096c984b2d55274191d83f8a",
+      "severity": "major"
+    },
+    {
+      "affected_path": "q-system/.q-system/scripts/pr-owner.py",
+      "disposition": "accepted",
+      "finding": "67ca2b72fcb91b9c557d07a38a381c0ba503369ede2e07c1461eadd38376ad3d",
+      "id": "finding-7",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Both early print paths now pass owner=NOT READ, and print_pr.py logic at pr-owner.py:2305 gives that explicit value precedence over the NOBODY fallback. Contract P68 checks the paused line and the non-dispatch line, so neither claims that live ownership was read when it was not.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2437",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: a paused project line now explicitly reports owner=NOT READ while its next step remains wait for project start.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2473",
+            "sha": "65543b6ef82563f4774c086a1d54487b9a384f88",
+            "text": "f\"waits for the project start: {paused}\", {}, {\"action\": \"wait\", \"owner\": \"NOT READ\"})"
+          },
+          {
+            "answer": "fixed: non-dispatch skip and unowned lines explicitly report owner=NOT READ because this branch intentionally reads no live signal.",
+            "path": "q-system/.q-system/scripts/pr-owner.py:2494",
+            "sha": "65543b6ef82563f4774c086a1d54487b9a384f88",
+            "text": "print_pr(action, tag, reason, pr, {\"action\": action, \"owner\": \"NOT READ\"})"
+          }
+        ],
+        "search": "\\{\"action\": \"(?:wait|unowned)\"\\}\\)|\"owner\": \"NOT READ\""
+      },
+      "resolved_at": "2027-01-02T09:15:05Z",
+      "review": "01bceb9390d4bac6096c984b2d55274191d83f8a",
+      "severity": "minor"
+    }
+  ],
+  "order": "ASK-3962-p1"
+}
