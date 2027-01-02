@@ -249,6 +249,11 @@ promise("P65", "the weekly cloud run's own upkeep/ PR is finished in a paused re
         "than pages, tests and its order's records is never merged, and closes like any red PR, approved or not",
         "opens at most one small PR on such a branch", "alone is finished, pause or not", "a weekly upkeep PR may not change")
 
+promise("P66", "an approved PR whose order somebody else opened is closed here as our own is; one the judge does not name is nobody's",
+        "this file closed only what it had opened", "WHOEVER OPENED IT")
+promise("P67", "a closed order the judge still says no to is told once per head, and the PR closes 48 hours later; the judge's yes merges it",
+        "is refused before the close", "the PR is told once, in the judge's words")
+
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
     ("select `sana` branches only", "history: what the 2026-11-08 audit found in other scripts"),
@@ -256,6 +261,7 @@ EXEMPT = [
     ("human-shaped PR was never selected", "history: the audit"),
     ("wip_release moves a PR only when", "history: the audit"),
     ("spec-merge-gate: REFUSED PR #\\d+", "the gate's own text, matched by a regex"),
+    ('"--name-only", "--diff-filter=d"', "a flag of git diff, not a promise"),
     ("in front of closes only", "history: the first design, replaced by 'it gates every write' (P08)"),
 ]
 
@@ -1074,6 +1080,11 @@ holds("P65", "paused: the approved upkeep PR that changes a workflow is closed w
       (len(gh_writes(D2, KS, 2, "close")), gh_writes(D2, KS, 2, "merge"), gh_writes(D2, KS, 1), gh_writes(D2, KS, 3),
        "a weekly upkeep PR may not change .github/workflows/road.yml" in OUT["D2"]), (1, [], [], [], True))
 
+_o, _ours = {"slug": "o/r", "number": 1}, {"orders": {"o/r#1": {"order": "ASK-1-pr1", "ticket": "ASK-1", "head": "a"}}}
+holds("P66", "the judge's open order is taken over without our head, our own record stays, and no order is none",
+      [po.order_of({**_o, "open_order": n}, s) for n, s in (("ASK-2-x", {}), ("ASK-2-x", _ours), ("ASK-1-pr1", _ours), ("", _ours), ("", {}))],
+      [{"order": "ASK-2-x", "ticket": "ASK-2"}] * 2 + [_ours["orders"]["o/r#1"]] * 2 + [{}])
+
 # ================================================================ scenario E: one function at a time
 print("-- scenario E: the readers, the sink line, the ref, the render")
 out = TMP / "render" / "com.kipi.pr-owner.plist"
@@ -1646,6 +1657,13 @@ _rs = {"slug": "o/fx", "repo": "fx", "path": "/fx", "number": 1306, "title": "x"
        "ci": "green", "ci_names": [], "touches_ledger": False, "provenance": "same-repo",
        "reviewer": ("approved", "APPROVE")}
 _dec = lambda p, st=None: po.decide(p, NOW, st or {}, lambda i: None, 1, set())["action"]
+_no = {**_rs, "number": 1307, "armed": False, "mergeable": "MERGEABLE", "merge_state": "BLOCKED", "created": NOW - 72 * 3600,
+       "pushed": NOW - 72 * 3600, "no_order": False, "open_order": "", "judge_no": "x.py changed after the review"}
+_told = lambda h, head=_no["head"]: {"orders": {"o/fx#1307": {"order": "O-1", "ticket": "O-1", "head": head, "sealed": head, "error": "x", "at": NOW - h * 3600}}}
+holds("P67", "not told, told 47 and 49 hours ago, told at another head, and let through 49 hours after it was told",
+      [_dec(_no), _dec(_no, _told(47)), _dec(_no, _told(49)), _dec(_no, _told(49, "0" * 40)),
+       _dec({k: v for k, v in _no.items() if k not in ("no_order", "judge_no")} | {"merge_state": "CLEAN"}, _told(49))],
+      ["take-in", "wait", "close-comment", "take-in", "merge"])
 holds("P57", "approved at head, armed, CONFLICTING, opened an hour ago -> restack", _dec(_rs), "restack")
 holds("P59", "restacked 1h ago by a run that kept no outcome -> restacked now, no day wait",
       _dec(_rs, {"restacks": {"o/fx#1306": {"at": NOW - 3600}}}), "restack")
