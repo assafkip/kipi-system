@@ -5262,7 +5262,7 @@ def opencode_event_trim(ctx, until, vac_min):
         why = _opencode_sync_refusal(con)
         if why:
             return _opencode_skip(ctx, name, why)
-        cutoff_ms = 0 if refused else int((ctx.now - idle_h * 3600) * 1000)
+        cutoff_ms = -1 << 63 if refused else int((ctx.now - idle_h * 3600) * 1000)
         ids = [r[0] for r in con.execute(
             "SELECT id FROM session WHERE time_updated < ? ORDER BY time_updated", (cutoff_ms,))]
         rows = con.execute("SELECT count(*) FROM event WHERE aggregate_id IN "

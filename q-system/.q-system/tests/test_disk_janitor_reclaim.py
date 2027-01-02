@@ -847,6 +847,8 @@ class OpenCodeEventTrim(unittest.TestCase):
 
     def test_empty_message_table_refuses(self):
         self.build(no_messages=True)
+        with sqlite3.connect(self.db) as con:
+            con.execute("UPDATE session SET time_updated = -1 WHERE id = 'old'")
         out = self.run_janitor()
         self.assertIn("message or part is empty", out)
         self.assertEqual(self.counts()[0], {"old": 800, "young": 800})
