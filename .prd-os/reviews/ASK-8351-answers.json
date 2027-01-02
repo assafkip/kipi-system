@@ -16,31 +16,31 @@
           {
             "answer": "not the same: the chat rule deleted nothing here, and the events rule runs next",
             "path": "q-system/.q-system/scripts/disk_janitor.py:5209",
-            "sha": "8f3078583757eff4a777ad96f31842fe20dfbfe3",
+            "sha": "28826f236a8a7407be68d2dd9506fde57a6aa239",
             "text": "return _opencode_skip(ctx, name, why)"
           },
           {
             "answer": "not the same: no chat was deleted, and the events rule runs next",
             "path": "q-system/.q-system/scripts/disk_janitor.py:5218",
-            "sha": "8f3078583757eff4a777ad96f31842fe20dfbfe3",
+            "sha": "28826f236a8a7407be68d2dd9506fde57a6aa239",
             "text": "return _opencode_skip(ctx, name, why)"
           },
           {
             "answer": "not the same: a database without these tables or session columns is refused by the chat rule too, so it left no empty pages",
             "path": "q-system/.q-system/scripts/disk_janitor.py:5256",
-            "sha": "8f3078583757eff4a777ad96f31842fe20dfbfe3",
+            "sha": "28826f236a8a7407be68d2dd9506fde57a6aa239",
             "text": "return _opencode_skip(ctx, name, \"schema: %s lacks %s\" % (table, \",\".join(missing)))"
           },
           {
             "answer": "not the same: a synced database; the chat rule refuses it for the same reason, so it left no empty pages",
             "path": "q-system/.q-system/scripts/disk_janitor.py:5264",
-            "sha": "8f3078583757eff4a777ad96f31842fe20dfbfe3",
+            "sha": "28826f236a8a7407be68d2dd9506fde57a6aa239",
             "text": "return _opencode_skip(ctx, name, why)"
           },
           {
             "answer": "fixed: reached also when message or part is empty, with steps or with the full vacuum",
             "path": "q-system/.q-system/scripts/disk_janitor.py:5286",
-            "sha": "8f3078583757eff4a777ad96f31842fe20dfbfe3",
+            "sha": "28826f236a8a7407be68d2dd9506fde57a6aa239",
             "text": "steps = con.execute(\"PRAGMA auto_vacuum\").fetchone()[0] == 2"
           }
         ],
