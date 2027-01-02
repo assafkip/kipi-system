@@ -249,6 +249,9 @@ promise("P65", "the weekly cloud run's own upkeep/ PR is finished in a paused re
         "than pages, tests and its order's records is never merged, and closes like any red PR, approved or not",
         "opens at most one small PR on such a branch", "alone is finished, pause or not", "a weekly upkeep PR may not change")
 
+promise("P66", "an approved PR whose order somebody else opened is closed here as our own is; one the judge does not name is nobody's",
+        "this file closed only what it had opened", "WHOEVER OPENED IT")
+
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
     ("select `sana` branches only", "history: what the 2026-11-08 audit found in other scripts"),
@@ -1073,6 +1076,11 @@ rc, D2 = run_main("D2", ["--apply"], NOW)
 holds("P65", "paused: the approved upkeep PR that changes a workflow is closed with the reason, and no other PR is written to",
       (len(gh_writes(D2, KS, 2, "close")), gh_writes(D2, KS, 2, "merge"), gh_writes(D2, KS, 1), gh_writes(D2, KS, 3),
        "a weekly upkeep PR may not change .github/workflows/road.yml" in OUT["D2"]), (1, [], [], [], True))
+
+_o, _ours = {"slug": "o/r", "number": 1}, {"orders": {"o/r#1": {"order": "ASK-1-pr1", "ticket": "ASK-1", "head": "a"}}}
+holds("P66", "the judge's open order is taken over without our head, our own record stays, and no order is none",
+      [po.order_of({**_o, "open_order": n}, s) for n, s in (("ASK-2-x", {}), ("ASK-2-x", _ours), ("ASK-1-pr1", _ours), ("", _ours), ("", {}))],
+      [{"order": "ASK-2-x", "ticket": "ASK-2"}] * 2 + [_ours["orders"]["o/r#1"]] * 2 + [{}])
 
 # ================================================================ scenario E: one function at a time
 print("-- scenario E: the readers, the sink line, the ref, the render")

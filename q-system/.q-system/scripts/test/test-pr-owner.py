@@ -1381,7 +1381,7 @@ def road_run(argv, timeout=120, env=None, cwd=None):
         n = int(next(a for a in argv if a.isdigit()))
         if road_mode.read_text() == "502":
             return 3, "road: WAITING: HTTP 502", ""
-        return 2, f"road: WAITING PR #{n} at x: " + ("s.md reads status: in-progress" if SHA[n] in ORDERED else "no order of its own"), ""
+        return 2, f"road: WAITING PR #{n} at x: " + (".prd-os/issues/ASK-3829-pr5.md reads status: in-progress" if SHA[n] in ORDERED else "no order of its own"), ""
     return fake_run(argv, timeout, env, cwd)
 
 
@@ -1612,6 +1612,38 @@ taken_in()
 REVIEWER[5] = ("failure", "REQUEST CHANGES")
 run_main("--apply")
 check("a refused review is not sealed", (road_calls(), 5 in MERGED), ([], False))
+
+# PRs 1715 and 1793 stood approved and green for 4 and 8 days: a session had opened their orders, and only our own were closed (ASK-8339).
+def somebody_elses(mode="0", **kw):
+    """The same PR, but this file never wrote down that it has an order. What lies in its folder is from another day."""
+    taken_in(mode)
+    po.state_path().unlink()
+    (po.state_path().parent / "orders/o_fx-pr-5/old").write_text("x")
+    PUSHED[5], PRS[:] = po.iso(NOW - H), browser(mergeStateStatus="BLOCKED", **kw)
+    return run_main("--apply")
+rc_o, _ = somebody_elses()
+g("fetch", "-q", "origin")
+check("an approved PR with an order somebody else opened: loaded, proved, closed, pushed, and the approval carried",
+      (rc_o, [c[:4] for c in road_calls()], g("log", "-1", "--format=%s", tip()), reviews()),
+      (0, [[v, "ASK-3829", "--order", "ASK-3829-pr5"] for v in ("open", "verify", "seal")], "Order closed: ASK-3829-pr5", 1))
+check("... in a folder of its own, not in what another day left there", (po.state_path().parent / "orders/o_fx-pr-5/old").exists(), False)
+SHA[5], PRS[:] = tip(), browser(mergeStateStatus="CLEAN")
+run_main("--apply")
+check("... and the next pass merges it", 5 in MERGED, True)
+somebody_elses("3")
+first, _ = (len(comments()), len(road_calls())), run_main("--apply")
+check("its order is refused: told once, not run again at this head", (first, comments(), len(road_calls())), ((1, 2), [], 2))
+_r = json.loads(po.state_path().read_text())
+_r.setdefault("orders", {}).setdefault("o/fx#5", {})["at"] = NOW - 49 * H
+po.state_path().write_text(json.dumps(_r))
+run_main("--apply")
+check("nobody pushed for 48 hours after that: closed, branch kept, not held for ever", [a[2] for a in writes()], ["close"])
+REVIEWER[5] = ("success", "APPROVE")
+theirs = dict(number=9, branch="sana/ask-2540-own", reviewer=("approved", "APPROVE"), merge_state="BLOCKED", open_order="ASK-2540-own")
+check("... its ticket is in a live lane: that lane closes it", act_of(pr(**theirs), {"ASK-2540": ticket("ASK-2540", "started", started_h=1)})["action"], "wait")
+check("... and a fork's order is never ours to close", act_of(pr(**theirs, provenance="fork"), t2540)["action"], "outside")
+check("approved, green and BLOCKED with nothing open: the reason names no ticket as its mover",
+      "ASK-" in act_of(pr(reviewer=ok_rv, merge_state="BLOCKED"), t2540)["reason"], False)
 
 asks = lambda: [a for a in SENT if a[:3] == ["gh", "workflow", "run"]]
 _deny, po.run = po.run, lambda argv, *a, **k: (SENT.append(list(argv)) or (0, "", "")) if argv[:2] == ["gh", "workflow"] else road_run(argv, *a, **k)
