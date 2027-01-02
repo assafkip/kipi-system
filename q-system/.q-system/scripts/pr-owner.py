@@ -1867,10 +1867,20 @@ def issue_runner():
     return mod
 
 
+def checks_env():
+    """This environment with the python3 that has pytest in front. An order's checks say `python3 -m pytest`, and the
+    plist's login shell puts /usr/bin first, whose python3 has none: two green changes were told they fail (ASK-8339)."""
+    path = os.environ.get("PATH", "")
+    for d in path.split(os.pathsep):
+        if os.access(Path(d, "python3"), os.X_OK) and run([str(Path(d, "python3")), "-c", "import pytest"])[0] == 0:
+            return {**os.environ, "PATH": d + os.pathsep + path}
+    raise RuntimeError("no python3 on the PATH has pytest, so no order's check can run on this machine")
+
+
 def road_answer(verb, ticket, order, tree, box, more=()):
     """(0, 2 for an approval without a model or 3 for a refusal, why). Every other answer raises (ASK-3829)."""
     rc, out, err = run([sys.executable, str(PRD_ROAD), verb, ticket, "--order", order, "--repo-root",
-                        str(tree), "--state-dir", str(box), *more], timeout=1800, cwd=str(tree))
+                        str(tree), "--state-dir", str(box), *more], timeout=1800, cwd=str(tree), env=checks_env())
     try:
         why = str(json.loads(out.strip().splitlines()[-1]).get("why") or "")
     except (ValueError, IndexError, AttributeError):

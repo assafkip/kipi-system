@@ -1389,6 +1389,8 @@ def road_run(argv, timeout=120, env=None, cwd=None):
     if argv[0] == "git" or (len(argv) > 1 and argv[1] == str(stub)):
         SENT.append(argv)
         return REAL_RUN(argv, timeout=60, env=env, cwd=cwd)
+    if argv[1:] == ["-c", "import pytest"]:
+        return 0, "", ""
     if "--road" in argv:
         n = int(next(a for a in argv if a.isdigit()))
         if road_mode.read_text() == "502":
@@ -1767,6 +1769,24 @@ for wf, name, end, base, want in (("PRD + Issue gates", "prd-issue-gates", "SUCC
     check(f"the shipped road.yml, {wf} ended {end} on a PR to {base}: asked {want} time(s)", len(asks()), want)
 po.run = _main
 flow.write_text("name: road\n")
+# Its plist starts a login shell, which puts /usr/bin first, and that python3 has no pytest: two approved changes
+# were told "check FAILED" for tests that are green (ASK-8339, 2027-01-01).
+po.PRD_ROAD, po.run, _path = TMP / "asks_python.py", REAL_RUN, os.environ["PATH"]
+po.PRD_ROAD.write_text('import json, shutil\nprint(json.dumps({"why": shutil.which("python3")}))\n')
+for name, rc in (("system", 1), ("full", 0)):
+    (TMP / name).mkdir()
+    (TMP / name / "python3").write_text(f"#!/bin/sh\nexit {rc}\n")
+    (TMP / name / "python3").chmod(0o755)
+os.environ["PATH"] = f"{TMP / 'system'}:{TMP / 'full'}:/bin"
+check("the order's checks run with the python3 that has pytest, not the first one",
+      po.road_answer("verify", "ASK-9", "ASK-9", rd, TMP)[1].endswith("/full/python3"), True)
+os.environ["PATH"] = f"{TMP / 'system'}:/bin"
+try:
+    got = po.road_answer("verify", "ASK-9", "ASK-9", rd, TMP)
+except RuntimeError as exc:
+    got = str(exc)
+check("... and with none it is the machine's fault, which no PR is told", "no python3" in str(got), True)
+os.environ["PATH"] = _path
 po.PRD_ROAD, po.fleet_repos, po.run = _saved
 fresh()
 SHA[5], PUSHED[5], REVIEWER[5] = "05" + "ab" * 19, OLD, ("failure", FLOOR)
