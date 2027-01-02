@@ -142,6 +142,11 @@ if [ "${KIPI_JOB_READS_PRIMARY:-}" = 1 ]; then
   fi
 fi
 
+# launchd reads no ~/.zshenv, so a job had no Sana identity and a project's `linear-identity` commit check
+# refused its commit (ASK-8339; the worker had the same fault, ASK-7533). Here, so that every pinned job has it.
+ident="$TREE/q-system/.q-system/scripts/linear-identity-env.sh"
+[ ! -r "$ident" ] || . "$ident"
+
 cd "$TREE" || { say "cannot cd into $TREE"; exit 1; }
 # -e is deliberately off in this block: a failed fetch or a refused advance must
 # still run the job, on the head it has. exec does not return; if it cannot start the
