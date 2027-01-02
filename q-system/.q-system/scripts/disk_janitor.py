@@ -5191,9 +5191,9 @@ def _delete_old_chats(ctx, con, db, cutoff_ms, until):
             return gone, "sqlite: %s" % e
 
 
-def opencode_chat_trim(ctx, until, vac_min):
-    """Delete the chats with no change in OPENCODE_CHAT_DAYS and give their space back. Returns the
-    one report line: counts only, because the log is no place for a chat's title or folder."""
+def opencode_chat_trim(ctx, until, _vac_min):
+    """Delete the chats with no change in OPENCODE_CHAT_DAYS. opencode_event_trim runs next and gives
+    the space back. Returns one line: counts only, a log is no place for a chat's title or folder."""
     name, db = OPENCODE_CHATS, _opencode_db(ctx)
     if not os.path.isfile(db):
         return _opencode_skip(ctx, name, "no opencode db")
@@ -5209,26 +5209,17 @@ def opencode_chat_trim(ctx, until, vac_min):
             return _opencode_skip(ctx, name, why)
         cutoff_ms = int((ctx.now - OPENCODE_CHAT_DAYS * 86400) * 1000)
         go, client, total = _old_chats(con, cutoff_ms)
-        size0, count, verb = os.path.getsize(db), sum(len(f) for f in go), "would delete"
+        count, verb = sum(len(f) for f in go), "would delete"
         if ctx.mode == "apply":
             verb = "deleted"
             if go:
                 count, why = _delete_old_chats(ctx, con, db, cutoff_ms, until)
             if why and not count:
                 return _opencode_skip(ctx, name, why)
-            # Here too, also with no chat due: the events rule gives nothing back once it refuses,
-            # and it refuses when no message is left.
-            page, empty, steps = (con.execute("PRAGMA " + p).fetchone()[0]
-                                  for p in ("page_size", "freelist_count", "auto_vacuum"))
-            if steps == 2 and empty * page >= vac_min / 10:
-                why += ("; " if why else "") + _give_back_in_steps(con, page, until)
-        size1 = os.path.getsize(db)
         ctx.counts[name] = {"chats": count, "kept-client": client}
-        if size0 > size1:
-            ctx.bytes[name] = size0 - size1
-        line = "%s %d of %d chats, no change in %g days; kept %d as old in client folders; db %.2f -> %.2f GB%s" % (
-            verb, count, total, OPENCODE_CHAT_DAYS, client, size0 / GB, size1 / GB, "; " + why if why else "")
-        ctx.log(name, db, "trim" if ctx.mode == "apply" else "plan", nbytes=size0 - size1, reason=line)
+        line = "%s %d of %d chats, no change in %g days; kept %d as old in client folders%s" % (
+            verb, count, total, OPENCODE_CHAT_DAYS, client, "; stopped, " + why if why else "")
+        ctx.log(name, db, "trim" if ctx.mode == "apply" else "plan", reason=line)
         return "%s: %s" % (name, line)
     except sqlite3.Error as e:
         return _opencode_skip(ctx, name, "sqlite: %s" % e)
@@ -5265,12 +5256,13 @@ def opencode_event_trim(ctx, until, vac_min):
                 return _opencode_skip(ctx, name, "schema: %s lacks %s" % (table, ",".join(missing)))
         n = dict((t, con.execute("SELECT count(*) FROM (SELECT 1 FROM %s LIMIT 1)" % t).fetchone()[0])
                  for t in ("message", "part"))
-        if not n["message"] or not n["part"]:
-            return _opencode_skip(ctx, name, "refused: message or part is empty; events may be the only copy")
+        # No return here: the rule above may have deleted the last chat, and its space goes back below.
+        refused = "" if n["message"] and n["part"] else (
+            "refused: message or part is empty; events may be the only copy; ")
         why = _opencode_sync_refusal(con)
         if why:
             return _opencode_skip(ctx, name, why)
-        cutoff_ms = int((ctx.now - idle_h * 3600) * 1000)
+        cutoff_ms = 0 if refused else int((ctx.now - idle_h * 3600) * 1000)
         ids = [r[0] for r in con.execute(
             "SELECT id FROM session WHERE time_updated < ? ORDER BY time_updated", (cutoff_ms,))]
         rows = con.execute("SELECT count(*) FROM event WHERE aggregate_id IN "
@@ -5314,7 +5306,7 @@ def opencode_event_trim(ctx, until, vac_min):
             con.execute("VACUUM")
             con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             vac = "vacuumed"
-        size1 = os.path.getsize(db)
+        vac, size1 = refused + vac, os.path.getsize(db)
         ctx.counts[name] = {"sessions": len(ids), "rows": deleted if ctx.mode == "apply" else rows}
         if size0 > size1:
             ctx.bytes[name] = size0 - size1

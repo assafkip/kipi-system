@@ -1118,16 +1118,17 @@ class OpenCodeChatTrim(unittest.TestCase):
             self.stays("sqlite: database is locked")
         self.assertIn("deleted 1 of 1", self.run_janitor())
 
-    def test_space_goes_back_with_no_chat_due_and_when_no_message_is_left(self):
+    def test_space_goes_back_with_no_chat_due_and_when_no_message_is_left(self, both="opencode-chats,opencode-events"):
         self.build(("a", None, "/w", self.YOUNG), ("b", None, "/w", self.YOUNG), rows=600)
         self.sql("DELETE FROM part")
         size = os.path.getsize(self.db)
-        self.assertIn("deleted 0 of 2 chats", self.run_janitor())
+        self.assertIn("deleted 0 of 2 chats", self.run_janitor(rules=both))
         self.assertLess(os.path.getsize(self.db), size)
-        self.sql("UPDATE session SET time_updated = 0")
-        out = self.run_janitor(rules="opencode-chats,opencode-events")
+        # As OpenCode makes it: with no steps yet, the one full rewrite has to be reached too (PR 2014, round 1).
+        self.sql("UPDATE session SET time_updated = 0", "PRAGMA auto_vacuum=NONE", "VACUUM")
+        out = self.run_janitor(rules=both)
         self.assertIn("deleted 2 of 2 chats", out)
-        self.assertIn("opencode-events: skip, refused: message or part is empty", out)
+        self.assertRegex(out, "refused: message or part is empty; events may be the only copy; vacuumed")
         self.assertEqual((self.rows(), self.sql("PRAGMA freelist_count")), ({}, [[(0,)]]))
 
     def test_each_batch_asks_again_who_has_it_and_which_chats_are_old(self):
