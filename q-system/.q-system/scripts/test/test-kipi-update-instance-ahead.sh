@@ -433,10 +433,10 @@ GH
   G -C "$inst" remote set-head origin main   # from here the recorded default branch answers
   # Round 1: the skeleton moves between two daily runs. The same branch must
   # fast-forward and the open PR be reused, not a second branch and PR.
-  # ASK-8339: the hourly job had GitHub merge main into the carry ("update branch"). That is no human commit;
+  # ASK-8339: the hourly job had GitHub merge main into the carry ("update branch"). GitHub commits that merge itself;
   # two projects got no sync after one, "next run retries" on every run.
   G -C "$origin" update-ref "refs/heads/$branch" "$(printf "Merge branch 'main' into $branch\n" |
-    G -C "$origin" commit-tree "$branch^{tree}" -p "$branch" -p main)"
+    GIT_COMMITTER_NAME=GitHub G -C "$origin" commit-tree "$branch^{tree}" -p "$branch" -p main)"
   printf 'skeleton v3++\n' > "$sk/q-system/.q-system/scripts/steady.txt"
   ( cd "$sk" && G commit -qam skel-v3 )
   PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out3" 2>&1 || true
@@ -455,10 +455,10 @@ GH
   [ "$(grep -c 'pr create' "$work/gh.log")" = "1" ] || fail "a re-run opened a second PR: $(cat "$work/gh.log")"
   grep -q 'updated the open PR' "$work/out3" || fail "the re-run did not reuse the open PR: $(grep 'sync carry' "$work/out3")"
   # Round 2 minor: a human commit pushed onto the open carry PR is never
-  # overwritten by the next run.
+  # overwritten by the next run. A merge of main made by hand is one too (PR #2011 round 1).
   local tip3 human
   tip3="$(G -C "$origin" rev-parse "$branch")"
-  human="$(printf 'review fix (ASK-4)\n' | G -C "$origin" commit-tree "$tip3^{tree}" -p "$tip3")"
+  human="$(printf "Merge branch 'main' into $branch\n" | G -C "$origin" commit-tree "$tip3^{tree}" -p "$tip3")"
   G -C "$origin" update-ref "refs/heads/$branch" "$human"
   printf 'skeleton v4+++\n' > "$sk/q-system/.q-system/scripts/steady.txt"
   ( cd "$sk" && G commit -qam skel-v4 )

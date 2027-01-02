@@ -250,11 +250,11 @@ for meta, p in zip(f[0::2], f[1::2]):
     # Captured, never `| grep -q`: grep -q exits on the first hit, git log
     # takes EPIPE (this script traps PIPE to ""), and pipefail turned the hit
     # into a miss on about 1 run in 3 (PR #1170 review round 3).
-    # GitHub's "update branch" merge of the base is no human commit: pr-owner.py asks for it, and two
-    # projects got no carry after one (ASK-8339). The carry is rebuilt on that base anyway.
+    # The merge that GitHub itself commits for "update branch" is no human commit: pr-owner.py asks for it,
+    # and two projects got no carry after one (ASK-8339). A merge somebody made by hand still stops the carry.
     local foreign
-    foreign="$(git -C "$path" log --format=%s "$up..$tip" 2>/dev/null |
-      grep -v -F -e '[no-issue: fleet updater skeleton sync carry]' -e "Merge branch '$base' into $branch" || true)"
+    foreign="$(git -C "$path" log --format='%cn|%s' "$up..$tip" 2>/dev/null |
+      grep -v -F -e '[no-issue: fleet updater skeleton sync carry]' -e "GitHub|Merge branch '$base' into $branch" || true)"
     if [ -n "$foreign" ]; then
       echo "  WARN: sync carry: $branch on $remote holds a commit the carry did not write; not overwriting it. Land or close that PR, then the next kipi-update.sh run carries again"
       SYNC_CARRY_HANDOFF="$SYNC_CARRY_HANDOFF $name(branch-has-human-commit)"

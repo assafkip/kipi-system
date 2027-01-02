@@ -1817,6 +1817,11 @@ check("a red or conflicted carry that two nightly syncs passed by -> closed, bra
       [act_of(pr(**dict(old_sy, **more)))["action"] for more in
        ({}, dict(reviewer=("unreviewed", FLOOR), mergeable="CONFLICTING"), dict(reviewer=("unreviewed", FLOOR), ci="none", no_ci=False))],
       ["close-superseded"] * 3)
+check("a carry opened an hour ago at an old head -> the alert, no close (PR #2011 round 1)",
+      act_of(pr(**dict(old_sy, created=NOW - H)))["action"], "sync-red")
+check("a carry that came back at a head closed before -> the alert, no second close",
+      [act_of(pr(**old_sy), state={"closed": {f"{slug}#7": {"head": old_sy["head"]}}})["action"]
+       for slug in (pr()["slug"], "o/other")], ["sync-red", "close-superseded"])
 check("control: an approved, green carry as old as that still merges",
       act_of(pr(reviewer=("approved", "APPROVE"), merge_state="CLEAN", **old_sy))["action"], "merge")
 check("an approved, green carry that is only BEHIND -> update-branch",
