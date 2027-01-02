@@ -1023,6 +1023,17 @@ SYNC_ONLY[:] = []
 holds("P56", "a non-dispatch repo's feature PR is printed unowned and gets no write; its kipi-sync PR is decided",
       ("unowned o/s#2" in OUT["C56"], gh_writes(C56, OS, 2), "unowned o/s#3" in OUT["C56"],
        "o/s#3 (kipi-sync/main)" in OUT["C56"]), (True, [], False, True))
+holds("P68", "a non-dispatch line does not claim NOBODY when no live signal was read",
+      "unowned o/s#2 (feat/not-ours): " in OUT["C56"] and "owner=NOT READ; next=unowned" in OUT["C56"], True)
+fresh_state("C56skip")
+po.fleet_repos = lambda root=None: ([("b", REPOS[OB]["path"], "")], "")
+SYNC_ONLY[:] = [OS]
+rc, C56SKIP = run_main("C56skip", ["--apply", "--skip", "s#2"], NOW)
+po.fleet_repos = _fr
+SYNC_ONLY[:] = []
+holds("P45", "--skip wins on a non-dispatch PR, with no alert or other write",
+      (rc, "skip o/s#2 " in OUT["C56skip"], "unowned o/s#2" in OUT["C56skip"], gh_writes(C56SKIP, OS, 2)),
+      (0, True, False, []))
 
 REPOS.clear()
 fresh_state("C60")
@@ -1075,6 +1086,8 @@ HOOK.write_text(HOOK_TEXT)
 holds("P03", "the kill-switched repo: its open PRs are listed and nothing else is asked, the log says why",
       ([a[:3] for a in D if KS in " ".join(a)], "is present (kill switch)" in OUT["D"], OUT["D"].count(f"ready {KS}#1 ")),
       ([["gh", "pr", "list"]], True, 1))
+holds("P68", "a paused PR line says its owner was not read, not NOBODY",
+      f"ready {KS}#1 " in OUT["D"] and "owner=NOT READ; next=wait" in OUT["D"], True)
 holds("P04", "the archived repo: no gh call names it, and the guard is asked before its slug is looked up",
       ([a for a in D if PS in " ".join(a)], REPOS[PS]["path"] in SLUG_ASKED), ([], False))
 holds("P04", "the guard's refusal is in the log, and the third repo is still owned",
@@ -1097,8 +1110,21 @@ holds("P66", "the judge's open order is taken over without our head, our own rec
 # ================================================================ scenario E: one function at a time
 print("-- scenario E: the readers, the sink line, the ref, the render")
 out = TMP / "render" / "com.kipi.pr-owner.plist"
+# This sandbox's origin is its own worktree, whose basename is not applies_to_ident.
+_git = shutil.which("git")
+_git_bin = TMP / "render-git"
+_git_bin.mkdir()
+(_git_bin / "git").write_text(f"""#!/usr/bin/env python3
+import os, sys
+if sys.argv[-3:] == ['remote', 'get-url', 'origin']:
+    print('https://github.com/assafkip/kipi-system.git')
+else:
+    os.execv({_git!r}, [{_git!r}, *sys.argv[1:]])
+""")
+(_git_bin / "git").chmod(0o755)
 rend = subprocess.run(["bash", str(SCRIPTS / "install-plist.sh"), "com.kipi.pr-owner", "--render-only", str(out)],
-                      capture_output=True, text=True, timeout=60, env=dict(os.environ))
+                      capture_output=True, text=True, timeout=60,
+                      env=dict(os.environ, PATH=f"{_git_bin}:{os.environ['PATH']}"))
 pl = plistlib.loads(out.read_bytes()) if out.is_file() else {}
 args = pl.get("ProgramArguments") or []
 pinned = FAKE_HOME / ".local/state/kipi/jobs/com.kipi.pr-owner/kipi-system"
@@ -1831,7 +1857,7 @@ _review_pr = po.normalize(LIVE, "live", REPOS[LIVE]["path"], REPOS[LIVE]["prs"][
 holds("P68", "a same-number review in another checkout does not own this PR", po.running_review(_review_pr), "")
 PROCESS_TABLE[0] = f"bash /fleet/pr-review-agent.sh 30 --repo {REPOS[LIVE]['path']} --post"
 holds("P68", "PR #30's review is not PR #3's owner, even in the same checkout", po.running_review(_review_pr), "")
-for _table in (None, "bash /fleet/pr-review-agent.sh 3 --post"):
+for _table in (None,):
     PROCESS_TABLE[0] = _table
     try:
         po.running_review(_review_pr)
@@ -1840,6 +1866,35 @@ for _table in (None, "bash /fleet/pr-review-agent.sh 3 --post"):
     else:
         _unknown_review = False
     holds("P68", f"unknown review evidence ({_table!r}) is never proof of NOBODY", _unknown_review, True)
+def _review_answer():
+    try:
+        return po.running_review(_review_pr)
+    except RuntimeError as exc:
+        return f"raised: {exc}"
+
+
+PROCESS_TABLE[0] = "python3 /fleet/agent.py --prompt Sana's\n" + \
+                   f"bash /fleet/pr-review-agent.sh 3 --repo {REPOS[LIVE]['path']} --post"
+holds("P68", "an unrelated process row with an unbalanced quote does not hide a live review or hold the fleet",
+      _review_answer(), "a running review of this PR")
+_main_path = Path(REPOS[LIVE]["path"])
+_worktree = TMP / "issue-worktree"
+_gitdir = _main_path / ".git" / "worktrees" / "ask-6803"
+_gitdir.mkdir(parents=True)
+_worktree.mkdir()
+(_worktree / ".git").write_text(f"gitdir: {_gitdir}\n")
+PROCESS_TABLE[0] = f"bash /fleet/pr-review-agent.sh 3 --repo {_worktree} --post"
+holds("P68", "a worker review's issue worktree resolves to the fleet checkout it belongs to",
+      _review_answer(), "a running review of this PR")
+_script = _main_path / "q-system/.q-system/scripts/pr-review-agent.sh"
+PROCESS_TABLE[0] = f"bash {_script} 3 --post"
+holds("P68", "a review with no --repo uses its script's own checkout, not every repo with that PR number",
+      _review_answer(), "a running review of this PR")
+PROCESS_TABLE[0] = f"bash {TMP / 'another-repo/q-system/.q-system/scripts/pr-review-agent.sh'} 3 --post"
+holds("P68", "a no---repo review rooted in another checkout does not own this PR",
+      _review_answer(), "")
+PROCESS_TABLE[0] = "bash /fleet/pr-review-agent.sh 3 --post"
+holds("P68", "a no---repo reviewer outside a checkout does not hold every same-numbered PR", _review_answer(), "")
 PROCESS_TABLE[0] = ""
 
 # ================================================================ coverage

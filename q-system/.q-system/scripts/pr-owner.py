@@ -993,26 +993,50 @@ def lanes_on_pr(pr: dict) -> list:
     return out
 
 
+def checkout_root(path: str) -> str:
+    """Canonical fleet checkout for path, following a linked worktree's .git pointer."""
+    root = Path(os.path.expanduser(path))
+    marker = root / ".git"
+    try:
+        if not marker.is_dir():
+            head = marker.read_text(encoding="utf-8").strip()
+            if head.startswith("gitdir:"):
+                gitdir = Path(head.split(":", 1)[1].strip())
+                if not gitdir.is_absolute():
+                    gitdir = root / gitdir
+                if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+                    root = gitdir.parent.parent.parent
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise RuntimeError(f"could not resolve the checkout for {path}: {exc}") from exc
+    return os.path.realpath(root)
+
+
 def running_review(pr: dict) -> str:
     """A RUNNING REVIEW IS LIVE OWNERSHIP only for this PR number and canonical checkout."""
     table = ci_redrive().process_table()
     if table is None:
         raise RuntimeError("could not read the process table for running-review ownership")
     number = str(pr["number"])
+    wanted = checkout_root(pr["path"])
     for row in table.splitlines():
         try:
             argv = shlex.split(row)
-        except ValueError as exc:
-            raise RuntimeError(f"could not parse a process-table row for PR #{number}: {exc}") from exc
+        except ValueError:
+            argv = row.split()   # an apostrophe in another process's prompt is not an unreadable table
         for at, arg in enumerate(argv[:-1]):
             if os.path.basename(arg) != "pr-review-agent.sh" or argv[at + 1] != number:
                 continue
             rest = argv[at + 2:]
             repos = [v[7:] for v in rest if v.startswith("--repo=")]
             repos += [rest[i + 1] for i, v in enumerate(rest[:-1]) if v == "--repo"]
-            if not repos:
-                raise RuntimeError(f"a review of PR #{number} has no --repo; its repository is unknown")
-            if os.path.realpath(os.path.expanduser(repos[-1])) == os.path.realpath(pr["path"]):
+            if repos:
+                repo = repos[-1]
+            else:
+                script = Path(os.path.expanduser(arg))
+                repo = str(script.parents[3]) if script.is_absolute() and len(script.parents) > 3 else str(ROOT)
+            if repo and checkout_root(repo) == wanted:
                 return "a running review of this PR"
     return ""
 
@@ -1032,6 +1056,12 @@ def live_owner(pr: dict) -> str:
             if who:
                 return f"{ident}: {who}"
     return running_review(pr)
+
+
+def ownership_evidence(pr: dict, use_ladder=True) -> None:
+    if use_ladder:
+        pr["ladder"] = ladder_check(pr)
+    pr["live_owner"] = live_owner(pr)
 
 
 def worker_branch_issue(branch: str) -> str:
@@ -1401,6 +1431,11 @@ def restack_done(pr: dict, state: dict) -> bool:
     return not now_tip or was == now_tip
 
 
+def skipped(pr: dict, skip) -> bool:
+    return (f"{pr['slug']}#{pr['number']}" in skip
+            or f"{pr['slug'].split('/')[-1]}#{pr['number']}" in skip)
+
+
 def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=()) -> dict:
     """Decide one open PR; only load_ticket and the read-only worker door are external.
 
@@ -1412,7 +1447,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     close-requeue, close-comment.
     """
     key = f"{pr['slug']}#{pr['number']}"
-    if key in skip or f"{pr['slug'].split('/')[-1]}#{pr['number']}" in skip:
+    if skipped(pr, skip):
         return {"action": "skip", "reason": "named by --skip"}
     # A REOPEN IS THE UNDO (PR #659 round 6, major). The close comment says
     # "Reopen this PR to undo", and state["closed"] was written and never read,
@@ -2267,7 +2302,7 @@ RUNS = WRITES + STALL_HANDOFFS
 def print_pr(prefix: str, tag: str, reason: str, pr: dict, d: dict) -> None:
     """One PR line: the live owner (never an age guess), then the actor's next step."""
     action = d["action"]
-    owner = pr.get("live_owner") or ("cap-ladder.py" if action == "ladder" else "")
+    owner = d.get("owner") or pr.get("live_owner") or ("cap-ladder.py" if action == "ladder" else "")
     owner = owner or ("UNKNOWN" if action == "hold" else "NOBODY")
     if action == "lane":
         next_step = "wait for the live owner"
@@ -2435,7 +2470,7 @@ def _run(argv=None) -> int:
             for item in sorted((r for r in raw or [] if r not in mine), key=lambda r: int(r["number"])):
                 if not only_sync or (item.get("headRefName") or "").startswith(REGISTRY_OWNED):
                     print_pr("ready", f"{slug}#{item['number']} ({item.get('headRefName')})",
-                             f"waits for the project start: {paused}", {}, {"action": "wait"})
+                             f"waits for the project start: {paused}", {}, {"action": "wait", "owner": "NOT READ"})
             raw = mine
         if road_repo and not paused:
             try:
@@ -2452,32 +2487,36 @@ def _run(argv=None) -> int:
             pr = normalize(slug, name, path, item)
             tag = f"{slug}#{pr['number']} ({pr['branch']})"
             if only_sync and not pr["branch"].startswith(REGISTRY_OWNED):
-                counts["unowned"] += 1
-                print_pr("unowned", tag, f"{name} is not a dispatch repo; pr-owner owns only the "
-                         f"fleet's {SYNC_PREFIX}* and {OWN_PREFIX}* PRs there", pr, {"action": "unowned"})
+                action = "skip" if skipped(pr, set(args.skip)) else "unowned"
+                counts[action] += 1
+                reason = ("named by --skip" if action == "skip" else
+                          f"{name} is not a dispatch repo; pr-owner owns only the fleet's {SYNC_PREFIX}* and {OWN_PREFIX}* PRs there")
+                print_pr(action, tag, reason, pr, {"action": action, "owner": "NOT READ"})
                 continue
             owned = session_branch(pr["branch"])
             rec = (state.get("orders") or {}).get(f"{slug}#{pr['number']}") or {}
             try:
+                if now - (pr["created"] or now) >= AGE_S or is_sync_pr(pr) or (road_repo and not owned) or (road_repo and rec.get("order")):
+                    if pr["provenance"] == ci_redrive().SAME_REPO:
+                        detail = gh_json(["pr", "view", str(pr["number"]), "-R", slug, "--json", DETAIL_FIELDS])
+                        pr = normalize(slug, name, path, {**item, **(detail or {})})
+                        st = gh_json(["api", f"repos/{slug}/commits/{pr['head']}/status"])
+                        pr["reviewer"] = reviewer_state((st or {}).get("statuses"), floor)
+                        if pr["touches_ledger"]:
+                            pr["lessons"] = lessons_verdict(slug, pr)
+                        if pr["ci"] == "none":
+                            if (slug, pr["base"]) not in no_ci_at:
+                                no_ci_at[(slug, pr["base"])] = no_workflows(slug, pr["base"])
+                            pr["no_ci"] = no_ci_at[(slug, pr["base"])]
+                    else:
+                        # A fork's commits and nothing else: the 12h quiet gate needs
+                        # its last push (round 3, minor). No status, no Linear.
+                        detail = gh_json(["pr", "view", str(pr["number"]), "-R", slug, "--json", "commits"])
+                        pr = normalize(slug, name, path, {**item, **(detail or {})})
                 if pr["provenance"] == ci_redrive().SAME_REPO:
-                    detail = gh_json(["pr", "view", str(pr["number"]), "-R", slug, "--json", DETAIL_FIELDS])
-                    pr = normalize(slug, name, path, {**item, **(detail or {})})
-                    st = gh_json(["api", f"repos/{slug}/commits/{pr['head']}/status"])
-                    pr["reviewer"] = reviewer_state((st or {}).get("statuses"), floor)
-                    if pr["touches_ledger"]:
-                        pr["lessons"] = lessons_verdict(slug, pr)
-                    if pr["ci"] == "none":
-                        if (slug, pr["base"]) not in no_ci_at:
-                            no_ci_at[(slug, pr["base"])] = no_workflows(slug, pr["base"])
-                        pr["no_ci"] = no_ci_at[(slug, pr["base"])]
-                    pr["ladder"] = "" if paused else ladder_check(pr)   # the ladder skips a paused project, so its PR would wait for nobody
-                    pr["live_owner"] = live_owner(pr)
-                else:
-                    # A fork's commits and nothing else: the 12h quiet gate needs
-                    # its last push (round 3, minor). No status, no Linear.
-                    detail = gh_json(["pr", "view", str(pr["number"]), "-R", slug, "--json", "commits"])
-                    pr = normalize(slug, name, path, {**item, **(detail or {})})
-            except (RuntimeError, ValueError) as exc:
+                    pr["ladder"] = ""   # the ladder skips a paused project, so its PR would wait for nobody
+                    ownership_evidence(pr, use_ladder=not paused)
+            except (RuntimeError, ValueError, OSError) as exc:
                 counts["hold"] += 1
                 n_unreadable += 1
                 print_pr("hold", tag, f"could not read it ({exc})", pr, {"action": "hold"})
