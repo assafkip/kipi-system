@@ -1,0 +1,11 @@
+version: 1
+mode: observe
+rules:
+  - purpose: "One person reviews every change, and a same-intent push keeps that approval."
+    paths: ["**"]
+    verdict: { claude: comments, seats: 1 }
+    reuse: { seats: "claude/diff <= same_intent" }
+  - purpose: "A change in a .claude folder takes one person."
+    paths: ["**/.claude/**"]
+    nested: inherit
+    verdict: { claude: comments, seats: 1 }
