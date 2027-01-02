@@ -275,6 +275,13 @@ def test_origin_head_pointing_at_master_is_the_base(tmp_path):
     assert (out["class"], out["base"]) == ("S", "origin/master"), out
 
 
+def test_master_without_an_origin_head_is_the_base(tmp_path):
+    repo = _sized_repo(tmp_path, {"scripts/tool.py": SMALL_EDIT})
+    _rebase_onto(repo, "refs/remotes/origin/master")
+    out = _size(repo)
+    assert (out["class"], out["base"]) == ("S", "origin/master"), out
+
+
 def test_origin_main_wins_over_origin_head_and_config(tmp_path):
     repo = _sized_repo(tmp_path, {"scripts/tool.py": SMALL_EDIT})
     _git(repo, "update-ref", "refs/remotes/origin/master", "HEAD")

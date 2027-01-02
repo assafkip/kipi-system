@@ -186,7 +186,7 @@ def resolve_base(repo_root: Path) -> tuple[str | None, list[str]]:
     WHY (ASK-4648): DIFF_BASE was a literal origin/main. 8 instance repos have no such ref
     (master, or no remote ref), `git diff origin/main...HEAD` died with fatal, and
     size_class() fell to class L for every issue there. Order: origin/main, then the remote
-    default branch (refs/remotes/origin/HEAD), then codex.base_ref from .prd-os/config.json.
+    default branch (refs/remotes/origin/HEAD), origin/master, then codex.base_ref from .prd-os/config.json.
     The one JSON key is read directly, not through prd-os config.load_config: that parser
     raises on ANY other bad field, and an unrelated typo there would unresolve the base.
     """
@@ -200,6 +200,8 @@ def resolve_base(repo_root: Path) -> tuple[str | None, list[str]]:
     if head and _ref_exists(repo_root, head):
         return head, tried
     tried.append("origin/HEAD")
+    if _ref_exists(repo_root, "refs/remotes/origin/master"):   # a fetch leaves no origin/HEAD behind (ASK-8339)
+        return "origin/master", tried
     try:
         cfg = json.loads((Path(repo_root) / ".prd-os/config.json").read_text())
         configured = cfg["codex"]["base_ref"]

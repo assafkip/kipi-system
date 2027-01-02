@@ -89,8 +89,8 @@ def owed(owner, tmp_path, monkeypatch):
 
     def gh_json(argv):
         assert argv[1] == "view", argv
-        return {"state": states[int(argv[2])], "headRefOid": owner.head}
-    owner.head = "3" * 40
+        return {"state": states[int(argv[2])], "headRefOid": owner.head, "baseRefName": owner.base}
+    owner.head, owner.base = "3" * 40, "main"
     owner.said = "alert-to-linear: filed ASK-3829"
     order("ASK-1", "closed", "Owed for: PR #31.\nThe scar of PR #3 is https://github.com/o/r/pull/3. Not Owed for: PR #3")
     monkeypatch.setattr(owner, "run", run)
@@ -140,6 +140,15 @@ def test_a_closed_order_on_main_that_says_it_is_owed_settles_it(owed):
     owed.ask()
     owed.ask()
     assert owed.sent == [] and "ASK-2" in str(owed.state["owed"])
+
+
+def test_a_project_whose_main_branch_is_called_master_is_asked_there(owed):
+    owed.order("ASK-2", "closed", "Owed for: PR #3. What it changed.")
+    git = lambda *a: subprocess.run(["git", "-C", owed.repo, *a], check=True, capture_output=True)
+    git("push", "-q", "origin", "main:master"), git("push", "-q", "origin", "main:old")
+    git("-C", "../origin.git", "symbolic-ref", "HEAD", "refs/heads/master"), git("push", "-q", "origin", ":main")
+    owed.base = "master"
+    assert owed.ask() == 0 and owed.sent == [] and "ASK-2" in str(owed.state["owed"])
 
 
 def test_a_pr_merged_at_a_later_head_without_the_mark_owes_nothing(owed):
