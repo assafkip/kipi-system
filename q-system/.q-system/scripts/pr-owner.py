@@ -57,7 +57,9 @@ an agent pushed it and held its review on purpose. So it gates every write. Then
     update-branch`, asked again each run until GitHub moves the head (BEHIND IS
     UPDATED, NOT CLOSED, in decide()).
   * no PRD OS order in a road repo: open and verify one from the diff, push it, then review (ASK-3829 step C3).
-  * an approved PR with our order: seal and push it, then review; an unanswered verify asks road.yml again (ASK-3829).
+  * an approved PR with an open order: seal and push it, then review; an unanswered verify asks road.yml again (ASK-3829).
+    A file that no order of the PR allows is refused before the close. Where the road judge still says no after the
+    close, the PR is told once, in the judge's words, and closes 48 hours later (ASK-8339).
   * CI green and never reviewed: `kipi review <n> --repo <path> --post`, at most one
     per run, at most one per head per 48 hours.
   * red (CI failure, conflict, REQUEST CHANGES or BLOCK or no verdict, review cap,
@@ -948,7 +950,7 @@ def order_of(pr: dict, state: dict) -> dict:
     #1715 and #1793 stood approved and green for 8 and 4 days, "BLOCKED", with a canceled ticket named as their mover."""
     rec = (state.get("orders") or {}).get(f"{pr['slug']}#{pr['number']}") or {}
     found = pr.get("open_order") or rec.get("order")
-    if found == rec.get("order"):
+    if found == rec.get("order") and not (pr.get("open_order") and rec.get("sealed")):   # we closed it, and a repair opened it again
         return rec
     return {"order": found, "ticket": re.match(r"[A-Z]+-\d+", found).group(0)}
 
@@ -1398,7 +1400,11 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     fit = (not barred and not pr["draft"] and pr["mergeable"] == "MERGEABLE"
            and (pr["ci"] == "green" or (pr["ci"] == "none" and pr.get("no_ci") is True))
            and pr.get("reviewer", ("unreviewed", ""))[0] in ("unreviewed", "approved"))
-    take_in = fit and pr.get("no_order", own.get("error") if ended else own.get("commented") and not own.get("order"))
+    # After a close the judge's answer of this hour counts, not our record: that would close a PR which GitHub lets through by now.
+    judge_no = (fit and pr["merge_state"] == "BLOCKED" and pr.get("reviewer", ("unreviewed", ""))[0] == "approved"
+                and pr.get("judge_no"))
+    take_in = judge_no or fit and pr.get("no_order", own.get("error") and not own.get("sealed") if ended
+                                        else own.get("commented") and not own.get("order"))
     browser = take_in and not session_branch(pr["branch"]) and quiet >= BROWSER_QUIET_S
     # Our own push is the last one: a review that broke off is asked again now, not after 48 hours. Red stays its author's.
     # A repair on a browser PR with our order needs no more quiet than its first push did.
@@ -1490,9 +1496,15 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         # is gone as well (ASK-8339). A live lane is somebody who still may (PR 2005 round 1).
         told = ("wait" if now - own.get("at", now) < AGE_S or in_live_lane(pr, ticket, now)
                 else "close-comment" if upkeep or no_open else "close-requeue")
-        if ended:
+        if ended and (own.get("error") or not judge_no):
             return {"action": told, "ticket": ticket,
                     "reason": f"order take-in already ended at this head: {own.get('error') or own.get('order')}"}
+        if judge_no and in_live_lane(pr, ticket, now):
+            return {"action": "wait", "ticket": ticket, "reason": f"{judge_no}, but {ticket['id']} is in a live lane"}
+        if judge_no:
+            body = (f"pr-owner (ASK-8339): this PR is approved and its order is closed, but it cannot merge: {judge_no}\n\n"
+                    "Push a repair, with an open order for what it changes, and it is asked again. Without a push this PR closes in 48 hours.")
+            return {"action": "take-in", "ticket": ticket, "comment": body, "judge_no": judge_no, "reason": judge_no}
         if no_open:
             found = f" Found {ticket['id']}, but it is closed ({ticket['state_name'] or ticket['state_type']})." if ticket else ""
             body = ("pr-owner (ASK-3829): this PR needs an open Linear ticket named in its title, like (ASK-123), before pr-owner can open its PRD OS order." + found)
@@ -1842,6 +1854,14 @@ def own_tree(pr):
         shutil.rmtree(tree.parent, ignore_errors=True)
 
 
+def issue_runner():
+    """The runner's own scope rule, imported and not copied (ASK-8339)."""
+    spec = importlib.util.spec_from_file_location("issue_runner", ROOT / "plugins/kipi-dsse/scripts/issue_runner.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def road_answer(verb, ticket, order, tree, box, more=()):
     """(0, 2 for an approval without a model or 3 for a refusal, why). Every other answer raises (ASK-3829)."""
     rc, out, err = run([sys.executable, str(PRD_ROAD), verb, ticket, "--order", order, "--repo-root",
@@ -1855,8 +1875,23 @@ def road_answer(verb, ticket, order, tree, box, more=()):
     return rc, why.replace(str(tree), ".").replace(str(Path.home()), "~")[:400]   # for a public PR: no path of this machine
 
 
+def scope_answer(pr, order, tree, git):
+    """(3, why) when the PR changes a file that none of its orders allows, else (0, "").
+
+    `verify` counts from the commit the order was loaded at, and a load at a moved head counts from that head: a repair
+    outside the order was closed here, and the judge then said no with no order left open (PR 2005 round 3). So the
+    whole change is asked, from where it left its base, and every order on the branch, for the judge takes any of them."""
+    ir = issue_runner()
+    start = git(tree, "merge-base", "HEAD", f"refs/remotes/origin/{pr['base']}")
+    orders = {f".prd-os/issues/{order}.md", *git(tree, "diff", "--name-only", "--diff-filter=d", start, "HEAD", "--", ".prd-os/issues").splitlines()}
+    scopes = [ir._parse_frontmatter((tree / name).read_text()) for name in orders]
+    stray = set.intersection(*(set(ir._out_of_scope(ir.Paths(tree), {
+        "scope_base": {"sha": start}, **{f"{k}_snapshot": fm.get(k) for k in ("allowed_files", "disallowed_files")}})) for fm in scopes))
+    return (3, f"outside the allowed files of its order: {', '.join(sorted(stray))}"[:400]) if stray else (0, "")
+
+
 def seal_an_order(pr, state, now):
-    """ASK-3829: verify a moved head, seal, push, and review."""
+    """ASK-3829: ask the scope, verify a moved head, seal, push, and review."""
     slug, n, head = pr["slug"], str(pr["number"]), pr["head"]
     key, rec = f"{slug}#{n}", order_of(pr, state)
     box = state_path().parent / "orders" / f"{slug.replace('/', '_')}-pr-{n}"
@@ -1875,8 +1910,9 @@ def seal_an_order(pr, state, now):
             if re.search(r"(?m)^status:\s*closed\b", (tree / f".prd-os/issues/{rec['order']}.md").read_text()):
                 keep(head=head, sealed=head, error="")   # by hand, or by a pass that died after its push
                 return True, f"{rec['order']} is closed on the branch already; the merge is next", "", True
-            for verb in verbs:
-                rc, why = road_answer(verb, rec["ticket"], rec["order"], tree, box, ["--pr", n, "--repo", slug] if verb == "seal" else [])
+            for verb in ["scope", *verbs]:
+                rc, why = scope_answer(pr, rec["order"], tree, git) if verb == "scope" else road_answer(
+                    verb, rec["ticket"], rec["order"], tree, box, ["--pr", n, "--repo", slug] if verb == "seal" else [])
                 if rc == 2:
                     if rec.get("full") == head:
                         return False, "seal found no model review after the full read at this head", "seal", False
@@ -1891,7 +1927,7 @@ def seal_an_order(pr, state, now):
                     return True, "the PR was told why its order is open", "", True
             git(tree, "push", "-q", "origin", f"HEAD:refs/heads/{pr['branch']}")
             new_head = git(tree, "rev-parse", "HEAD")
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:   # ValueError: an order nobody can parse
         return False, str(exc), "seal", False
     keep(head=new_head, sealed=new_head, error="")
     return _act({**pr, "head": new_head}, {"action": "review", "reason": f"{rec['order']} is sealed"}, state, now)
@@ -1921,6 +1957,8 @@ def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str, bool
                        ticket=d["ticket"]["id"], error=what if at_fault else "")
             body = (f"pr-owner (ASK-3829): this change got no work order, so it cannot merge yet: {what}\n\n"
                     f"Push a repair and it is asked again.") if at_fault else ""
+        elif d.get("judge_no"):
+            rec.update(head=head, sealed=head, error=d["judge_no"])   # told at this head; `sealed`: the judge is asked again each hour
         else:
             rec["commented"] = True
         if body:
@@ -2345,7 +2383,7 @@ def _run(argv=None) -> int:
                     continue
             # The judge is asked last, for it costs GitHub calls, and not again at a head this file ended with. After a close
             # that leaves the PR blocked it is: a branch can carry a second open order (PR 2005 round 2).
-            more = rec.get("sealed") == pr["head"] and pr["merge_state"] == "BLOCKED"
+            more = rec.get("sealed") and rec.get("head") == pr["head"] and pr["merge_state"] == "BLOCKED"
             if (road_repo and pr["provenance"] == ci_redrive().SAME_REPO and not pr["draft"] and not pr.get("ladder")
                     and pr["ci"] != "red" and pr["mergeable"] == "MERGEABLE" and (more or rec.get("head") != pr["head"])
                     and not pr["branch"].startswith((SYNC_PREFIX, LESSONS_PREFIX))
@@ -2359,6 +2397,7 @@ def _run(argv=None) -> int:
                 pr["no_order"] = "no order of its own" in out
                 opened = OPEN_ORDER.search(out)
                 pr["open_order"] = opened.group(1) if opened else ""
+                pr["judge_no"] = " ".join(out.split())[:400] if rc == 2 and not opened and not pr["no_order"] else ""
             # BASE TIP IS READ LIVE, LIKE act() RECORDS IT (PR #1531 round 3, major). gh's
             # baseRefOid is a snapshot on the PR record, not the base branch's live
             # tip, so comparing it with state["restacks"][key]["main"] (written by
