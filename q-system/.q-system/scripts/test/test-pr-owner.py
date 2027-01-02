@@ -1251,11 +1251,18 @@ po.read_ticket = _saved_ticket_reader
 for _k, _v in _lane_env.items():
     os.environ.pop(_k) if _v is None else os.environ.__setitem__(_k, _v)
 shutil.rmtree(_lane_scratch)
+# A PR was told to name an open ticket in its title, and its branch's closed one won for ever (ASK-8339).
+_pick = lambda title, **t: (po.resolve_ticket(pr(branch="sana/ask-2540-own", title=title), lambda i: {k.replace("_", "-"): ticket(k.replace("_", "-"), v) for k, v in t.items()}.get(i))[0] or {}).get("id")
+check("an open ticket in the title wins over the branch's closed one; else the branch's stands",
+      (_pick("x (ASK-9)", ASK_2540="canceled", ASK_9="backlog"), _pick("x (ASK-9)", ASK_2540="backlog", ASK_9="backlog"),
+       _pick("x (ASK-9)", ASK_2540="canceled", ASK_9="completed"), _pick("x (ASK-9)")), ("ASK-9", "ASK-2540", "ASK-2540", None))
+check("... but a closed one that a lane still holds stands, so its claim is seen (PR 2007 round 1)",
+      po.resolve_ticket(pr(branch="sana/ask-2540-own", title="x (ASK-9)"), lambda i: ticket(i, "completed", claim="lane marker") if i == "ASK-2540" else ticket(i))[0]["id"], "ASK-2540")
 # ASK-7790: 6 kipi-sync PRs sat in registry repos outside the dispatch set,
 # and no script read those repos. Now they are read; only kipi-sync PRs are owned.
 keep = PRS[:]
 (TMP / "sx").mkdir(exist_ok=True)
-PRS[:] = [raw(1, "fix/thing-ask-2540"), raw(2, "kipi-sync/main", title="chore: carry skeleton sync")]
+PRS[:] = [raw(1, "fix/thing-ask-2540"), raw(2, "kipi-sync/main", title="chore: carry skeleton sync"), raw(3, "sana/ask-2540-own")]
 SYNC_ROWS[:] = [("sx", str(TMP / "sx"), ""), ("gone", str(TMP / "no-such-checkout"), "")]
 with contextlib.redirect_stdout(io.StringIO()) as buf:
     po.main([])
@@ -1266,6 +1273,9 @@ check("a registry repo outside the dispatch set is read, and its feature PR is p
       out_sx.count("unowned o/fx#1 (fix/thing-ask-2540): sx is not a dispatch repo"), 1)
 check("... its kipi-sync PR is owned: decided, never unowned",
       ("unowned o/fx#2" in out_sx, out_sx.count("o/fx#2 (kipi-sync/main)") >= 2), (False, True))
+# 4 PRs of sessions sat there for 8 days, printed unowned each hour (ASK-8339).
+check("... and so is a session's own sana/ PR there",
+      ("unowned o/fx#3" in out_sx, "o/fx#3 (sana/ask-2540-own)" in out_sx), (False, True))
 check("... and a registry path missing on this machine is excluded with its reason",
       "EXCLUDED gone: the registry path" in out_sx, True)
 
