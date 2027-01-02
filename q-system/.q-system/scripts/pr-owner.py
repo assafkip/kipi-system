@@ -560,7 +560,7 @@ def owed_orders(slug, path, state, now, apply) -> int:
                 marked.setdefault(int(row["pr"]), set()).add(row["head"])
         except (ValueError, TypeError, KeyError):
             continue   # a cut-off line is no row
-    failed, fetched = 0, False
+    failed, fetched = 0, set()
 
     def git(*argv, ok=(0,)):
         rc, out, err = run(["git", "-C", str(path), *argv])
@@ -571,7 +571,7 @@ def owed_orders(slug, path, state, now, apply) -> int:
     for n in sorted(marked):   # one case per PR, however many heads the file holds
         key = f"{slug}#{n}"
         if key in (state.get("owed") or {}): continue   # settled before any call (ASK-3829)
-        view = gh_json(["pr", "view", str(n), "-R", slug, "--json", "state,headRefOid"]) or {}
+        view = gh_json(["pr", "view", str(n), "-R", slug, "--json", "state,headRefOid,baseRefName"]) or {}
         current = view.get("state") if isinstance(view, dict) else "OPEN"
         if current != "MERGED":
             # Not settled: a closed PR can be reopened and merged (PR 1890 round 1).
@@ -584,12 +584,13 @@ def owed_orders(slug, path, state, now, apply) -> int:
                 save_state(state_path(), state)
             print(f"OWED {key}: merged at another head than the repair" + ("" if apply else " (dry run)"))
             continue
-        if not fetched:   # origin/main and not this checkout, which may stand anywhere (ASK-3829)
-            git("fetch", "-q", "origin", "main")
-            fetched = True
+        base = view.get("baseRefName") or "main"   # some projects have no main (ASK-8339)
+        if base not in fetched:   # what origin holds and not this checkout, which may stand anywhere (ASK-3829)
+            git("fetch", "-q", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}")
+            fetched.add(base)
         # A line of its own: orders name other PRs in passing, and five real ones did (PR 1890 round 1).
         order, says = "", rf"^Owed for: PR #{n}([^0-9]|$)"
-        for name in git("grep", "-lE", "-e", says, "origin/main", "--", ".prd-os/issues/*.md", ok=(0, 1)).splitlines():
+        for name in git("grep", "-lE", "-e", says, f"origin/{base}", "--", ".prd-os/issues/*.md", ok=(0, 1)).splitlines():
             front = git("show", name).split("---")[1:2]
             if front and re.search(r"(?m)^status:\s*closed\s*$", front[0]):
                 order = Path(name).stem

@@ -491,10 +491,10 @@ def take_over(repo_root, issue_id: str, state_dir=None) -> None:
         return
     for old in (issue_id, *_earlier(issue_id)):
         try:
-            if same_fault._git(repo_root, "ls-tree", "origin/main", "--", f".prd-os/issues/{old}.md"):
+            if same_fault._git(repo_root, "ls-tree", same_fault.upstream(repo_root) or "origin/main", "--", f".prd-os/issues/{old}.md"):
                 return
         except ValueError:
-            return   # no origin/main to ask; the close still reads the committed answers
+            return   # no main branch to ask; the close still reads the committed answers
         for kept in (_findings_path(repo_root, old), *([Path(state_dir).parent / old / "findings.jsonl"] if state_dir else [])):
             if kept.is_file():
                 return _write_all(path, [{**rec, "issue_id": issue_id} for rec in _load(kept)])

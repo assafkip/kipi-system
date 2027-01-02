@@ -64,12 +64,16 @@ def test_a_check_that_is_green_on_main_is_reported_and_not_refused(tmp_path):
     assert r.returncode == 0 and out["red_on_main"] is False, r.stdout + r.stderr
 
 
+def _only_master(repo):
+    """As a worker's fetch leaves it: no origin/main, and no origin/HEAD that says so."""
+    _git(repo, "update-ref", "refs/remotes/origin/master", "refs/remotes/origin/main")
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+
+
 def test_a_repo_whose_main_branch_has_another_name_takes_the_same_road(tmp_path):
     """8 fleet repos have no origin/main. There `verify` died on git's fatal every hour, and no script moved the PR (ASK-8339)."""
     repo, payload = _setup(tmp_path, CHANGE)
-    _git(repo, "update-ref", "refs/remotes/origin/master", "refs/remotes/origin/main")
-    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
-    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master")
+    _only_master(repo)
     for verb in ("open", "verify"):
         r, out = _road(repo, verb, payload if verb == "open" else None)
         assert r.returncode == 0 and out["result"] == "passed", r.stdout + r.stderr
@@ -790,8 +794,10 @@ def test_the_next_order_takes_the_answers_of_the_first_one_over(tmp_path, kept, 
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-def test_an_open_order_in_a_new_checkout_still_asks_for_its_answers(tmp_path):
+@pytest.mark.parametrize("name", ["main", "master"])
+def test_an_open_order_in_a_new_checkout_still_asks_for_its_answers(tmp_path, name):
     repo, _ = _repaired(tmp_path)
+    if name != "main": _only_master(repo)
     next(repo.glob(".prd-os/**/ASK-999-findings.jsonl")).unlink()
     _commit(repo, {"scripts/tool.py": TOOL + "# repair again\n"})
     prd_road.issue_runner.issue_findings.take_over(repo, "ASK-999")

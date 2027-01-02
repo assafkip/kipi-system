@@ -68,13 +68,18 @@ def search(root, pattern, *where, spec=":(top)"):
     return rows
 
 
+def upstream(top):
+    """The remote's default branch by the name this checkout has for it, or None: 8 fleet repos have no main (ASK-8339)."""
+    names = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"]
+    known = os.fsdecode(_git(top, "for-each-ref", "--format=%(refname)", *names)).split()
+    return next((name for name in names if name in known), None)
+
+
 def _submodules_of_main(top):
     """{path: commit} of the submodules where this branch left main. Their code is another repository's:
     no change here can repair it. One that this branch adds or moves is not in it, so it stays refused."""
-    names = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"]
-    known = os.fsdecode(_git(top, "for-each-ref", "--format=%(refname)", *names)).split()
-    upstream = next((name for name in names if name in known), None)
-    base = upstream and os.fsdecode(_git(top, "merge-base", "HEAD", upstream)).strip()
+    main = upstream(top)
+    base = main and os.fsdecode(_git(top, "merge-base", "HEAD", main)).strip()
     rows = _git(top, "ls-tree", "-r", "-z", base).split(b"\0") if base else []
     split = (row.split(b"\t", 1) for row in rows if row.startswith(b"160000 "))
     return {os.fsdecode(name): header.split()[2] for header, name in split}
