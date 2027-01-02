@@ -1,7 +1,7 @@
 ---
 id: ASK-7444-empty-turns
 title: An empty repo is asked after the repos that have work
-status: in-progress
+status: closed
 priority: p1
 parent_prd: linear:ASK-7444
 allowed_files:
@@ -49,4 +49,4 @@ Live check: after the merge, the turns and minutes of repos that started nothing
 ## Deliverables
 
 <!-- Check each box when it ships. -->
-- [ ] An empty repo is asked after the repos that have work
+- [x] An empty repo is asked after the repos that have work
