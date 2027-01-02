@@ -1,0 +1,31 @@
+{
+  "answers": [
+    {
+      "affected_path": "q-system/.q-system/scripts/test/test_approvals_policy.py",
+      "disposition": "accepted",
+      "finding": "0d0519363af1d3f41cd69e8b792a85b03953d68f4d30bd3a06f65330c4625b32",
+      "id": "finding-1",
+      "places": {
+        "answers": [
+          {
+            "answer": "fixed: Repaired in committed dcbd722e3: added the expected_tests fragment declaring q-system/.q-system/scripts/test/test_approvals_policy.py with runner pytest, permitted that exact fragment in ASK-7788 allowed_files, and added coverage for both. Required check: python3 -m pytest -q q-system/.q-system/scripts/test/test_approvals_policy.py -> 6 passed in 0.07s. A wider git grep for test_approvals_policy\\.py found no second policy test or undeclared instance.",
+            "path": "q-system/.q-system/scripts/test/test_approvals_policy.py:1",
+            "sha": "",
+            "text": ""
+          },
+          {
+            "answer": "fixed: added the expected_tests pytest fragment, allowed_files entry, and tests pinning both in dcbd722e3; required check reports 6 passed",
+            "path": "q-system/.q-system/scripts/test/test_approvals_policy.py:2",
+            "sha": "bd142cd6a606f25a9f6eb1a81229b3bb9fc3eaa8",
+            "text": "\"\"\"ASK-7788: .claude/approvals.yml stays an observe-mode policy."
+          }
+        ],
+        "search": "ASK-7788: .*approvals"
+      },
+      "resolved_at": "2027-01-02T10:59:24Z",
+      "review": "840b78a501e8c4b75ef2a51bb013334dd8cee7ab",
+      "severity": "major"
+    }
+  ],
+  "order": "ASK-7788"
+}
