@@ -1104,7 +1104,8 @@ class OpenCodeChatTrim(unittest.TestCase):
         self.stays("an opencode process has the db open", live=[self.db + "-wal"])
         self.stays("lsof failed", live=None)
         self.stays("0.50 GB free", free_gb="0.5")
-        for table in ("new (session_id TEXT)", "new (chat TEXT REFERENCES session(id))"):
+        for table in ("new (session_id TEXT)", "new (chat TEXT REFERENCES session(id))",
+                      "new (part_id TEXT)", "new (m TEXT REFERENCES message(id))"):
             self.sql("CREATE TABLE " + table)
             self.stays("schema: not the known tables: new")
             self.sql("DROP TABLE new")
@@ -1157,6 +1158,10 @@ class OpenCodeChatTrim(unittest.TestCase):
             with open(self.db) as held, subprocess.Popen(["sleep", "60"], stdin=held) as other:
                 self.assertIs(dj._opencode_held_now(None, self.db), True)
                 other.kill()
+            for rc, err in ((2, ""), (1, "lsof: WARNING: can't stat()")):
+                bad = SimpleNamespace(returncode=rc, stdout="%d\n" % os.getpid(), stderr=err)
+                with mock.patch.object(dj.subprocess, "run", return_value=bad):
+                    self.assertIsNone(dj._opencode_held_now(None, self.db))
         self.assertIsNone(dj._opencode_held_now(None, self.db), "without our own pid it is no answer")
 
 

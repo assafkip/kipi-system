@@ -5095,15 +5095,17 @@ OPENCODE_CHAT_TABLES = (
 
 
 def _unknown_chat_tables(con):
-    """What differs from OPENCODE_CHAT_TABLES, or "" when the database is the known one."""
+    """What differs from OPENCODE_CHAT_TABLES, or "" when the database is the known one. A table that
+    hangs on a message or a part counts too: its rows would be left behind."""
+    known = set(t for t, _ in OPENCODE_CHAT_TABLES)
     have = set(r[1] for r in con.execute("PRAGMA table_info(session)"))
     found = set("session." + c for c in {"id", "parent_id", "directory", "time_updated"} - have)
     for (table,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
         cols = set(r[1] for r in con.execute('PRAGMA table_info("%s")' % table))
         keys = set(r[2] for r in con.execute('PRAGMA foreign_key_list("%s")' % table))
-        if table == "session" or cols & {"session_id", "aggregate_id"} or "session" in keys:
+        if table == "session" or cols & {"session_id", "aggregate_id", "message_id", "part_id"} or keys & known:
             found.add(table)
-    return ", ".join(sorted(found ^ set(t for t, _ in OPENCODE_CHAT_TABLES)))
+    return ", ".join(sorted(found ^ known))
 
 
 def _old_chats(con, cutoff_ms):
@@ -5137,17 +5139,18 @@ def _old_chats(con, cutoff_ms):
 
 def _opencode_held_now(ctx, db):
     """_opencode_db_open, asked again: the census is from the start of the run. We have the db open
-    ourselves, so an answer without our own pid is no answer (None)."""
+    ourselves, so an answer without our own pid is no answer (None), and so is one with a warning."""
     if "JANITOR_LIVE" in os.environ:
         return _opencode_db_open(ctx, db)
     files = [p for p in (db, db + "-wal", db + "-shm") if os.path.exists(p)]
     try:
-        # Its exit code is 1 when only one of the files is open, so it says nothing here.
-        out = subprocess.run(["lsof", "-t"] + files, capture_output=True, text=True, timeout=30).stdout
+        r = subprocess.run(["lsof", "-t"] + files, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    pids = set(out.split())
-    return len(pids) > 1 if str(os.getpid()) in pids else None
+    pids = set(r.stdout.split())
+    # Exit 1 is an answer too: one of the files is not open.
+    clear = r.returncode in (0, 1) and not r.stderr.strip() and str(os.getpid()) in pids
+    return len(pids) > 1 if clear else None
 
 
 def _no_chat_delete(ctx, db, held):
