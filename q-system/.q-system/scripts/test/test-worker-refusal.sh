@@ -55,6 +55,12 @@ ok()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; }
 
 WORK="$(mktemp -d)"
+# Both real-worker invocations below inherit these paths.  Redirect all three
+# ladder files explicitly: HOME alone would not override a caller's exported
+# CAP_LADDER_* variable, and a refusal suite must never append to live state.
+export CAP_LADDER_STATE="$WORK/cap-ladder/state.json"
+export CAP_LADDER_RUNS="$WORK/cap-ladder/runs.jsonl"
+export CAP_LADDER_FINISH_RUNS="$WORK/cap-ladder/finish-runs.jsonl"
 # The free disk of this Mac decides nothing here (ASK-7562): the worker reads a floor of 0.
 printf '{"refuse_worktree_below_gb": 0}' > "$WORK/reaper.json"
 export KIPI_WORKTREE_REAPER_CONFIG="$WORK/reaper.json"
