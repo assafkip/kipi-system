@@ -1370,6 +1370,7 @@ _saved = po.PRD_ROAD, po.fleet_repos, po.run
 po.PRD_ROAD = stub
 po.fleet_repos = lambda root=None: ([("fx", str(rd), "")], "")
 ORDERED: set = set()   # heads at which the judge finds an order
+SECOND: set = set()    # heads at which that one is closed and the next one is open
 
 
 def road_run(argv, timeout=120, env=None, cwd=None):
@@ -1381,7 +1382,7 @@ def road_run(argv, timeout=120, env=None, cwd=None):
         n = int(next(a for a in argv if a.isdigit()))
         if road_mode.read_text() == "502":
             return 3, "road: WAITING: HTTP 502", ""
-        return 2, f"road: WAITING PR #{n} at x: " + (".prd-os/issues/ASK-3829-pr5.md reads status: in-progress" if SHA[n] in ORDERED else "no order of its own"), ""
+        return 2, f"road: WAITING PR #{n} at x: " + (".prd-os/issues/ASK-3829-second.md reads status: in-progress" if SHA[n] in SECOND else ".prd-os/issues/ASK-3829-pr5.md reads status: in-progress" if SHA[n] in ORDERED else "no order of its own"), ""
     return fake_run(argv, timeout, env, cwd)
 
 
@@ -1592,7 +1593,7 @@ run_main("--apply")
 check("a repair an hour ago on a browser PR with our order: read now, not after 48 hours", (road_calls(), reviews()), ([], 1))
 REVIEWER[5] = ("success", "APPROVE")
 run_main("--apply")
-check("a repair came after the order: verified again before the seal", [c[0] for c in road_calls()], ["verify", "seal"])
+check("a repair came after the order: loaded and verified again before the seal", [c[0] for c in road_calls()], ["open", "verify", "seal"])
 taken_in("light")
 run_main("--apply")
 _rl, rc_e = po.run_logged, []
@@ -1630,6 +1631,15 @@ check("... in a folder of its own, not in what another day left there", (po.stat
 SHA[5], PRS[:] = tip(), browser(mergeStateStatus="CLEAN")
 run_main("--apply")
 check("... and the next pass merges it", 5 in MERGED, True)
+taken_in()
+g("checkout", "-q", "--detach", SHA[5]), (rd / ".prd-os/issues/ASK-3829-second.md").write_text("status: in-progress")
+g("add", "-A"), g("commit", "-qm", "a second order"), g("push", "-q", "origin", "HEAD:refs/heads/patch-1"), g("checkout", "-q", "main")
+SHA[5], PUSHED[5], PRS[:] = tip(), po.iso(NOW - H), browser(mergeStateStatus="BLOCKED")
+ORDERED.add(SHA[5]), po.state_path().unlink(), run_main("--apply"), g("fetch", "-q", "origin")
+SHA[5], PUSHED[5] = tip(), po.iso(NOW)
+SECOND.add(SHA[5]), run_main("--apply"), g("fetch", "-q", "origin")
+check("a PR with two open orders: the pass after the first close closes the second (PR 2005 round 2)",
+      ([c[3] for c in road_calls() if c[0] == "seal"], g("log", "-1", "--format=%s", tip())), (["ASK-3829-pr5", "ASK-3829-second"], "Order closed: ASK-3829-second"))
 somebody_elses("3")
 first, _ = (len(comments()), len(road_calls())), run_main("--apply")
 check("its order is refused: told once, not run again at this head", (first, comments(), len(road_calls())), ((1, 2), [], 2))

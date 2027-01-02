@@ -1860,9 +1860,9 @@ def seal_an_order(pr, state, now):
     slug, n, head = pr["slug"], str(pr["number"]), pr["head"]
     key, rec = f"{slug}#{n}", order_of(pr, state)
     box = state_path().parent / "orders" / f"{slug.replace('/', '_')}-pr-{n}"
-    verbs = ["seal"] if rec.get("head") == head else ["verify", "seal"]
-    if not rec.get("head"):   # somebody else opened it: its state is not in our folder, and `verify` needs it loaded
-        verbs = ["open", *verbs]
+    verbs = ["seal"]
+    if rec.get("head") != head:   # not loaded at this head: somebody else opened it, or a repair may have amended it (PR 2005 round 2)
+        verbs = ["open", "verify", "seal"]
         shutil.rmtree(box, ignore_errors=True)
         box.mkdir(parents=True)
 
@@ -2343,12 +2343,14 @@ def _run(argv=None) -> int:
                     n_unreadable += 1
                     print(f"hold {tag}: could not read it ({exc})")
                     continue
-            # The judge is asked last, for it costs GitHub calls, and not again at a head this file ended with.
+            # The judge is asked last, for it costs GitHub calls, and not again at a head this file ended with. After a close
+            # that leaves the PR blocked it is: a branch can carry a second open order (PR 2005 round 2).
+            more = rec.get("sealed") == pr["head"] and pr["merge_state"] == "BLOCKED"
             if (road_repo and pr["provenance"] == ci_redrive().SAME_REPO and not pr["draft"] and not pr.get("ladder")
-                    and pr["ci"] != "red" and pr["mergeable"] == "MERGEABLE" and rec.get("head") != pr["head"]
+                    and pr["ci"] != "red" and pr["mergeable"] == "MERGEABLE" and (more or rec.get("head") != pr["head"])
                     and not pr["branch"].startswith((SYNC_PREFIX, LESSONS_PREFIX))
-                    and now - (pr["pushed"] or now) >= (QUIET_S if owned else BROWSER_QUIET_S)
-                    and (not owned or now - (pr["created"] or now) >= AGE_S)):
+                    and (more or now - (pr["pushed"] or now) >= (QUIET_S if owned else BROWSER_QUIET_S)
+                         and (not owned or now - (pr["created"] or now) >= AGE_S))):
                 rc, out, err = run([sys.executable, str(SPEC_GATE), "--road", str(pr["number"])], cwd=path)
                 if rc not in (0, 2):   # no answer is not "it has one" (PR 1891 round 1)
                     n_unreadable += 1
